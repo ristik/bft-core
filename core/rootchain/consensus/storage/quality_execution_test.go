@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -38,6 +39,15 @@ type qualityFixture struct {
 	conf *types.PartitionDescriptionRecord
 	key  types.PartitionShardID
 	ids  []assignment.Identity
+	// order names the leading root member for a round's offset in the epoch; nil is a plain rotation
+	order func(offset uint64) int
+}
+
+func (f qualityFixture) leader(offset uint64) string {
+	if f.order != nil {
+		return f.root.Members[f.order(offset)].NodeID
+	}
+	return f.root.Members[offset%uint64(len(f.root.Members))].NodeID
 }
 
 func qualityFixtureKey(t testing.TB, i int) (string, []byte) {
@@ -89,7 +99,7 @@ func (f qualityFixture) LeaderCommittee(uint64) ([]string, bool, error) {
 }
 func (f qualityFixture) QualityRoot(uint64) (QualityRoot, error) { return f.root, nil }
 func (f qualityFixture) QualityLeader(root QualityRoot, ring *rctypes.LeaderState, round uint64) (string, error) {
-	return root.Members[(round-ring.Start)%uint64(len(root.Members))].NodeID, nil
+	return f.leader(round - ring.Start), nil
 }
 func (f qualityFixture) genesis(t testing.TB) *ExecutedBlock {
 	b, err := NewGenesisBlock(5, crypto.SHA256, GenesisPins{}, ProfileHandoff)
@@ -127,7 +137,7 @@ func (f qualityFixture) childResolution(t testing.TB, parent *ExecutedBlock, rou
 	if parent.ShardState.Leader != nil {
 		start = parent.ShardState.Leader.Start
 	}
-	block.Author = f.root.Members[(round-start)%uint64(len(f.root.Members))].NodeID
+	block.Author = f.leader(round - start)
 	var verifier IRChangeReqVerifier
 	if resolve {
 		old := parent.ShardState.States[f.key]
@@ -172,6 +182,128 @@ func (f qualityFixture) commit(t testing.TB, b *ExecutedBlock) {
 	_, err := b.GenerateCertificates(qc, b.ShardState.Changed, slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
 	b.Qc, b.CommitQc = qc, qc
+}
+
+// TestCountedMembersInCertifiedSummary lets one of four members drop every block it should collect. The certified summary then names the other
+// three, and a restarted and a restored root derive the same bytes. A summary with another mask is refused.
+func TestCountedMembersInCertifiedSummary(t *testing.T) {
+	f := newQualityFixture(t, 4, "1")
+	random := rand.New(rand.NewPCG(1795, 4))
+	var order []int
+	f.order = func(offset uint64) int {
+		for uint64(len(order)) <= offset {
+			order = append(order, random.Perm(4)...)
+		}
+		return order[offset]
+	}
+	dropper := f.ids[0].RootNodeID
+	parent := f.first(t)
+	start := parent.ShardState.Leader.Start
+	counted := func(b *ExecutedBlock) uint16 {
+		pair, err := executingQualityPair(b.ShardState.States[f.key])
+		require.NoError(t, err)
+		return pair.Current().Summary.Counted
+	}
+	grow := func(parent *ExecutedBlock) *ExecutedBlock {
+		round := parent.GetRound() + 1
+		for f.leader(round+1-start) == dropper && f.leader(round-start) != dropper {
+			round++
+		}
+		if f.resolvable(parent) {
+			return f.childResolution(t, parent, round, rctypes.Quorum, true)
+		}
+		return f.child(t, parent, round, false)
+	}
+	for i := 0; counted(parent) == 0; i++ {
+		require.Less(t, i, 300, "no mask")
+		parent = grow(parent)
+	}
+	require.EqualValues(t, 0b1110, counted(parent))
+	f.commit(t, parent)
+
+	raw, err := types.Cbor.Marshal(parent)
+	require.NoError(t, err)
+	var restarted ExecutedBlock
+	require.NoError(t, types.Cbor.Unmarshal(raw, &restarted))
+	require.NoError(t, initBlock(&restarted, f.orch))
+	head := leaderCheckpoint(t, parent)
+	head.Qc, head.CommitQc = parent.Qc, parent.CommitQc
+	raw, err = types.Cbor.Marshal(head)
+	require.NoError(t, err)
+	var checkpoint abdrc.CommittedBlock
+	require.NoError(t, types.Cbor.Unmarshal(raw, &checkpoint))
+	restored, err := NewRootBlock(&checkpoint, crypto.SHA256, f.orch, ProfileHandoff)
+	require.NoError(t, err)
+
+	masks := 0
+	for live, cold := parent, []*ExecutedBlock{&restarted, restored}; masks < 3; {
+		child := grow(live)
+		require.NoError(t, replayQualityChild(live, child, f.orch, f))
+		for i := range cold {
+			cold[i] = grow(cold[i])
+			require.Equal(t, child.RootHash, cold[i].RootHash)
+			require.Equal(t, child.ShardState.States[f.key].Stat.Summary, cold[i].ShardState.States[f.key].Stat.Summary)
+		}
+		if counted(child) != 0 && !bytes.Equal(child.ShardState.States[f.key].Stat.Summary, live.ShardState.States[f.key].Stat.Summary) {
+			masks++
+			for _, mask := range []uint16{counted(child), 0, 0b0111} {
+				bad := *child
+				shard := *child.ShardState.States[f.key]
+				summary, err := quality.DecodeSummary(shard.Stat.Summary)
+				require.NoError(t, err)
+				summary.Counted = mask
+				shard.Stat.Summary, err = summary.Encode()
+				require.NoError(t, err)
+				shard.TR.StatHash, err = shard.statHash(crypto.SHA256)
+				require.NoError(t, err)
+				bad.ShardState.States = map[types.PartitionShardID]*ShardInfo{f.key: &shard}
+				err = replayQualityChild(live, &bad, f.orch, f)
+				if mask == counted(child) {
+					require.NoError(t, err)
+				} else {
+					require.Error(t, err, "mask %04b", mask)
+				}
+			}
+		}
+		live = child
+	}
+}
+
+// TestLongestStatisticalRecordRestartsAndImports stores and transfers the current record of 16 members with counters that need all eight bytes.
+func TestLongestStatisticalRecordRestartsAndImports(t *testing.T) {
+	f := newQualityFixture(t, 16, "1")
+	parent := f.first(t)
+	stat := &parent.ShardState.States[f.key].Stat
+	for _, counter := range []*uint64{&stat.Blocks, &stat.BlockFees, &stat.BlockSize, &stat.StateSize, &stat.MaxFee, &stat.MaxBlockSize, &stat.MaxStateSize} {
+		*counter = 1 << 63
+	}
+	head := f.childResolution(t, parent, parent.GetRound()+1, rctypes.Quorum, true)
+	f.commit(t, head)
+	pair, err := executingQualityPair(head.ShardState.States[f.key])
+	require.NoError(t, err)
+	require.Len(t, pair.CurrentBytes(), quality.MaxRecordBytes)
+
+	raw, err := types.Cbor.Marshal(head)
+	require.NoError(t, err)
+	var restarted ExecutedBlock
+	require.NoError(t, types.Cbor.Unmarshal(raw, &restarted))
+	require.NoError(t, initBlock(&restarted, f.orch))
+	checkpoint := leaderCheckpoint(t, head)
+	checkpoint.Qc, checkpoint.CommitQc = head.Qc, head.CommitQc
+	raw, err = types.Cbor.Marshal(checkpoint)
+	require.NoError(t, err)
+	var imported abdrc.CommittedBlock
+	require.NoError(t, types.Cbor.Unmarshal(raw, &imported))
+	restored, err := NewRootBlock(&imported, crypto.SHA256, f.orch, ProfileHandoff)
+	require.NoError(t, err)
+
+	child := f.child(t, head, head.GetRound()+1, false)
+	for _, cold := range []*ExecutedBlock{&restarted, restored} {
+		got, err := executingQualityPair(cold.ShardState.States[f.key])
+		require.NoError(t, err)
+		require.Equal(t, pair.Bytes(), got.Bytes())
+		require.Equal(t, child.RootHash, f.child(t, cold, head.GetRound()+1, false).RootHash)
+	}
 }
 
 func TestQualityRootExecutionForkAndRestart(t *testing.T) {

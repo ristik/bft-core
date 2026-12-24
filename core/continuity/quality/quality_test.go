@@ -100,16 +100,16 @@ func TestRecordPairExactBoundsAndContextOrder(t *testing.T) {
 	big := Record{Counters: [7]uint64{math.MaxUint64, math.MaxUint64, math.MaxUint64, math.MaxUint64, math.MaxUint64, math.MaxUint64, math.MaxUint64}, Summary: s16.Summary(1, 0)}
 	minRaw, err := small.Encode()
 	require.NoError(t, err)
-	require.Len(t, minRaw, 150)
+	require.Len(t, minRaw, 152)
 	maxRaw, err := big.Encode()
 	require.NoError(t, err)
-	require.Len(t, maxRaw, 423)
+	require.Len(t, maxRaw, 425)
 	minPair, err := EncodePair(small, small)
 	require.NoError(t, err)
-	require.Len(t, minPair, 302)
+	require.Len(t, minPair, 306)
 	maxPair, err := EncodePair(big, big)
 	require.NoError(t, err)
-	require.Len(t, maxPair, 848)
+	require.Len(t, maxPair, 852)
 	raw, err := EncodePair(small, big)
 	require.NoError(t, err)
 	p, err := DecodePair(raw)
@@ -128,7 +128,7 @@ func TestRecordPairExactBoundsAndContextOrder(t *testing.T) {
 	raw[2] = 0
 	require.Equal(t, maxRaw, p.CurrentBytes())
 	require.NoError(t, p.ValidateContext(ctx))
-	for _, bad := range [][]byte{nil, append(maxPair, 0), append([]byte{0, 149}, minPair[2:]...), append([]byte{1, 168}, maxPair[2:]...), append([]byte{0, 151}, minPair[2:]...)} {
+	for _, bad := range [][]byte{nil, append(maxPair, 0), append([]byte{0, 151}, minPair[2:]...), append([]byte{1, 170}, maxPair[2:]...), append([]byte{0, 153}, minPair[2:]...)} {
 		_, err := DecodePair(bad)
 		require.ErrorIs(t, err, ErrLength)
 	}
