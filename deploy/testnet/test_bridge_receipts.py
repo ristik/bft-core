@@ -233,7 +233,8 @@ class NativeLiabilityCapTest(unittest.TestCase):
                 with self.subTest(network=network_id):
                     work = _Path(tmp) / str(network_id)
                     work.mkdir()
-                    deploy_nb2.deploy_graph(None, 'nb2-evidence', {'chain_id': 1, 'genesis_hash': genesis},
+                    utb = {'genesis_id': genesis, 'protocol_config_id': '0x' + 'cd' * 32}
+                    deploy_nb2.deploy_graph(None, 'nb2-evidence', {'chain_id': 1, 'genesis_hash': genesis, 'utb': utb},
                                             work, None, genesis, deploy_nb2.NATIVE_QMAX_DEFAULT, None, network_id=network_id)
 
         args = calls['f(bytes,address,bytes32,bytes32,uint64)']
@@ -310,7 +311,7 @@ class DeploymentBindingTest(unittest.TestCase):
         erc20 = br.factory_plan(_json.loads(br.ERC20_BUILD.read_text()), native['deployer'])
         emitters = br.emitters(native, erc20)
         pins = {'release': '0x' + '55' * 32, 'notBeforeUcTime': 0, 'digest': br.digest(emitters)}
-        section = {'ruleId': br.rule_id(), 'pins': pins, 'native': native, 'erc20': erc20, 'keys': 'funder-secrets',
+        section = {'table': br.TABLE, 'ruleId': br.rule_id(), 'pins': pins, 'native': native, 'erc20': erc20, 'keys': 'funder-secrets',
                    'emitters': [{'address': a, 'role': r} for a, r in emitters]}
         params = dict(p.split('=', 1) for p in br.partition_params(pins))
         return section, params, emitters
@@ -433,7 +434,8 @@ class DeploymentBindingTest(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 deploy_nb2.authenticated_bridge(gen, manifest)
             deploy_nb2.rpc = orig
-            self.assertIsNone(deploy_nb2.authenticated_bridge(*self.generation({}, None)))
+            with self.assertRaisesRegex(SystemExit, 'requires the genesis bridge table'):
+                deploy_nb2.authenticated_bridge(*self.generation({}, None))
         finally:
             deploy_nb2.rpc = orig
 

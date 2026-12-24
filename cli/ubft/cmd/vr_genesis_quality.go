@@ -72,10 +72,7 @@ func vrQualityGenesis(in vrGenesisInput, d vrDeploymentFile, ids []assignment.Id
 		return err
 	}
 	profile := in.QualityProfile
-	if profile == 0 {
-		profile = 1
-	}
-	if d.QualityProfile != profile {
+	if profile == 0 || d.QualityProfile != profile {
 		return fmt.Errorf("%w: quality profile", ErrVRGenesis)
 	}
 	u, k := vrword.U64, vrschema.Keccak
@@ -108,11 +105,7 @@ func vrQualityGenesis(in vrGenesisInput, d vrDeploymentFile, ids []assignment.Id
 		set(8+uint64(i), vrword.AddrWord(common.HexToAddress(addr)))
 	}
 	n := uint64(len(ids))
-	epoch := uint64(0)
-	if in.QualityProfile == 0 {
-		epoch = 1
-	}
-	set(12, packed([3]uint64{0, 8, epoch}, [3]uint64{8, 8, n}))
+	set(12, packed([3]uint64{8, 8, n}))
 	set(13, vrword.Word(common.HexToHash(in.Pos.AssignmentID)))
 	set(14, state[vrschema.VRSlot(27)])
 	set(15, state[vrschema.VRSlot(27)])

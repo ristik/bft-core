@@ -72,6 +72,7 @@ jobs:
       - run: python3 -m unittest discover -s deploy/testnet -p test_compose_guard.py -v
       - run: python3 -m unittest discover -s deploy/testnet -p test_docker_guard.py -v
       - run: python3 -m unittest discover -s deploy/testnet -p test_validator_container.py -v
+      - run: python3 -m unittest discover -s deploy/testnet -p test_release_cpu.py -v
       - run: python3 -m unittest discover -s deploy/testnet/faucet -v
       - run: make -C pinned-bft build
       - run: go build -o /tmp/tn-keygen ./deploy/testnet/keygen
@@ -124,27 +125,12 @@ jobs:
             fi
             python3 "$package/repin_governed.py" --bft "$source_dir" --contracts pinned-contracts --ureth pinned-ureth
           fi
-      - run: >-
-          python3 "$CEREMONY_PACKAGE/validate-generation.py"
-          --ubft "$CEREMONY_UBFT" --keygen /tmp/tn-keygen --b1genesis /tmp/tn-b1genesis
-          --check-prometheus --aggregator /tmp/tn-aggregator --pos-contracts pinned-contracts
-          --vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-independent.json
-        env:
-          FOUNDRY_THREADS: '4'
-      # the standing-consent (revision 4) ceremony: the same generations with --successor-derivation, whose VR core is the pos16-standing build
-      # measured on its own (measurements/vr-hook-pos16-standing*.json); the aggregator and Prometheus probes ran above
-      - run: >-
-          python3 "$CEREMONY_PACKAGE/validate-generation.py"
-          --ubft "$CEREMONY_UBFT" --keygen /tmp/tn-keygen --b1genesis /tmp/tn-b1genesis
-          --pos-contracts pinned-contracts --successor-derivation
-          --vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json
-        env:
-          FOUNDRY_THREADS: '4'
       - name: Verify four- and eight-seat genesis and reproduce the five-seat release
         run: >-
           python3 "$CEREMONY_PACKAGE/validate-generation.py"
           --ubft "$CEREMONY_UBFT" --keygen /tmp/tn-keygen --b1genesis /tmp/tn-b1genesis
-          --pos-contracts pinned-contracts --governed-genesis
+          --check-prometheus --aggregator /tmp/tn-aggregator
+          --pos-contracts pinned-contracts --governed-genesis --quality-profile 1
           --vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json
         env:
           FOUNDRY_THREADS: '4'

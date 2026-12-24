@@ -13,7 +13,7 @@ import tarfile
 import tempfile
 import uuid
 
-from bridge_receipts import ISSUER_INITCODE_FILES
+from bridge_receipts import ISSUER_INITCODE_FILES, require_wallet_release
 from evm_keys import keccak256
 import handoff_ops
 import root_keys
@@ -49,6 +49,7 @@ def copy_regular(source, name, destination):
 def stage_wallet_files(source, stage, manifest):
     for name in ('nb2-release.json', 'trust-base.bundle.cbor', 'trust-base.genesis.entryid'):
         copy_regular(source, name, stage / name)
+    section = require_wallet_release(stage, manifest, json.loads((stage / 'nb2-release.json').read_bytes()))
     profiles = [source / name for name in ('issuer-network.json', 'issuer-network-batches.json')]
     profiles = [profile for profile in profiles if profile.exists() or profile.is_symlink()]
     if not profiles:
@@ -58,6 +59,7 @@ def stage_wallet_files(source, stage, manifest):
         network = json.loads((stage / profile.name).read_bytes())
         if (network.get('schema') != 'unicity-nb2-issuer-network-v1' or network.get('realValueAuthorized') is not False or
                 network.get('executionGenesis') != manifest['genesis_hash'] or network.get('chainId') != str(manifest['chain_id']) or
+                network.get('factory') != section['erc20']['factory'] or network.get('emitterDigest') != section['pins']['digest'] or
                 network.get('blockProfileSha256') != digest(stage / 'b1-profile.json')):
             raise ValueError(f'{profile.name} differs from this release')
     for filename, (_, pin) in ISSUER_INITCODE_FILES.items():
@@ -142,6 +144,7 @@ def export_release(generation, out, ubft, ureth, wallet_dir=None, bootstrap_seed
         raise ValueError('a running VR/P85 generation is required')
     compose = handoff_ops.load_compose(generation)
     net = generation / 'network'
+    utb_protocol.check_vr_quality(net, manifest['utb'])
     protocol_pin = utb_protocol.generation_pin(net, manifest['utb'])
     utb_protocol.check_compose(compose, protocol_pin, manifest['validators'])
     transport = handoff_ops.DockerTransport(generation)

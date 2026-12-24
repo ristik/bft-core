@@ -3,13 +3,13 @@
 import argparse
 import hashlib
 import json
-import os
 import pathlib
 import re
 import shutil
 import subprocess
 
 from ci_images import pull_pinned_image
+from release_cpu import build_env, check_blst
 from imagetag import build   # noqa: E402  per-pin immutable tags (bft-core#1092)
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -74,7 +74,7 @@ def main():
     artifacts.mkdir(exist_ok=True)
     records = {}
     toolchains = json.loads((HERE.parents[1] / 'scripts/ci/lane-pins.json').read_text())['toolchains']
-    go_env = {**os.environ, 'GOTOOLCHAIN': 'go' + toolchains['go']}
+    env = build_env(toolchains['go'])
     for name, binary in (('bft', 'ubft'), ('ureth', 'unicity-reth'), ('aggregator-go', 'aggregator')):
         src = getattr(a, name.replace('-', '_') + '_source').resolve()
         if run('git', '-C', str(src), 'rev-parse', 'HEAD') != sources[name]:
@@ -83,7 +83,7 @@ def main():
             raise SystemExit(name + ' dirty source')
         # Build here rather than accepting a binary with unverifiable provenance.
         if name == 'bft':
-            subprocess.run(['make', 'build'], cwd=src, check=True, env={**go_env, 'UBFT_LDFLAGS': ubft_ldflags})
+            subprocess.run(['make', 'build'], cwd=src, check=True, env={**env, 'UBFT_LDFLAGS': ubft_ldflags})
             path = src / 'build/ubft'
             # The package carries this allowlist into the node image and the validator release. Read it back from the
             # binary: a build that ignores the flag would otherwise ship an empty allowlist unnoticed.
@@ -91,9 +91,10 @@ def main():
         elif name == 'aggregator-go':
             # cgo for secp256k1; no rocksdb tag: the package runs the memory SMT backend, its state in MongoDB (as scripts/lib/utb-lib.sh builds it)
             path = src / 'build/aggregator'
-            subprocess.run(['go', 'build', '-trimpath', '-o', str(path), './cmd/aggregator'], cwd=src, check=True, env={**go_env, 'CGO_ENABLED': '1'})
+            subprocess.run(['go', 'build', '-trimpath', '-o', str(path), './cmd/aggregator'], cwd=src, check=True, env=env)
         else:
-            subprocess.run(['cargo', 'build', '--locked', '--release', '-p', 'unicity-reth'], cwd=src, check=True)
+            subprocess.run(['cargo', 'build', '--locked', '--release', '-p', 'unicity-reth'], cwd=src, check=True, env=env)
+            check_blst(src, env)
             path = src / 'target/release' / binary
         with path.open('rb') as stream:
             if stream.read(4) != b'\x7fELF':

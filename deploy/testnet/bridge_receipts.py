@@ -59,7 +59,7 @@ RULE_URETH_RELEASES = {
     # Ureth #155 disables unsupported peer downloads. The receipt rule and Cargo.lock are unchanged.
     '33926ff1b7fd0f67c093a94aef5bb88abbb96ab3': '422dafcc14962a93e918b63239657ad86d8ca3d338721e6dfb6b7368c4c0722b',
     # Ureth #156 uses portable blst with the same receipt rule and Cargo.lock.
-    'd5ab7e4dda2e4766f1605602cf90d5c04ba8ac6d': '422dafcc14962a93e918b63239657ad86d8ca3d338721e6dfb6b7368c4c0722b',
+    '529f8002635e9c9f8c21bcc35c467cb8b0299f23': '422dafcc14962a93e918b63239657ad86d8ca3d338721e6dfb6b7368c4c0722b',
 }
 
 VR = '0xff00000000000000000000000000000000000003'
@@ -245,6 +245,84 @@ def patch_vr(vr_account, pins):
     storage[_slot(SLOT_STATUS)] = _set_packed(status, 17, 4, 1)
     storage[_slot(SLOT_COUNTERS)] = _set_packed(counters, 0, 8, 2)
     return {**vr_account, 'storage': storage}
+
+
+def require_genesis_table(network, manifest, deployment=None):
+    """Check the same offline genesis inputs before signing, building and publishing."""
+    try:
+        return _genesis_table(network, manifest, deployment)
+    except (BridgeReceiptsError, OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError) as exc:
+        raise SystemExit(f'NB2 genesis table: {exc}') from exc
+
+
+def _genesis_table(network, manifest, deployment):
+    section = manifest.get('bridge_receipts')
+    if not section:
+        raise BridgeReceiptsError('NB2 requires the genesis bridge table')
+    if section.get('table') != TABLE:
+        raise BridgeReceiptsError('the manifest must name the fixed genesis bridge table')
+    params = json.loads((network / 'full-shard-conf.json').read_text()).get('partitionParams', {})
+    keys = (PARAM_RELEASE, PARAM_NOT_BEFORE, PARAM_DIGEST)
+    if not all(key in params for key in keys):
+        raise BridgeReceiptsError('the EVM PDR must pin the complete bridge-receipt tuple')
+    if section.get('ruleId') != rule_id():
+        raise BridgeReceiptsError('the manifest must pin bridge receipt rule v2')
+    entries = [(e['address'], e['role']) for e in section['emitters']]
+    computed = digest(entries)
+    if computed != params[PARAM_DIGEST].lower() or computed != section['pins']['digest'].lower():
+        raise BridgeReceiptsError('the manifest\'s emitter table does not hash to the digest the genesis PDR pins')
+    if section['pins']['release'].lower() != params[PARAM_RELEASE].lower() or \
+            str(section['pins']['notBeforeUcTime']) != params[PARAM_NOT_BEFORE]:
+        raise BridgeReceiptsError('the manifest\'s bridge-receipt tuple is not the genesis PDR\'s')
+    native = section['native']
+    if native_plan(native['deployer']) != native:
+        raise BridgeReceiptsError("the manifest's native plan is not the deployer's CREATE addresses")
+    erc20 = section.get('erc20')
+    build = json.loads(ERC20_BUILD.read_text())
+    if erc20 != factory_plan(build, native['deployer']):
+        raise BridgeReceiptsError('the manifest ERC20 factory differs from the pinned build and nonce plan')
+    if table(entries) != emitters(native, erc20):
+        raise BridgeReceiptsError('the planned bridge graph does not match all genesis emitters')
+    alloc = {k.lower().removeprefix('0x'): v for k, v in json.loads((network / 'genesis.json').read_text())['alloc'].items()}
+    if erc20['factory'].removeprefix('0x') in alloc:
+        raise BridgeReceiptsError('the ERC20 factory must be absent at genesis')
+    account = alloc.get(TABLE.lower().removeprefix('0x'))
+    want = table_account(entries)
+
+    def canon(storage):
+        return {'0x' + int(k, 16).to_bytes(32, 'big').hex(): '0x' + int(v, 16).to_bytes(32, 'big').hex()
+                for k, v in (storage or {}).items() if int(v, 16) != 0}
+
+    if account is None or canon(account.get('storage')) != canon(want['storage']) or \
+            account.get('code', '').lower() != want['code'].lower() or int(str(account.get('balance', '0x0')), 0) != 0 or \
+            int(str(account.get('nonce', '0x0')), 0) != 0:
+        raise BridgeReceiptsError('the execution genesis emitter table is not the manifest\'s')
+    if deployment is not None:
+        nodes = deployment['contracts']
+        verify_deployment(section, {'NativeBridgeVault11': nodes['vault']['address'],
+                                    'NativeBridgeRecovery11': nodes['recovery']['address']})
+        if deployment['deployer'].lower() != native['deployer'].lower() or (
+                'erc20' in deployment and deployment['erc20']['factory'].lower() != erc20['factory'].lower()):
+            raise BridgeReceiptsError('deployment does not match the genesis factory plan')
+    return section
+
+
+def require_wallet_release(network, manifest, release):
+    """Check the addresses the wallet reads, including the native release's factory deployer."""
+    section = require_genesis_table(network, manifest, release.get('deployment') or {})
+    planned = section['native']['addresses']
+    pins = release.get('pins', {})
+    deployment = release['deployment']
+    if (not pins.get('gamma') or pins['gamma'] != deployment.get('gamma') or
+            not pins.get('vaultRuntimeCodeHash') or
+            pins['vaultRuntimeCodeHash'] != deployment['contracts']['vault'].get('runtimeCodeHash')):
+        raise SystemExit('wallet configuration or vault code hash differs from the deployment record')
+    if (pins.get('executionGenesis') != manifest['genesis_hash'] or
+            pins.get('vaultAddress') != planned['NativeBridgeVault11'] or
+            release.get('recovery', {}).get('address') != planned['NativeBridgeRecovery11'] or
+            release.get('admissionEnvelope', {}).get('binding', {}).get('emitterDigest') != section['pins']['digest']):
+        raise SystemExit('wallet release differs from the genesis bridge table')
+    return section
 
 
 def verify_deployment(manifest_bridge, deployed):

@@ -42,6 +42,7 @@ import tempfile
 import compose_guard
 import network_ids
 import root_keys
+import utb_protocol
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -161,7 +162,7 @@ URETH_FREEZE_COMMIT_EXPIRY = frozenset({
     '28fdd458dbaa4e65294fb161afacaa1f0a5edcda',  # ureth #133 checks RPC log history without changing the execution rules
     '4deacd8dc3fac2c89dc415ac67b32b2d83af75dc',
     '33926ff1b7fd0f67c093a94aef5bb88abbb96ab3',
-    'd5ab7e4dda2e4766f1605602cf90d5c04ba8ac6d',
+    '529f8002635e9c9f8c21bcc35c467cb8b0299f23',
 })
 
 
@@ -345,15 +346,13 @@ def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, root
     trust = home / 'trust-base.json'
     conf = home / f'shard-conf-{PARTITION}_0.json'
     profile = home / 'b1-profile.json'
-    limits = WEIGHTED_REHEARSAL_LIMITS if a.vr_weighted_rehearsal else COMPOSE_POS_LIMITS
-    quality_args = []
-    quality_principals = getattr(a, "quality_principals", None)
-    if quality_principals is not None:
-        ordered = [principal for _, principal in sorted(zip(roots, quality_principals, strict=True))]
-        quality_args = ["--pos-genesis-principals", ",".join(map(str, ordered)),
-                        "--pos-emergency-rounds", a.pos_cadence_rounds,
-                        "--pos-emergency-seconds", a.pos_cadence_seconds]
-        limits = (4, a.validators, 16)
+    if not a.quality_principals or not standing:
+        raise VRGenesisError(utb_protocol.QUALITY_REQUIRED)
+    limits = WEIGHTED_REHEARSAL_LIMITS if a.vr_weighted_rehearsal else (4, a.validators, 16)
+    ordered = [principal for _, principal in sorted(zip(roots, a.quality_principals, strict=True))]
+    quality_args = ["--pos-genesis-principals", ",".join(map(str, ordered)),
+                    "--pos-emergency-rounds", a.pos_cadence_rounds,
+                    "--pos-emergency-seconds", a.pos_cadence_seconds]
     keys = dev_keys(home, a.validators)
     balances = {addr: hex(int(value['balance'])) for addr, value in funded['alloc'].items()}
     balances.update({key['address']: hex(DEV_FUND_WEI) for key in keys['owners'] + keys['signers']})
@@ -389,7 +388,7 @@ def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, root
             '--alloc-source', source, '--out', home / (prefix + 'genesis.json'),
             '--full-shard-conf', home / (prefix + 'full-shard-conf.json'), '--identities-out', home / (prefix + 'b1-identities.json'))
 
-    write_plan('0x' + '11' * 32, author_quality=bool(quality_args))
+    write_plan('0x' + '11' * 32, author_quality=True)
     finalize(funded, 'reconcile-')
     reconciled = home / 'reconcile-full-shard-conf.json'
     assignment = re.search(r'genesis assignment id (0x[0-9a-f]{64})',
@@ -397,21 +396,20 @@ def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, root
     if assignment is None:
         raise VRGenesisError('vr-genesis assignment printed no id')
     write_plan(assignment[1])
-    if standing:
-        requests = home / 'standing-requests.json'
-        run(ubft, 'vr-genesis', 'standing-request', '--input', network / 'vr-input.json', '--trust-base', trust,
-            '--deployment', standing['deployment'], '--out', requests)
-        proofs = standing['sign_evm'](requests)
-        run(ubft, 'vr-genesis', 'standing-sign', '--requests', requests, '--owner-keys', home / 'dev-keys/keys.json',
-            *sum((['--home', home / f'{kind}{i}'] for i in range(1, len(roots) + 1) for kind in ('root', 'evm')), []),
-            *sum((['--evm-proof', p] for p in proofs), []), '--out', home / 'standing-consent.json')
-        write_plan(assignment[1], home / 'standing-consent.json')
+    requests = home / 'standing-requests.json'
+    run(ubft, 'vr-genesis', 'standing-request', '--input', network / 'vr-input.json', '--trust-base', trust,
+        '--deployment', standing['deployment'], '--out', requests)
+    proofs = standing['sign_evm'](requests)
+    run(ubft, 'vr-genesis', 'standing-sign', '--requests', requests, '--owner-keys', home / 'dev-keys/keys.json',
+        *sum((['--home', home / f'{kind}{i}'] for i in range(1, len(roots) + 1) for kind in ('root', 'evm')), []),
+        *sum((['--evm-proof', p] for p in proofs), []), '--out', home / 'standing-consent.json')
+    write_plan(assignment[1], home / 'standing-consent.json')
     for actual, pinned in (('vr-utb.cbor', 'utb-genesis.cbor'), ('vr-utb.id', 'utb-genesis.id')):
         if (home / actual).read_bytes() != (network / pinned).read_bytes():
             raise VRGenesisError('the VR plan disagrees with the authority ceremony UTB genesis')
     contracts = a.pos_contracts.resolve()
     run(contracts / 'script/vr-pos-genesis.sh', network / 'vr-input.json', home / 'vr-contracts', cwd=contracts, env=pos_genesis_env())
-    if quality_args and a.offline_validation:
+    if a.offline_validation:
         repeat = home / 'repeat-contracts'
         run(contracts / 'script/vr-pos-genesis.sh', network / 'vr-input.json', repeat, cwd=contracts, env=pos_genesis_env())
         for name in ('alloc.json', 'deployment.json'):
@@ -426,7 +424,7 @@ def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, root
         contracts_alloc[key] = bridge_receipts.patch_vr(contracts_alloc[key], bridge['pins'])
     combined = merge_alloc(funded, contracts_alloc)
     identity = finalize(combined)
-    if quality_args and a.offline_validation:
+    if a.offline_validation:
         finalize(combined, 'repeat-')
         for name in ('genesis.json', 'full-shard-conf.json', 'b1-identities.json'):
             if (home / ('repeat-' + name)).read_bytes() != (home / name).read_bytes():
@@ -631,6 +629,9 @@ def main():
         p.error('--pos takes both measurements with --ureth')
     if bool(a.ureth) == bool(a.fresh_measurement):
         p.error('the fresh measurement is a generation step: pass --ureth (run it now) or --fresh-measurement (an external one), exactly one')
+    # This standalone development tool only constructs pre-quality plans.
+    if (Path(a.contracts) / 'src/vr/QualityGateFacet.sol').is_file():
+        p.error(utb_protocol.QUALITY_REQUIRED)
     try:
         target = Path(a.out).resolve()
         if compose_guard.is_public(target.name):

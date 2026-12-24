@@ -145,8 +145,15 @@ python3 deploy/testnet/build-images.py \
   --bft-source /srv/src/bft-pinned \
   --ureth-source /srv/src/ureth-pinned \
   --aggregator-go-source /srv/src/aggregator-go-pinned
+python3 deploy/testnet/check_release_cpu.py /srv/src/bft-pinned /srv/src/ureth-pinned
 go build -o build/tn-keygen ./deploy/testnet/keygen
 ```
+
+The Linux amd64 build uses the default x86-64 compiler targets and portable blst.
+The [operator build](../../docs/operations/testnet/OPERATOR.md#2-prerequisites) and each fresh build in
+`testnet-rehearsal` run the node binaries, the static handoff CLI and the
+pinned Foundry `cast` under QEMU Nehalem. This includes
+a genesis hash check and a KZG point evaluation through the node's RPC.
 
 The builder reuses `make build`, `cargo build --locked` (ureth), `go build` with cgo (aggregator-go) and the existing faucet
 Dockerfiles. It checks clean source revisions, builds Linux ELF binaries and
@@ -454,8 +461,12 @@ sudo ss -ltnp
 
 ### VR proof-of-stake package
 
-For a fresh revision 4 deployment, add `--successor-derivation` with a supporting
-pinned `ubft`. It selects revision 4, vote codec 4 and signing scheme 2, including
+For a fresh VR testnet with these pins use `--governed-genesis --quality-profile 1`.
+The pinned registry requires the quality gate before the first election. The
+generator refuses an ordinary VR plan before creating any files. Reset checks
+the replacement before teardown. Package validation and rehearsal startup
+also check the installed registry against the plan and the UTB profile.
+Governed genesis selects revision 4, vote codec 4 and signing scheme 2, including
 endorsements after handoff finality. Generation checks `network/utb-manifest.json`
 and uses its protocol config ID for every root, shard node and signing authority.
 The release and validator image lock carry the same pin. Pass it to seed restore
@@ -474,11 +485,11 @@ Keep the original root database and tuple pin on restart. The first start marks
 the root database with the selected protocol. Run `validator exit --check-stop`
 before stopping a departing node.
 
-For the public profile pass `--vr-pos --validators 4 --utb`, a clean
+For the testnet profile pass `--vr-pos --validators 4 --utb --governed-genesis --quality-profile 1`, a clean
 `--pos-contracts` checkout at `pins.json`'s `vr-contracts` commit, and
-`--vr-fresh-measurement` from the independent
-[sixteen-seat measurement](measurements/README.md). The profile fixes four
-genesis seats, a target of five and a ceiling of sixteen. The public testnet uses
+`--vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json`.
+The initial target equals the genesis validator count, with a ceiling of sixteen.
+The public testnet uses
 `--block-interval-ms 1000`, a 1-second certified minimum and a 5-second shard T2.
 Governed genesis uses these defaults for the build target and certified minimum.
 
@@ -594,9 +605,10 @@ This profile mounts it directly. Use a different path with a fixture secret for
 the private rehearsal.
 
 VR proof of stake latches the bridge receipt limit at genesis by default.
-The emitter table pins the native NB2 vault and recovery to the dedicated
-deployer's CREATE addresses. Use `--no-bridge-receipt-rule` to generate a VR
-test network without that rule.
+The emitter table pins the native NB2 vault, recovery and ERC20 factory to
+the dedicated deployer's CREATE addresses. A test network generated with
+`--no-bridge-receipt-rule` can still export validator files. It cannot deploy
+or publish an [NB2 wallet release](bridge/README.md).
 
 The authority starts pending while genesis is finalized. The ceremony checks
 the allocated VR and P85 graph against the two-pass assignment, installs the

@@ -343,6 +343,19 @@ class Recovery:
         self.r.rescan()
         return home
 
+    def rotate_genesis_payee(self, member, payee):
+        """Stage a disposable genesis owner's first payee change, preserving both node identities."""
+        validator = self.gen / f'validator{member}'
+        home = self.home(member, 'payee-operator')
+        path = home / 'validator.json'
+        config = json.loads(path.read_text())
+        # The standing offer requires the shard transport signature as well as the authority's.
+        config['evmTransportKeys'] = 'evm-node/keys.json'
+        path.write_text(json.dumps(config) + '\n')
+        return self.cli(member, home, 'validator', 'rotate', '--new-payee', payee, '--wait', '90s',
+                        mounts=[(validator / 'auth', '/home/authority:ro'),
+                                (validator / 'evm/keys.json', '/home/evm-node/keys.json:ro')])
+
     def status(self, pod, home, auth):
         done = self.cli(pod, home, 'validator', 'status', '--custody', self.deployment['custody'], '--json', mounts=[(auth, '/home/authority:ro')])
         return json.loads(done.stdout)
