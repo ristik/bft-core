@@ -37,8 +37,8 @@ same production contract sources and the same ureth tree.
 
 ## Counted members in service evidence
 
-The package pairs contracts `015b36ce91e7060b8ba9fe5c841738e840d02275`
-with ureth `74b0f3356e69da8fa1d8ece67835d9d2d6d5e98c`. The service
+The package pairs contracts `39eba7fb235c0d7fa5590c571d3aa58bf16c5f2e`
+with ureth `9137a57125fc2982d33683fa57711be46d75df36`. The service
 evidence has a new field, so the four quality facets, the selection
 engine, the reader, the election and its adapter have new code. The
 adapter is now
