@@ -182,8 +182,12 @@ func TestStaleHistoryUsesNormalDeadline(t *testing.T) {
 	require.Eventually(t, func() bool { return c.state("H").Round > head()+lag+1 }, 3*time.Minute, 20*time.Millisecond, "the covered rounds time out")
 	frozenHead := head()
 	const stretch = 3
+	// With only TCs since warm-up the pacemaker can already be at its
+	// ten-second cap. Allow that for progress, but keep the configured
+	// base as the minimum delay even when history is stale.
+	const longestRound = 10 * time.Second
 	from, began := c.state("H").Round, time.Now()
-	require.Eventually(t, func() bool { return c.state("H").Round >= from+stretch }, 2*stretch*timeout, 5*time.Millisecond, "the rounds advance")
+	require.Eventually(t, func() bool { return c.state("H").Round >= from+stretch }, 2*stretch*longestRound, 5*time.Millisecond, "the rounds advance")
 	elapsed := time.Since(began)
 	t.Logf("%d stalled rounds in %s, %s a round (durable stores, %d roots on one machine)", stretch, elapsed, elapsed/stretch, len(c.nodes))
 	// The first timer was already running when we sampled the round.

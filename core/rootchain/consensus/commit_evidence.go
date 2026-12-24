@@ -32,16 +32,12 @@ type evidenceHolder interface {
 // bytes whatever control named them, so this binds nothing to a body id, and nothing is durable until the caller retains the checked
 // evidence. An attempt therefore asks only for what is still missing, with the whole budget: a body and a candidate that each fit one budget
 // but not together are both had by the second attempt (#1381 review).
-func (x *ConsensusManager) fetchHandoffEvidence(ctx context.Context, need storage.EvidenceNeed, peers func() []peer.ID) (storage.StagedEvidence, error) {
+func (x *ConsensusManager) fetchHandoffEvidence(ctx context.Context, need storage.EvidenceNeed, peers func() []peer.ID, budget time.Duration) (storage.StagedEvidence, error) {
 	if !need.Missing() {
 		return storage.StagedEvidence{}, nil
 	}
 	if x.witnesses == nil {
 		return storage.StagedEvidence{}, fmt.Errorf("%w: no fetcher", storage.ErrAssignmentEvidence)
-	}
-	budget := 5 * time.Second
-	if x.params != nil && x.params.LocalTimeout > 0 {
-		budget = x.params.LocalTimeout / 2
 	}
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
@@ -152,7 +148,7 @@ func (x *ConsensusManager) fetchFromPeers(ctx context.Context, hash [32]byte, li
 // ensureHandoffEvidence completes the evidence of a control this store holds (the authenticated parent of a proposal, or the leader's): what
 // is missing is fetched, checked and retained at once. An error means something is still missing; the caller proceeds, and the executor or
 // the vote refuses what needs it (a deferred H, no committing vote), never guesses.
-func (x *ConsensusManager) ensureHandoffEvidence(ctx context.Context, store evidenceHolder, control *handoffstate.ControlState, peers func() []peer.ID) error {
+func (x *ConsensusManager) ensureHandoffEvidence(ctx context.Context, store evidenceHolder, control *handoffstate.ControlState, peers func() []peer.ID, budget time.Duration) error {
 	if store == nil || control == nil {
 		return nil
 	}
@@ -160,7 +156,7 @@ func (x *ConsensusManager) ensureHandoffEvidence(ctx context.Context, store evid
 	if err != nil || !need.Missing() {
 		return err
 	}
-	staged, ferr := x.fetchHandoffEvidence(ctx, need, peers)
+	staged, ferr := x.fetchHandoffEvidence(ctx, need, peers, budget)
 	if !staged.Empty() {
 		if err := store.RetainStagedEvidence(staged); err != nil {
 			return errors.Join(ferr, err)
@@ -180,7 +176,7 @@ type blockEvidenceStore interface {
 // the successor entry from). An Abort or any other block executes from the authenticated parent alone and never waits. The error is
 // ErrAssignmentEvidence when a Commit's candidate is still missing, the one thing that would make the executor refuse the block; the live
 // path only logs it, a recovery's vote refuses the proposal before anything is written (voteAfterRecovery).
-func (x *ConsensusManager) ensureBlockEvidence(ctx context.Context, store blockEvidenceStore, block *drctypes.BlockData) error {
+func (x *ConsensusManager) ensureBlockEvidence(ctx context.Context, store blockEvidenceStore, block *drctypes.BlockData, budget time.Duration) error {
 	if store == nil || block == nil {
 		return nil
 	}
@@ -193,7 +189,7 @@ func (x *ConsensusManager) ensureBlockEvidence(ctx context.Context, store blockE
 	if !commit && control.Phase != "committed" {
 		return nil
 	}
-	if err := x.ensureHandoffEvidence(ctx, store, control, func() []peer.ID { return x.evidencePeersOf(block) }); err != nil {
+	if err := x.ensureHandoffEvidence(ctx, store, control, func() []peer.ID { return x.evidencePeersOf(block) }, budget); err != nil {
 		x.log.WarnContext(ctx, "handoff evidence unavailable", "round", block.Round, "phase", control.Phase, "error", err)
 	}
 	if !commit {
@@ -225,7 +221,7 @@ func (x *ConsensusManager) stageRecoveryEvidence(ctx context.Context, head *drct
 	}
 	var staged storage.StagedEvidence
 	if need.Missing() {
-		if staged, err = x.fetchHandoffEvidence(ctx, need, func() []peer.ID { return x.evidencePeersOf(head) }); err != nil {
+		if staged, err = x.fetchHandoffEvidence(ctx, need, func() []peer.ID { return x.evidencePeersOf(head) }, outsideRoundFetchBudget); err != nil {
 			x.log.WarnContext(ctx, "recovery: the handoff evidence the committed head names is unavailable", "error", err)
 		}
 	}

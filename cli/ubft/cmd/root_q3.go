@@ -79,6 +79,7 @@ type q3BundleProvider struct {
 
 // q3EvidenceHolder is what the provider asks of the consensus manager: this node's own evidence of the activation into an epoch.
 type q3EvidenceHolder interface {
+	InstalledRootEpoch() uint64
 	Q3ActivationEvidence(epoch uint64) (q3format.Link, *abdrc.CommittedBlock, []byte, error)
 }
 
@@ -91,6 +92,10 @@ func (p q3BundleProvider) Q3Bundle(ctx context.Context, epoch uint64) (q3active.
 	}
 	link, head, candidate, err := p.cm.Q3ActivationEvidence(epoch)
 	if err != nil {
+		// After installation the journal should have served this epoch even if the old tip is gone.
+		if errors.Is(err, consensus.ErrQ3NoHandoff) && epoch > p.cm.InstalledRootEpoch() {
+			err = fmt.Errorf("%w: %w", q3delivery.ErrNotYetCommitted, err)
+		}
 		return q3active.Bundle{}, err
 	}
 	return p.rt.BundleFor(link, head, candidate)
