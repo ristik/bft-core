@@ -34,8 +34,8 @@ var irSysID1 = &types.InputRecord{
 func TestHandoffProfileSkipsControlPartitionTimeout(t *testing.T) {
 	generator, err := NewT2TimeoutGenerator(&Parameters{NetworkProfileVersion: storage.ProfileHandoff, BlockRate: time.Second})
 	require.NoError(t, err)
-	timedOut, err := generator.GetT2Timeouts(100, storage.NewRequestParents([]byte{1}, &storage.ShardInfo{
-		PartitionID: abtypes.ControlPartition, Reference: abtypes.ShardReference{Round: 1, Time: 1}}))
+	timedOut, err := generator.GetT2Timeouts(100, storage.NewRequestParents([]byte{1}, 6, &storage.ShardInfo{
+		PartitionID: abtypes.ControlPartition, T2Timeout: time.Second, Reference: abtypes.ShardReference{Round: 1, Time: 1}}))
 	require.NoError(t, err)
 	require.Empty(t, timedOut)
 }
@@ -275,16 +275,20 @@ func TestNewT2TimeoutGenerator(t *testing.T) {
 
 func TestPartitionTimeoutGenerator_GetT2Timeouts(t *testing.T) {
 	parents := func(ref abtypes.ShardReference) *storage.RequestParents {
-		return storage.NewRequestParents([]byte{1}, &storage.ShardInfo{PartitionID: partitionID1, T2Timeout: 2500 * time.Millisecond, Reference: ref})
+		return storage.NewRequestParents([]byte{1}, 6, &storage.ShardInfo{PartitionID: partitionID1, T2Timeout: 2500 * time.Millisecond, Reference: ref})
 	}
-	certified := parents(abtypes.ShardReference{Round: 1, Time: 1})
+	certified := parents(abtypes.ShardReference{Round: 1, Time: 3})
 	tmoGen := &PartitionTimeoutGenerator{blockRate: 500 * time.Millisecond}
 
-	// the reference round is 1 then 11 - 1 = 10 we have not heard from partition in 10 rounds ~ at minimum 2500 ms not yet timeout
+	// Enough time, but the round threshold is eleven.
 	tmos, err := tmoGen.GetT2Timeouts(11, certified)
 	require.NoError(t, err)
 	require.Empty(t, tmos)
-	// the reference round is 1 then 12 - 1 = 11 we have not heard from partition in 12 rounds ~ at minimum 2750 ms: timeout
+	// Even a long run of skipped rounds cannot replace the last second.
+	tmos, err = tmoGen.GetT2Timeouts(1000, parents(abtypes.ShardReference{Round: 1, Time: 4}))
+	require.NoError(t, err)
+	require.Empty(t, tmos)
+	// First round with enough of both.
 	tmos, err = tmoGen.GetT2Timeouts(12, certified)
 	require.NoError(t, err)
 	require.Len(t, tmos, 1)
@@ -312,7 +316,7 @@ func TestPartitionTimeoutGenerator_GetT2Timeouts(t *testing.T) {
 func TestPartitionTimeoutGenerator_IndependentShardT2(t *testing.T) {
 	shortID, longID := types.PartitionID(31), types.PartitionID(32)
 	ref := abtypes.ShardReference{Round: 1, Time: 1}
-	parents := storage.NewRequestParents([]byte{1},
+	parents := storage.NewRequestParents([]byte{1}, 6,
 		&storage.ShardInfo{PartitionID: longID, T2Timeout: 5 * time.Second, Reference: ref},
 		&storage.ShardInfo{PartitionID: shortID, T2Timeout: time.Second, Reference: ref})
 	generator := &PartitionTimeoutGenerator{blockRate: time.Second}
