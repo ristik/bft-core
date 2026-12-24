@@ -105,7 +105,7 @@ Before joining, check the host, including the [disk speed](#disk-speed):
 docker exec unicity-node handoff-ubft validator doctor
 ```
 
-Startup takes as long as the disk, the CPU and the size of the state need. The log says what the node is waiting for, how far it is and, where it can tell, how long is left. A step past its usual time goes on while something moves (CPU, disk reads or writes, new blocks), and is stopped only after up to five minutes without any movement. The checkpoint download and a finished execution import are kept across restarts. An import that is interrupted starts again from the beginning, so do not stop the container while it says it is importing.
+Startup takes as long as the disk, the CPU and the size of the state need. The log says what the node is waiting for, how far it is and, where it can tell, how long is left. A step past its usual time goes on while it works (CPU, disk reads or writes, and new blocks while catching up), says that it is longer than usual, and is stopped after up to five minutes without any movement. Status queries and waits for a fixed activation keep a fixed limit. The checkpoint download and a finished execution import are kept across restarts. An import that is interrupted starts again from the beginning, so do not stop the container while it says it is importing.
 
 ### Upgrade an existing checkpoint-started validator
 

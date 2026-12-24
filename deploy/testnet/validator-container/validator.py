@@ -121,6 +121,7 @@ def auth_flags(d=None):
 # it always gets; past it, the step goes on for as long as it moves, and stops once nothing moved for min(limit, STALL) seconds (or its
 # process ended). Movement is at least 1 % of one CPU or 4 KiB/s of reads and writes over that window, or a new block height.
 STALL, POLL, REPORT = 300, 2, 60
+LOOK = 'look for errors in this log, check `ubft-validator status` and the disk (handbook, "Disk speed")'
 
 
 def usage(pids):
@@ -175,8 +176,9 @@ class Child:
         self.pid, self.poll = process.pid, lambda: None    # communicate() reports the end of a command
 
 
-def command(*args, output=False, check=True, timeout=120, input_bytes=None):
-    """Run a command. `timeout` is the time it always gets; past it, it is stopped only when it does nothing any more."""
+def command(*args, output=False, check=True, timeout=120, input_bytes=None, poll=False):
+    """Run a command. `timeout` is the time it always gets; past it, it is stopped only when it does nothing any more. A `poll` (a status
+    query, repeated or read by somebody waiting for it) is stopped at `timeout` whatever it does."""
     args = [str(arg) for arg in args]
     pipe = subprocess.PIPE if output else None
     with subprocess.Popen(args, text=True, stdout=pipe, stderr=pipe, stdin=subprocess.DEVNULL, cwd=HOME) as process:
@@ -193,8 +195,8 @@ def command(*args, output=False, check=True, timeout=120, input_bytes=None):
                 except subprocess.TimeoutExpired:
                     now = time.monotonic()
                     idle = progress.idle()
-                    if timeout is not None and now - started >= timeout and idle >= progress.window:
-                        print(f'validator: stopping {" ".join(args[:3])}: nothing moved for {idle:.0f} s', file=sys.stderr, flush=True)
+                    if timeout is not None and now - started >= timeout and (poll or idle >= progress.window):
+                        print(f'validator: stopping {" ".join(args[:3])} after {now - started:.0f} s', file=sys.stderr, flush=True)
                         raise subprocess.TimeoutExpired(args, timeout) from None
                     if now >= report:
                         report = now + REPORT
@@ -206,6 +208,8 @@ def command(*args, output=False, check=True, timeout=120, input_bytes=None):
                                 done = f', about {100 * read / input_bytes:.0f} % of the input read, roughly {left / 60:.0f} min of reading left'
                             elif read >= input_bytes:
                                 done = ', input read, still processing (no estimate)'
+                        if timeout is not None and now - started >= timeout:
+                            done += f'; longer than the usual {timeout} s: {LOOK}'
                         print(f'validator: {" ".join(Path(a).name for a in args[:3])} still working after {now - started:.0f} s: '
                               f'{progress.describe()}{done}', file=sys.stderr, flush=True)
         except BaseException:
@@ -411,11 +415,13 @@ def rpc(url, method, params, *, evm=True, timeout=12):
     return result['result'] if evm else result
 
 
-def wait_for(description, read_value, limit=None, *, progress=None):
+def wait_for(description, read_value, limit=None, *, progress=None, usual=None):
     """Poll read_value until it returns a value. Without progress, `limit` is a deadline; with it, the time the wait always gets, after
-    which it lasts as long as something moves (STALL above), and it ends at once when a watched process has exited."""
+    which it lasts as long as something moves (STALL above), and it ends at once when a watched process has exited. `usual` is how long a
+    wait without a limit normally takes; past it (or the limit) the report says so."""
     started = time.monotonic()
     report = started + REPORT
+    usual = limit if usual is None else usual
     if progress is not None and limit is not None:
         progress.window = min(limit, STALL)
     while True:
@@ -436,7 +442,8 @@ def wait_for(description, read_value, limit=None, *, progress=None):
         if now >= report:
             report = now + REPORT
             detail = progress.describe() if progress is not None else ''
-            print(f'validator: waiting for {description}, {now - started:.0f} s so far' + (f': {detail}' if detail else ''),
+            late = f'; longer than the usual {usual} s: {LOOK}' if usual is not None and now - started >= usual else ''
+            print(f'validator: waiting for {description}, {now - started:.0f} s so far' + (f': {detail}' if detail else '') + late,
                   file=sys.stderr, flush=True)
         time.sleep(2)
 
@@ -712,7 +719,7 @@ def authority(*args, home=None, binary='ubft', **options):
 
 
 def authority_status(home=None):
-    return json.loads(authority('status', home=home, output=True, timeout=8).stdout)
+    return json.loads(authority('status', home=home, output=True, timeout=8, poll=True).stdout)
 
 
 def authority_lost(home=None):
@@ -773,7 +780,7 @@ def authority_process(a, pins):
                 raise ValueError('this checkpoint identity needs its surviving authority and signing history')
 
             # no limit: the node writes the scope when its root is ready, and this container cannot tell how far it is
-            n = wait_for('the node’s verified initial authority scope', read_initial_authority_scope)
+            n = wait_for('the node’s verified initial authority scope', read_initial_authority_scope, usual=360)
         else:
             n = rec['scope']
         if pins.get('utb_protocol_config_id') is not None:
@@ -806,11 +813,11 @@ def authority_process(a, pins):
             trust = d/'current-trust.json'
             if checkpoint_start().exists():
                 wait_for('the checkpoint shard’s verified incumbent trust epoch',
-                         lambda: checkpoint_authority_trust(n['rootEpoch'], trust))
+                         lambda: checkpoint_authority_trust(n['rootEpoch'], trust), usual=300)
             else:
                 wait_for('the local root to verify the incumbent trust epoch',
                          lambda: ubft('q3', 'trust-base', '--root-rpc', ROOT, '--epoch', n['rootEpoch'],
-                                      '--out', trust, output=True).returncode == 0)
+                                      '--out', trust, output=True).returncode == 0, usual=300)
         # A lost process must never be recreated with the old enrollment.
         write(d/'lifetime', b'fail-stop\n')
         args = ['handoff-ubft', 'signing-authority', 'run', '--home', d, '--authority-id', node,
@@ -852,7 +859,7 @@ def root_status():
 
 
 def registry_root_epoch():
-    result = ubft('validator', 'status', '--rpc', RPC, '--sample', 0, '--json', output=True, check=False, timeout=20)
+    result = ubft('validator', 'status', '--rpc', RPC, '--sample', 0, '--json', output=True, check=False, timeout=20, poll=True)
     return json.loads(result.stdout).get('rootEpoch') if result.stdout else None
 
 
@@ -952,7 +959,7 @@ def configure_authority(k):
          '--evm-authority-node-info', f'{d.name}/node-info.json')
 
 
-def link_authority(*, limit=60, refresh_offer=None):
+def link_authority(*, limit=60, refresh_offer=None, progress=None, usual=None):
     d = auth_dir()
 
     def linked():
@@ -963,7 +970,7 @@ def link_authority(*, limit=60, refresh_offer=None):
                 refresh_offer()
             return None
 
-    wait_for('the long-lived authority container', linked, limit=limit)
+    wait_for('the long-lived authority container', linked, limit=limit, progress=progress, usual=usual)
     stamp_authority(d)
     if not read(CONFIG).get('evmAuthority'):
         configure_authority(slot())
@@ -1391,8 +1398,9 @@ def node(a, pins):
     def shutdown(*_):
         raise SystemExit(0)
 
-    def waiting(description, read_value, limit, values=local_height):
-        """A wait on the node's own services: it lasts while they work or the chain advances."""
+    def waiting(description, read_value, limit, values=None):
+        """A wait on the node's own services: it lasts while they work and ends when one exits. `values` (the block height) counts as
+        progress only where the wait is about catching up."""
         return wait_for(description, read_value, limit, progress=Progress(procs, values))
 
     signal.signal(signal.SIGTERM, shutdown)
@@ -1400,14 +1408,14 @@ def node(a, pins):
     try:
         if certified and not checkpoint_voter:
             start('ureth', ureth_command(n, k))
-            waiting('execution', lambda: rpc(EXECUTION, 'eth_chainId', []), 50, values=None)
+            waiting('execution', lambda: rpc(EXECUTION, 'eth_chainId', []), 50)
             start('shard', shard_command(n, pins, k))
             return serve_checkpoint_follower(n, procs)
         private_rpc = ['--allow-private-http'] if pins.get('private_rehearsal') else []
         start('rpc', ['python3', '/opt/validator/validator_rpc.py', '--upstream', n['rpc'], '--listen-port', 18485,
                       *private_rpc])
         start('ureth', ureth_command(n, k))
-        waiting('execution', lambda: rpc(EXECUTION, 'eth_chainId', []), 50, values=None)
+        waiting('execution', lambda: rpc(EXECUTION, 'eth_chainId', []), 50)
         if checkpoint_voter:
             start('shard', shard_command(n, pins, k))
             started, shown = time.monotonic(), [None, 0.0]
@@ -1419,7 +1427,7 @@ def node(a, pins):
                     shown[1] = time.monotonic() + REPORT
                 return scope
 
-            ready = waiting('the verified checkpoint to reach the certified head', caught_up, 3600)
+            ready = waiting('the verified checkpoint to reach the certified head', caught_up, 3600, values=local_height)
         root_args = root_command(n, pins, k)
         if checkpoint_voter:
             root_args[0] = 'handoff-ubft'
@@ -1536,6 +1544,11 @@ def node(a, pins):
             def initial_scope():
                 if checkpoint_voter:
                     return checkpoint_initial_scope(n)
+                view = root_status()
+                if view and view['activeEpoch'] > epoch:
+                    # the scope is read at `epoch` only, so it can no longer come; the next start reads the current epoch
+                    raise RuntimeError(f'the local root is at epoch {view["activeEpoch"]}, past the epoch {epoch} this first start '
+                                       'began with; starting over')
                 return provision_scope(n, epoch)
 
             scope = waiting('the locally verified initial root and shard scope', initial_scope, 3600 if checkpoint_voter else 300)
@@ -1553,13 +1566,13 @@ def node(a, pins):
                 root_args += ['--retained-signing-store', signing_id]
             write(HOME/'authority-scope.json', json.dumps(scope).encode())
             if checkpoint_voter:
-                link_authority(limit=None, refresh_offer=lambda: refresh_checkpoint_offer(n))
+                link_authority(limit=None, refresh_offer=lambda: refresh_checkpoint_offer(n), progress=Progress(procs), usual=3600)
             else:
-                link_authority(limit=None)
+                link_authority(limit=None, progress=Progress(procs), usual=60)
             stop('root')
         else:
             if checkpoint_voter:
-                wait_for('the surviving checkpoint authority', authority_status)
+                wait_for('the surviving checkpoint authority', authority_status, progress=Progress(procs), usual=3600)
                 require_checkpoint_signer_history()
             try:
                 link_authority()
@@ -1665,7 +1678,7 @@ def node(a, pins):
 
 def local_status(*extra):
     return command('handoff-ubft', 'validator', 'status', '--custody', read(RELEASE/'deployment.json')['custody'],
-                   '--json', *extra, output=True, check=False, timeout=25)
+                   '--json', *extra, output=True, check=False, timeout=25, poll=True)
 
 
 def governed_generation_status():
@@ -1719,7 +1732,7 @@ def show_status(a, _pins):
         if generation:
             try:
                 chain = ubft('validator', 'status', '--rpc', RPC, '--sample', 0, '--no-keys', '--json', *quality_args,
-                             output=True, check=False, timeout=20)
+                             output=True, check=False, timeout=20, poll=True)
                 chain = json.loads(chain.stdout) if chain.stdout else {}
                 report['quality'], report['nextStep'] = chain.get('quality'), chain.get('nextStep')
             except (OSError, ValueError, subprocess.SubprocessError):
@@ -1749,7 +1762,7 @@ def show_status(a, _pins):
     report['lastSignedUC'] = None
     if report.get('member') and report.get('rootNodeId'):
         observed = command('handoff-ubft', 'validator', 'last-signed-uc', '--execution', EXECUTION,
-                           '--root-rpc', ROOT, '--signer', report['rootNodeId'], output=True, check=False)
+                           '--root-rpc', ROOT, '--signer', report['rootNodeId'], output=True, check=False, poll=True)
         if observed.returncode == 0:
             report['lastSignedUC'] = json.loads(observed.stdout)
     container_step(report, a.operator_builds)
@@ -1875,8 +1888,7 @@ def advance(target, *, root=ROOT, member=None, retired_ok=False):
                 # The caller can resample the installed scope if another activation just landed.
                 raise BlockingIOError('the checkpoint scope moved while preparing the authority activation')
         else:
-            wait_for('the admitted checkpoint at the authority’s target activation', current_checkpoint, limit=120,
-                     progress=Progress(values=local_height))
+            wait_for('the admitted checkpoint at the authority’s target activation', current_checkpoint, limit=120)
     with lock('.advance.lock'), tempfile.TemporaryDirectory(prefix='.activation-', dir=HOME) as temp:
         proofs = []
         for epoch in range(2, target + 1):
@@ -1936,7 +1948,7 @@ def join(a, pins):
             journal(progress, phase, **chosen)
 
         if certified and phase in ('waiting-funding', 'applying'):
-            wait_for('the admitted checkpoint validator', ready_checkpoint, limit=360, progress=Progress(values=local_height))
+            wait_for('the admitted checkpoint validator', ready_checkpoint, limit=360)
         if phase == 'waiting-funding':
             def funded():
                 if certified and not ready_checkpoint():
@@ -1947,8 +1959,7 @@ def join(a, pins):
             journal(progress, 'applying', **chosen)
         if read(progress)['phase'] == 'applying':
             if certified:
-                wait_for('live checkpoint eligibility after funding', ready_checkpoint, limit=360,
-                         progress=Progress(values=local_height))
+                wait_for('live checkpoint eligibility after funding', ready_checkpoint, limit=360)
             # #1323: one run. VR assigns the identity id at registration; apply pins the authority's PoS policy to it right before the
             # delegation possession, and admits the delegation before the first bond (the bond puts the identity in the election's live
             # index). Before, a bonded identity without its delegation was passed over by an election reserved between two runs, and that
@@ -2153,8 +2164,7 @@ def prepare_recovery(a, pins, cfg):
     (HOME/f'seed-{n}').mkdir(mode=0o700)
     ubft('seed', 'import', '--dir', RELEASE/'seed', *utb, '--full-shard-conf', RELEASE/'full-shard-conf.json',
          '--home', HOME/f'seed-{n}', '--source', a.release_url + '/seed', *UTB, '--shard-utb-db', f'{evm.name}/shard-utb-entries.db')
-    scope = wait_for('the local root’s epoch and the certified shard epoch', recovery_scope, limit=300,
-                     progress=Progress(values=local_height))
+    scope = wait_for('the local root’s epoch and the certified shard epoch', recovery_scope, limit=300)
     if a.shard_epoch:
         scope['shardEpoch'] = a.shard_epoch
     journal(HOME/RECOVERY, 'authority', id=cfg['id'], old=k, new=n, scope=scope)
@@ -2214,8 +2224,7 @@ def recover(a, pins):
             info = read(d/'node-info.json')
             recovery_election.wait_clear(lambda: recovery_blocking_result(ident, info['sigKey'], confirmed=True), wait_for, recovery_status)
             wait_for('the installed root to verify the fixed recovery shard scope',
-                     lambda: checked_recovery_view(scope, info, conf, check_registry=True), limit=300,
-                     progress=Progress(values=local_height))
+                     lambda: checked_recovery_view(scope, info, conf, check_registry=True), limit=300)
             configure_authority(new)
             write(HOME/SLOT, f'{new}\n'.encode())   # the node process restarts its services on the fresh slot
             journal(HOME/RECOVERY, 'electing', **{k: rec[k] for k in ('id', 'old', 'new', 'scope')})

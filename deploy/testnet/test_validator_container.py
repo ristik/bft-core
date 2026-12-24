@@ -110,7 +110,7 @@ class CheckpointContainer(unittest.TestCase):
             with patch.object(validator, 'RELEASE', release), patch.object(validator, 'command') as run:
                 validator.local_status('--sample', 0)
                 run.assert_called_once_with('handoff-ubft', 'validator', 'status', '--custody', '0x' + 'ab'*20,
-                                            '--json', '--sample', 0, output=True, check=False, timeout=25)
+                                            '--json', '--sample', 0, output=True, check=False, timeout=25, poll=True)
 
     def test_governed_generation_status_reports_release_digests_and_pair_health(self):
         with tempfile.TemporaryDirectory() as d:
@@ -1082,6 +1082,21 @@ class SlowDisk(unittest.TestCase):
                         validator.wait_for('idle', lambda: None, limit=2, progress=validator.Progress({'ureth': process}))
                     process.kill()
 
+    def test_a_poll_is_stopped_at_its_limit_although_it_works(self):
+        with tempfile.TemporaryDirectory() as home, self.quick(home), patch('sys.stderr', new_callable=io.StringIO):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                validator.command(sys.executable, '-c', self.SLOW, output=True, timeout=1, poll=True)
+
+    def test_past_the_usual_time_the_wait_says_so(self):
+        with patch.multiple(validator, REPORT=1), patch.object(validator.time, 'sleep'), \
+                patch.object(validator.time, 'monotonic', side_effect=itertools.count(step=0.5)), \
+                patch('sys.stderr', new_callable=io.StringIO) as said:
+            answers = itertools.chain([None] * 8, itertools.repeat(True))
+            validator.wait_for('the scope', lambda: next(answers), usual=2)
+        first, *_, last = said.getvalue().splitlines()
+        self.assertNotIn('longer than', first)
+        self.assertIn('longer than the usual 2 s', last)
+
     def test_new_blocks_are_progress(self):
         with patch.multiple(validator, STALL=1), patch.object(validator.time, 'sleep'), patch.object(validator.time, 'monotonic') as clock, \
                 patch('sys.stderr', new_callable=io.StringIO):
@@ -1091,6 +1106,56 @@ class SlowDisk(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'nothing moved'):
                 validator.wait_for('the head', lambda: seen.append(1), limit=1, progress=validator.Progress(values=lambda: next(heights)))
         self.assertGreaterEqual(len(seen), 40)
+
+
+class SlowFirstStart(unittest.TestCase):
+    """#1829 review: the waits of a slow first start still end when they cannot succeed any more."""
+
+    def first_start(self, **patches):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            (home/'validator.json').write_text('{}')
+            (home/'network.json').write_text(json.dumps({'rpc': 'public', 'rootEpoch': 1}))
+            children = {}
+
+            def process(args, **_):
+                proc = Mock()
+                proc.poll.return_value, proc.returncode = None, 1
+                children[args[0]] = proc
+                return proc
+
+            with patch.multiple(validator, HOME=home, CONFIG=home/'validator.json', bootstrap=Mock(), **{
+                    name: value(children) for name, value in patches.items()}), \
+                    patch.object(validator, 'rpc', return_value='0x3'), patch.object(validator, 'ureth_command', return_value=['ureth']), \
+                    patch.object(validator, 'root_command', return_value=['root']), patch.object(validator.time, 'sleep'), \
+                    patch.object(validator.subprocess, 'Popen', side_effect=process), patch.object(validator.signal, 'signal'), \
+                    patch('sys.stderr', new_callable=io.StringIO):
+                validator.node(SimpleNamespace(action='run'), {'utb_genesis_id': 'g'})
+
+    def test_a_service_that_exits_during_the_authority_wait_ends_it(self):
+        def authority_status(children):
+            def status(*_):
+                children['root'].poll.return_value = 1
+                raise OSError('no authority yet')
+            return Mock(side_effect=status)
+        with self.assertRaisesRegex(RuntimeError, 'root exited with status 1'):
+            self.first_start(authority_status=authority_status,
+                             root_status=lambda _: Mock(return_value={'activeEpoch': 1, 'follower': True}),
+                             provision_scope=lambda _: Mock(return_value={'rootEpoch': 1, 'shardEpoch': 1}))
+
+    def test_a_root_past_the_first_starts_epoch_ends_the_scope_wait(self):
+        with self.assertRaisesRegex(RuntimeError, 'past the epoch 1'):
+            self.first_start(root_status=lambda _: Mock(return_value={'activeEpoch': 2, 'follower': True}))
+
+    def test_a_missed_target_epoch_ends_the_wait_although_blocks_arrive(self):
+        clock = itertools.count(step=1.0)
+        with tempfile.TemporaryDirectory() as d, patch.object(validator, 'HOME', Path(d)), \
+                patch.object(validator, 'checkpoint_start', return_value=Path(d)), patch.object(validator, 'read', return_value={}), \
+                patch.object(validator, 'checkpoint_scope', return_value={'rootEpoch': 8}), \
+                patch.object(validator, 'local_height', side_effect=itertools.count()), \
+                patch.object(validator.time, 'sleep'), patch.object(validator.time, 'monotonic', side_effect=lambda: next(clock)), \
+                patch('sys.stderr', new_callable=io.StringIO), self.assertRaisesRegex(RuntimeError, 'timed out waiting'):
+            validator.advance(7)
 
 
 class ValidatorContainer(unittest.TestCase):

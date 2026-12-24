@@ -37,7 +37,7 @@ const (
 	refNVMeSize = 1e12
 	// minFreeBytes is the free space below which the data disk is a warning.
 	minFreeBytes = 200e9
-	// The data disk (handbook, "Disk speed"): every root round and EVM block waits for flushed writes. Past the warning values the disk is
+	// The data disk (handbook, "Disk speed"): a root vote waits for one flushed write before it is sent. Past the warning values the disk is
 	// slower than a healthy SSD (a busy consumer NVMe measures up to about 16 ms); past the failing values it is too slow for a validator.
 	warnSyncLatency, maxSyncLatency = 20 * time.Millisecond, 50 * time.Millisecond
 	warnWriteRate, minWriteRate     = 100e6, 40e6 // bytes per second
@@ -211,7 +211,8 @@ func validatorDoctorCmd(base *baseFlags) *cobra.Command {
 		Long: `Checks this machine and the validator config before apply, and prints one PASS, WARN or FAIL line per check.
 The reference hardware is 6 cores / 12 threads, 64 GB RAM and 2 x 1 TB NVMe. A port is free (PASS) or already held
 (WARN: by the running service, or by something else). The clock is compared with the RPC server's (HTTP Date) and with
-the head block's timestamp. The node services' own checks are in shard-node doctor.`,
+the head block's timestamp. The disk speed check writes up to 128 MiB and flushes up to 100 times in the data directory: on a running
+validator it loads the disk for a few seconds. The node services' own checks are in shard-node doctor.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return validatorDoctor(cmd.Context(), cmd.OutOrStdout(), f, realHost())
 		},
