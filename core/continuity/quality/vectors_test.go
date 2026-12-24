@@ -22,8 +22,8 @@ const vectorDir = "../testdata/validator_quality"
 type fixtureSeat struct{ ID, Weight string }
 type fixtureBinding struct{ ID, RootNodeID, RootKey, EVMNodeID, EVMKey string }
 type fixtureEvent struct {
-	Kind, RootEpoch, ShardEpoch, Round, Leader, MissedLeader, EVMLeader, Resolution string
-	Voters                                                                          []string
+	Kind, RootEpoch, ShardEpoch, Round, Leader, MissedLeader, NextLeader, EVMLeader, Resolution string
+	Voters                                                                                      []string
 }
 type fixtureAuth struct {
 	SealRound, RootEpoch, AuthorizedEpoch, AuthorizedRound, Origin string
@@ -88,7 +88,7 @@ func loadCorpus(t *testing.T) []vector {
 		return b
 	}
 	source, vectors, manifest := read("cases.json"), read("vectors.json"), read("manifest.json")
-	require.Equal(t, "0xd900241b75d79593e885f2b3427b0e8246d1823282fde791fdaf141c44d9f4bc", hashString(manifest))
+	require.Equal(t, "0x93cfd5f171b2bfcfaaedbe914e0fb635f0ee3afca415de92e6ce1def9f39571b", hashString(manifest))
 	var m struct{ Schema, Paper, ModelCommit, SourceSha256, VectorsSha256, Count string }
 	require.NoError(t, json.Unmarshal(manifest, &m))
 	require.Equal(t, "validator-quality/1", m.Schema)
@@ -239,7 +239,7 @@ func replayFixture(t *testing.T, f fixtureInput) replayed {
 func applyFixtureEvent(t *testing.T, r *replayed, e fixtureEvent) {
 	t.Helper()
 	epoch := number(t, e.RootEpoch)
-	require.NoError(t, r.state.ApplyOrdinary(OrdinaryChild{ParentRound: r.lastRound, ChildRound: number(t, e.Round), ParentEpoch: r.state.rootEpoch, ChildEpoch: epoch, ParentOrdinary: r.ordinary, Leader: number(t, e.Leader), MissedLeader: number(t, e.MissedLeader), ParentVoters: intStrings(t, e.Voters)}))
+	require.NoError(t, r.state.ApplyOrdinary(OrdinaryChild{ParentRound: r.lastRound, ChildRound: number(t, e.Round), ParentEpoch: r.state.rootEpoch, ChildEpoch: epoch, ParentOrdinary: r.ordinary, Leader: number(t, e.Leader), MissedLeader: number(t, e.MissedLeader), NextCollector: number(t, e.NextLeader), ParentVoters: intStrings(t, e.Voters)}))
 	require.NoError(t, r.state.ApplyEVMResolution(Resolution(e.Resolution), number(t, e.EVMLeader)))
 	r.lastRound, r.ordinary = number(t, e.Round), true
 }

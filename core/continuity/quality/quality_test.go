@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"math/rand/v2"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -209,30 +210,39 @@ func TestServiceRestoreRejectsInvalidQueues(t *testing.T) {
 	type A = canonicalcbor.Array
 	type U = canonicalcbor.Uint
 	type B = canonicalcbor.Bytes
+	// Root turns: age in slots (two bytes), next collector, result.
 	fixture := func() A {
-		return A{U(epoch), B(a.digest[:]), U(4), U(1), A{A{U(1), B{0xf0}}}, A{A{A{A{U(1), U(1)}, A{U(3), U(0), U(1)}}, A{A{U(1), U(0)}}}, A{A{A{U(2), U(1)}, A{U(4), U(1)}}, A{}}, A{A{}, A{}}, A{A{}, A{}}, A{A{}, A{}}}}
+		return A{U(epoch), B(a.digest[:]), U(4), U(1), A{A{U(1), B{0xf0}}}, A{A{B{0, 3, 1, 1, 0, 1, 1, 0}, A{A{U(1), U(0)}}}, A{B{0, 2, 0, 1, 0, 0, 2, 1}, A{}}, A{B{}, A{}}, A{B{}, A{}}, A{B{}, A{}}}}
 	}
+	root := func(a A, member int) B { return a[5].(A)[member].(A)[0].(B) }
 	valid := canonicalcbor.Marshal(fixture())
 	s, err := DecodeState(valid, TestProfile, epoch, a)
 	require.NoError(t, err)
 	require.Equal(t, valid, s.Encode())
+	require.Equal(t, []turn{{slot: 1, success: true, nextCollector: 1}, {slot: 3, nextCollector: 1}}, s.turns[0].root)
 	for name, mutate := range map[string]func(A){
-		"foreign epoch":         func(a A) { a[0] = U(2) },
-		"wrong digest":          func(a A) { a[1] = B(make([]byte, 32)) },
-		"unknown collector":     func(a A) { a[4].(A)[0].(A)[0] = U(5) },
-		"bitmap padding":        func(a A) { a[4].(A)[0].(A)[1] = B{0xf1} },
-		"lack quorum":           func(a A) { a[4].(A)[0].(A)[1] = B{0xe0} },
-		"bitmap width":          func(a A) { a[4].(A)[0].(A)[1] = B{0xff, 0xff} },
-		"foreign member count":  func(a A) { a[5] = a[5].(A)[:4] },
-		"duplicate slot":        func(a A) { a[5].(A)[1].(A)[0].(A)[0].(A)[0] = U(1) },
-		"nonincreasing slot":    func(a A) { a[5].(A)[0].(A)[0].(A)[1].(A)[0] = U(1) },
-		"expired slot":          func(a A) { a[2] = U(100) },
-		"future slot":           func(a A) { a[5].(A)[1].(A)[0].(A)[1].(A)[0] = U(5) },
-		"missing collector":     func(a A) { a[5].(A)[0].(A)[0].(A)[1] = A{U(3), U(0)} },
-		"bad next collector":    func(a A) { a[5].(A)[0].(A)[0].(A)[1].(A)[2] = U(5) },
-		"collector on EVM miss": func(a A) { a[5].(A)[0].(A)[1].(A)[0] = A{U(1), U(0), U(2)} },
-		"invalid success bit":   func(a A) { a[5].(A)[0].(A)[0].(A)[0].(A)[1] = U(2) },
-		"missing latest turn":   func(a A) { a[5].(A)[1].(A)[0] = A{A{U(2), U(1)}} },
+		"foreign epoch":               func(a A) { a[0] = U(2) },
+		"wrong digest":                func(a A) { a[1] = B(make([]byte, 32)) },
+		"unknown collector":           func(a A) { a[4].(A)[0].(A)[0] = U(5) },
+		"bitmap padding":              func(a A) { a[4].(A)[0].(A)[1] = B{0xf1} },
+		"lack quorum":                 func(a A) { a[4].(A)[0].(A)[1] = B{0xe0} },
+		"bitmap width":                func(a A) { a[4].(A)[0].(A)[1] = B{0xff, 0xff} },
+		"foreign member count":        func(a A) { a[5] = a[5].(A)[:4] },
+		"duplicate slot":              func(a A) { root(a, 1)[1] = 3 },
+		"equal age":                   func(a A) { root(a, 0)[5] = 3 },
+		"rising age":                  func(a A) { root(a, 0)[1] = 0; root(a, 1)[1], root(a, 1)[5] = 3, 2 },
+		"expired slot":                func(a A) { a[2] = U(100); root(a, 0)[1] = 80 },
+		"before first slot":           func(a A) { root(a, 0)[1] = 4 },
+		"two byte age":                func(a A) { root(a, 0)[0] = 1 },
+		"partial turn":                func(a A) { a[5].(A)[0].(A)[0] = root(a, 0)[:7] },
+		"bad next collector":          func(a A) { root(a, 0)[6] = 5 },
+		"bad collector after success": func(a A) { root(a, 0)[2] = 5 },
+		"invalid success bit":         func(a A) { root(a, 0)[3] = 2 },
+		"missing latest turn":         func(a A) { a[5].(A)[1].(A)[0] = root(a, 1)[:4] },
+		"latest turn missed":          func(a A) { root(a, 1)[7] = 0 },
+		"collector on EVM miss":       func(a A) { a[5].(A)[0].(A)[1].(A)[0] = A{U(1), U(0), U(2)} },
+		"array of root turns":         func(a A) { a[5].(A)[0].(A)[0] = A{A{U(1), U(1)}, A{U(3), U(0), U(1)}} },
+		"empty array of root turns":   func(a A) { a[5].(A)[2].(A)[0] = A{} },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := fixture()
@@ -253,12 +263,14 @@ func TestInvalidEventsLeaveStateUntouchedAndOverflowRefused(t *testing.T) {
 	a := assignmentFor(t, 4)
 	s, err := NewState(TestProfile, 1, a)
 	require.NoError(t, err)
-	require.NoError(t, s.ApplyOrdinary(OrdinaryChild{ChildRound: 1, ChildEpoch: 1, Leader: 1}))
+	require.NoError(t, s.ApplyOrdinary(OrdinaryChild{ChildRound: 1, ChildEpoch: 1, Leader: 1, NextCollector: 2}))
 	before := s.Encode()
 	for _, event := range []OrdinaryChild{
-		{ParentRound: 1, ChildRound: 2, ParentEpoch: 1, ChildEpoch: 1, ParentOrdinary: true, Leader: 2, ParentVoters: []uint64{1, 2}},
-		{ParentRound: 1, ChildRound: 2, ParentEpoch: 1, ChildEpoch: 1, ParentOrdinary: true, Leader: 2, ParentVoters: []uint64{1, 2, 2, 3}},
-		{ParentRound: 1, ChildRound: 3, ParentEpoch: 1, ChildEpoch: 1, ParentOrdinary: true, Leader: 2, MissedLeader: 99},
+		{ParentRound: 1, ChildRound: 2, ParentEpoch: 1, ChildEpoch: 1, ParentOrdinary: true, Leader: 2, NextCollector: 3, ParentVoters: []uint64{1, 2}},
+		{ParentRound: 1, ChildRound: 2, ParentEpoch: 1, ChildEpoch: 1, ParentOrdinary: true, Leader: 2, NextCollector: 3, ParentVoters: []uint64{1, 2, 2, 3}},
+		{ParentRound: 1, ChildRound: 3, ParentEpoch: 1, ChildEpoch: 1, ParentOrdinary: true, Leader: 2, NextCollector: 3, MissedLeader: 99},
+		{ParentRound: 1, ChildRound: 2, ParentEpoch: 1, ChildEpoch: 1, ParentOrdinary: true, Leader: 2, ParentVoters: []uint64{1, 2, 3}},
+		{ParentRound: 1, ChildRound: 2, ParentEpoch: 1, ChildEpoch: 1, ParentOrdinary: true, Leader: 2, NextCollector: 99, ParentVoters: []uint64{1, 2, 3}},
 	} {
 		require.Error(t, s.ApplyOrdinary(event))
 		require.Equal(t, before, s.Encode())
@@ -277,7 +289,112 @@ func TestInvalidEventsLeaveStateUntouchedAndOverflowRefused(t *testing.T) {
 	s, err = DecodeState(s.Encode(), TestProfile, 1, a)
 	require.NoError(t, err)
 	before = s.Encode()
-	require.ErrorIs(t, s.ApplyOrdinary(OrdinaryChild{ParentRound: 1, ChildRound: 2, ChildEpoch: 1, Leader: 2}), ErrBounds)
+	require.ErrorIs(t, s.ApplyOrdinary(OrdinaryChild{ParentRound: 1, ChildRound: 2, ChildEpoch: 1, Leader: 2, NextCollector: 3}), ErrBounds)
 	require.ErrorIs(t, s.ApplyEVMResolution(Block, 2), ErrBounds)
 	require.Equal(t, before, s.Encode())
+}
+
+// The largest state: full windows of sixteen members, counters at the end of
+// their range.
+func TestServiceStateSizeLimit(t *testing.T) {
+	a := assignmentFor(t, MaxMembers)
+	s, err := NewState(MainProfile, math.MaxUint64, a)
+	require.NoError(t, err)
+	s.rootSlot, s.evmSlot = math.MaxUint64, math.MaxUint64
+	for i := range 1024 {
+		s.samples = append(s.samples, sample{uint8(i % MaxMembers), []byte{0xff, 0xff}})
+	}
+	for age := uint64(2048); age > 0; {
+		age--
+		m := &s.turns[age%MaxMembers]
+		m.root = append(m.root, turn{slot: s.rootSlot - age, success: age%3 == 0, nextCollector: uint8(age / 16 % 16)})
+		if age < 1024 {
+			m.evm = append(m.evm, turn{slot: s.evmSlot - age, success: age%5 == 0})
+		}
+	}
+	raw := s.Encode()
+	require.Len(t, raw, 24_738)
+	require.Less(t, len(raw), MaxServiceBytes)
+	got, err := DecodeState(raw, MainProfile, math.MaxUint64, a)
+	require.NoError(t, err)
+	require.Equal(t, s, got)
+	for _, row := range got.Summary(1, 1).Rows {
+		require.EqualValues(t, 64, row.RootTurns)
+	}
+	s.turns[0].root = append([]turn{{slot: s.rootSlot - 2040}}, s.turns[0].root...)
+	_, err = DecodeState(s.Encode(), MainProfile, math.MaxUint64, a)
+	require.ErrorIs(t, err, ErrLength)
+}
+
+// The older half of the root turns must not reach a summary. The reference
+// state forgets it after every block, as if only the counted turns were kept.
+func TestSummaryCountsNewestTurns(t *testing.T) {
+	for _, profile := range []Profile{TestProfile, MainProfile} {
+		for _, n := range []int{4, 7, 16} {
+			a := assignmentFor(t, n)
+			l, _, err := profile.limits()
+			require.NoError(t, err)
+			horizon := uint64(2 * n * l)
+			rng := rand.New(rand.NewPCG(uint64(profile), uint64(n)))
+			id := func() uint64 { return a.ids[rng.IntN(n)] }
+			long, err := NewState(profile, 1, a)
+			require.NoError(t, err)
+			short := long.Clone()
+			type charge struct {
+				slot   uint64
+				member int
+				turn
+			}
+			var all []charge
+			parent, beyond := uint64(0), false
+			for range 5 * n * l {
+				gap := []uint64{0, 0, 0, 0, 0, 0, 0, 0, 1, 2}[rng.IntN(10)]
+				switch rng.IntN(2 * n * l) {
+				case 0:
+					gap = horizon - 1
+				case 1, 2:
+					gap = uint64(4*n + 4)
+				case 3, 4:
+					gap = uint64(4*n + 5)
+				}
+				e := OrdinaryChild{ParentRound: parent, ChildRound: parent + gap + 1, ParentEpoch: 1, ChildEpoch: 1, ParentOrdinary: parent > 0, Leader: id(), MissedLeader: id(), NextCollector: id(), ParentVoters: a.ids}
+				parent = e.ChildRound
+				index := func(id uint64) uint8 {
+					i, err := a.index(id)
+					require.NoError(t, err)
+					return i
+				}
+				if gap > 0 && gap <= uint64(4*n+4) {
+					all = append(all, charge{parent - 1, int(index(e.MissedLeader)), turn{slot: parent - 1, nextCollector: index(e.Leader)}})
+				}
+				all = append(all, charge{parent, int(index(e.Leader)), turn{slot: parent, success: true, nextCollector: index(e.NextCollector)}})
+				require.NoError(t, long.ApplyOrdinary(e))
+				require.NoError(t, short.ApplyOrdinary(e))
+				for i := range short.turns {
+					short.turns[i].root = trimTurns(short.turns[i].root, 0, l)
+					beyond = beyond || len(long.turns[i].root) > l
+				}
+				want, err := short.Summary(1, parent).Encode()
+				require.NoError(t, err)
+				got, err := long.Summary(1, parent).Encode()
+				require.NoError(t, err)
+				require.Equal(t, want, got)
+			}
+			require.True(t, beyond)
+			// What is kept is exactly the newest 2L turns within the horizon.
+			for i := range n {
+				var want []turn
+				for _, c := range all {
+					if c.member == i && c.slot+horizon > parent {
+						want = append(want, c.turn)
+					}
+				}
+				want = want[max(0, len(want)-2*l):]
+				require.Equal(t, want, append([]turn(nil), long.turns[i].root...))
+			}
+			again, err := DecodeState(long.Encode(), profile, 1, a)
+			require.NoError(t, err)
+			require.Equal(t, long.Encode(), again.Encode())
+		}
+	}
 }
