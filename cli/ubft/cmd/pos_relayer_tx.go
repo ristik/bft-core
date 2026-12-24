@@ -177,10 +177,12 @@ func (e *txEnv) sendIncluded(cmd *cobra.Command, key *ecdsa.PrivateKey, to [20]b
 	ctx, cancel := context.WithTimeout(cmd.Context(), 3*time.Minute)
 	defer cancel()
 	h, block, err := e.sender(key).SendIncluded(ctx, to, value, data)
+	if block != 0 { // mined: the line with its hash, whatever follows
+		cmd.PrintErrf("%s: %s\n", what, h)
+	}
 	if err != nil {
 		return block, fmt.Errorf("%w: %s: %w", ErrPosRelayer, what, err)
 	}
-	cmd.PrintErrf("%s: %s\n", what, h)
 	return block, nil
 }
 

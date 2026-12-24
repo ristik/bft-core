@@ -319,7 +319,7 @@ func (s Sender) Send(ctx context.Context, to [20]byte, value *big.Int, data []by
 	return h, err
 }
 
-// SendIncluded is Send that also returns the block of a successful receipt. The first client's head has reached it when it returns without
+// SendIncluded is Send that also returns the block of the receipt, zero when the transaction was not seen mined. The first client's head has reached it when it returns without
 // error, so a read of "latest" made next includes the transaction; a mined transaction the client did not confirm comes with a
 // vrclient.UnconfirmedError.
 func (s Sender) SendIncluded(ctx context.Context, to [20]byte, value *big.Int, data []byte) (ethcommon.Hash, uint64, error) {
@@ -378,7 +378,7 @@ func (s Sender) SendIncluded(ctx context.Context, to [20]byte, value *big.Int, d
 		}
 		if out != nil {
 			if out.Status != 1 {
-				return tx.Hash(), 0, fmt.Errorf("transaction %s reverted", tx.Hash())
+				return tx.Hash(), uint64(out.BlockNumber), fmt.Errorf("transaction %s reverted", tx.Hash())
 			}
 			block := uint64(out.BlockNumber)
 			return tx.Hash(), block, vrclient.AwaitHead(ctx, s.Client, tx.Hash(), block, 500*time.Millisecond)

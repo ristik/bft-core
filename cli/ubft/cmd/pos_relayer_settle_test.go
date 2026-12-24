@@ -223,6 +223,7 @@ func TestRewardSettle(t *testing.T) {
 		n := &poolNode{records: []int{2}, beforeMine: true}
 		out, err := n.settle(t)
 		require.ErrorContains(t, err, "reverted", out)
+		require.Regexp(t, `(?m)^advance: 0x[0-9a-f]{64}$`, out)
 		require.NotContains(t, out, "no longer due, choosing")
 		require.Equal(t, 1, n.sent, "nothing is paid for again")
 	})
@@ -233,6 +234,8 @@ func TestRewardSettle(t *testing.T) {
 		out, err := n.settle(t)
 		require.ErrorContains(t, err, "is mined in block 1", out)
 		require.ErrorContains(t, err, "run again to continue")
+		require.Regexp(t, `(?m)^advance: 0x[0-9a-f]{64}$`, out)
+		require.Less(t, strings.Index(out, "advance: 0x"), strings.Index(out, "Error: "), "the line comes before the error")
 		require.Equal(t, 1, n.sent)
 	})
 	t.Run("a single command warns about it", func(t *testing.T) {
@@ -241,7 +244,9 @@ func TestRewardSettle(t *testing.T) {
 		n := &poolNode{records: []int{4}, behind: true}
 		out, err := n.reward(t, "fund", "--value-wei", "1")
 		require.NoError(t, err, out)
+		require.Regexp(t, `(?m)^fund: 0x[0-9a-f]{64}$`, out)
 		require.Contains(t, out, "warning: fund: transaction ")
+		require.Less(t, strings.Index(out, "fund: 0x"), strings.Index(out, "warning: "), "the line comes before the warning")
 		require.Contains(t, out, "is mined in block 1")
 		require.Equal(t, 1, n.sent)
 	})
