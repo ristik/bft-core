@@ -61,40 +61,23 @@ func TestUTBChainOfAQ3HistoryIsOneCanonicalDerivation(t *testing.T) {
 func TestUTBTupleIsTheOnlyOtherValidProtocolConfig(t *testing.T) {
 	var g [32]byte
 	g[0] = 1
-	plain, utb := q3format.Q3Config(5, g), q3format.Q3ConfigUTB(5, g)
-	require.NoError(t, plain.Validate())
-	require.NoError(t, utb.Validate())
+	plain, final := q3format.Q3Config(5, g), q3format.Q3ConfigUTBFinal(5, g)
 	require.False(t, plain.UTB())
-	require.True(t, utb.UTB())
-	require.EqualValues(t, 3, utb.VoteCodec)
-	require.NotEqual(t, plain.Identity(), utb.Identity())
-
-	mixed := plain
-	mixed.VoteCodec = 3
-	require.ErrorIs(t, mixed.Validate(), q3format.ErrConfig, "revision 2 with vote codec 3")
-	mixed = utb
-	mixed.VoteCodec = 2
-	require.ErrorIs(t, mixed.Validate(), q3format.ErrConfig, "revision 3 with vote codec 2")
-	mixed = utb
-	mixed.SigningScheme = 1
-	require.ErrorIs(t, mixed.Validate(), q3format.ErrConfig)
-	final := q3format.Q3ConfigUTBFinal(5, g)
-	require.NoError(t, final.Validate())
-	require.Equal(t, "root-reputation-v1", utb.LeaderPolicy)
-	for _, fresh := range []q3format.ProtocolConfig{plain, final, q3format.Q3ConfigDerived(5, g), q3format.Q3ConfigCheckpointConsent(5, g)} {
-		require.Equal(t, "root-reputation-v2", fresh.LeaderPolicy)
-		old := utb
-		old.LeaderPolicy, fresh.LeaderPolicy = fresh.LeaderPolicy, old.LeaderPolicy
-		require.ErrorIs(t, old.Validate(), q3format.ErrConfig)
-		require.ErrorIs(t, fresh.Validate(), q3format.ErrConfig)
-	}
-	require.True(t, final.UTB())
 	require.True(t, final.UTBFinal())
-	require.False(t, utb.UTBFinal())
-	require.Equal(t, utb.Revision, final.Revision, "the endorsement rule is gated by the vote codec alone, not by the revision")
-	require.EqualValues(t, 4, final.VoteCodec)
-	require.NotEqual(t, utb.Identity(), final.Identity(), "a body, a receipt and a pin name the rule")
-	mixed = final
+	require.NotEqual(t, plain.Identity(), final.Identity())
+	for _, fresh := range []q3format.ProtocolConfig{plain, final, q3format.Q3ConfigDerived(5, g), q3format.Q3ConfigCheckpointConsent(5, g), q3format.Q3ConfigGovernedGenesis(5, g)} {
+		require.NoError(t, fresh.Validate())
+		require.Equal(t, "root-reputation-v3", fresh.LeaderPolicy)
+		stale := fresh
+		stale.LeaderPolicy = "retired"
+		require.NotEqual(t, fresh.Identity(), stale.Identity())
+		require.ErrorIs(t, stale.Validate(), q3format.ErrConfig)
+		stale = fresh
+		stale.VoteCodec = 3
+		require.ErrorIs(t, stale.Validate(), q3format.ErrConfig)
+		require.False(t, stale.UTB())
+	}
+	mixed := final
 	mixed.Revision = q3format.ConfigRevision
 	require.ErrorIs(t, mixed.Validate(), q3format.ErrConfig, "revision 2 with vote codec 4")
 	derived := q3format.Q3ConfigDerived(5, g)
@@ -104,7 +87,7 @@ func TestUTBTupleIsTheOnlyOtherValidProtocolConfig(t *testing.T) {
 	require.False(t, final.Derived())
 	require.Equal(t, final.Signing(), derived.Signing(), "the revision changes no message")
 	require.NotEqual(t, final.Identity(), derived.Identity())
-	for _, c := range []q3format.ProtocolConfig{plain, utb} {
+	for _, c := range []q3format.ProtocolConfig{plain} {
 		c.Revision = q3format.ConfigRevisionDerived
 		require.ErrorIs(t, c.Validate(), q3format.ErrConfig, "revision 4 with vote codec %d", c.VoteCodec)
 	}
@@ -113,9 +96,9 @@ func TestUTBTupleIsTheOnlyOtherValidProtocolConfig(t *testing.T) {
 	require.ErrorIs(t, unknown.Validate(), q3format.ErrConfig)
 }
 
-// A history whose activation carries the UTB tuple signs that epoch (and only that epoch) with the version 3 envelope.
+// A history whose activation carries the UTB tuple signs that epoch (and only that epoch) with the version 4 envelope.
 func TestHistorySigningConfigCarriesTheUTBFlag(t *testing.T) {
-	f := q3fixture.New(t, q3fixture.Options{UTB: true})
+	f := q3fixture.New(t, q3fixture.Options{UTBFinal: true})
 	h, err := f.NewHistory(t).VerifyEnvelope(f.Envelope)
 	require.NoError(t, err)
 	before, err := h.Signing(1)
@@ -139,17 +122,15 @@ func TestHistorySigningConfigCarriesTheUTBFlag(t *testing.T) {
 
 // The envelope is one choice for the whole chain.
 func TestUTBEnvelopeCannotChangeMidChain(t *testing.T) {
-	f := q3fixture.New(t, q3fixture.Options{UTB: true})
+	f := q3fixture.New(t, q3fixture.Options{UTBFinal: true})
 	plainGenesis, err := q3format.NewHistory(f.Old) // not a UTB genesis, but the activation's tuple is
 	require.NoError(t, err)
 	_, err = plainGenesis.VerifyEnvelope(f.Envelope)
 	require.ErrorIs(t, err, q3format.ErrConfig, "a UTB epoch after a non-UTB one")
 
 	plain := q3fixture.New(t, q3fixture.Options{})
-	_, err = pinned(t, plain.Old, q3format.Q3ConfigUTB).VerifyEnvelope(plain.Envelope)
+	_, err = pinned(t, plain.Old, q3format.Q3ConfigUTBFinal).VerifyEnvelope(plain.Envelope)
 	require.ErrorIs(t, err, q3format.ErrConfig, "a non-UTB epoch after a UTB one")
-	_, err = pinned(t, f.Old, q3format.Q3ConfigUTBFinal).VerifyEnvelope(f.Envelope)
-	require.ErrorIs(t, err, q3format.ErrConfig, "a downgrade of the endorsement rule: vote codec 3 after an epoch of vote codec 4")
 }
 
 // pinned is the history of a genesis trust base with a pinned tuple.
@@ -207,7 +188,7 @@ func TestUTBFinalGenesisSigningConfig(t *testing.T) {
 	for name, tc := range map[string]struct {
 		h        *q3format.History
 		envelope uint64
-	}{"plain": {h, 0}, "committing-vote rule": {pinned(t, f.Old, q3format.Q3ConfigUTB), 3}, "final rule": {pinned(t, f.Old, q3format.Q3ConfigUTBFinal), 4},
+	}{"plain": {h, 0}, "final rule": {pinned(t, f.Old, q3format.Q3ConfigUTBFinal), 4},
 		"revision 4": {pinned(t, f.Old, q3format.Q3ConfigDerived), 4}} {
 		cfg, err := tc.h.Signing(1)
 		require.NoError(t, err, name)
@@ -218,7 +199,7 @@ func TestUTBFinalGenesisSigningConfig(t *testing.T) {
 
 // A UTB chain's old commit proofs are endorsed and the endorsement is the entry the history derives.
 func TestUTBChainCommitProofsAreEndorsedWithTheHistorysEntry(t *testing.T) {
-	f := q3fixture.New(t, q3fixture.Options{UTB: true})
+	f := q3fixture.New(t, q3fixture.Options{UTBFinal: true})
 	s := q3fixture.New(t, q3fixture.Options{After: f})
 	require.True(t, s.UTB, "a chain stays UTB")
 	h, err := f.NewHistory(t).VerifyEnvelope(f.Envelope)
@@ -231,7 +212,7 @@ func TestUTBChainCommitProofsAreEndorsedWithTheHistorysEntry(t *testing.T) {
 	for i, fx := range []*q3fixture.Fixture{f, s} {
 		want, err := chain[i+1].SigBytes()
 		require.NoError(t, err)
-		require.Equal(t, want, []byte(fx.Proof.CommitQC.UTB.Unsigned), "the endorsement of epoch %d is the entry of the history", i+2)
+		require.Equal(t, want, []byte(fx.Proof.Endorsement.UTB.Unsigned), "the endorsement of epoch %d is the entry of the history", i+2)
 	}
 }
 

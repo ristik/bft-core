@@ -105,7 +105,6 @@ func tupleOf(genesis *types.RootTrustBaseV1, entry *types.RootTrustBaseV2, pins 
 		tuple   q3format.ProtocolConfig
 		profile Profile
 	}{
-		{q3format.Q3ConfigUTB(network, rootID), IntentSummary},
 		{q3format.Q3ConfigUTBFinal(network, rootID), IntentSummary},
 		{Config(network, rootID), Checkpoint},
 		{q3format.Q3ConfigGovernedGenesis(network, rootID), Checkpoint},

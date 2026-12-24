@@ -19,16 +19,17 @@ import (
 )
 
 const (
-	BlockRate     = 900
-	LocalTimeout  = 10000
+	BlockRate = 900
+	// LocalTimeout is the initial pacemaker deadline in milliseconds for every root profile.
+	LocalTimeout  = 3000
 	HashAlgorithm = crypto.SHA256
 	// MaxClockSkew is the DEV live-voting tolerance for UC seal time.
 	MaxClockSkew = 30 * time.Second
 )
 
 type (
-	// Parameters are basic consensus parameters that need to be the same in all root validators.
-	// Extracted from root genesis where all validators in the root cluster must have signed them to signal agreement
+	// Parameters configure a root manager. The pacemaker deadline is local to the build.
+	// Neither the signed genesis nor block validation carries a wall-clock timeout.
 	Parameters struct {
 		BlockRate             time.Duration // also known as T3
 		LocalTimeout          time.Duration
@@ -58,7 +59,7 @@ type (
 		EpochSwitch EpochSwitch
 		// TargetBlockInterval is this node's local, non-consensus target round length (VR design section 5.7, --target-block-interval).
 		// It feeds only the pacemaker's minRoundLen: a round that would otherwise be faster waits for it, a slower round gets nothing
-		// added. Unset (no WithTargetBlockInterval) keeps the genesis-derived BlockRate/2; a set value, zero included, is validated.
+		// added. Unset (no WithTargetBlockInterval) keeps the configured BlockRate/2; a set value, zero included, is validated.
 		// Validity, voting, timeouts and replay never read it.
 		TargetBlockInterval    time.Duration
 		TargetBlockIntervalSet bool
@@ -85,6 +86,20 @@ func NewConsensusParams() *Parameters {
 		LocalTimeout:  time.Duration(LocalTimeout) * time.Millisecond,
 		HashAlgorithm: HashAlgorithm,
 	}
+}
+
+// Recovery and asynchronous prefetch have no current round deadline.
+const outsideRoundFetchBudget = 5 * time.Second
+
+// witnessFetchBudget bounds live fetches by half the current round timeout.
+func (x *ConsensusManager) witnessFetchBudget() time.Duration {
+	if x.pacemaker != nil {
+		return x.pacemaker.roundTimeout() / 2
+	}
+	if x.params != nil && x.params.LocalTimeout > 0 {
+		return x.params.LocalTimeout / 2
+	}
+	return LocalTimeout * time.Millisecond / 2
 }
 
 // Target block interval bounds (VR design section 5.7): at least 100 ms, and strictly below LocalTimeout/2.

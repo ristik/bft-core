@@ -123,7 +123,7 @@ CHECKPOINT_PROFILE = "D3-checkpoint-consent-v2"
 
 
 def config_preimage(revision, network, root_genesis, codec, selector):  # section 4
-    order = "root-reputation-v1" if (revision, codec) == (3, 3) else "root-reputation-v2"
+    order = "root-reputation-v3"
     return enc(["UNICITY_Q3_PROTOCOL_CONFIG", [revision, network, root_genesis, 2, codec, selector, order, "mirrored-root-v1", "unit-v1"]])
 
 
@@ -191,7 +191,7 @@ def profile_of(c):  # section 4
     network, want = genesis_entry(trust_base)
     need(entry == want and sha(entry) == entry_pin and decode_entry(entry)["stateHash"] is None, "genesis entry", "profile")
     for revision, codec, selector, profile in (
-        (3, 3, "D3", "intent-summary"), (3, 4, "D3", "intent-summary"),
+        (3, 4, "D3", "intent-summary"),
         (4, 4, CHECKPOINT_PROFILE, "checkpoint"),
     ):
         if config_pin == sha(config_preimage(revision, network, sha(trust_base), codec, selector)):
@@ -546,7 +546,7 @@ def main():
         revision, codec, selector = int(c["revision"]), int(c["voteCodec"]), c["quorumProfile"]
         raw = config_preimage(revision, int(c["networkId"]), hx(c["rootGenesisId"]), codec, selector)
         assert raw == hx(c["preimage"]) and sha(raw) == hx(c["configId"]), c["name"]
-        older = selector == "D3" and (revision, codec) in ((2, 2), (3, 3), (3, 4))
+        older = selector == "D3" and (revision, codec) in ((2, 2), (3, 4))
         assert c["current"] == (older or (revision, codec) == (4, 4) and selector in ("D3", CHECKPOINT_PROFILE))
         assert c["amended"] == (older or (revision, codec, selector) == (4, 4, CHECKPOINT_PROFILE))
     for c in v["deployments"]:

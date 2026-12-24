@@ -60,7 +60,7 @@ func newQualityFixture(t testing.TB, n int, profile string) qualityFixture {
 	if profile != "" {
 		f.conf.PartitionParams[ParamQualityProfile] = profile
 	}
-	f.root.Policy = "root-reputation-v1"
+	f.root.Policy = "obsolete-policy"
 	f.root.Quorum = uint64(2*n/3 + 1)
 	for i := 1; i <= n; i++ {
 		r, rk := qualityFixtureKey(t, 2*i)
@@ -275,7 +275,7 @@ func TestQualityRootOnlyAndShardRotation(t *testing.T) {
 	frozen.ShardState.Control = &closed
 	suffix := f.child(t, &frozen, 5, false)
 	require.Equal(t, closing.RootHash, suffix.RootHash)
-	require.Equal(t, closing.ShardState.Leader.Service, suffix.ShardState.Leader.Service)
+	require.Equal(t, closing.ShardState.Leader, suffix.ShardState.Leader)
 	require.Equal(t, old.LastCR.QualityPair, suffix.ShardState.States[f.key].LastCR.QualityPair)
 	for _, rotate := range []bool{false, true} {
 		t.Run(fmt.Sprint(rotate), func(t *testing.T) {
@@ -311,6 +311,8 @@ func TestQualityRootOnlyAndShardRotation(t *testing.T) {
 			configs, _ := nextFixture.orch.ShardConfigs(51)
 			step, err := startQuality(&parent, block, &next, configs, nextFixture.orch, true, false, nextFixture)
 			require.NoError(t, err)
+			require.Empty(t, parent.ShardState.Leader.History(block.Epoch))
+			require.Equal(t, rctypes.LeaderHistory{{Round: 50}, {Round: 51}}, next.Leader.History(block.Epoch))
 			current := next.States[f.key]
 			sum, err := quality.DecodeSummary(current.Stat.Summary)
 			require.NoError(t, err)
@@ -703,4 +705,78 @@ func TestScoringRejectsWrongEVMSlotLeader(t *testing.T) {
 	require.NotEqual(t, shard.TR.Leader, leader)
 	shard.TR.Leader = leader
 	require.ErrorIs(t, step.resolve(&shard, rctypes.T2Timeout, 3), quality.ErrMismatch)
+}
+
+// Exercise both cold paths after the empty markers and the first samples
+// have aged out. Root-node order differs from staking order.
+func TestLeaderHistoryAfterTrimAndRestart(t *testing.T) {
+	f := newQualityFixture(t, 16, "2")
+	f.ids[0].Weight = 2
+	f.root.Quorum = 12 // 17 votes
+	for _, m := range f.root.Members {
+		if m.NodeID == f.ids[0].RootNodeID {
+			m.Stake = 2
+		}
+	}
+	for _, m := range f.conf.Validators {
+		if m.NodeID == f.ids[0].EVMNodeID {
+			m.Stake = 2
+		}
+	}
+	parent := f.first(t)
+	for i := 0; i < 80; i++ {
+		round := parent.GetRound() + 1
+		if i%10 == 0 {
+			round += 2
+		}
+		child := f.child(t, parent, round, false)
+		h := child.ShardState.Leader.History(child.BlockData.Epoch)
+		last := h[len(h)-1]
+		require.Equal(t, []byte{0xff, 0xff}, last.Voters)
+		if round-parent.GetRound() == 1 {
+			require.NotZero(t, last.Collector)
+			require.Equal(t, child.BlockData.Author, f.root.Members[last.Collector-1].NodeID)
+		} else {
+			require.Zero(t, last.Collector)
+		}
+		require.NoError(t, replayQualityChild(parent, child, f.orch, f))
+		parent = child
+	}
+	require.Len(t, parent.ShardState.Leader.Records, 71)
+	f.commit(t, parent)
+	path := filepath.Join(t.TempDir(), "leader.db")
+	db, err := OpenRootBoltStorageWithDurability(path, RootDurability{})
+	require.NoError(t, err)
+	require.NoError(t, db.WriteBlock(parent, true))
+	require.NoError(t, db.Close())
+	db, err = OpenRootBoltStorageWithDurability(path, RootDurability{})
+	require.NoError(t, err)
+	defer db.Close()
+	tree, err := NewBlockTree(db, f.orch, GenesisPins{}, ProfileHandoff)
+	require.NoError(t, err)
+	store := withTree(&BlockStore{storage: db, orchestration: f.orch}, tree)
+	store.SetLeaderInputs(f)
+	require.NoError(t, store.ValidateQualityReplay())
+
+	head := leaderCheckpoint(t, parent)
+	head.Qc, head.CommitQc = parent.Qc, parent.CommitQc
+	raw, err := types.Cbor.Marshal(head)
+	require.NoError(t, err)
+	var checkpoint abdrc.CommittedBlock
+	require.NoError(t, types.Cbor.Unmarshal(raw, &checkpoint))
+	imported, err := NewRootBlock(&checkpoint, crypto.SHA256, f.orch, ProfileHandoff)
+	require.NoError(t, err)
+
+	live := f.child(t, parent, parent.GetRound()+1, false)
+	for _, cold := range []*ExecutedBlock{tree.Root(), imported} {
+		require.Equal(t, parent.ShardState.Leader, cold.ShardState.Leader)
+		replayed := f.child(t, cold, live.GetRound(), false)
+		require.Equal(t, live.ShardState.Leader, replayed.ShardState.Leader)
+		require.Equal(t, live.RootHash, replayed.RootHash)
+	}
+	forged := *live
+	forged.ShardState.Leader = live.ShardState.Leader.Clone()
+	last := &forged.ShardState.Leader.Records[70]
+	last.Collector = last.Collector%16 + 1
+	require.Error(t, replayQualityChild(parent, &forged, f.orch, f))
 }

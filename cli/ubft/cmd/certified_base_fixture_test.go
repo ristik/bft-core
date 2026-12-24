@@ -34,7 +34,7 @@ const (
 	pinOtherPartition = types.PartitionID(7)
 )
 
-// pinGeneration is a generation with the committing-vote endorsement whose roots have activated epoch 2. Its EVM shard has a certified block in each
+// pinGeneration is a generation with a final-handoff endorsement whose roots have activated epoch 2. Its EVM shard has a certified block in each
 // epoch. Everything is encoded, as an operator has it: the release's trust base and shard configuration, the activation of epoch 2, and the
 // certificate and technical record of block pinBlockNumber, certified in epoch 2. evidence and exported are what a node that executed the block
 // retains for it: the header, the root input and the pair that authorized it, and the pair binding.
@@ -63,7 +63,7 @@ func loadPinGeneration(t *testing.T) *pinGeneration {
 		require.NoError(t, err)
 		return raw
 	}
-	f := q3fixture.New(t, q3fixture.Options{UTB: true, Assignment: true, PeerEVM: true, CertifiedBlock: true, SignedBy: 4,
+	f := q3fixture.New(t, q3fixture.Options{UTBFinal: true, Assignment: true, PeerEVM: true, CertifiedBlock: true, SignedBy: 4,
 		ExtraShards: []q3fixture.ExtraShard{{Partition: pinOtherPartition, Validators: 1}}})
 	entry := f.History.Tip()
 	g := &pinGeneration{trustBase: encode(f.Old), conf: encode(f.ShardConf), body: entry.BodyID(), executionGenesis: [32]byte(bytes.Repeat([]byte{0x55}, 32))}

@@ -75,7 +75,6 @@ jobs:
       - run: python3 -m unittest discover -s deploy/testnet -p test_release_cpu.py -v
       - run: python3 -m unittest discover -s deploy/testnet/faucet -v
       - run: make -C pinned-bft build
-      - run: go build -C pinned-bft -o /tmp/tn-b1genesis ./scripts/b1genesis
       - run: go build -o /tmp/tn-keygen ./deploy/testnet/keygen
       - uses: actions/checkout@v4
         with:
@@ -95,9 +94,40 @@ jobs:
       - name: Verify the complete governed input table against the three pinned sources
         run: python3 deploy/testnet/repin_governed.py --check --bft pinned-bft --contracts pinned-contracts --ureth pinned-ureth
       # Foundry v1.8.1 (the contracts' own CI pin: the registry's runtime bytecode and code hash are protocol surface) is installed above
+      - name: Select compatible offline ceremony tools and check the release pin
+        env:
+          BFT_PIN: ${{ steps.pins.outputs.bft }}
+        run: |
+          source_dir=$(PYTHONPATH=deploy/testnet python3 -c 'import sys; from bridge.ci_generation import ceremony_source; print(ceremony_source(sys.argv[1]))' "$BFT_PIN")
+          package=deploy/testnet
+          if [[ "$source_dir" == . ]]; then
+            echo '::notice::Pre-table pin rejected as expected. Running all offline ceremonies with the candidate tools.'
+            source_dir="$RUNNER_TEMP/ceremony-bft"
+            git worktree add --detach "$source_dir" HEAD
+            package="$source_dir/deploy/testnet"
+            make -C "$source_dir" build
+          fi
+          echo "CEREMONY_PACKAGE=$package" >> "$GITHUB_ENV"
+          echo "CEREMONY_UBFT=$source_dir/build/ubft" >> "$GITHUB_ENV"
+          go build -C "$source_dir" -o /tmp/tn-b1genesis ./scripts/b1genesis
+          # Only the isolated fixture package follows the candidate tools.
+          # Both tools must be built before repinning changes its clean checkout.
+          if [[ "$package" != deploy/testnet ]]; then
+            # The candidate's native closure records have different IDs. Only
+            # the fixture and its reverse pin may differ from the release.
+            fixture_pin=$(python3 -c 'import json; print(json.load(open("xrepo/fixtures.json"))["contracts"]["commit"])')
+            [[ "$fixture_pin" =~ ^[0-9a-f]{40}$ ]]
+            if [[ "$fixture_pin" != "$(git -C pinned-contracts rev-parse HEAD)" ]]; then
+              git -C pinned-contracts fetch --depth 1 --no-recurse-submodules origin "$fixture_pin"
+              git -C pinned-contracts diff --exit-code HEAD "$fixture_pin" -- . \
+                ':!test/p85/fixtures/xrepo-go-native-closure.json' ':!xrepo/bft-core-pin.json'
+              git -C pinned-contracts checkout --detach "$fixture_pin"
+            fi
+            python3 "$package/repin_governed.py" --bft "$source_dir" --contracts pinned-contracts --ureth pinned-ureth
+          fi
       - run: >-
-          python3 deploy/testnet/validate-generation.py
-          --ubft pinned-bft/build/ubft --keygen /tmp/tn-keygen --b1genesis /tmp/tn-b1genesis
+          python3 "$CEREMONY_PACKAGE/validate-generation.py"
+          --ubft "$CEREMONY_UBFT" --keygen /tmp/tn-keygen --b1genesis /tmp/tn-b1genesis
           --check-prometheus --aggregator /tmp/tn-aggregator --pos-contracts pinned-contracts
           --vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-independent.json
         env:
@@ -105,16 +135,16 @@ jobs:
       # the standing-consent (revision 4) ceremony: the same generations with --successor-derivation, whose VR core is the pos16-standing build
       # measured on its own (measurements/vr-hook-pos16-standing*.json); the aggregator and Prometheus probes ran above
       - run: >-
-          python3 deploy/testnet/validate-generation.py
-          --ubft pinned-bft/build/ubft --keygen /tmp/tn-keygen --b1genesis /tmp/tn-b1genesis
+          python3 "$CEREMONY_PACKAGE/validate-generation.py"
+          --ubft "$CEREMONY_UBFT" --keygen /tmp/tn-keygen --b1genesis /tmp/tn-b1genesis
           --pos-contracts pinned-contracts --successor-derivation
           --vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json
         env:
           FOUNDRY_THREADS: '4'
       - name: Verify four- and eight-seat genesis and reproduce the five-seat release
         run: >-
-          python3 deploy/testnet/validate-generation.py
-          --ubft pinned-bft/build/ubft --keygen /tmp/tn-keygen --b1genesis /tmp/tn-b1genesis
+          python3 "$CEREMONY_PACKAGE/validate-generation.py"
+          --ubft "$CEREMONY_UBFT" --keygen /tmp/tn-keygen --b1genesis /tmp/tn-b1genesis
           --pos-contracts pinned-contracts --governed-genesis
           --vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json
         env:

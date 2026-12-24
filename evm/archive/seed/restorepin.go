@@ -24,9 +24,9 @@ type RestorePin struct {
 
 // HistoryProtocol is the protocol tuple to verify a seed's activation bundles under: the deployment's, provisioned independently of the evidence,
 // as a root selects it (#1511 final review B4). pinned is the tuple the operator pins (--utb-protocol-config-id); zero selects the same default a
-// root started without a pin takes, the genesis's UTB tuple (the committing-vote rule). The genesis trust base does not commit the tuple, so the
+// root started without a pin takes, the genesis's UTB tuple (the final-handoff rule). The genesis trust base does not commit the tuple, so the
 // bundles never select it: every activation body carries the chain's tuple (q3format.BodyV3.Config), and the newest one must be the selected
-// tuple, or the seed is refused. A deployment of any other profile (the final-handoff rule, protocol revision 4) must pin it.
+// tuple, or the seed is refused. A deployment of any other profile (protocol revision 4) must pin it.
 func HistoryProtocol(genesis *types.RootTrustBaseV1, pinned q3format.ProtocolConfig, bundles [][]byte) (q3format.ProtocolConfig, error) {
 	var none q3format.ProtocolConfig
 	if genesis == nil {
@@ -34,7 +34,7 @@ func HistoryProtocol(genesis *types.RootTrustBaseV1, pinned q3format.ProtocolCon
 	}
 	protocol := pinned
 	if protocol == none {
-		def, err := q3format.ConfigOf(genesis, q3format.Q3ConfigUTB)
+		def, err := q3format.ConfigOf(genesis, q3format.Q3ConfigUTBFinal)
 		if err != nil {
 			return none, err
 		}

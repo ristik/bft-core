@@ -53,8 +53,6 @@ const (
 type Options struct {
 	// EVMT2 is the EVM shard's T2 timeout; zero keeps the fixture's 2.5 s. A test that needs a recovery path to finish well before a T2 repeat is eligible widens it.
 	EVMT2 time.Duration
-	// UTB makes the activation's protocol tuple the envelope-version-3 one (q3format.Q3ConfigUTB).
-	UTB bool
 	// UTBFinal is UTB with the final-handoff endorsement rule (q3format.Q3ConfigUTBFinal): the proof carries the endorsement in a second certificate.
 	UTBFinal bool
 	// Derived is UTBFinal with protocol revision 4 (q3format.Q3ConfigDerived).
@@ -297,8 +295,6 @@ func (f *Fixture) Protocol() q3format.ProtocolConfig {
 		return q3format.Q3ConfigDerived(Network, f.Genesis)
 	case f.UTBFinal:
 		return q3format.Q3ConfigUTBFinal(Network, f.Genesis)
-	case f.UTB:
-		return q3format.Q3ConfigUTB(Network, f.Genesis)
 	}
 	return q3format.Q3Config(Network, f.Genesis)
 }
@@ -354,11 +350,8 @@ func (f *Fixture) signBlock(t *testing.T, vote *rctypes.RoundInfo, seal *types.U
 	t.Helper()
 	committing := seal.RootChainRoundNumber != 0
 	qc := &rctypes.QuorumCert{VoteInfo: vote, LedgerCommitInfo: seal, Signatures: map[string]hex.Bytes{}}
-	switch {
-	case f.UTBFinal:
+	if f.UTBFinal {
 		qc.Envelope = votesig.EnvelopeUTBFinal
-	case f.UTB:
-		qc.Envelope = votesig.EnvelopeUTB
 	}
 	if f.OldSigning.Scheme == votesig.SchemeDomainBound {
 		vi := votesig.VoteInfo{Epoch: vote.Epoch, Round: vote.RoundNumber, Parent: vote.ParentRoundNumber, Timestamp: vote.Timestamp}
@@ -434,8 +427,7 @@ func New(t *testing.T, o Options) *Fixture {
 	f.Checkpoint = f.Governed || o.Checkpoint || (o.After != nil && o.After.Checkpoint) || (o.Chain != nil && o.Chain.Checkpoint)
 	f.Derived = f.Checkpoint || o.Derived || (o.After != nil && o.After.Derived) || (o.Chain != nil && o.Chain.Derived)
 	f.UTBFinal = f.Derived || o.UTBFinal || (o.After != nil && o.After.UTBFinal) || (o.Chain != nil && o.Chain.UTBFinal)
-	f.UTB = f.UTBFinal || o.UTB || (o.After != nil && o.After.UTB) || (o.Chain != nil && o.Chain.UTB)
-	o.UTB = f.UTB
+	f.UTB = f.UTBFinal
 	switch {
 	case o.After != nil:
 		f.Old, f.OldNodes = o.After.Old, o.After.NewNodes
@@ -790,13 +782,9 @@ func New(t *testing.T, o Options) *Fixture {
 		}
 		unsigned, err := entry.SigBytes()
 		require.NoError(t, err)
-		endorsed := qc
-		qc.Envelope = votesig.EnvelopeUTB
-		if f.UTBFinal { // not in the certificate that commits the handoff but in one of the empty block after it
-			endorsed = f.certify(t, oldCfg, oldEpoch, o.CommitSealRound+2, o.SignedBy, stamp, tree.RootHash())
-			qc.Envelope, endorsed.Envelope = votesig.EnvelopeUTBFinal, votesig.EnvelopeUTBFinal
-			f.Proof.Endorsement = endorsed
-		}
+		endorsed := f.certify(t, oldCfg, oldEpoch, o.CommitSealRound+2, o.SignedBy, stamp, tree.RootHash())
+		qc.Envelope, endorsed.Envelope = votesig.EnvelopeUTBFinal, votesig.EnvelopeUTBFinal
+		f.Proof.Endorsement = endorsed
 		endorsed.UTB = &rctypes.UTBCertificate{Unsigned: unsigned, Signatures: map[string]hex.Bytes{}}
 		for _, n := range f.OldNodes[:o.SignedBy] {
 			endorsed.UTB.Signatures[n.PeerConf.ID.String()], err = n.Signer.SignBytes(unsigned)
@@ -1111,9 +1099,6 @@ func (f *Fixture) SealedLater(t *testing.T, rounds uint64) *Fixture {
 		utbCert := *f.Proof.Endorsement.UTB
 		endorsed.UTB = &utbCert
 		g.Proof.Endorsement = endorsed
-	} else if first.UTB != nil {
-		utbCert := *first.UTB
-		qc.UTB = &utbCert
 	}
 	var err error
 	g.ProofBytes, err = types.Cbor.Marshal(g.Proof)
