@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"sync"
-	"time"
 
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
@@ -219,11 +218,7 @@ func (x *ConsensusManager) onPosControlSubmission(_ context.Context, msg *abdrc.
 // prefetchPosWitness pulls the witness of a queued submission from its submitter (then the other root nodes), within the same bounds
 // as the voters' pull, and drops the submission when it cannot be had. It runs off the consensus loop.
 func (x *ConsensusManager) prefetchPosWitness(store *storage.BlockStore, s posSubmission, gen uint64) {
-	budget := 5 * time.Second
-	if x.params != nil && x.params.LocalTimeout > 0 {
-		budget = x.params.LocalTimeout / 2
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	ctx, cancel := context.WithTimeout(context.Background(), outsideRoundFetchBudget)
 	defer cancel()
 	author := &drctypes.BlockData{Author: s.signer, Epoch: s.epoch}
 	data, err := x.witnesses(ctx, s.witness, x.witnessPeers(author), storage.WitnessBound(s.control.Op))

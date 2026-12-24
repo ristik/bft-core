@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -128,4 +129,11 @@ func TestTheActivationEvidenceRefusesWhatIsNotTheCommittedV3Handoff(t *testing.T
 	require.ErrorIs(t, err, ErrNoQ3Evidence, "epoch 1 is not a successor")
 	_, _, _, err = wired.cm.Q3ActivationEvidence(2)
 	require.ErrorIs(t, err, ErrQ3EvidenceAbsent, "no committed handoff yet")
+	require.ErrorIs(t, err, ErrQ3NoHandoff)
+	_, _, _, err = q3ActivationEvidence(good, f.Claim.Epoch+1, nil)
+	require.ErrorIs(t, err, ErrQ3NoHandoff, "only the previous handoff is committed")
+	good.checkpoint = fmt.Errorf("%w: missing canonical checkpoint", storage.ErrNoHandoffCheckpoint)
+	_, _, _, err = q3ActivationEvidence(good, f.Claim.Epoch, nil)
+	require.ErrorIs(t, err, ErrQ3EvidenceAbsent)
+	require.NotErrorIs(t, err, ErrQ3NoHandoff, "the record is committed even if the checkpoint was lost")
 }

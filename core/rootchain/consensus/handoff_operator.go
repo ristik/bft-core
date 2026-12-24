@@ -1418,7 +1418,7 @@ func (x *ConsensusManager) handoffRecordsForRoundCtx(ctx context.Context, round 
 	// authenticated state alone), executes only on a root holding the candidate the Freeze bound: the leader's own trial included. A leader
 	// that recovered past the Freeze fetches it (and the successor body) first, in every round it leads until it holds them (#1381 review).
 	if control.Phase == "endorsed" {
-		evidenceErr := x.ensureHandoffEvidence(ctx, x.blockStore(), control, func() []peer.ID { return x.evidencePeersOf(parent.BlockData) })
+		evidenceErr := x.ensureHandoffEvidence(ctx, x.blockStore(), control, func() []peer.ID { return x.evidencePeersOf(parent.BlockData) }, x.witnessFetchBudget())
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}

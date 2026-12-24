@@ -139,7 +139,7 @@ func TestColdQuorumFinalizesTheSuccessorEntryAfterRefill(t *testing.T) {
 		return raw, nil
 	}
 	for _, db := range cold {
-		require.ErrorIs(t, x.ensureHandoffEvidence(context.Background(), dbEvidence{db}, control, peers), storage.ErrAssignmentEvidence)
+		require.ErrorIs(t, x.ensureHandoffEvidence(context.Background(), dbEvidence{db}, control, peers, x.witnessFetchBudget()), storage.ErrAssignmentEvidence)
 		raw, err := db.HandoffBody(id[:])
 		require.NoError(t, err)
 		require.Empty(t, raw)
@@ -147,7 +147,7 @@ func TestColdQuorumFinalizesTheSuccessorEntryAfterRefill(t *testing.T) {
 	reachable = true
 	var votes []*abdrc.VoteMsg
 	for i, db := range cold {
-		require.NoError(t, x.ensureHandoffEvidence(context.Background(), dbEvidence{db}, control, peers))
+		require.NoError(t, x.ensureHandoffEvidence(context.Background(), dbEvidence{db}, control, peers, x.witnessFetchBudget()))
 		require.NoError(t, safety(i).CommittingEntryReady(committing), "the holder returned: the committing vote can be made")
 		v, err := vote(i)
 		require.NoError(t, err, "after the refill the cold root makes the committing vote")
@@ -188,7 +188,7 @@ func TestFetchHandoffEvidence(t *testing.T) {
 	db := boltDB(t, "evidence")
 
 	// no fetcher: the need stays open
-	require.ErrorIs(t, x.ensureHandoffEvidence(context.Background(), dbEvidence{db}, control, peers), storage.ErrAssignmentEvidence)
+	require.ErrorIs(t, x.ensureHandoffEvidence(context.Background(), dbEvidence{db}, control, peers, x.witnessFetchBudget()), storage.ErrAssignmentEvidence)
 
 	var asked [][32]byte
 	serve := func(data []byte) {
@@ -200,7 +200,7 @@ func TestFetchHandoffEvidence(t *testing.T) {
 		}
 	}
 	serve([]byte("another body"))
-	require.ErrorIs(t, x.ensureHandoffEvidence(context.Background(), dbEvidence{db}, control, peers), storage.ErrAssignmentEvidence)
+	require.ErrorIs(t, x.ensureHandoffEvidence(context.Background(), dbEvidence{db}, control, peers, x.witnessFetchBudget()), storage.ErrAssignmentEvidence)
 	raw, err := db.HandoffBody(id[:])
 	require.NoError(t, err)
 	require.Empty(t, raw, "nothing retained")
@@ -208,18 +208,18 @@ func TestFetchHandoffEvidence(t *testing.T) {
 	need, err := storage.EvidenceNeedIn(db, control)
 	require.NoError(t, err)
 	serve(body.Encode())
-	staged, err := x.fetchHandoffEvidence(context.Background(), need, peers)
+	staged, err := x.fetchHandoffEvidence(context.Background(), need, peers, x.witnessFetchBudget())
 	require.NoError(t, err)
 	require.Equal(t, body.Encode(), staged.Body)
 	raw, err = db.HandoffBody(id[:])
 	require.NoError(t, err)
 	require.Empty(t, raw, "fetching alone retains nothing")
-	require.NoError(t, x.ensureHandoffEvidence(context.Background(), dbEvidence{db}, control, peers))
+	require.NoError(t, x.ensureHandoffEvidence(context.Background(), dbEvidence{db}, control, peers, x.witnessFetchBudget()))
 	raw, err = db.HandoffBody(id[:])
 	require.NoError(t, err)
 	require.Equal(t, body.Encode(), raw)
 	n := len(asked)
-	require.NoError(t, x.ensureHandoffEvidence(context.Background(), dbEvidence{db}, control, peers))
+	require.NoError(t, x.ensureHandoffEvidence(context.Background(), dbEvidence{db}, control, peers, x.witnessFetchBudget()))
 	require.Len(t, asked, n, "held now: nothing is fetched again")
 	require.Equal(t, [32]byte(id), asked[n-1])
 
@@ -228,18 +228,18 @@ func TestFetchHandoffEvidence(t *testing.T) {
 	withCandidate := *control
 	withCandidate.CandidateDigest = digest[:]
 	serve([]byte("other bytes"))
-	require.ErrorIs(t, x.ensureHandoffEvidence(context.Background(), dbEvidence{db}, &withCandidate, peers), storage.ErrAssignmentEvidence)
+	require.ErrorIs(t, x.ensureHandoffEvidence(context.Background(), dbEvidence{db}, &withCandidate, peers, x.witnessFetchBudget()), storage.ErrAssignmentEvidence)
 	serve([]byte("not a candidate")) // the digest authenticates the bytes; whether they decode is the executor's to judge at H
-	require.NoError(t, x.ensureHandoffEvidence(context.Background(), dbEvidence{db}, &withCandidate, peers))
+	require.NoError(t, x.ensureHandoffEvidence(context.Background(), dbEvidence{db}, &withCandidate, peers, x.witnessFetchBudget()))
 	held, err := db.HandoffCandidate(id[:])
 	require.NoError(t, err)
 	require.Equal(t, []byte("not a candidate"), held)
 
 	// root-only and non-handoff controls need nothing
 	x.witnesses = func(context.Context, [32]byte, []peer.ID, int) ([]byte, error) { t.Fatal("fetched"); return nil, nil }
-	require.NoError(t, x.ensureHandoffEvidence(context.Background(), dbEvidence{db}, control, peers))
-	require.NoError(t, x.ensureHandoffEvidence(context.Background(), dbEvidence{db}, &handoffstate.ControlState{Phase: "idle"}, peers))
-	require.NoError(t, x.ensureHandoffEvidence(context.Background(), dbEvidence{db}, nil, peers))
+	require.NoError(t, x.ensureHandoffEvidence(context.Background(), dbEvidence{db}, control, peers, x.witnessFetchBudget()))
+	require.NoError(t, x.ensureHandoffEvidence(context.Background(), dbEvidence{db}, &handoffstate.ControlState{Phase: "idle"}, peers, x.witnessFetchBudget()))
+	require.NoError(t, x.ensureHandoffEvidence(context.Background(), dbEvidence{db}, nil, peers, x.witnessFetchBudget()))
 }
 
 // #1381 review: a silent first peer spends at most one attempt, and a holder whose transfer needs more than half of the budget (but less than
@@ -327,12 +327,12 @@ func TestEvidenceFetchKeepsWhatAnAttemptGot(t *testing.T) {
 		return nil, errors.New("not held")
 	}
 	peers := func() []peer.ID { return []peer.ID{holder} }
-	first, err := x.fetchHandoffEvidence(context.Background(), need, peers)
+	first, err := x.fetchHandoffEvidence(context.Background(), need, peers, x.witnessFetchBudget())
 	require.ErrorIs(t, err, storage.ErrAssignmentEvidence, "premise: one budget holds the body only")
 	require.Equal(t, body.Encode(), first.Body)
 	require.Empty(t, first.Candidate)
 
-	second, err := x.fetchHandoffEvidence(context.Background(), need, peers)
+	second, err := x.fetchHandoffEvidence(context.Background(), need, peers, x.witnessFetchBudget())
 	require.NoError(t, err)
 	require.Equal(t, body.Encode(), second.Body)
 	require.Equal(t, candidate, second.Candidate)
