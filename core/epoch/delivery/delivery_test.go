@@ -234,3 +234,21 @@ func TestARefusalLogsTheProviderErrorWithEpochAndRequester(t *testing.T) {
 	require.Contains(t, line, `"requester":"`+requester.String()+`"`)
 	require.Contains(t, line, providerErr.Error(), "the provider's own reason is what the field needs")
 }
+
+func TestUncommittedActivationPollIsDebugOnly(t *testing.T) {
+	s, err := NewServer(&fakeProvider{err: errors.Join(ErrNotYetCommitted, errors.New("no handoff"))})
+	require.NoError(t, err)
+	var buf bytes.Buffer
+	for _, level := range []slog.Level{slog.LevelInfo, slog.LevelDebug} {
+		s.WithLogger(slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: level})))
+		_, err := serveOnce(t, s, 2)
+		require.ErrorIs(t, err, ErrBundle)
+		require.Contains(t, err.Error(), "activation unavailable")
+		if level == slog.LevelInfo {
+			require.Empty(t, buf.String())
+		}
+	}
+	require.Contains(t, buf.String(), `"level":"DEBUG"`)
+	require.Contains(t, buf.String(), `"epoch":2`)
+	require.Contains(t, buf.String(), "no handoff")
+}

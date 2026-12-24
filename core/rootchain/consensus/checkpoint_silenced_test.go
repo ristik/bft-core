@@ -362,10 +362,14 @@ func TestCheckpointRootKeepsPaceWhenDutiesArriveAfterTheWait(t *testing.T) {
 	out := c.record(rc.id) // of the returning root only: the host it replaced is stopped
 	require.Eventually(t, func() bool { return out.voted() > 3 }, replayWait, 20*time.Millisecond)
 
-	base, mute := c.net.getFilter(), c.roots[2].node.PeerConf.ID
+	// Withhold exactly one incumbent's vote per round. Every QC still needs
+	// the returning root, but no incumbent looks absent for a whole silence
+	// window (which would correctly trigger early timeouts).
+	base := c.net.getFilter()
+	incumbents := c.roots[:3]
 	c.net.setFilter(func(from, to peer.ID, msg any) bool {
-		_, vote := msg.(*abdrc.VoteMsg)
-		return base(from, to, msg) || vote && from == mute
+		vote, ok := msg.(*abdrc.VoteMsg)
+		return base(from, to, msg) || ok && from == incumbents[vote.VoteInfo.RoundNumber%uint64(len(incumbents))].node.PeerConf.ID
 	})
 	slow.Store(true)
 	// the incumbents can be ahead of the root, in rounds certified before its vote was needed
@@ -396,8 +400,7 @@ func TestCheckpointRootKeepsPaceWhenDutiesArriveAfterTheWait(t *testing.T) {
 			}
 		}()
 	}
-	// Past an epoch's first rounds the leader is one of the voters certified some 20 rounds before. The root's vote is in every certificate only
-	// from here on, so its turn may take longer than the rounds this test needs at least.
+	// Observe a real proposal as well as at least 16 full rounds, regardless of leader order.
 	const least = 16
 	require.Eventually(t, func() bool {
 		round := cm.CurrentRound()

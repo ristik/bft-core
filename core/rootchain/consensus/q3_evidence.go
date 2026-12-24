@@ -32,6 +32,10 @@ var ErrQ3CommittedRecordInvalid = errors.New("the retained committed handoff rec
 // artifacts of a handoff it learnt by state recovery. A stored artifact that cannot be read or is not the committed one is never this.
 var ErrQ3EvidenceAbsent = fmt.Errorf("%w: it is not retained", ErrNoQ3Evidence)
 
+// ErrQ3NoHandoff means the committed tip has no handoff into the requested epoch yet.
+// A committed handoff with missing evidence is only ErrQ3EvidenceAbsent.
+var ErrQ3NoHandoff = fmt.Errorf("%w: no committed checkpoint", ErrQ3EvidenceAbsent)
+
 // Q3ActivationEvidence assembles, from this validator's own committed old tip and the artifacts it retained when it admitted the
 // Freeze, everything the activation of the successor epoch needs beyond the verified history: the link (V3 body, the evidence its
 // candidate rests on, the old committee's commit proof and the selected readiness set), the committed checkpoint the
@@ -69,7 +73,10 @@ func q3ActivationEvidence(src q3EvidenceSource, epoch uint64, endorse func(hando
 	case errors.Is(err, storage.ErrCorruptCommittedRecord):
 		// this root committed a handoff and its own record of it does not decode: no peer can make that good
 		return none, nil, nil, fmt.Errorf("%w: epoch %d: %w", ErrQ3CommittedRecordInvalid, epoch, err)
-	case errors.Is(err, storage.ErrNoHandoffCheckpoint), err == nil && record.Epoch+1 < epoch: // the handoff into the installed epoch is still the committed one
+	case err == storage.ErrNoHandoffCheckpoint, err == nil && record.Epoch+1 < epoch:
+		return none, nil, nil, fmt.Errorf("%w into epoch %d", ErrQ3NoHandoff, epoch)
+	case errors.Is(err, storage.ErrNoHandoffCheckpoint):
+		// The tree wraps the sentinel when it holds the committed record but lacks its canonical checkpoint.
 		return none, nil, nil, fmt.Errorf("%w: no committed checkpoint into epoch %d", ErrQ3EvidenceAbsent, epoch)
 	case err != nil || head == nil || head.Control == nil || head.CommitQc == nil || record.Epoch+1 != epoch:
 		return none, nil, nil, errors.Join(fmt.Errorf("%w: no committed checkpoint into epoch %d", ErrNoQ3Evidence, epoch), err)

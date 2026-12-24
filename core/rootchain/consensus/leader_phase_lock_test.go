@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -282,12 +281,11 @@ func TestRollingRestartRepeatConsumesTheFirstLiveRun(t *testing.T) {
 	q4Slot(t)
 	const hold = 8 // R, in root rounds after the commit: explicit, not an instant resubmission
 	c := newPhaseLockLive(t, 2*time.Second)
-	var armed atomic.Bool
 	var repeatMu sync.Mutex
 	repeats := map[uint64]bool{} // every round the filter saw a T2 repeat proposed in
 	base := c.net.getFilter()
 	c.net.setFilter(func(from, to peer.ID, msg any) bool {
-		if p, ok := msg.(*abdrc.ProposalMsg); ok && armed.Load() && p.Block.Payload != nil {
+		if p, ok := msg.(*abdrc.ProposalMsg); ok && p.Block.Payload != nil {
 			for _, req := range p.Block.Payload.Requests {
 				if req.CertReason == drctypes.T2Timeout {
 					repeatMu.Lock()
@@ -313,10 +311,12 @@ func TestRollingRestartRepeatConsumesTheFirstLiveRun(t *testing.T) {
 		}
 		return si.LastCR.UC.UnicitySeal.RootChainRoundNumber
 	}
-	c.stop(d)
-	c.start(x)
-	armed.Store(true)
 	ingress := survivors[0]
+	// A fixed warm-up can end with a repeat already in flight. Stop just
+	// after a UC change so the next repeat belongs to the new live set.
+	warmUC := lastUC(ingress)
+	require.Eventually(t, func() bool { return lastUC(ingress) > warmUC }, q4bDeadline, 5*time.Millisecond)
+	c.stop(d)
 	start, startUC := c.state(ingress).Round, lastUC(ingress)
 	hash := bytes.Repeat([]byte{0x81}, 32)
 
@@ -326,12 +326,26 @@ func TestRollingRestartRepeatConsumesTheFirstLiveRun(t *testing.T) {
 		defer repeatMu.Unlock()
 		return repeats[round]
 	}
-	require.Eventually(t, func() bool { return isRepeat(c.state(ingress).HighQC) && lastUC(ingress) == startUC }, q4bDeadline, 5*time.Millisecond, "a T2 repeat certified, not yet committed")
+	// All three live votes are necessary. Keep the ingress vote for the
+	// child in flight until the request arrives, so a fast child QC cannot
+	// commit the repeat between observing it and submitting the proof.
+	release := c.net.holdVotes(t, func(from peer.ID, v *abdrc.VoteMsg) bool {
+		parent := v.VoteInfo.GetParentRound()
+		return from == c.id(ingress) && parent > start && isRepeat(parent)
+	})
+	defer release()
+	c.start(x)
+	require.Eventually(t, func() bool {
+		qc := c.state(ingress).HighQC
+		return qc > start && isRepeat(qc)
+	}, q4bDeadline, 5*time.Millisecond, "a T2 repeat certified, not yet committed")
 	highQC := c.state(ingress).HighQC
 	held := phaseLockProof(t, c, c.nodes[c.idx(ingress)].r, hash)
 	require.NotNil(t, held)
 	require.NoError(t, m(ingress).RequestCertification(context.Background(), *held))
 	accepted := c.state(ingress).Round
+	require.Equal(t, startUC, lastUC(ingress), "the repeat must still be uncommitted at acceptance")
+	release()
 	t.Logf("high QC %d when the request was held from round %d, %d rounds after the stop", highQC, accepted, accepted-start)
 
 	// stage one: the first live run commits the repeat, and the same request cannot certify
@@ -343,21 +357,12 @@ func TestRollingRestartRepeatConsumesTheFirstLiveRun(t *testing.T) {
 	committed := c.state(ingress).Round
 	require.False(t, c.certifiedHash(ingress, hash), "the first certificate is the repeat, not the held request")
 	// the repeat that consumed the run was in the branch before the request came: a QC at or above a round says nothing about another branch
-	inChain := func() (uint64, bool) {
+	require.Eventually(t, func() bool {
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		repeatMu.Lock()
-		defer repeatMu.Unlock()
-		for round := range c.chains[c.idx(ingress)] {
-			if repeats[round] && round <= highQC && round > start {
-				return round, true
-			}
-		}
-		return 0, false
-	}
-	require.Eventually(t, func() bool { _, ok := inChain(); return ok }, 10*time.Second, 5*time.Millisecond, "a recorded T2 repeat at or below the high QC %d is in the committed chain", highQC)
-	repeat, _ := inChain()
-	t.Logf("repeat of round %d in the committed chain", repeat)
+		_, ok := c.chains[c.idx(ingress)][highQC]
+		return ok
+	}, 10*time.Second, 5*time.Millisecond, "the certified T2 repeat at round %d is in the committed chain", highQC)
 	view, enabled, err := m(ingress).RequestView(q3fixture.PartitionID, types.ShardID{})
 	require.NoError(t, err)
 	require.True(t, enabled)

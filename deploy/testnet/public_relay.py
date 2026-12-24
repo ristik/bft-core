@@ -24,15 +24,33 @@ SEND_WIDTH = 4
 LARGE_SEND_GROUPS = 2
 RETRY_AFTER = 5
 FINALIZED_LAG_BLOCKS = 2
+HEAD_WAIT = .25
+HEAD_TTL = .12
 CONTROL_BYTES = 16 << 10
 HASH = re.compile(r'0x[0-9a-fA-F]{64}')
 QUANTITY = re.compile(r'0x(?:0|[1-9a-fA-F][0-9a-fA-F]{0,15})')
 BRIDGE_PREFLIGHT = {'eth_call', 'eth_estimateGas'}
 LOOKUP_HASH_FIELD = {'eth_getTransactionReceipt': 'transactionHash', 'eth_getTransactionByHash': 'hash'}
+STATE_READS = {'eth_getBalance', 'eth_getCode', 'eth_getTransactionCount', 'eth_call', 'eth_estimateGas'}
+
+
+def reads_latest(method, params):
+    if method == 'eth_blockNumber':
+        return True
+    if method == 'eth_getBlockByNumber':
+        return bool(params) and params[0] == 'latest'
+    if method in STATE_READS:
+        return (len(params) < 2 or params[1] in (None, 'latest') or
+                method == 'eth_getTransactionCount' and params[1] == 'pending')
+    return False
 
 
 class Unavailable(ValueError):
     """A backend failed transport, protocol or network identity checks."""
+
+
+class ProbeTimeout(Unavailable):
+    """The peer missed an individual RPC deadline."""
 
 
 class BroadcastBusy(Unavailable):
@@ -137,6 +155,10 @@ class Relay:
         self.send_slots = threading.BoundedSemaphore(SEND_GROUPS)
         self.large_send_slots = threading.BoundedSemaphore(LARGE_SEND_GROUPS)
         self.read_pool = ThreadPoolExecutor(max_workers=READ_SLOTS)
+        self.head_pool = ThreadPoolExecutor(max_workers=max(1, len(self.urls)))
+        self.head_lock = threading.Lock()
+        self.head_sample = (0, {})
+        self.served = (0, 0)  # expiry, highest corroborated answer in this process
         self.send_pool = ThreadPoolExecutor(max_workers=SEND_GROUPS)
         self.peer_pool = ThreadPoolExecutor(max_workers=SEND_GROUPS * SEND_WIDTH)
         self.resolver_pool = ThreadPoolExecutor(max_workers=max(1, len(self.urls)))
@@ -144,6 +166,7 @@ class Relay:
 
     def close(self):
         self.read_pool.shutdown()
+        self.head_pool.shutdown()
         self.send_pool.shutdown()
         self.peer_pool.shutdown()
         self.resolver_pool.shutdown()
@@ -210,9 +233,15 @@ class Relay:
             if max_bytes is not None and len(raw) > max_bytes:
                 raise ResponseTooLarge(f'upstream answer above {max_bytes} bytes')
             reply = json.loads(raw)
-        except (Unavailable, ResponseTooLarge):
+        except ResponseTooLarge:
             raise
         except (OSError, HTTPException, ValueError) as exc:
+            # A connect can also finish just after the deadline, or the
+            # watchdog can close the socket before its timeout fires.
+            if time.monotonic() >= deadline or isinstance(exc, TimeoutError) or isinstance(exc.__cause__, TimeoutError):
+                raise ProbeTimeout('validator RPC timed out') from exc
+            if isinstance(exc, Unavailable):
+                raise
             raise Unavailable('validator transport or JSON failure') from exc
         if isinstance(reply, dict) and reply.get('jsonrpc') == '2.0' and reply.get('id') == 1:
             error = reply.get('error')
@@ -290,6 +319,75 @@ class Relay:
             raise Unavailable('validator head unavailable')
         return head
 
+    def sample_heads(self, deadline):
+        now = time.monotonic()
+        with self.lock:
+            healthy = [url for url in self.urls if self.retry_at.get(url, 0) <= now]
+        until = now + min(HEAD_WAIT, remaining(deadline) / 4)
+        jobs = {self.head_pool.submit(self.head, url, until): url for url in healthy}
+        done, pending = wait(jobs, timeout=max(0, until - time.monotonic()))
+        for job in pending:
+            if not job.cancel():  # never penalize a probe still in the queue
+                self.health(jobs[job], False)
+        heads = {}
+        for job in done:
+            try:
+                heads[jobs[job]] = job.result()
+            except (Unavailable, ResponseTooLarge):
+                self.health(jobs[job], False)
+        ordered = sorted(heads.values(), reverse=True)
+        if len(ordered) >= 3 and ordered[0] > ordered[1] + FINALIZED_LAG_BLOCKS:
+            heads = {url: height for url, height in heads.items() if height != ordered[0]}
+        return heads
+
+    def cached_heads(self):
+        with self.lock:
+            now = time.monotonic()
+            expires, sample = self.head_sample
+            until, floor = self.served
+            heads = {url: h for url, h in sample.items() if self.retry_at.get(url, 0) <= now}
+            return now < expires and (now >= until or max(heads.values(), default=0) >= floor), heads
+
+    def live_heads(self, deadline):
+        """One refresh at a time. A newer answer can invalidate even a warm sample."""
+        if len(self.urls) < 2:
+            return {}
+        fresh, heads = self.cached_heads()
+        if not fresh and self.head_lock.acquire(timeout=min(HEAD_WAIT + .02, remaining(deadline) / 4)):
+            try:
+                fresh, heads = self.cached_heads()
+                if not fresh:
+                    with self.lock:
+                        served = self.served
+                    heads = self.sample_heads(deadline)
+                    with self.lock:
+                        # Give a floor one refresh to find a covering peer. A
+                        # vanished or false tip must not force repeated probes.
+                        if self.served == served and max(heads.values(), default=0) < served[1]:
+                            self.served = (0, 0)
+                        self.head_sample = (time.monotonic() + HEAD_TTL, heads)
+            finally:
+                self.head_lock.release()
+        if heads:
+            return heads
+        expires, finalized = self.finality
+        return finalized if time.monotonic() < expires else {}
+
+    def note_height(self, url, height, deadline):
+        if height is None or len(self.urls) < 2:
+            return
+        if self.head_sample[0] <= time.monotonic() <= deadline - 4 * HEAD_WAIT:
+            self.live_heads(deadline)
+        with self.lock:
+            now = time.monotonic()
+            expires, heads = self.head_sample
+            others = [h for peer, h in heads.items() if peer != url]
+            if expires <= now or not others or height > max(others) + FINALIZED_LAG_BLOCKS:
+                return
+            until, floor = self.served
+            if now >= until or height >= floor:
+                self.served = (now + RETRY_AFTER, height)
+
     def covers(self, url, method, params, deadline):
         """Check coverage for reads where a lagging node could give a misleading answer."""
         block = params[0] if params else None
@@ -332,7 +430,14 @@ class Relay:
         miss = None
         error = None
         urls = self.freshest_read_order(deadline)
+        heads = self.live_heads(deadline) if reads_latest(method, params) else {}
+        if heads:
+            urls.sort(key=lambda url: -heads.get(url, -1))
+        revert_height = -1
         for index, url in enumerate(urls):
+            # A revert at the current tip must not turn into success on older state.
+            if heads.get(url, -1) < revert_height:
+                break
             if time.monotonic() >= deadline:
                 break
             # Start bridge preflight on the healthiest peer with the full
@@ -340,7 +445,15 @@ class Relay:
             # peer at a short timeout can exhaust an otherwise sufficient budget.
             attempt = deadline if method in BRIDGE_PREFLIGHT else fair_slice(deadline, len(urls) - index)
             try:
-                self.identity(url, attempt)
+                try:
+                    self.identity(url, attempt)
+                except ProbeTimeout:
+                    # A shared refresh sends a burst of connections to the leader.
+                    # Retry a timed-out identity probe once within its original
+                    # slice before falling back to a known older head.
+                    if index or url not in heads or time.monotonic() >= attempt:
+                        raise
+                    self.identity(url, attempt)
                 if finalized_block is not None and not self.finalized_covers(url, finalized_block, attempt):
                     self.health(url, True)
                     continue
@@ -353,7 +466,10 @@ class Relay:
                 reply = self.rpc(url, body, attempt, max_bytes=max_bytes, timeout=METHOD_TIMEOUT)
                 self.health(url, True)
                 if 'error' in reply:
-                    if covered and error is None:
+                    if covered and method in BRIDGE_PREFLIGHT and reply['error'].get('code') == 3:
+                        error = reply
+                        revert_height = heads.get(url, -1)
+                    elif covered and error is None:
                         error = reply
                     continue
                 result = reply['result']
@@ -388,6 +504,11 @@ class Relay:
                     number = quantity(block)
                     if number is None or self.head(url, attempt) < number:
                         continue
+                    self.note_height(url, number, deadline)
+                elif method == 'eth_blockNumber':
+                    self.note_height(url, quantity(result), deadline)
+                elif method in {'eth_getBlockByNumber', 'eth_getBlockByHash'} and isinstance(result, dict):
+                    self.note_height(url, quantity(result.get('number')), deadline)
                 return reply
             except Unavailable:
                 self.health(url, False)
