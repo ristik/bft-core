@@ -261,7 +261,7 @@ with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
             assert int(plan['pos']['minTopUp']) == 10**18
             assert sorted(int(row['principal']) for row in plan['identities']) == [
                 minimum, minimum, *[20000*minimum]*3]
-            assert [profile[k] for k in ('electGas','hookRecordGas','systemGas','hRecords')] == [71000000,8000000,230000000,16]
+            assert [profile[k] for k in ('electGas','hookRecordGas','systemGas','hRecords')] == [96000000,8000000,256000000,16]
         if document.get("utb"):
             expected.add(utb_protocol.MANIFEST)
             pin = document['utb']['protocol_config_id']

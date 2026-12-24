@@ -4,8 +4,8 @@
 
 The regen13 tag pins ureth
 `4deacd8dc3fac2c89dc415ac67b32b2d83af75dc` and governed contracts
-`6504a1a722052d053cd96e7a2025d47522ed55e6`. The three VR measurements
-below identify the contracts revision that produced their fixtures,
+`6504a1a722052d053cd96e7a2025d47522ed55e6`. The original three VR
+measurements used the fixtures from
 `c3962a906e79e7d3933e0c2acf5cd412f8e92f93`. Each recorded SHA-256
 matches the fixture in both release checkouts.
 
@@ -14,7 +14,7 @@ After that tag, the package moved to ureth
 The download change leaves the execution rules and measured fixtures
 unchanged. The forwarding test feature stays off in release builds.
 
-The package now pairs ureth `d5ab7e4dda2e4766f1605602cf90d5c04ba8ac6d`
+The portable build paired ureth `d5ab7e4dda2e4766f1605602cf90d5c04ba8ac6d`
 with governed contracts `aca1eb3ae3a81a239e1a3123de3ef295c6aa4236`.
 Ureth #156 enables portable blst through Cargo features. The lockfile,
 execution rules and measured hook fixtures are unchanged. The two issuer
@@ -26,23 +26,37 @@ The separate 16-seat governed replay used contracts
 `bb454dce47cf2a0c0e023834eece72e1161e902c` and ureth
 `674d2143835ae182a70ed5e39b9ff78407bf4312`. The tag preserves the
 same production contract sources and the same ureth tree.
-The governed allocation verifies the queue and selection separately.
+
+## Fine voting at 16 seats
+
+The package pairs contracts `5c88f257952ba7cf3e18f5a6f0f621a378f2ba50`
+with ureth `2cc22dd96bfc464f1994d07d9c8db434c761d71c`. Only ureth tests
+and test data changed from the portable build. Both issuer measurements
+remain applicable. The PoA hook fixture is unchanged. The governed
+allocation verifies the queue and selection separately.
 Use the vr_hook_measurement command below on each build twice. Set
 VR_HOOK_MODULE_CODE_HASH to the deployed adapter
-`0x96a49aba6700eee9fbd8d59d6d3a299caccb6bcca7e80f6f40297c75e41aa4d3`
-for both PoS builds. Each pair of outputs matched byte for byte.
+`0x9608bec6efa152d5db0dccc80aac2673e376c3ff75116837cbd3940454155763`
+for both PoS builds. Each pair matched byte for byte after updating
+the first run's source description to the final contracts revision.
+The fixture hashes and measurements matched as emitted.
 
 | Build | Batch minimum | Amortized per record | Repair-inclusive elect |
 |---|---:|---:|---:|
 | poa | 70,609,330 | 2,758,177 | 15,890,148 |
-| pos | 63,904,440 | 4,992,535 | 23,630,133 |
-| pos-standing | 101,308,930 | 7,914,761 | 23,630,133 |
+| pos | 63,904,440 | 4,992,535 | 31,370,118 |
+| pos-standing | 101,308,930 | 7,914,761 | 31,370,118 |
 
-For the governed generation, the 10M adapter sits inside the 71M election
-budget. The mixed 16-seat replay required 56,484,776 election gas.
-Adding 25% gives 70,605,970 and leaves 394,030 gas in that budget.
-Reserve 16 × 8M plus 150,000 for the cursor, giving 199,150,000 for the hook.
-B1 and record import take the requirement to 225,952,168. Allocate 230M
+Both PoS builds measured 21,686,093 on the module path. The standing
+build peaked at 25,062,314 with native repair. The repair model sets
+the larger requirement of 25,096,094 for both builds before the 25%
+allowance. Governed elections also run the quality gate and reader.
+The cold 16-seat replay with uneven raises, four applicants and a full
+queue required 62,614,038 election gas including nested call reserves.
+At 1.5 times that threshold the minimum is 93,921,057. Reserve 96M for
+the election, including the 16M adapter. Reserve another 16 × 8M for
+records and 150,000 for the cursor, giving 224,150,000 for the hook.
+B1 and record import take the requirement to 250,952,168. Allocate 256M
 system gas with ordinary gas on top.
 
 ## Historical election clocks
