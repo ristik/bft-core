@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -37,6 +38,9 @@ type pacePacket struct {
 type paceConn struct {
 	*skewedConn
 	delay    time.Duration
+	far      time.Duration // the one-way delay of all links of the first root, if set
+	farID    func() peer.ID
+	proc     time.Duration // the mean time a host spends on a message
 	links    map[peer.ID]*paceLink
 	bytes    *atomic.Int64 // encoded bytes handed to the network, once per remote receiver
 	messages *atomic.Int64
@@ -78,7 +82,11 @@ func (w *paceConn) Send(_ context.Context, msg any, to ...peer.ID) error {
 			}()
 		}
 		w.mu.Unlock()
-		d := float64(w.delay) * (1 + 0.1*rand.NormFloat64())
+		base := w.delay
+		if w.far > 0 && (w.id == w.farID() || id == w.farID()) {
+			base = w.far
+		}
+		d := float64(base)*(1+0.1*rand.NormFloat64()) + float64(w.proc)*(0.5+rand.Float64())
 		l.q <- pacePacket{at: time.Now().Add(time.Duration(max(d, 0))), msg: msg}
 	}
 	if remote > 0 {
@@ -121,6 +129,7 @@ type paceResult struct {
 	RoundsQC              int // rounds of the window that ended by a certificate
 	TimeoutRounds         int
 	EVM, Aggregator       paceQuantiles
+	FarVotes              float64 // share of the certificates with the first root's vote
 	Votes                 float64 // mean signers per certificate
 	Seconds               float64
 	RoundsPerHour         float64
@@ -143,7 +152,16 @@ func TestRootPace(t *testing.T) {
 		t.Skip("set BFT_PACE to roots/offline/pace/delay/policy/aggregators, ...")
 	}
 	for _, cell := range strings.Split(cells, ",") {
-		t.Run(strings.ReplaceAll(cell, "/", "-"), func(t *testing.T) { measurePace(t, cell) })
+		if os.Getenv("BFT_PACE_REAL") != "" {
+			t.Run(strings.ReplaceAll(cell, "/", "-"), func(t *testing.T) { measurePace(t, cell) })
+			continue
+		}
+		// on the test clock: it stands still while any goroutine computes or writes, so a busy host cannot stretch a round. What a real host
+		// spends on a message is added to the link (BFT_PACE_PROC).
+		synctest.Test(t, func(t *testing.T) {
+			time.Sleep(time.Until(time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)))
+			measurePace(t, cell)
+		})
 	}
 }
 
@@ -168,7 +186,8 @@ func measurePace(t *testing.T, cell string) {
 	defer close(stop)
 	setup := func(c *q4bLive) {
 		c.link = func(i int, r *q3Replica) RootNet {
-			return &paceConn{skewedConn: c.net.connect(r.id()), delay: time.Duration(res.DelayMS) * time.Millisecond, links: map[peer.ID]*paceLink{},
+			return &paceConn{skewedConn: c.net.connect(r.id()), delay: time.Duration(res.DelayMS) * time.Millisecond, far: time.Duration(traceEnvInt(t, "BFT_PACE_FAR", 0)) * time.Millisecond,
+				farID: func() peer.ID { return c.nodes[0].r.id() }, proc: time.Duration(traceEnvInt(t, "BFT_PACE_PROC", 0)) * time.Millisecond, links: map[peer.ID]*paceLink{},
 				bytes: &out, messages: &messages, timeouts: &timeouts, stop: stop}
 		}
 	}
@@ -190,6 +209,10 @@ func measurePace(t *testing.T, cell string) {
 			m.paceWaiting = true
 		case "now": // both, as soon as the certificate is there
 			m.paceBranch, m.paceWaiting, short = true, true, time.Millisecond
+		case "w500", "w600": // as halfw, but a round lasts at least this long
+			m.paceBranch, m.paceWaiting = true, true
+			ms, _ := strconv.Atoi(res.Policy[1:])
+			short = time.Duration(ms) * time.Millisecond
 		default:
 			t.Fatalf("unknown policy %q", res.Policy)
 		}
@@ -347,6 +370,9 @@ func measurePace(t *testing.T, cell string) {
 		if b, err := watch.blockStore().Block(r - 2); err == nil && b.BlockData.Qc != nil {
 			signers += len(b.BlockData.Qc.Signatures)
 			certs++
+			if _, yes := b.BlockData.Qc.Signatures[c.nodes[0].r.id().String()]; yes {
+				res.FarVotes++
+			}
 		}
 	}
 	measuring.Store(false)
@@ -375,6 +401,7 @@ func measurePace(t *testing.T, cell string) {
 	res.RoundsPerHour = float64(len(ds)) / hours
 	if certs > 0 {
 		res.Votes = float64(signers) / float64(certs)
+		res.FarVotes /= float64(certs)
 	}
 	for r := from; r < from+window; r++ {
 		if selector.RecoveryRunStart(r) {
