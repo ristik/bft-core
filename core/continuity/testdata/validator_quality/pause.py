@@ -172,7 +172,7 @@ def constructed():
     five((0,), (1, 2, 3, 4), [4, 2, 2, 2, 1], "group-above-allowance", PAUSE)
     five((1, 4), (0, 2, 3), [3, 2, 2, 2, 1], "two-of-uneven-weight", GROUP)
 
-    # Main windows, 16 members. Pooled over nine members: 9*mi*to against 27*mo*ti.
+    # Main windows, 16 members. The base case pools the eleven members 5 to 15, all with the same counts.
     def sixteen(inside, bad, outside_bad):
         rows = []
         for i in range(16):
@@ -224,7 +224,8 @@ def constructed():
     add("collectors-exact-half", PAUSE, "test", [1] * 4, drops, samples=[(k % 2, range(4)) for k in range(32)])
     add("evm-turns-short", PAUSE, "test", [1] * 4, drops, evm=[(8, 0), (8, 0), (3, 0), (3, 0)])
     add("evm-turns-enough", GROUP, "test", [1] * 4, drops, evm=[(8, 0), (8, 0), (4, 0), (4, 0)])
-    add("evm-poor", PAUSE, "test", [1] * 4, drops, evm=[(8, 0), (8, 0), (8, 2), (8, 2)])
+    # Six of eight is neither poor nor healthy.
+    add("evm-below-seven-eighths", PAUSE, "test", [1] * 4, drops, evm=[(8, 0), (8, 0), (8, 2), (8, 2)])
     # Voting: three of four collectors saw both members in too few certificates.
     add("votes-below-seven-eighths", PAUSE, "test", [1] * 4, drops,
         samples=[(c, [0, 1, 2, 3] if k > 3 else [0, 1, 2 + k % 2]) for k in range(8) for c in range(4)])
