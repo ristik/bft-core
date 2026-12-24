@@ -1019,15 +1019,15 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 			x.msgSeq++
 			x.shadow.begin(msg, x.msgSeq, x.pacemaker.GetCurrentRound())
 			handled := time.Now()
-			var polledRecovery bool
+			var polledRecovery, used bool
 			var err error
 			if rsp, ok := msg.(*abdrc.StateMsg); ok {
 				x.checkResumeState(ctx, rsp, origin) // a resume cross-check reads every peer state it is given, solicited or not (#1611)
-				if polledRecovery, err = x.beginPolledRecovery(ctx, rsp, origin, now); errors.Is(err, errRecoveryWrite) {
+				if polledRecovery, used, err = x.beginPolledRecovery(ctx, rsp, origin, now); errors.Is(err, errRecoveryWrite) {
 					return err
 				}
 			}
-			if err == nil {
+			if err == nil && !used {
 				err = x.handleRootNetMsg(ctx, msg)
 			}
 			if polledRecovery && err != nil {

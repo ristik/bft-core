@@ -405,6 +405,7 @@
  "TestStuckRoundKeepsTheRecoveryItCauses": 1.1,
  "TestStuckRoundRequestsHaveAPause": 3.6,
  "TestStuckRoundStaysInALaterRound": 1.2,
+ "TestStuckRoundUsesAnAnswerOnce": 3.3,
  "TestStuckRoundWithoutTheBlock": 1.1,
  "TestSubSecondRoundsNeverDriftPastTheVoterSkew": 0,
  "TestSubmitPosControlSignsRetainsTheWitnessAndQueues": 0.0,

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,7 +37,7 @@ type stuckRoot struct {
 
 type storeFaults struct {
 	lost        uint64 // the round of a kept block that is not there
-	certificate uint64 // the round of a block that cannot be stored with its certificate
+	certificate uint64 // the round of a block that cannot be stored with its certificate, the first time
 	commit      error
 }
 
@@ -55,6 +56,7 @@ func (f stuckStore) VoteBlocks(epoch uint64) (map[uint64]*drctypes.BlockData, er
 
 func (f stuckStore) WriteBlock(block *storage.ExecutedBlock, root bool) error {
 	if block.Qc != nil && block.GetRound() == f.s.faults.certificate {
+		f.s.faults.certificate = 0
 		return errors.New("injected")
 	}
 	return f.BoltDB.WriteBlock(block, root)
@@ -137,7 +139,8 @@ func (s *stuckRoot) give(t *testing.T, rsp *abdrc.StateMsg) (bool, error) {
 	defer func() { cancel(); <-done }()
 	now := time.Now()
 	s.follow.requested, s.follow.until = s.collector, now.Add(time.Second)
-	return s.beginPolledRecovery(ctx, rsp, messageOrigin{from: s.collector, known: true}, now)
+	started, _, err := s.beginPolledRecovery(ctx, rsp, messageOrigin{from: s.collector, known: true}, now)
+	return started, err
 }
 
 func (s *stuckRoot) requireRecovered(t *testing.T) {
@@ -216,7 +219,7 @@ func TestStuckRoundIgnoresFalseAnswers(t *testing.T) {
 		{"late", messageOrigin{from: s.collector, known: true}, now},
 	} {
 		s.follow.requested, s.follow.until = s.collector, test.until
-		started, err := s.beginPolledRecovery(t.Context(), clone(t, s.answer), test.origin, now)
+		started, _, err := s.beginPolledRecovery(t.Context(), clone(t, s.answer), test.origin, now)
 		require.NoError(t, err, test.name)
 		require.False(t, started, test.name)
 		require.Equal(t, committed, s.blockStore().CommittedRound(), test.name)
@@ -305,6 +308,7 @@ type answeringNet struct {
 	*testnetwork.MockNet
 	collector peer.ID
 	answer    *abdrc.StateMsg // nil: the collector is silent too
+	once      bool            // silent after one answer
 }
 
 func (n *answeringNet) TrackOrigins()                          {}
@@ -312,6 +316,9 @@ func (n *answeringNet) TakeOrigin(any) (peer.ID, uint64, bool) { return n.collec
 func (n *answeringNet) Send(ctx context.Context, msg any, to ...peer.ID) error {
 	if _, ok := msg.(*abdrc.StateRequestMsg); ok && n.answer != nil && slices.Contains(to, n.collector) {
 		n.Receive(n.answer)
+		if n.once {
+			n.answer = nil
+		}
 	}
 	return n.MockNet.Send(ctx, msg, to...)
 }
@@ -419,6 +426,46 @@ func TestStuckRoundKeepsTheRecoveryItCauses(t *testing.T) {
 	require.Equal(t, s.answer.CommittedHead.CommitQc.GetRound(), target.qc.GetRound())
 	require.False(t, target.lock)
 	require.NotEmpty(t, s.asked())
+}
+
+// The answer behind such a replay does not serve the recovery the replay began as well: that one waits for a fresh answer.
+func TestStuckRoundUsesAnAnswerOnce(t *testing.T) {
+	s := stuckRootOf(t, true)
+	certificate := s.answer.CommittedHead.CommitQc.GetRound()
+	for id := range s.replicas {
+		if id != s.id {
+			s.transport.collector = id // the root itself is the collector, so another one answers
+		}
+	}
+	tc := &drctypes.TimeoutCert{Timeout: drctypes.NewTimeout(certificate+3, s.trustBase.Load().Epoch, s.blockStore().GetHighQc())}
+	require.NoError(t, s.db.WriteTC(tc))
+	s.faults.certificate = certificate
+	var installs, asked atomic.Int64
+	hook := func() error {
+		installs.Add(1)
+		asked.Store(int64(len(s.asked())))
+		return nil
+	}
+	s.recoveryBeforeSwap.Store(&hook)
+	s.transport.once = true
+	stop, ended := s.run(t, s.answer)
+	defer stop()
+	require.Eventually(t, func() bool { return installs.Load() > 0 && int64(len(s.asked())) > asked.Load()+recoveryBatchSize },
+		60*time.Second, 5*time.Millisecond, "the recovery asks, and asks again")
+	require.EqualValues(t, 1, installs.Load())
+	target := s.recovery.currentTarget()
+	require.Equal(t, certificate, target.qc.GetRound())
+	require.False(t, target.lock)
+	require.NotNil(t, s.recovery.tick())
+	require.Less(t, s.blockStore().GetHighQc().GetRound(), certificate)
+	require.Equal(t, tc.GetRound()+1, s.pacemaker.GetCurrentRound())
+	require.Empty(t, s.transport.SentMessages(network.ProtocolRootProposal))
+
+	s.transport.Receive(clone(t, s.answer))
+	require.Eventually(t, func() bool { return installs.Load() == 2 && !s.recovery.InRecovery() }, 60*time.Second, 5*time.Millisecond)
+	stop()
+	<-ended
+	s.requireRecovered(t)
 }
 
 // At the start the same failure asks for nothing: the first round has not begun.

@@ -127,36 +127,45 @@ func (x *ConsensusManager) askPeerState(ctx context.Context, now time.Time, wait
 // follower without them the QC is a recovery trigger: the normal response path
 // verifies the entire head and stages execution of its pending ancestry before
 // it writes state. An error that wraps errRecoveryWrite ends the process.
-func (x *ConsensusManager) beginPolledRecovery(ctx context.Context, rsp *abdrc.StateMsg, origin messageOrigin, now time.Time) (bool, error) {
+//
+// targeted reports that the answer began the recovery it is to complete. used
+// reports that the answer has had its effect and must not be handled further:
+// a recovery the replay began takes only a fresh one.
+func (x *ConsensusManager) beginPolledRecovery(ctx context.Context, rsp *abdrc.StateMsg, origin messageOrigin, now time.Time) (targeted, used bool, _ error) {
 	if x.recovery.InRecovery() || !origin.known || origin.from != x.follow.requested || !now.Before(x.follow.until) ||
 		rsp == nil || rsp.CommittedHead == nil || rsp.CommittedHead.Block == nil {
-		return false, nil
+		return false, false, nil
 	}
 	x.follow.requested = "" // one candidate response per poll
 	head := rsp.CommittedHead
 	store := x.blockStore()
 	if head.Block.Epoch != x.InstalledRootEpoch() || head.GetRound() <= store.CommittedRound() {
-		return false, nil
+		return false, false, nil
 	}
 	qc := head.CommitQc
 	if qc == nil || qc.VoteInfo == nil || qc.VoteInfo.Epoch != head.Block.Epoch || qc.GetCommitRound() != head.GetRound() || qc.GetRound() < store.GetHighQc().GetRound() {
-		return false, nil
+		return false, false, nil
 	}
 	if err := qc.VerifyWith(x.trustBaseStore); err != nil {
-		return false, fmt.Errorf("verify polled peer QC: %w", err)
+		return false, false, fmt.Errorf("verify polled peer QC: %w", err)
 	}
-	if replayed, err := x.replayToPolled(ctx, qc); replayed || errors.Is(err, errRecoveryWrite) {
-		return false, err
-	} else if err != nil {
+	replayed, err := x.replayToPolled(ctx, qc)
+	if replayed || errors.Is(err, errRecoveryWrite) {
+		return false, true, err
+	}
+	if err != nil {
 		x.log.DebugContext(ctx, "the kept blocks do not bring this root to the polled certificate", "certificate", qc.GetRound(), logger.Error(err))
 	}
+	if x.recovery.InRecovery() { // begun by the failed replay
+		return false, true, nil
+	}
 	if !x.IsCheckpointFollower() {
-		return false, nil
+		return false, false, nil
 	}
 	if err := rsp.CanRecoverToRound(qc.GetRound()); err != nil {
-		return false, err
+		return false, false, err
 	}
-	return x.recovery.setTarget(recoveryTarget{qc: qc, trigger: qc}), nil
+	return x.recovery.setTarget(recoveryTarget{qc: qc, trigger: qc}), false, nil
 }
 
 // replayToPolled brings this root to a verified certificate above its highest one with the blocks it kept with its votes.

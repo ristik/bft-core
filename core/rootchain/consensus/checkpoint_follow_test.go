@@ -61,7 +61,7 @@ func TestCheckpointFollowerCatchesUpAndReopensWithoutSigning(t *testing.T) {
 	now := time.Now()
 	m := follower.manager
 	m.follow.requested, m.follow.until = responder.id(), now.Add(time.Second)
-	targeted, err := m.beginPolledRecovery(t.Context(), state, messageOrigin{from: responder.id()}, now)
+	targeted, _, err := m.beginPolledRecovery(t.Context(), state, messageOrigin{from: responder.id()}, now)
 	require.NoError(t, err)
 	require.False(t, targeted, "an unauthenticated reply supplies no recovery trigger")
 
@@ -72,7 +72,7 @@ func TestCheckpointFollowerCatchesUpAndReopensWithoutSigning(t *testing.T) {
 	head.CommitQc = &qc
 	bad.CommittedHead = &head
 	origin := messageOrigin{from: responder.id(), known: true}
-	targeted, err = m.beginPolledRecovery(t.Context(), &bad, origin, now)
+	targeted, _, err = m.beginPolledRecovery(t.Context(), &bad, origin, now)
 	require.ErrorContains(t, err, "verify polled peer QC")
 	require.False(t, targeted)
 	checkHeadAtAnchor := func() {
@@ -84,7 +84,7 @@ func TestCheckpointFollowerCatchesUpAndReopensWithoutSigning(t *testing.T) {
 	checkHeadAtAnchor()
 
 	m.follow.requested, m.follow.until = responder.id(), now.Add(time.Second)
-	targeted, err = m.beginPolledRecovery(t.Context(), state, origin, now)
+	targeted, _, err = m.beginPolledRecovery(t.Context(), state, origin, now)
 	require.NoError(t, err)
 	require.True(t, targeted)
 	require.NoError(t, m.onStateResponse(ctx, state))
