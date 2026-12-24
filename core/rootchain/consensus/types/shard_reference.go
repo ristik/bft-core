@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -34,6 +35,16 @@ type ShardReference struct {
 
 // Known reports whether a record of the shard has been certified.
 func (r ShardReference) Known() bool { return r.Round != 0 }
+
+// T2TimeElapsed tests the time half of T2 against the certified parent's
+// whole seconds. Subtract before comparing and round fractional waits up.
+func (r ShardReference) T2TimeElapsed(parentTime uint64, timeout time.Duration) bool {
+	if !r.Known() || parentTime < r.Time || timeout <= 0 {
+		return false
+	}
+	seconds := uint64((timeout-1)/time.Second) + 1
+	return parentTime-r.Time >= seconds
+}
 
 // Next is the reference in a child of the block r belongs to, before the child changes anything. qc is the certificate for that block, the
 // one the child carries. This is the one definition of pending: the shards whose Next is Inherited are pending in the child, and they are

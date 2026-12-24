@@ -81,8 +81,8 @@ func checkPendingAcknowledgement(t *testing.T, rebind bool) {
 
 	// blocks are added to the store on their parent (the follower's path: execution, then the store's own verification)
 	onParent := func(parent *ExecutedBlock, round uint64, reqs ...*rctypes.IRChangeReq) *rctypes.BlockData {
-		return &rctypes.BlockData{Version: 3, Round: round, Epoch: 2, Timestamp: 1_000 + round, Payload: &rctypes.Payload{Version: 3, Requests: reqs},
-			Qc: certOf(t, s, parent.GetRound())}
+		return &rctypes.BlockData{Version: 3, Round: round, Epoch: 2, Timestamp: pipelineTime(round), Payload: &rctypes.Payload{Version: 3, Requests: reqs},
+			Qc: pipelineCert(t, s, parent.GetRound())}
 	}
 	timeout := func(parent *ExecutedBlock, round uint64) *rctypes.BlockData {
 		return onParent(parent, round, &rctypes.IRChangeReq{Partition: f.current.PartitionID, CertReason: rctypes.T2Timeout})
@@ -97,7 +97,9 @@ func checkPendingAcknowledgement(t *testing.T, rebind bool) {
 	settle := func(b *ExecutedBlock) *ExecutedBlock {
 		t.Helper()
 		for range 2 {
-			child, err := add(b, onParent(b, b.GetRound()+1))
+			next := onParent(b, b.GetRound()+1)
+			next.Timestamp = b.BlockData.Timestamp + 1
+			child, err := add(b, next)
 			require.NoError(t, err)
 			b = child
 		}
@@ -114,7 +116,15 @@ func checkPendingAcknowledgement(t *testing.T, rebind bool) {
 	e = settle(e) // the installation itself is certified first
 	for range 3 {
 		round := e.ShardState.States[f.shard].Reference.Round + t2Rounds
-		// a timeout younger than T2 is refused under the same view
+		// Enough rounds, but the parent is only two seconds past the seal.
+		_, err = add(e, timeout(e, round))
+		require.ErrorIs(t, err, rctypes.ErrInvalidRequest)
+		require.ErrorContains(t, err, "has not elapsed")
+		// A parent at the time threshold still cannot waive the round test.
+		wait := onParent(e, round-2)
+		wait.Timestamp = e.ShardState.States[f.shard].Reference.Time + 5
+		e, err = add(e, wait)
+		require.NoError(t, err)
 		_, err = add(e, timeout(e, round-1))
 		require.ErrorIs(t, err, rctypes.ErrInvalidRequest, "idle rounds below T2")
 		child, err := add(e, timeout(e, round))
@@ -164,7 +174,7 @@ func checkPendingAcknowledgement(t *testing.T, rebind bool) {
 	// 3. follower: a reopened store executes the same blocks to the same roots
 	reopened, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
-	r7 := mustBlock(t, reopened, h.genesis.Start+2)
+	r7 := mustBlock(t, reopened, h.genesis.Start+t2Rounds-2)
 	again, err := r7.Extend(timeout(r7, h.genesis.Start+t2Rounds), verifier(), f.orch, crypto.SHA256, logger.New(t))
 	require.NoError(t, err)
 	require.Equal(t, seen[0], []byte(again.RootHash))

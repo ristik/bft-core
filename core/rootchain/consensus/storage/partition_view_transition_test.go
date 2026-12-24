@@ -68,7 +68,9 @@ func (e *tsEnv) genesis() (*ExecutedBlock, []*certification.CertificationRespons
 		BlockData: &drctypes.BlockData{Author: "test", Round: drctypes.GenesisRootRound, Payload: &drctypes.Payload{}},
 		HashAlgo:  crypto.SHA256, RootHash: ut.RootHash(), ShardState: ss,
 	}
-	crs, err := b.GenerateCertificates(fxCommitQc(b), b.ShardState.Changed, logger.New(e.t))
+	seal := fxCommitQc(b)
+	b.BlockData.Timestamp = seal.LedgerCommitInfo.Timestamp + 3
+	crs, err := b.GenerateCertificates(seal, b.ShardState.Changed, logger.New(e.t))
 	require.NoError(e.t, err)
 	return b, crs
 }
@@ -122,7 +124,7 @@ func (e *tsEnv) step(parent *ExecutedBlock, orc mockOrchestration, reqs ...tsReq
 		}
 		return repeat[ch.Partition], nil
 	})
-	bd := &drctypes.BlockData{Author: "test", Round: parent.GetRound() + 1, Payload: payload}
+	bd := &drctypes.BlockData{Author: "test", Round: parent.GetRound() + 1, Timestamp: parent.BlockData.Timestamp + 3, Payload: payload}
 	// every block is committed by its own certificate before the next one: its changes are certified
 	settled := *parent
 	settled.ShardState.States = maps.Clone(parent.ShardState.States)
