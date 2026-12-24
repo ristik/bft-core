@@ -60,6 +60,8 @@ RULE_URETH_RELEASES = {
     '33926ff1b7fd0f67c093a94aef5bb88abbb96ab3': '422dafcc14962a93e918b63239657ad86d8ca3d338721e6dfb6b7368c4c0722b',
     # Ureth #156 uses portable blst with the same receipt rule and Cargo.lock.
     'e4ed4a2a9b7fe2a7d5c57964b1f12a7e225b4c82': '422dafcc14962a93e918b63239657ad86d8ca3d338721e6dfb6b7368c4c0722b',
+    # Ureth #159 checks counted members in the service evidence. The receipt rule and Cargo.lock are unchanged.
+    '74b0f3356e69da8fa1d8ece67835d9d2d6d5e98c': '422dafcc14962a93e918b63239657ad86d8ca3d338721e6dfb6b7368c4c0722b',
 }
 
 VR = '0xff00000000000000000000000000000000000003'
