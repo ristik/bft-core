@@ -310,6 +310,8 @@ type BoltDB struct {
 	lastTC *lastTCMemo
 	// voteBlocks are the blocks the next recorded vote keeps; copies of the store share them
 	voteBlocks *stagedVoteBlocks
+	// roundTC is the timeout certificate the next recorded signature keeps; copies of the store share it
+	roundTC *stagedRoundTC
 }
 
 // lastTCMemo is the round of the TC whose stored encoding is raw. It is a cache of a pure function of raw, so it can never be stale: a
@@ -363,7 +365,7 @@ func newBoltStorage(file string, retainedSigningID []byte, opts ...BoltOption) (
 		}
 	}
 
-	db.lastTC, db.voteBlocks = &lastTCMemo{}, newStagedVoteBlocks()
+	db.lastTC, db.voteBlocks, db.roundTC = &lastTCMemo{}, newStagedVoteBlocks(), &stagedRoundTC{}
 	db.db, err = bbolt.Open(file, 0600, options)
 	if err != nil {
 		return db, fmt.Errorf("open database: %w", err)
@@ -906,6 +908,9 @@ func (db BoltDB) SetHighestVotedRound(round uint64) error {
 		if err != nil {
 			return err
 		}
+		if err := db.keepRoundTC(b, round, hVR); err != nil {
+			return err
+		}
 		return writeUint64(b, keyHighestVoted, max(round, hVR))
 	})
 }
@@ -930,6 +935,9 @@ func (db BoltDB) SetHighestQcRound(qcRound, votedRound uint64) error {
 			return err
 		}
 		if err := db.keepVoteBlocks(tx, votedRound); err != nil {
+			return err
+		}
+		if err := db.keepRoundTC(b, votedRound, hVR); err != nil {
 			return err
 		}
 		/* should we return error when attempting to set earlier round? ie
@@ -986,6 +994,9 @@ func installEpochAnchorSafetyTx(tx *bbolt.Tx, a *rctypes.EpochAnchor) error {
 		return err
 	}
 	if err := writeUint64(safety, keyHighestQc, a.Slot); err != nil {
+		return err
+	}
+	if err := safety.Delete(keyRoundTC); err != nil {
 		return err
 	}
 	if err := tx.Bucket(bucketVotes).Delete(keyVote); err != nil {
