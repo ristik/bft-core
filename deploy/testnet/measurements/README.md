@@ -29,7 +29,7 @@ same production contract sources and the same ureth tree.
 
 ## Fine voting at 16 seats
 
-The package pairs contracts `5c88f257952ba7cf3e18f5a6f0f621a378f2ba50`
+The package pairs contracts `1145b7d4d719c76ee4ccd6f99dffa842125f785a`
 with ureth `2cc22dd96bfc464f1994d07d9c8db434c761d71c`. Only ureth tests
 and test data changed from the portable build. Both issuer measurements
 remain applicable. The PoA hook fixture is unchanged. The governed
@@ -51,9 +51,10 @@ Both PoS builds measured 21,686,093 on the module path. The standing
 build peaked at 25,062,314 with native repair. The repair model sets
 the larger requirement of 25,096,094 for both builds before the 25%
 allowance. Governed elections also run the quality gate and reader.
-The cold 16-seat replay with uneven raises, four applicants and a full
-queue required 62,614,038 election gas including nested call reserves.
-At 1.5 times that threshold the minimum is 93,921,057. Reserve 96M for
+The checked-in 16-seat ureth fixture requires 62,990,335 election gas
+for a cold replay, including nested call reserves. The separate replay
+with uneven raises, four applicants and a full queue required 62,614,038.
+At 1.5 times the higher threshold the minimum is 94,485,503. Reserve 96M for
 the election, including the 16M adapter. Reserve another 16 × 8M for
 records and 150,000 for the cursor, giving 224,150,000 for the hook.
 B1 and record import take the requirement to 250,952,168. Allocate 256M
