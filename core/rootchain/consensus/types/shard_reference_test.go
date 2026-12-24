@@ -1,13 +1,28 @@
 package types
 
 import (
+	"math"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/unicitynetwork/bft-go-base/types"
 )
+
+func TestShardReferenceT2TimeElapsed(t *testing.T) {
+	r := ShardReference{Round: 1, Time: 100}
+	require.False(t, (ShardReference{}).T2TimeElapsed(200, time.Second))
+	require.False(t, r.T2TimeElapsed(99, time.Second))
+	require.False(t, r.T2TimeElapsed(117, 18*time.Second))
+	require.True(t, r.T2TimeElapsed(118, 18*time.Second))
+	require.False(t, r.T2TimeElapsed(118, 18*time.Second+1))
+	require.True(t, r.T2TimeElapsed(119, 18*time.Second+1))
+	require.True(t, r.T2TimeElapsed(math.MaxUint64, math.MaxInt64))
+	r.Time = math.MaxUint64 - 1
+	require.False(t, r.T2TimeElapsed(math.MaxUint64, 2*time.Second))
+}
 
 func Test_ShardReference_Next(t *testing.T) {
 	commits := &QuorumCert{LedgerCommitInfo: &types.UnicitySeal{RootChainRoundNumber: 7, Timestamp: 70, Epoch: 2}}

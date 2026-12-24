@@ -184,10 +184,9 @@ func TestQ4LookupCallSites(t *testing.T) {
 	require.Equal(t, 2, messageSites, "premise: a proposal and the proposal that triggered a recovery are the only routes where a message supplies the lookup round")
 }
 
-// TestQ4T2Gate pins the T2 boundary at the frozen Q4 values. T2 is shard inactivity, not block cadence: a shard is eligible exactly at
-// elapsed >= uint64(T2/(BlockRate/2)) + 1 root rounds since its reference round, one round below is not, shards with different T2 become
-// eligible independently (F8 uses 2.5, 5 and 7.5 s), and the EVM test lane T2 is at least 5 s. The weights of the epoch never enter
-// (TestT2TimeoutsUnderViewsAreElapsedRoundsOfTheViewsReference).
+// TestQ4T2Gate pins the round boundary once the certified time is sufficient
+// for all three shards. Each still needs floor(T2/(BlockRate/2)) + 1 rounds.
+// The EVM test lane T2 is at least 5 s.
 func TestQ4T2Gate(t *testing.T) {
 	rounds := func(t2, blockRate time.Duration) uint64 { return uint64(t2/(blockRate/2)) + 1 }
 	t2s := []time.Duration{2500 * time.Millisecond, 5 * time.Second, 7500 * time.Millisecond}
@@ -196,7 +195,7 @@ func TestQ4T2Gate(t *testing.T) {
 		for i, t2 := range t2s {
 			shards = append(shards, &storage.ShardInfo{PartitionID: types.PartitionID(41 + i), T2Timeout: t2, Reference: rctypes.ShardReference{Round: 100, Time: 1}})
 		}
-		parents := storage.NewRequestParents([]byte{1}, shards...)
+		parents := storage.NewRequestParents([]byte{1}, 9, shards...)
 		gen := &PartitionTimeoutGenerator{blockRate: blockRate}
 		for i, t2 := range t2s {
 			id := types.PartitionID(41 + i)

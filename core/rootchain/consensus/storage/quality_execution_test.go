@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/fxamacker/cbor/v2"
 	libcrypto "github.com/libp2p/go-libp2p/core/crypto"
@@ -66,7 +67,7 @@ func qualityFixtureKey(t testing.TB, i int) (string, []byte) {
 }
 
 func newQualityFixture(t testing.TB, n int, profile string) qualityFixture {
-	f := qualityFixture{key: types.PartitionShardID{PartitionID: 1}, conf: &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 1, PartitionTypeID: epochtrust.EVMPartitionTypeID, Epoch: 1, PartitionParams: map[string]string{}}}
+	f := qualityFixture{key: types.PartitionShardID{PartitionID: 1}, conf: &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 1, PartitionTypeID: epochtrust.EVMPartitionTypeID, Epoch: 1, T2Timeout: time.Second, PartitionParams: map[string]string{}}}
 	f.key.ShardID = f.conf.ShardID.Key()
 	if profile != "" {
 		f.conf.PartitionParams[ParamQualityProfile] = profile

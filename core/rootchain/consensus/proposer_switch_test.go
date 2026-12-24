@@ -157,9 +157,10 @@ func TestLeaderFromAQCParentExcludesTheSwitchingShard(t *testing.T) {
 		}
 		tree, _, err := states.UnicityTree(crypto.SHA256)
 		require.NoError(t, err)
-		checkpoint := &abdrc.CommittedBlock{Block: &rctypes.BlockData{Version: 1, Round: 29, Epoch: 1, Payload: &rctypes.Payload{},
+		parentTime := types.NewTimestamp()
+		checkpoint := &abdrc.CommittedBlock{Block: &rctypes.BlockData{Version: 1, Round: 29, Epoch: 1, Timestamp: parentTime, Payload: &rctypes.Payload{},
 			Qc: &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 28, Epoch: 1}}}, ShardInfo: infos,
-			CommitQc: &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 29, ParentRoundNumber: 28, Epoch: 1, Timestamp: types.NewTimestamp()},
+			CommitQc: &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 29, ParentRoundNumber: 28, Epoch: 1, Timestamp: parentTime},
 				LedgerCommitInfo: &types.UnicitySeal{Hash: tree.RootHash(), PreviousHash: bytes.Repeat([]byte{1}, 32)}}}
 		var newStore *storage.BlockStore
 		newStore, err = storage.NewFromCheckpoint(crypto.SHA256, checkpoint, cm.blockStore().GetDB(), cm.orchestration, logger.New(t), storage.GenesisPins{})
