@@ -51,8 +51,8 @@ func newLastCRPipeline(t *testing.T) *lastCRPipeline {
 
 func (p *lastCRPipeline) add(s *BlockStore, round, parent uint64, reqs ...*rctypes.IRChangeReq) (*ExecutedBlock, error) {
 	p.t.Helper()
-	_, err := s.Add(&rctypes.BlockData{Version: 3, Round: round, Epoch: 2, Timestamp: 1_000 + round, Payload: &rctypes.Payload{Version: 3, Requests: reqs},
-		Qc: certOf(p.t, s, parent)}, p.verifier)
+	_, err := s.Add(&rctypes.BlockData{Version: 3, Round: round, Epoch: 2, Timestamp: pipelineTime(round), Payload: &rctypes.Payload{Version: 3, Requests: reqs},
+		Qc: pipelineCert(p.t, s, parent)}, p.verifier)
 	if err != nil {
 		return nil, err
 	}
@@ -66,7 +66,7 @@ func (p *lastCRPipeline) commit(s *BlockStore, round uint64) {
 		_, err := p.add(s, round+1, round)
 		require.NoError(p.t, err)
 	}
-	_, err := s.tree().Commit(certOf(p.t, s, round+1))
+	_, err := s.tree().Commit(pipelineCert(p.t, s, round+1))
 	require.NoError(p.t, err)
 }
 
