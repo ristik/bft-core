@@ -29,7 +29,7 @@ func TestWitnessFetchBudget(t *testing.T) {
 func TestValidateTargetBlockInterval(t *testing.T) {
 	lt := NewConsensusParams().LocalTimeout
 	require.Equal(t, 3*time.Second, lt)
-	require.NoError(t, ValidateTargetBlockInterval(DefaultTargetBlockInterval, lt))
+	require.NoError(t, ValidateTargetBlockInterval(BlockRate*time.Millisecond/2, lt))
 	require.NoError(t, ValidateTargetBlockInterval(100*time.Millisecond, lt))
 	require.ErrorIs(t, ValidateTargetBlockInterval(99*time.Millisecond, lt), ErrTargetBlockInterval)
 	require.NoError(t, ValidateTargetBlockInterval(1499*time.Millisecond, lt))

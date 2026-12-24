@@ -12,6 +12,7 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootevidence"
 	"github.com/unicitynetwork/bft-core/core/trustbase/history"
@@ -19,7 +20,10 @@ import (
 )
 
 const (
+	// BlockRate is two root rounds in milliseconds on a network whose genesis configuration sets no round length.
 	BlockRate = 900
+	// NewNetworkRootRound is the root round length the tools write into the genesis configuration of a new network.
+	NewNetworkRootRound = 800 * time.Millisecond
 	// LocalTimeout is the initial pacemaker deadline in milliseconds for every root profile.
 	LocalTimeout  = 3000
 	HashAlgorithm = crypto.SHA256
@@ -31,7 +35,9 @@ type (
 	// Parameters configure a root manager. The pacemaker deadline is local to the build.
 	// Neither the signed genesis nor block validation carries a wall-clock timeout.
 	Parameters struct {
-		BlockRate             time.Duration // also known as T3
+		// BlockRate is two root rounds. The manager takes it from the genesis configuration when that sets the round length
+		// (storage.NetworkRootRoundLength).
+		BlockRate             time.Duration
 		LocalTimeout          time.Duration
 		ConsensusThreshold    uint32
 		HashAlgorithm         crypto.Hash
@@ -59,7 +65,7 @@ type (
 		EpochSwitch EpochSwitch
 		// TargetBlockInterval is this node's local, non-consensus target round length (VR design section 5.7, --target-block-interval).
 		// It feeds only the pacemaker's minRoundLen: a round that would otherwise be faster waits for it, a slower round gets nothing
-		// added. Unset (no WithTargetBlockInterval) keeps the configured BlockRate/2; a set value, zero included, is validated.
+		// added. Unset (no WithTargetBlockInterval) keeps the network's round length; a set value, zero included, is validated.
 		// Validity, voting, timeouts and replay never read it.
 		TargetBlockInterval    time.Duration
 		TargetBlockIntervalSet bool
@@ -79,6 +85,22 @@ type (
 
 	Option func(c *Optional)
 )
+
+// shortRootRound is the least duration of a root round in which a shard request waits: 500 ms of 800. Two seconds to a certificate need it
+// this short, and the votes of distant members need it this long.
+func shortRootRound(length time.Duration) time.Duration { return length * 5 / 8 }
+
+// ShardRootBlockRate is the root cadence the shard-side checks of T2 reserve time with: two rounds in which a shard request waits.
+func ShardRootBlockRate(conf *basetypes.PartitionDescriptionRecord) (time.Duration, error) {
+	length, err := certification.ConfiguredRootRoundLength(conf)
+	if err != nil {
+		return 0, err
+	}
+	if length != 0 {
+		return 2 * shortRootRound(length), nil
+	}
+	return BlockRate * time.Millisecond, nil
+}
 
 func NewConsensusParams() *Parameters {
 	return &Parameters{
@@ -104,8 +126,7 @@ func (x *ConsensusManager) witnessFetchBudget() time.Duration {
 
 // Target block interval bounds (VR design section 5.7): at least 100 ms, and strictly below LocalTimeout/2.
 const (
-	DefaultTargetBlockInterval = 450 * time.Millisecond
-	MinTargetBlockInterval     = 100 * time.Millisecond
+	MinTargetBlockInterval = 100 * time.Millisecond
 )
 
 // ErrTargetBlockInterval refuses a target block interval outside its bounds, before any pacemaker is built.

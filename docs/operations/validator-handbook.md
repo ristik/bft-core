@@ -943,8 +943,9 @@ without an operator, once a progress deadline has passed.
 - **The flag.** `ubft root-node run --vr-recovery-after N` sets `N`, counted in
   canonical root progress units (about one per root round). The built-in
   default is 1200, a trial value for 10 s EVM blocks: about 10 minutes at
-  about 2 rounds/s. The testnet packages pass 240, a trial value for 1 s EVM
-  blocks: about 2 minutes (`generate.py --vr-recovery-after`; the manual exact-K
+  about 2 rounds/s, up to 18 minutes with root rounds of 800 ms and few shard
+  requests. The testnet packages pass 240, a trial value for 1 s EVM
+  blocks: about 2 to 4 minutes (`generate.py --vr-recovery-after`; the manual exact-K
   rehearsal generation uses `0`). Both are to be settled by measurement. `0` turns
   the automation off. The value is policy only: block validity, voting,
   replay and the protocol tuple never read it.

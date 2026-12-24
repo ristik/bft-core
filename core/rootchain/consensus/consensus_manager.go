@@ -290,6 +290,20 @@ type (
 // the root committee.
 var ErrScheduledTrustBase = errors.New("a root committee change needs the handoff profile")
 
+// networkParameters replaces the round length of params by the one the genesis configuration sets, if any. T2 is counted in rounds of this
+// length, so it must not come from a node's own settings. On such a network a round with a shard request to serve may end early (shortRootRound).
+func networkParameters(params Parameters, orchestration Orchestration) (*Parameters, time.Duration, error) {
+	length, err := storage.NetworkRootRoundLength(orchestration)
+	if err != nil || length == 0 {
+		return &params, 0, err
+	}
+	if err := ValidateTargetBlockInterval(length, params.LocalTimeout); err != nil {
+		return nil, 0, fmt.Errorf("root round length of the genesis configuration: %w", err)
+	}
+	params.BlockRate = 2 * length
+	return &params, shortRootRound(length), nil
+}
+
 // NewConsensusManager creates new "Atomic Broadcast" protocol based distributed consensus manager
 func NewConsensusManager(
 	nodeID peer.ID,
@@ -353,24 +367,30 @@ func NewConsensusManager(
 		return nil, storage.ErrSignerTransferred
 	}
 
-	cParams := optional.Params
-	minRoundLen := cParams.BlockRate / 2
-	if target := optional.TargetBlockInterval; optional.TargetBlockIntervalSet {
-		if err := ValidateTargetBlockInterval(target, cParams.LocalTimeout); err != nil {
+	if optional.TargetBlockIntervalSet {
+		if err := ValidateTargetBlockInterval(optional.TargetBlockInterval, optional.Params.LocalTimeout); err != nil {
 			return nil, err
 		}
-		minRoundLen = target
+	}
+	// before anything reads or writes the database: every start, also one that installs or recovers an epoch, comes through here
+	if err := bindSigningRule(rcDB, trustBaseStore, optional.Q3); err != nil {
+		return nil, err
+	}
+
+	cParams, shortRoundLen, err := networkParameters(*optional.Params, orchestration)
+	if err != nil {
+		return nil, err
+	}
+	minRoundLen := cParams.BlockRate / 2
+	if optional.TargetBlockIntervalSet {
+		minRoundLen, shortRoundLen = optional.TargetBlockInterval, 0
 	}
 	pm, err := NewPacemaker(minRoundLen, cParams.LocalTimeout, observe)
 	if err != nil {
 		return nil, fmt.Errorf("creating Pacemaker: %w", err)
 	}
+	pm.shortRoundLen = shortRoundLen
 	log := observe.RoundLogger(pm.GetCurrentRound)
-
-	// before anything reads or writes the database: every start, also one that installs or recovers an epoch, comes through here
-	if err := bindSigningRule(rcDB, trustBaseStore, optional.Q3); err != nil {
-		return nil, err
-	}
 
 	// The EVM shard's configuration is derived from committed handoff history.
 	// Reconcile it before the block tree rebuilds trust bases, before the frontier
@@ -1436,7 +1456,11 @@ func (x *ConsensusManager) bufferIRChange(req *drctypes.IRChangeReq) error {
 	if err != nil {
 		return fmt.Errorf("resolving the request view: %w", err)
 	}
-	return x.irReqBuffer.AddView(view, req, x.irReqVerifier)
+	if err := x.irReqBuffer.AddView(view, req, x.irReqVerifier); err != nil {
+		return err
+	}
+	x.pacemaker.ShortenRound() // this node proposes next, and has something to propose
+	return nil
 }
 
 // stateHistory is the lineage a StateMsg's certificates are verified against: the verified Q3 history's view over the recovery
@@ -1878,6 +1902,9 @@ func (x *ConsensusManager) onProposalMsg(ctx context.Context, proposal *abdrc.Pr
 		// cannot send vote, so just return and wait for local timeout or new proposal (and try to recover then)
 		return fmt.Errorf("failed to execute proposal: %w", err)
 	}
+	if x.requestInFlight(proposal.Block) {
+		x.pacemaker.ShortenRound()
+	}
 	// the block is the candidate parent of the next proposal: collect the Retirement proofs against the EVM state it certified
 	x.prepareRetirements(ctx, proposal.Block)
 	x.prepareRejection(ctx, proposal.Block)
@@ -1902,6 +1929,25 @@ func (x *ConsensusManager) onProposalMsg(ctx context.Context, proposal *abdrc.Pr
 		x.log.DebugContext(ctx, "clearing recovery state on proposal")
 	}
 	return nil
+}
+
+// requestInFlight reports whether block or one of its ancestors that is not committed yet carries a shard request.
+func (x *ConsensusManager) requestInFlight(block *drctypes.BlockData) bool {
+	committed := x.blockStore().CommittedRound()
+	for block != nil && block.Round > committed {
+		if block.Payload != nil && len(block.Payload.Requests) > 0 {
+			return true
+		}
+		if block.Qc == nil {
+			return false
+		}
+		parent, err := x.blockStore().Block(block.Qc.GetRound())
+		if err != nil {
+			return false
+		}
+		block = parent.BlockData
+	}
+	return false
 }
 
 // castVote signs, stores and sends the vote for an executed proposal.

@@ -7,16 +7,41 @@ import (
 	"time"
 
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
+	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 const (
 	// MaxPrepareFreezeRounds bounds both the revision 4 freeze window and its cooldown.
 	MaxPrepareFreezeRounds = 120
-	// NominalRootRoundDurationParam optionally sets the nominal root-round duration
-	// in the installed EVM shard configuration. The revision 4 default is one second.
-	NominalRootRoundDurationParam = "nominal_root_round_duration"
+	// NominalRootRoundDurationParam is the network's root round length. A revision 4
+	// configuration without it counts the Prepare window in rounds of one second.
+	NominalRootRoundDurationParam = certification.RootRoundLengthParam
 )
+
+// NetworkRootRoundLength is the root round length the genesis configuration sets for the network, zero if it sets none. Only the genesis
+// configuration counts: a handoff changes neither the pace nor the meaning of T2.
+func NetworkRootRoundLength(orchestration Orchestration) (time.Duration, error) {
+	configs, err := orchestration.ShardConfigs(rctypes.GenesisRootRound + 1)
+	if err != nil {
+		return 0, fmt.Errorf("loading the genesis shard configurations: %w", err)
+	}
+	var network time.Duration
+	for _, conf := range configs {
+		length, err := certification.ConfiguredRootRoundLength(conf)
+		if err != nil {
+			return 0, fmt.Errorf("shard %s_%s: %w", conf.PartitionID, conf.ShardID, err)
+		}
+		if length == 0 {
+			continue
+		}
+		if network != 0 && length != network {
+			return 0, fmt.Errorf("%w: the genesis shard configurations set root round lengths %s and %s", ErrNetworkProfile, network, length)
+		}
+		network = length
+	}
+	return network, nil
+}
 
 // PrepareFreezeWindow uses the EVM configuration installed at the Prepare's parent.
 // Proposers and voters read the same configuration, even across a skipped round or a shard switch.
@@ -84,12 +109,12 @@ func ConfiguredPrepareFreezeWindow(conf *types.PartitionDescriptionRecord) (uint
 	if err != nil {
 		return 0, err
 	}
-	nominal := time.Second
-	if value, ok := conf.PartitionParams[NominalRootRoundDurationParam]; ok {
-		nominal, err = time.ParseDuration(value)
-		if err != nil {
-			return 0, fmt.Errorf("%s: %w", NominalRootRoundDurationParam, err)
-		}
+	nominal, err := certification.ConfiguredRootRoundLength(conf)
+	if err != nil {
+		return 0, err
+	}
+	if nominal == 0 {
+		nominal = time.Second
 	}
 	return prepareFreezeRounds(interval, nominal)
 }
