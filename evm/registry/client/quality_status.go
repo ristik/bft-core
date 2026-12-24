@@ -274,7 +274,7 @@ func readQualityAssessment(raw []byte) (*QualityAssessmentStatus, error) {
 	start, next := r.uint(1, 64), r.uint(2, 64)
 	seatsStart, queueStart := r.uint(3, 64), r.uint(4, 64)
 	if r.err != nil || start != 5*32 || next < start+21*32 || next > uint64(len(raw)) || next%32 != 0 ||
-		seatsStart < next || seatsStart-next < 14*32 || seatsStart%32 != 0 || queueStart < seatsStart || queueStart-seatsStart < 32 || queueStart%32 != 0 || queueStart > uint64(len(raw)) {
+		seatsStart < next || seatsStart-next < 15*32 || seatsStart%32 != 0 || queueStart < seatsStart || queueStart-seatsStart < 32 || queueStart%32 != 0 || queueStart > uint64(len(raw)) {
 		return nil, fmt.Errorf("lastAssessment: invalid assessment offset")
 	}
 	a := qualityWordReader{raw: raw[start:next]}

@@ -269,6 +269,43 @@ func TestCountedMembersInCertifiedSummary(t *testing.T) {
 	}
 }
 
+// TestLongestStatisticalRecordRestartsAndImports stores and transfers the current record of 16 members with counters that need all eight bytes.
+func TestLongestStatisticalRecordRestartsAndImports(t *testing.T) {
+	f := newQualityFixture(t, 16, "1")
+	parent := f.first(t)
+	stat := &parent.ShardState.States[f.key].Stat
+	for _, counter := range []*uint64{&stat.Blocks, &stat.BlockFees, &stat.BlockSize, &stat.StateSize, &stat.MaxFee, &stat.MaxBlockSize, &stat.MaxStateSize} {
+		*counter = 1 << 63
+	}
+	head := f.childResolution(t, parent, parent.GetRound()+1, rctypes.Quorum, true)
+	f.commit(t, head)
+	pair, err := executingQualityPair(head.ShardState.States[f.key])
+	require.NoError(t, err)
+	require.Len(t, pair.CurrentBytes(), quality.MaxRecordBytes)
+
+	raw, err := types.Cbor.Marshal(head)
+	require.NoError(t, err)
+	var restarted ExecutedBlock
+	require.NoError(t, types.Cbor.Unmarshal(raw, &restarted))
+	require.NoError(t, initBlock(&restarted, f.orch))
+	checkpoint := leaderCheckpoint(t, head)
+	checkpoint.Qc, checkpoint.CommitQc = head.Qc, head.CommitQc
+	raw, err = types.Cbor.Marshal(checkpoint)
+	require.NoError(t, err)
+	var imported abdrc.CommittedBlock
+	require.NoError(t, types.Cbor.Unmarshal(raw, &imported))
+	restored, err := NewRootBlock(&imported, crypto.SHA256, f.orch, ProfileHandoff)
+	require.NoError(t, err)
+
+	child := f.child(t, head, head.GetRound()+1, false)
+	for _, cold := range []*ExecutedBlock{&restarted, restored} {
+		got, err := executingQualityPair(cold.ShardState.States[f.key])
+		require.NoError(t, err)
+		require.Equal(t, pair.Bytes(), got.Bytes())
+		require.Equal(t, child.RootHash, f.child(t, cold, head.GetRound()+1, false).RootHash)
+	}
+}
+
 func TestQualityRootExecutionForkAndRestart(t *testing.T) {
 	f := newQualityFixture(t, 5, "1")
 	first := f.first(t)

@@ -332,13 +332,31 @@ def context_check(actual, derived, seats):
         mask_check(ah, rows, seats)
 
 
-def mask_check(header, rows, seats):
-    """A nonzero mask as far as the rows show it, with the service classes of the pinned model."""
+def classified(header, rows, seats):
+    """The service classes of the pinned model, which don't depend on the mask."""
     roster = tuple(model.Seat(int(s["id"]), weight=int(s["weight"])) for s in seats)
     p = parameters("test" if header[0] == 1 else "main")
     table = {s.identity: model.Row(x[0], Fraction(x[1],x[2]), Fraction(x[3],x[4]), x[5], x[6], x[7], x[8], x[9])
              for s, x in zip(roster, rows)}
-    classes = model.classify(roster, model.Evidence(header[6], header[7], table), p)
+    return roster, p, table, model.classify(roster, model.Evidence(header[6], header[7], table), p)
+
+
+def assess(header, rows, seats):
+    """What the election makes of the evidence: the kind of change that it may elect, if any."""
+    roster, _, _, classes = classified(header, rows, seats)
+    mode = model.mode(roster, classes)
+    if mode == model.Mode.HOLD and header[8]:
+        room = model.fault(roster) - model.weight(roster, classes.silent)
+        mode = model.Mode.REPAIR if room < min(s.weight for s in roster) else model.Mode.ROUTINE
+    name = {model.Mode.HOLD: "Hold", model.Mode.REPAIR: "EmergencyRepair", model.Mode.ROUTINE: "Routine"}[mode]
+    mask = lambda ids: str(sum(1 << i for i, s in enumerate(roster) if s.identity in ids))
+    return dict(mode=name, healthy=mask(classes.healthy), poor=mask(classes.poor),
+                silent=mask(classes.silent), unmeasured=mask(classes.unmeasured))
+
+
+def mask_check(header, rows, seats):
+    """A nonzero mask as far as the rows show it."""
+    roster, p, table, classes = classified(header, rows, seats)
     names = {s.identity for i, s in enumerate(roster) if header[8] >> i & 1}
     require(model.mode(roster, classes) == model.Mode.HOLD, "context", "bounds")
     require(not names & (classes.poor | classes.unmeasured), "context", "bounds")
@@ -455,7 +473,7 @@ def expected(case):
         p,e,se,r,digest,n,m,w,mask=br[0]
         fields="inclusions lowerNum lowerDen upperNum upperDen rootTurns rootSuccesses nextCollectorWeight evmTurns evmSuccesses".split()
         evidence=dict(origin=auth["origin"],trHash=hx(h(tr)),statHash=hx(stat),authorizedRound=auth["authorizedRound"],profile=str(p),rootEpoch=str(e),shardEpoch=str(se),observationRound=str(r),assignmentDigest=hx(digest),n=str(n),samples=str(m),collectorWeight=str(w),counted=str(mask),rows=[dict(zip(fields,map(str,row))) for row in br[1]])
-        out.update(stage="accept",error="",assignmentPreimage=hx(t.preimage),assignmentDigest=hx(h(t.preimage)),service=hx(service),leaderDigest=hx(leaf),previous=hx(a),current=hx(b),previousHash=hx(h(a)),currentHash=hx(h(b)),pair=hx(pair),statHash=hx(stat),tr=hx(tr),trHash=hx(h(tr)),evidence=evidence,restoredLeaderDigest=hx(leaf))
+        out.update(stage="accept",error="",assignmentPreimage=hx(t.preimage),assignmentDigest=hx(h(t.preimage)),service=hx(service),leaderDigest=hx(leaf),previous=hx(a),current=hx(b),previousHash=hx(h(a)),currentHash=hx(h(b)),pair=hx(pair),statHash=hx(stat),tr=hx(tr),trHash=hx(h(tr)),evidence=evidence,assessment=assess(*br,case["old"]),restoredLeaderDigest=hx(leaf))
         if case["group"] == "continuity":
             out["forward"], out["reverse"] = narrowed_verdicts(case, t)
             for direction in ("forward", "reverse"):
@@ -538,8 +556,9 @@ def random_history(weights,length,seed,long=False):
     return history
 
 
-def dropping_history(weights, group, drop, noise, length, seed):
-    """Every cycle has a random order. A round fails if the next collector drops it, or by chance."""
+def dropping_history(weights, group, drop, noise, length, seed, dead=0):
+    """Every cycle has a random order. A round fails if the next collector drops it, or by chance.
+    The dead member neither votes nor leads nor collects, and its EVM turns time out."""
     rng=random.Random(seed); ids=list(range(1,len(weights)+1)); order=[]
     def leader(r):
         while len(order)<=r: order.extend(rng.sample(ids,len(ids)))
@@ -547,10 +566,11 @@ def dropping_history(weights, group, drop, noise, length, seed):
     history=[event("genesis",0)]; last=0; r=1; evm=0
     while len(history)<=length:
         fails=rng.random()<drop if leader(r+1) in group and leader(r) not in group else rng.random()<noise
-        if not fails:
-            evm+=1
-            history.append(event("ordinary",r,leader=leader(r),missed=leader(r-1) if r-last>1 else 0,voters=ids,
-                                 resolution="block",evm=ids[evm%len(ids)],following=leader(r+1)))
+        if not fails and dead not in (leader(r),leader(r+1)):
+            evm+=1; turn=ids[evm%len(ids)]
+            history.append(event("ordinary",r,leader=leader(r),missed=leader(r-1) if r-last>1 else 0,
+                                 voters=[i for i in ids if i!=dead],resolution="timeout" if turn==dead else "block",
+                                 evm=turn,following=leader(r+1)))
             last=r
         r+=1
     return history
@@ -598,20 +618,23 @@ def make_cases():
             current=[dict(s,weight="1",rawWeight="1") for s in earlier[:4]]
         trace=[event("genesis",0),event("ordinary",1,leader=1,resolution="block",evm=1),event("suffix",40),event("anchor",50),event("reset",50,2,2 if changed else 1,resolution="recertified"),event("ordinary",51,2,2 if changed else 1,leader=2,resolution="none"),event("repeat",52,2,2 if changed else 1)]
         cases.append(source_case("reset-shard" if changed else "reset-root-only","test",current,bindings,trace,[1,2,3,4,5,6,7],earlier))
-    # One group of collectors drops blocks; in the last case rounds fail everywhere.
-    # "want" is whether a mask names counted members in the end.
-    for name,network,weights,group,drop,noise,length,seed,want in (
-        ("group-test-04","test",[1]*4,{1},1,0,90,3,True),
-        ("group-test-uneven","test",[3,2,2,2,1],{1},1,0,120,2,True),
-        ("group-test-16","test",[1]*16,{2,5,9,11,14},.9,.01,300,1,True),
-        ("group-main-05","main",[1]*5,{3},.9,.01,900,1,True),
-        ("slowdown-test-16","test",[1]*16,set(),0,.25,300,1,False)):
+    # One group of collectors drops blocks. In one case another member is dead, in the last one rounds
+    # fail everywhere. "want" is what may be elected in the end; the healthy members alone never suffice.
+    for name,network,weights,group,drop,noise,length,seed,dead,want in (
+        ("group-test-04","test",[1]*4,{1},1,0,90,3,0,"Routine"),
+        ("group-test-05-dead","test",[1]*5,{1},1,0,120,3,5,"EmergencyRepair"),
+        ("group-test-uneven","test",[3,2,2,2,1],{1},1,0,120,2,0,"Routine"),
+        ("group-test-16","test",[1]*16,{2,5,9,11,14},.9,.01,300,1,0,"Routine"),
+        ("group-main-05","main",[1]*5,{3},.9,.01,900,1,0,"Routine"),
+        ("slowdown-test-16","test",[1]*16,set(),0,.25,300,1,0,"Hold")):
         seats16,bindings16=fixtures(len(weights),weights)
-        case=source_case(name,network,seats16,bindings16,dropping_history(weights,group,drop,noise,length,seed),[12,23,34,45,56,67,78])
+        case=source_case(name,network,seats16,bindings16,dropping_history(weights,group,drop,noise,length,seed,dead),[12,23,34,45,56,67,78])
         t,_,_,_=derive(case)
         evidence=model.summarize(t.roster,t.samples,t.roots,t.evms,t.root_slot,t.evm_slot,t.p)
         assert model.mode(t.roster,model.classify(t.roster,evidence,t.p))==model.Mode.HOLD, name
-        assert (t.mask(evidence)!=0)==want, name
+        assessed=expected(case)["assessment"]
+        assert assessed["mode"]==want, (name,assessed)
+        assert (assessed["silent"]!="0")==(dead!=0), (name,assessed)
         cases.append(case)
     # Canonical wire overrides are recorded in the source, not generated by
     # a consumer. Negative cases use the exact previous/current operands.
@@ -664,6 +687,15 @@ def make_cases():
     # Row 0 loses its EVM service, so naming it is wrong.
     altered=bytearray(gb);altered[offset+68:offset+70]=(15).to_bytes(2,"big");altered[offset+70+17]=6
     negative("mask-unhealthy-evm",current=bytes(altered),base=group)
+    # Row 1 is named. Four misses before two collectors of four are a poor root duty.
+    altered=bytearray(gb);altered[offset+70+18+11]=4;altered[offset+70+18+12:offset+70+18+16]=(2).to_bytes(4,"big")
+    negative("mask-poor-root",current=bytes(altered),base=group)
+    # Everybody is healthy, so changes go on without a mask.
+    seats_ok,bindings_ok=fixtures(4,[1]*4)
+    healthy=source_case("healthy","test",seats_ok,bindings_ok,dropping_history([1]*4,set(),0,0,60,1))
+    assert expected(healthy)["assessment"]==dict(mode="Routine",healthy="15",poor="0",silent="0",unmeasured="0")
+    _,_,kb,_=derive(healthy);altered=bytearray(kb);offset=len(kb)-142;altered[offset+68:offset+70]=(14).to_bytes(2,"big")
+    negative("mask-not-needed",current=bytes(altered),base=healthy)
     altered=bytearray(hb);offset=len(hb)-142;altered[offset+68:offset+70]=(15).to_bytes(2,"big")
     negative("mask-half-voting",current=bytes(altered),base=half)
     for name, old_n, new_n, minimum, maximum in (

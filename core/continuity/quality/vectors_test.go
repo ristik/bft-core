@@ -48,6 +48,8 @@ type fixtureExpectation struct {
 		Profile, RootEpoch, ShardEpoch, ObservationRound, AssignmentDigest, N, Samples, CollectorWeight, Counted string
 		Rows                                                                                                     []struct{ Inclusions, LowerNum, LowerDen, UpperNum, UpperDen, RootTurns, RootSuccesses, NextCollectorWeight, EVMTurns, EVMSuccesses string }
 	}
+	// What the election makes of the evidence. The contracts and the execution client check it in full.
+	Assessment struct{ Mode, Healthy, Poor, Silent, Unmeasured string }
 }
 type vector struct {
 	Input  json.RawMessage
@@ -88,7 +90,7 @@ func loadCorpus(t *testing.T) []vector {
 		return b
 	}
 	source, vectors, manifest := read("cases.json"), read("vectors.json"), read("manifest.json")
-	require.Equal(t, "0xef8fac88de464d832658d7fcce3ee5ccdea2eb707318f039bd11d7185d780eb6", hashString(manifest))
+	require.Equal(t, "0xe7264b143ee141016b6fb190b3a1d5e335ece0ac57391e5c1d461b72eff15069", hashString(manifest))
 	var m struct{ Schema, Paper, ModelCommit, SourceSha256, VectorsSha256, Count string }
 	require.NoError(t, json.Unmarshal(manifest, &m))
 	require.Equal(t, "validator-quality/1", m.Schema)
@@ -260,7 +262,8 @@ func nativeTR(t *testing.T, f fixtureInput, stat [32]byte, encode func(Technical
 
 // RunSharedQualityVectors uses the actual certification TR encoder supplied by
 // the external test package, while retaining access to the private replay state.
-func RunSharedQualityVectors(t *testing.T, encodeTR func(TechnicalRecord) ([]byte, error)) {
+// copyRecord decodes and encodes a record as the root node stores and transfers it.
+func RunSharedQualityVectors(t *testing.T, encodeTR func(TechnicalRecord) ([]byte, error), copyRecord func([]byte) ([]byte, error)) {
 	t.Helper()
 	for _, v := range loadCorpus(t) {
 		var f fixtureInput
@@ -346,7 +349,18 @@ func RunSharedQualityVectors(t *testing.T, encodeTR func(TechnicalRecord) ([]byt
 			digest, err = restored.LeaderDigest(unhexFixture(t, f.Context.Scheduler))
 			require.NoError(t, err)
 			require.Equal(t, ex.RestoredLeaderDigest, "0x"+hex.EncodeToString(digest[:]))
+			longest := false
+			for _, record := range [][]byte{a, b} {
+				stored, err := copyRecord(record)
+				require.NoError(t, err)
+				require.Equal(t, record, stored)
+				longest = longest || len(record) == MaxRecordBytes
+			}
+			require.Equal(t, strings.HasSuffix(f.ID, "-16-random"), longest)
 			s := pair.Current().Summary
+			healthy, _ := s.serving(r.state.assignment)
+			require.Equal(t, number(t, ex.Assessment.Healthy), uint64(healthy))
+			require.Equal(t, ex.Assessment.Mode == "Hold", 2*r.state.assignment.maskWeights()(healthy) <= r.state.assignment.total && s.Counted == 0)
 			ev := ex.Evidence
 			require.Equal(t, number(t, ev.Profile), uint64(s.Profile))
 			require.Equal(t, number(t, ev.RootEpoch), s.RootEpoch)
