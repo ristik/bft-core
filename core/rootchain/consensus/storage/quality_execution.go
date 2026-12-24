@@ -326,9 +326,8 @@ func startQuality(parent *ExecutedBlock, block *rctypes.BlockData, next *ShardSt
 			event.ParentVoters = append(event.ParentVoters, step.rootIDs[signer])
 		}
 	}
-	if err = step.state.ApplyOrdinary(event); err != nil {
-		return nil, err
-	}
+	// The next collector is known only on the child's history, the missed
+	// leader above only on the parent's.
 	if reset {
 		ring.Records = append(ring.Records, rctypes.LeaderRecord{Round: block.Round})
 	} else {
@@ -338,6 +337,14 @@ func startQuality(parent *ExecutedBlock, block *rctypes.BlockData, next *ShardSt
 		if err != nil {
 			return nil, err
 		}
+	}
+	collector, err := inputs.QualityLeader(root, ring, block.Round+1)
+	if err != nil {
+		return nil, err
+	}
+	event.NextCollector = step.rootIDs[collector]
+	if err = step.state.ApplyOrdinary(event); err != nil {
+		return nil, err
 	}
 	next.Leader = ring
 	next.qualityContext = ctx

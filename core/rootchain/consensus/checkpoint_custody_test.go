@@ -233,6 +233,87 @@ func startReturningCustody(t *testing.T, hooks ...custodyHooks) *returningCustod
 		bundle: bundle, genesis: genesis, state: state, binding: binding, pub: pub, dir: dir, cut: cut}
 }
 
+// twinTimeout signs, with a copy of the returning key held outside its custody, a timeout for the round after the newest one the key acted in.
+// A timeout above the round after the last QC must carry the TC of the round before it. That holds for the timeouts inside a TC too, so every
+// round since the QC gets a TC from the three incumbents, each signed with the one before it.
+func (rc *returningCustody) twinTimeout(t *testing.T, gone *rulesRoot, hqc *drctypes.QuorumCert, voted uint64) *abdrc.TimeoutMsg {
+	t.Helper()
+	cfg, err := rc.fresh.cm.trustBaseStore.SigningConfig(2)
+	require.NoError(t, err)
+	round := max(hqc.GetRound(), voted) + 1
+	var lastTC *drctypes.TimeoutCert
+	for r := hqc.GetRound() + 1; r < round; r++ {
+		timeout := drctypes.NewTimeout(r, 2, hqc)
+		tc := &drctypes.TimeoutCert{Timeout: timeout, Signatures: map[string]*drctypes.TimeoutVote{}, Scheme: votesig.SchemeDomainBound}
+		for _, root := range []*rulesRoot{rc.c.roots[0], rc.c.roots[1], gone} {
+			msg := abdrc.NewTimeoutMsg(timeout, root.node.PeerConf.ID.String(), lastTC)
+			require.NoError(t, msg.SignDomainBound(root.node.Signer, cfg))
+			tc.Signatures[msg.Author] = &drctypes.TimeoutVote{HqcRound: hqc.GetRound(), Signature: msg.Signature}
+		}
+		lastTC = tc
+	}
+	twin := abdrc.NewTimeoutMsg(drctypes.NewTimeout(round, 2, hqc), rc.id.String(), lastTC)
+	require.NoError(t, twin.SignDomainBound(rc.old.node.Signer, cfg))
+	return twin
+}
+
+// TestCheckpointCustodyTwinAfterTimedOutRounds lets two and three rounds in a row time out before the gate closes. The key's newest signature is
+// then several rounds above the last QC, and a timeout by its twin must still verify and fault the journal.
+func TestCheckpointCustodyTwinAfterTimedOutRounds(t *testing.T) {
+	for _, lost := range []uint64{2, 3} {
+		t.Run(fmt.Sprintf("%d rounds", lost), func(t *testing.T) {
+			rc := startReturningCustody(t, new(votingFollower).replaysJumps(t))
+			c, fresh := rc.c, rc.fresh
+			require.NoError(t, rc.journal.SetGate(true, rc.generation))
+			require.Eventually(t, func() bool { return fresh.cm.CheckpointVoting().Voting }, replayWait, 20*time.Millisecond)
+			gone := c.roots[2]
+			gone.stop()
+			gone.stop = nil
+			c.roots = slices.Delete(c.roots, 2, 3)
+			require.True(t, c.commits(2, 1, 60*time.Second), "two incumbents and the returning key commit")
+
+			// without proposals every round ends in a TC, which needs the returning key
+			prior := c.net.getFilter()
+			c.net.setFilter(func(from, to peer.ID, msg any) bool {
+				dropped := prior(from, to, msg)
+				_, proposal := msg.(*abdrc.ProposalMsg)
+				return dropped || proposal
+			})
+			require.Eventually(t, func() bool {
+				return fresh.cm.pacemaker.GetCurrentRound() > fresh.cm.blockStore().GetHighQc().GetRound()+lost
+			}, 60*time.Second, 5*time.Millisecond, "%d rounds in a row time out", lost)
+			require.NoError(t, rc.journal.SetGate(false, [32]byte{}))
+			fresh.stop()
+			fresh.stop = nil
+
+			marks, err := rc.journal.Marks(2)
+			require.NoError(t, err)
+			hqc := fresh.cm.blockStore().GetHighQc()
+			require.GreaterOrEqual(t, marks.Voted, hqc.GetRound()+lost, "the key signed the timeout of every lost round")
+			cfg, err := fresh.cm.trustBaseStore.SigningConfig(2)
+			require.NoError(t, err)
+			incumbent := c.roots[0].node
+			for r := hqc.GetRound() + 2; r <= hqc.GetRound()+lost; r++ {
+				bare := abdrc.NewTimeoutMsg(drctypes.NewTimeout(r, 2, hqc), incumbent.PeerConf.ID.String(), nil)
+				require.ErrorContains(t, bare.SignDomainBound(incumbent.Signer, cfg), fmt.Sprintf("last TC is missing for round %d", r-1))
+			}
+
+			twin := rc.twinTimeout(t, gone, hqc, marks.Voted)
+			require.NoError(t, fresh.cm.verifyTimeoutVote(twin))
+			bare := *twin
+			bare.LastTC = nil
+			require.ErrorContains(t, fresh.cm.verifyTimeoutVote(&bare), "last TC is missing")
+			header, err := rc.journal.Header()
+			require.NoError(t, err)
+			require.NotEqual(t, signerjournal.StateFaulted, header.State, "nothing has faulted the journal yet")
+			_ = fresh.cm.onTimeoutMsg(t.Context(), twin)
+			header, err = rc.journal.Header()
+			require.NoError(t, err)
+			require.Equal(t, signerjournal.StateFaulted, header.State, "an unreleased signature of the key faults the journal")
+		})
+	}
+}
+
 // TestCheckpointCustodyReturningValidatorAfterHostReplacement replaces an incumbent's host: the old instance stops, its root store is fenced and
 // its signing state transferred into a fresh checkpoint-started home of the same key. The new instance follows and signs nothing while its gate
 // is off, votes once the gate opens (the chain then needs its vote: a second incumbent is stopped), stops signing when the gate is turned off,
@@ -340,21 +421,7 @@ func TestCheckpointCustodyReturningValidatorAfterHostReplacement(t *testing.T) {
 		require.Equal(t, signed.Signature, tc.Signatures[id.String()].Signature)
 		require.GreaterOrEqual(t, m.Voted, tc.GetRound())
 	}
-	// The twin times out the round after the newest one the key acted in. If the preceding
-	// round has no QC, supply a TC for it from the three incumbents.
-	round := max(hqc.GetRound(), m.Voted) + 1
-	var lastTC *drctypes.TimeoutCert
-	if prev := round - 1; prev != hqc.GetRound() {
-		timeout := drctypes.NewTimeout(prev, 2, hqc)
-		lastTC = &drctypes.TimeoutCert{Timeout: timeout, Signatures: map[string]*drctypes.TimeoutVote{}, Scheme: votesig.SchemeDomainBound}
-		for _, r := range []*rulesRoot{c.roots[0], c.roots[1], gone} {
-			msg := abdrc.NewTimeoutMsg(timeout, r.node.PeerConf.ID.String(), nil)
-			require.NoError(t, msg.SignDomainBound(r.node.Signer, cfg))
-			lastTC.Signatures[msg.Author] = &drctypes.TimeoutVote{HqcRound: hqc.GetRound(), Signature: msg.Signature}
-		}
-	}
-	twin := &abdrc.TimeoutMsg{Timeout: &drctypes.Timeout{Epoch: 2, Round: round, HighQc: hqc}, Author: id.String(), LastTC: lastTC}
-	require.NoError(t, twin.SignDomainBound(old.node.Signer, cfg))
+	twin := rc.twinTimeout(t, gone, hqc, m.Voted)
 	require.NoError(t, fresh.cm.verifyTimeoutVote(twin))
 	// the twin signed with a copy of the key outside custody, which this test still holds; a custody home has no such copy
 	_ = fresh.cm.onTimeoutMsg(t.Context(), twin)
