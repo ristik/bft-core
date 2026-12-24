@@ -149,7 +149,7 @@ jobs:
           retention-days: 1
           overwrite: true
       - if: ${{ steps.cache.outputs.cache-hit != 'true' }}
-        run: sudo apt-get update && sudo apt-get install -y clang libclang-dev libssl-dev pkg-config protobuf-compiler qemu-user-static
+        run: sudo apt-get update && sudo apt-get install -y clang libclang-dev libssl-dev pkg-config protobuf-compiler
       - uses: Swatinem/rust-cache@v2
         if: ${{ steps.cache.outputs.cache-hit != 'true' }}
         with:
@@ -164,7 +164,23 @@ jobs:
       - name: Run the release binaries on an emulated Nehalem without AVX2, BMI2 or ADX
         if: ${{ steps.cache.outputs.cache-hit != 'true' }}
         timeout-minutes: 12
-        run: python3 deploy/testnet/check_release_cpu.py pinned-bft pinned-ureth
+        run: |
+          # Jammy's QEMU 6.2 returns EOPNOTSUPP opening the reth database.
+          # Extract only the static emulator. Keep the Jammy build toolchain and libc.
+          qemu=$(mktemp -d "$RUNNER_TEMP/nehalem.XXXXXXXX")
+          (
+            cd "$qemu"
+            mkdir -p lists/partial
+            echo 'deb [arch=amd64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu noble-updates universe' > noble.list
+            opts=(-o Dir::Etc::sourcelist="$qemu/noble.list" -o Dir::Etc::sourceparts=-
+                  -o Dir::State::lists="$qemu/lists" -o Dir::Cache="$qemu" -o Acquire::Languages=none)
+            apt-get "${opts[@]}" update
+            apt-get "${opts[@]}" download qemu-user-static
+            dpkg-deb -x qemu-user-static_*.deb .
+            usr/bin/qemu-x86_64-static --version
+          )
+          export PATH="$qemu/usr/bin:$PATH"
+          python3 deploy/testnet/check_release_cpu.py pinned-bft pinned-ureth
       - run: go build -o /tmp/tn-keygen ./deploy/testnet/keygen
       - if: ${{ steps.cache.outputs.cache-hit != 'true' }}
         run: go build -C pinned-bft -o /tmp/tn-b1genesis ./scripts/b1genesis
