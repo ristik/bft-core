@@ -241,7 +241,7 @@ elif a[0] == "call":
     elif sig.startswith("assignmentExposures"): out([32, len(W["members"])] + [100 + k for k in range(len(W["members"]))])
     elif sig.startswith("exposures"): k = int(params[0], 16) - 100; m = W["members"][k]; out([0, 0, 0, m[0], 0, 0, 0, int(m[1], 16)])
     elif sig.startswith("currentPolicyID"): out([len(W["snapshots"]) - 1])
-    elif sig.startswith("snapshotAt"): s = W["snapshots"][int(params[0])]; out([0] * 10 + [s[1], 0, s[0], 0])
+    elif sig.startswith("snapshotAt"): s = W["snapshots"][int(params[0])]; out([0] * 10 + [10**18, s[1], 0, s[0], 0])
     elif sig.startswith("START"): out([W["start"]])
     elif sig.startswith("available"): out([W["final"]["available"]])
     elif sig.startswith("totalCredits"): out([W["final"]["totalCredits"]])

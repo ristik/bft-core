@@ -284,7 +284,7 @@ func TestGeneratePayloadViewAbortsWhenAViewCannotBeResolved(t *testing.T) {
 	require.Len(t, payload.Requests, 1, "the same entry is proposed once the history is back")
 }
 
-func TestT2TimeoutsUnderViewsAreElapsedRoundsOfTheViewsReference(t *testing.T) {
+func TestT2TimeoutsUnderViewsUseBothClocksOfTheViewsReference(t *testing.T) {
 	f := newFixture(t)
 	const t2 = 6 // uint64(2500ms / 450ms) + 1
 	gen := func(profile uint64) *PartitionTimeoutGenerator {
@@ -296,12 +296,16 @@ func TestT2TimeoutsUnderViewsAreElapsedRoundsOfTheViewsReference(t *testing.T) {
 	parents := func(id types.PartitionID, ref drctypes.ShardReference) *storage.RequestParents {
 		si := shardOf(id)
 		si.Reference = ref
-		return storage.NewRequestParents([]byte{1}, si)
+		return storage.NewRequestParents([]byte{1}, 1003, si)
 	}
 	certified := parents(1, drctypes.ShardReference{Round: 999, Time: 1})
 
 	early := viewOf(t, f.infos, viewOpts{round: 10 + t2 - 1, purpose: storage.PurposeTimeout})
 	due := viewOf(t, f.infos, viewOpts{round: 10 + t2, purpose: storage.PurposeTimeout})
+	short := storage.NewRequestParents([]byte{1}, 1002, certified.Shards()...)
+	gotEarly, err := gen(0).GetT2TimeoutsView(10+t2, short, &fixedResolver{view: due})
+	require.NoError(t, err)
+	require.Empty(t, gotEarly, "rounds suffice but the resolved reference is only two seconds old")
 	got, err := gen(0).GetT2TimeoutsView(10+t2-1, certified, &fixedResolver{view: early})
 	require.NoError(t, err)
 	require.Empty(t, got, "one round short")

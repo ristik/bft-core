@@ -145,9 +145,11 @@ class Rehearsal:
         self.budget = max(1200, 3 * r.manifest['pos']['cadence_seconds'] + 300)
         self.joiners = []
         self.seats = []
+        plan = vr_genesis.genesis_plan(r.gen)
+        weights, self.vote_unit = vr_genesis.genesis_weights(plan), int(plan['pos']['bondUnit'])
         for i in r.members():
             ident, _, root, evm = vr_recover.genesis_identity(r.gen, i)
-            self.seats.append({'ident': ident, 'root': root, 'evm': evm, 'weight': 1})
+            self.seats.append({'ident': ident, 'root': root, 'evm': evm, 'weight': weights[root]})
 
     def active(self):
         view = self.rec.root_view(1)
@@ -262,7 +264,7 @@ class Rehearsal:
                 completed.check_returncode()
             vr_late_joiner.advance_joiner(rec, n, auth, epoch, 1)
             self.joiners.append(member)
-            self.seats.append({**member, 'weight': weight})
+            self.seats.append({**member, 'weight': weight * UNIT_WEI // self.vote_unit})
             self.certified_roster(f'seated-{n}', epoch, conf)
 
         heavy = self.joiners[-1]

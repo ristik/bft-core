@@ -275,14 +275,19 @@ type recoveryRunLeader struct {
 
 func (l recoveryRunLeader) RecoveryRunStart(round uint64) bool { return l.start(round) }
 
-// Rev's binding note 2: a stall has burned past T2, so slot s of a recovery run would otherwise time out every shard, and a retained request
-// reaching the leader for s+1 would lose to that pending change. Only that proposal leaves them out.
+// The first recovery slot leaves out even a due timeout. Later slots
+// still need a sufficiently recent certified parent after a stall.
 func TestRecoveryRunFirstProposalCarriesNoTimeouts(t *testing.T) {
 	_, infos := testutils.CreateTestNodes(t, 2)
 	for name, tc := range map[string]struct {
 		start bool
+		due   bool
 		want  int
-	}{"the first slot of a run": {true, 0}, "any other round": {false, 1}} {
+	}{
+		"first slot with a due repeat": {true, true, 0},
+		"later slot with a due repeat": {false, true, 1},
+		"only rounds have passed":      {false, false, 0},
+	} {
 		t.Run(name, func(t *testing.T) {
 			cms, net := createConsensusManagers(t, 2, infos)
 			m := cms[0]
@@ -299,7 +304,10 @@ func TestRecoveryRunFirstProposalCarriesNoTimeouts(t *testing.T) {
 			m.leaderSelector = recoveryRunLeader{constLeader: constLeader{leader: m.id, nodes: m.Validators()}, start: func(uint64) bool { return tc.start }}
 			ctx := context.Background()
 			high := m.blockStore().GetHighQc().GetRound()
-			m.pacemaker.startNewRound(ctx, high+1000) // far past every shard's T2, as after a stall
+			if tc.due {
+				dueTimeouts(t, m, high, partitionID)
+			}
+			m.pacemaker.startNewRound(ctx, high+1000)
 			tcert := &rctypes.TimeoutCert{Timeout: rctypes.NewTimeout(high+999, m.trustBase.Load().Epoch, m.blockStore().GetHighQc())}
 			m.pacemaker.lastRoundTC = tcert
 			m.processNewRoundEvent(ctx)
