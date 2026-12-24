@@ -81,7 +81,18 @@ Effects, in this order inside `open`:
 2. the existing checks and effects, including the B1 update;
 3. if the update installed one or more epochs: `r = root()`, and for each installed epoch `e` store `(e, 0) = r` and `(e, 1) = count`.
 
-A revert anywhere reverts all of it, as today. `open` runs exactly once in every block from block 1, so after `open` in block `b` the count is `b` and the leaves are the hashes of blocks `0 … b−1`. An epoch record therefore covers every block before the one that installed the epoch. The registry installs an epoch only in a block whose root origin is of that epoch, so every block certified under an earlier epoch is covered.
+A revert anywhere reverts all of it, as today.
+
+**Invariant.** In the state after `open` of block `b`, for every `b ≥ 1`: `count = b`, and leaf `i` is the hash of block `i` for every `i < b`. An epoch record therefore covers every block before the one that installed the epoch. The registry installs an epoch only in a block whose root origin is of that epoch, so every block certified under an earlier epoch is covered.
+
+What guarantees it:
+
+- **Genesis.** The genesis allocation holds no history word, so the count is zero. Block 0 runs no `open`. Block 1 is the first to run it, and its parent is the genesis block, so the first leaf is the hash of block 0.
+- **One append per block, none without a block.** A block is valid only if `open` is its first execution and runs exactly once ([registry contract](f4a-seal-registry-contract.md) §6.4, §12); the phase word refuses a second `open` without a `finalize` between. No other caller can append. The node passes the hash it requires `header.parentHash` to equal, for a header whose number is the parent's plus one.
+- **Rounds without a block.** A shard round that times out, a repeat certificate, a pause and the freeze at a handoff execute no block and so run no `open`. The count follows blocks, never shard rounds.
+- **Blocks that don't become canonical.** The tree is ordinary contract state. A block that is built but not certified, or replaced, takes its append with it, because the next block builds on another parent state.
+- **Replay and state import.** Replaying a block runs the same `open` with the same parent hash and must reach the same state root. A node started from a state snapshot has the words with the state.
+- **Tracing and simulated calls.** They run on a copy and commit nothing. A call to `open` from any address but the system caller reverts. The parent hash is an argument and not the `BLOCKHASH` opcode, so the result doesn't depend on the block environment a path runs with.
 
 **Why a counter and not the parent's number as an argument.** The node always knows the parent's number. But the registry holds no word that follows the block number (`round.authorized` is the shard round and may advance by more than one), so checking "one above the last appended" needs the last index stored. Once it is stored the argument adds nothing. The counter costs one word and about 5,000 gas of system gas a block.
 
@@ -163,4 +174,4 @@ Without `epoch` the node picks the earliest recorded epoch whose count exceeds t
 
 ## 8. Vectors and reference
 
-The corpus `testvectors/nb2-fresh-history-v1` and the Go reference (`reference/sealregistry` for the flag, tree and views; `reference/nativebridge` for receipts by path, the packet version and the wallet rules) follow in the same pull request. Families: flag, tree, receipt by path, recovery, wallet.
+The corpus `testvectors/nb2-fresh-history-v1` and the Go reference (`reference/sealregistry` for the flag, tree and views; `reference/nativebridge` for receipts by path, the packet version and the wallet rules) follow in the same pull request. Families: flag, tree (including the first blocks of a chain: genesis state, blocks 1 to 3 with every word, and proofs of blocks 0 to 2), receipt by path, recovery, wallet.
