@@ -54,17 +54,14 @@ func TestLeaderStateKeepsHistoryAcrossGapsAndLeavesTheParent(t *testing.T) {
 	require.Equal(t, parent, s, "the parent's ring is what forks and the frozen suffix read")
 	require.Len(t, child.Records, 3)
 
-	// Numeric gaps do not consume history slots or change selection coverage.
-	far, err := child.Next(130, []byte{0b1011}, 1) // 130-20 = 110: 101 is the newest at or below it
+	// Numeric gaps do not consume history slots.
+	far, err := child.Next(130, []byte{0b1011}, 1)
 	require.NoError(t, err)
 	require.Equal(t, []uint64{99, 100, 101, 130}, recordRounds(far))
 
-	exact, err := far.Next(150, []byte{0b1101}, 1) // 150-20 = 130: exactly the record at 130 is the floor
+	exact, err := far.Next(150, []byte{0b1101}, 1)
 	require.NoError(t, err)
 	require.Equal(t, []uint64{99, 100, 101, 130, 150}, recordRounds(exact))
-	require.EqualValues(t, 130, exact.SelectionRecords()[0].Round)
-	_, err = exact.Select(129, 150, false)
-	require.ErrorIs(t, err, ErrHistoryRefused)
 
 	_, err = exact.Next(150, []byte{1}, 1)
 	require.ErrorIs(t, err, ErrLeaderState, "a round not above the last")
@@ -114,7 +111,6 @@ func TestLeaderHistoryBoundAndSize(t *testing.T) {
 			var restored LeaderState
 			require.NoError(t, types.Cbor.Unmarshal(raw, &restored))
 			require.Equal(t, *s, restored)
-			require.Len(t, restored.SelectionRecords(), int(s.Lag)+1)
 			// A gap can evict a sample but cannot erase the preceding commit.
 			child, err := restored.Next(start+uint64(2*limit)+3, bits, n)
 			require.NoError(t, err)
@@ -164,50 +160,6 @@ func TestLeaderStateValidRefusals(t *testing.T) {
 	}
 	var none *LeaderState
 	require.ErrorIs(t, none.Valid(), ErrLeaderState)
-}
-
-func TestLeaderStateSelect(t *testing.T) {
-	s := testLeaderState(t, 4, 100, 100) // records 99, 100, no samples
-	s, err := s.Next(105, []byte{0b0111}, 1)
-	require.NoError(t, err)
-	s, err = s.Next(108, []byte{0b1011}, 1)
-	require.NoError(t, err)
-
-	got, err := s.Select(99, 108, false)
-	require.NoError(t, err)
-	require.Nil(t, got, "a covered prefix with no sample: the full committee")
-	got, err = s.Select(104, 108, false)
-	require.NoError(t, err)
-	require.Nil(t, got)
-	got, err = s.Select(105, 108, false)
-	require.NoError(t, err)
-	require.Equal(t, []byte{0b0111}, got)
-	got, err = s.Select(107, 108, false)
-	require.NoError(t, err)
-	require.Equal(t, []byte{0b0111}, got, "the newest record at or before the cutoff")
-	got, err = s.Select(108, 108, false)
-	require.NoError(t, err, "a committed head at the cutoff is enough, no later successor is needed")
-	require.Equal(t, []byte{0b1011}, got)
-
-	_, err = s.Select(109, 108, false)
-	require.ErrorIs(t, err, ErrHistoryUnavailable, "above the head is unavailable, not covered empty")
-	require.NotErrorIs(t, err, ErrHistoryRefused)
-	_, err = s.Select(98, 108, false)
-	require.ErrorIs(t, err, ErrHistoryRefused)
-	require.NotErrorIs(t, err, ErrHistoryUnavailable)
-
-	// sealed at 108: the terminal state proves no further sample, whatever later suffix header the head has
-	_, err = s.Select(100, 109, false)
-	require.ErrorIs(t, err, ErrLeaderState, "an unsealed head is its ring's last record")
-
-	got, err = s.Select(5000, 108, true)
-	require.NoError(t, err)
-	require.Equal(t, []byte{0b1011}, got)
-	got, err = s.Select(107, 4000, true)
-	require.NoError(t, err)
-	require.Equal(t, []byte{0b0111}, got, "below the seal the frozen ring answers as it did")
-	_, err = s.Select(98, 4000, true)
-	require.ErrorIs(t, err, ErrHistoryRefused)
 }
 
 func TestLeaderStateDigestBindsEveryField(t *testing.T) {

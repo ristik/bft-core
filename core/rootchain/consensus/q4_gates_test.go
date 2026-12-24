@@ -38,20 +38,20 @@ type q4Site struct {
 
 var q4LookupSites = []q4Site{
 	{Func: "startContext", Arg: "x.pacemaker.GetCurrentRound()", Source: "local"}, // the start of every consensus context (Run, and the in-process epoch switch, #1086)
-	{Func: "handlePacemakerEvent", Arg: "currentRound", Source: "local"},          // leaderAfter: the successor is overflow-checked
-	{Func: "handlePacemakerEvent", Arg: "2", Source: "local"},
 	{Func: "onIRChangeMsg", Arg: "x.pacemaker.GetCurrentRound()", Source: "local"},
-	{Func: "proposeIfLeader", Arg: "x.pacemaker.GetCurrentRound()", Source: "local"},
-	{Func: "castVote", Arg: "x.pacemaker.GetCurrentRound()", Source: "local"},              // the vote of onProposalMsg, or a deferred one (residence rule)
-	{Func: "leaderAfter", Arg: "round + 1", Source: "local"},                               // reached only after the math.MaxUint64 refusal
-	{Func: "timeoutUnknownLeader", Arg: "round", Source: "local"},                          // round := x.pacemaker.GetCurrentRound() on the line above
-	{Func: "processNewRoundEvent", Arg: "round", Source: "local"},                          // round := x.pacemaker.GetCurrentRound() on the line above
-	{Func: "refreshProposers", Arg: "round", Source: "local"},                              // round := x.pacemaker.GetCurrentRound(): the proposal ingress priority (#1113)
-	{Func: "refreshProposers", Arg: "round", Source: "local"},                              // leaderAfter: likewise, the next round's leader
-	{Func: "voteAfterRecovery", Arg: "x.pacemaker.GetCurrentRound() + 1", Source: "local"}, // the next leader after the vote: the pacemaker's own round
-	{Func: "onVoteMsg", Arg: "vote.VoteInfo.RoundNumber", Source: "message",
-		Prerequisite: "a vote for a round ahead of the pacemaker is buffered and returns before the lookup; a stale one is refused; the author is verified under its epoch first",
-		Evidence:     []string{"TestMessageRoundsAreEvidencedBeforeTheSelectorIsAsked", "TestQ4AdmissionAudit"}},
+	{Func: "castVote", Arg: "voteMsg.VoteInfo", Source: "local"},
+	{Func: "voteAfterRecovery", Arg: "voteMsg.VoteInfo", Source: "local"},
+	{Func: "voteCollector", Arg: "v.RoundNumber + 1", Source: "local"}, // locally signed vote, overflow checked
+	{Func: "leaderAfter", Arg: "round + 1", Source: "local"},
+	{Func: "proposalLeader", Arg: "round", Source: "local"}, // helper, see each caller below
+	{Func: "leaderOn", Arg: "round", Source: "local"},
+	{Func: "leaderOn", Arg: "round", Source: "local"},
+	{Func: "leaderOn", Arg: "round", Source: "local"},
+	{Func: "leaderOn", Arg: "round", Source: "local"},
+	{Func: "processNewRoundEvent", Arg: "round", Source: "local"},
+	{Func: "refreshProposers", Arg: "round", Source: "local"},
+	{Func: "refreshProposers", Arg: "round", Source: "local"},
+	{File: "core/rootchain/consensus/ingress_retention.go", Func: "sendRetained", Arg: "round", Source: "local"},
 	{Func: "voteAfterRecovery", Arg: "prop.Block.Round", Source: "message",
 		Prerequisite: "the proposal that triggered the recovery was received by onProposalMsg, which verified it (ProposalMsg.IsValid binds the round to the carried certificate's round + 1) before it was kept as the trigger; the stale check precedes the lookup",
 		Evidence:     []string{"TestMessageRoundsAreEvidencedBeforeTheSelectorIsAsked", "TestQ4AdmissionAudit"}},
@@ -61,7 +61,7 @@ var q4LookupSites = []q4Site{
 	{File: "cli/ubft/cmd/validator_progress_root.go", Func: "countRootEdge", Arg: "round", Source: "snapshot",
 		Prerequisite: "A read-only diagnostic uses the operator's committed snapshot. Each missed round lies on a parent-linked edge of at most 2^20 rounds between cuts of the same network and epoch or from that epoch's start anchor. " +
 			"The selector uses that epoch's start and committee. Terminal suffixes are excluded from attribution. Unavailable history leaves the leader unknown. No vote or proposal uses the result.",
-		Evidence: []string{"TestValidatorProgressReadsRootCutAfterTimeout", "TestValidatorProgressClassifiesRootHandoffsAndRecovery", "TestEpochReputationARingOfAnotherEpochIsNotHistory"}},
+		Evidence: []string{"TestValidatorProgressReadsRootCutAfterTimeout", "TestValidatorProgressClassifiesRootHandoffsAndRecovery", "TestLeaderForParent"}},
 	{File: "core/rootchain/consensus/leader_policy.go", Func: "QualityLeader", Arg: "round", Source: "snapshot",
 		Prerequisite: "Quality execution uses the authenticated epoch policy, committee and exact ordinary proposal parent or verified recovery branch. The second lookup is only for the last missed round inside the 4n+4 gap bound. The shared selector reads the verified parent's ring before eviction; out-of-coverage cutoffs are refused and recovery slots retain their scheduled owner.",
 		Evidence:     []string{"TestQualityRootExecutionForkAndRestart", "TestQualityScheduleUsesExistingBranchSelector", "TestQualitySchedulePolicyBootstrapOracle", "TestMessageRoundsAreEvidencedBeforeTheSelectorIsAsked"}},
@@ -81,13 +81,16 @@ func q4ParseCalls(t *testing.T, path string) (out []q4Site) {
 			if c, ok := n.(*ast.CallExpr); ok {
 				if s, ok := c.Fun.(*ast.SelectorExpr); ok {
 					name := fd.Name.Name
-					switch {
-					case len(c.Args) == 1 && (s.Sel.Name == "GetLeaderForRound" || s.Sel.Name == "leaderAfter"):
+					arg := 0
+					switch s.Sel.Name {
+					case "GetLeaderForRound", "leaderAfter", "proposalLeader", "voteCollector", "leaderOn":
+					case "LeaderForParent", "PredictCollector", "LeaderAtCut":
+						arg = 1
 					default:
 						return true
 					}
 					var b strings.Builder
-					require.NoError(t, printer.Fprint(&b, fset, c.Args[0]))
+					require.NoError(t, printer.Fprint(&b, fset, c.Args[arg]))
 					out = append(out, q4Site{Func: name, Arg: b.String()})
 				}
 			}
@@ -120,10 +123,6 @@ func TestQ4LookupCallSites(t *testing.T) {
 		}
 		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 			return nil
-		}
-		raw, err := os.ReadFile(path)
-		if err != nil || !strings.Contains(string(raw), "GetLeaderForRound(") {
-			return err
 		}
 		for _, s := range q4ParseCalls(t, path) {
 			s.Func = rel + ":" + s.Func
@@ -182,7 +181,7 @@ func TestQ4LookupCallSites(t *testing.T) {
 			t.Fatalf("%s: unknown lookup round source %q", s.Func, s.Source)
 		}
 	}
-	require.Equal(t, 3, messageSites, "premise: a vote, a proposal and the proposal that triggered a recovery are the only routes where a message supplies the lookup round")
+	require.Equal(t, 2, messageSites, "premise: a proposal and the proposal that triggered a recovery are the only routes where a message supplies the lookup round")
 }
 
 // TestQ4T2Gate pins the T2 boundary at the frozen Q4 values. T2 is shard inactivity, not block cadence: a shard is eligible exactly at

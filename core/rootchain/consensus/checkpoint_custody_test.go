@@ -327,10 +327,21 @@ func TestCheckpointCustodyReturningValidatorAfterHostReplacement(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, votesig.SchemeDomainBound, cfg.Scheme, "the checkpoint generation signs scheme 2, which records every timeout")
 	hqc := fresh.cm.blockStore().GetHighQc()
-	require.GreaterOrEqual(t, hqc.GetRound()+1, fresh.cm.pacemaker.GetCurrentRound(), "no certificate formed while the key was fenced")
-	// The twin times out the round after the newest one the key acted in. When the key's last vote formed no certificate this instance saw
-	// (the gate closed in between), that round is two above the high QC, and a valid timeout carries the TC of the round before it: the
-	// three incumbents, a quorum, time that round out.
+	// An early timeout signed before the gate closed can advance the round without a newer QC.
+	// With one incumbent gone, that TC must include the returning key's recorded timeout.
+	if current := fresh.cm.pacemaker.GetCurrentRound(); current > hqc.GetRound()+1 {
+		tc := fresh.cm.pacemaker.LastRoundTC()
+		require.Equal(t, current-1, tc.GetRound())
+		require.NotNil(t, tc.Signatures[id.String()])
+		_, raw, err := journal.SignedDecision(signerjournal.DecisionTimeout, 2, tc.GetRound())
+		require.NoError(t, err)
+		var signed abdrc.TimeoutMsg
+		require.NoError(t, types.Cbor.Unmarshal(raw, &signed))
+		require.Equal(t, signed.Signature, tc.Signatures[id.String()].Signature)
+		require.GreaterOrEqual(t, m.Voted, tc.GetRound())
+	}
+	// The twin times out the round after the newest one the key acted in. If the preceding
+	// round has no QC, supply a TC for it from the three incumbents.
 	round := max(hqc.GetRound(), m.Voted) + 1
 	var lastTC *drctypes.TimeoutCert
 	if prev := round - 1; prev != hqc.GetRound() {

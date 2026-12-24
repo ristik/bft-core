@@ -77,7 +77,7 @@ func TestTheBundleDecodersAgree(t *testing.T) {
 // UTB epoch. An authority pinned to the same trust base without --lineage-utb-genesis refuses it, as all four did on staging (they were
 // started from a compose without the flag).
 func TestAUTBGenerationsFirstActivationExtendsOnlyAUTBLineage(t *testing.T) {
-	f := q3fixture.New(t, q3fixture.Options{UTB: true, Assignment: true})
+	f := q3fixture.New(t, q3fixture.Options{UTBFinal: true, Assignment: true})
 	tb := f.Old
 	raw, err := q3active.EncodeBundle(q3active.Bundle{Envelope: f.EnvelopeBytes, Snapshot: f.Snapshot, Candidate: f.Candidate})
 	require.NoError(t, err)
@@ -93,7 +93,7 @@ func TestAUTBGenerationsFirstActivationExtendsOnlyAUTBLineage(t *testing.T) {
 	require.NoError(t, err)
 	_, _, err = plain.Extend(raw)
 	require.ErrorIs(t, err, activationproof.ErrLineage)
-	require.ErrorContains(t, err, "the body's tuple (revision 3, vote codec 3) is not the chain's", "the staging refusal, reproduced")
+	require.ErrorContains(t, err, "the body's tuple (revision 3, vote codec 4) is not the chain's", "the staging refusal, reproduced")
 }
 
 // On a chain of the amended revision 4 a shard's verifier (a restore pin, a signing authority) holds the snapshot of H, so ShardTransition and

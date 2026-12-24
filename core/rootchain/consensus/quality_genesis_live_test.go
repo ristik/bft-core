@@ -108,7 +108,7 @@ func TestGovernedGenesisFirstCertification(t *testing.T) {
 		require.EqualValues(t, votesig.SchemeDomainBound, signing.Scheme)
 		policy, err := trust.LeaderPolicy(1)
 		require.NoError(t, err)
-		require.Equal(t, q3format.LeaderPolicyReputationV2, policy)
+		require.Equal(t, q3format.LeaderPolicyReputationV3, policy)
 		history, err := trusthistorystore.Open(context.Background(), memorydb.New(), tb, sha256.Sum256([]byte("quality-genesis-live")), trustactivation.Verifier{})
 		require.NoError(t, err)
 		params := *NewConsensusParams()

@@ -129,7 +129,7 @@ func TestHistoryLeaderPolicyIsExplicitPerEpoch(t *testing.T) {
 	require.Equal(t, LeaderPolicyLegacy, legacy, "a verified legacy epoch has no tuple")
 	active, err := h.LeaderPolicy(2)
 	require.NoError(t, err)
-	require.Equal(t, LeaderPolicyReputationV2, active, "the tuple of a V3 epoch selects the participation-following selector")
+	require.Equal(t, LeaderPolicyReputationV3, active, "the tuple of a V3 epoch selects the participation-following selector")
 	require.Equal(t, Q3Config(testNetwork, h.Genesis()).LeaderPolicy, active)
 	for _, epoch := range []uint64{0, 3, 99} {
 		_, err := h.LeaderPolicy(epoch)
@@ -151,7 +151,7 @@ func TestGovernedGenesisSelectsAnIndependentPinnedTuple(t *testing.T) {
 	require.Equal(t, cfg.Signing(), signing)
 	policy, err := governed.LeaderPolicy(1)
 	require.NoError(t, err)
-	require.Equal(t, LeaderPolicyReputationV2, policy)
+	require.Equal(t, LeaderPolicyReputationV3, policy)
 	_, err = governed.WithProtocol(Q3ConfigCheckpointConsent(cfg.Network, cfg.Genesis))
 	require.Error(t, err)
 	cfg.Genesis[0] ^= 1

@@ -28,7 +28,7 @@ func TestThePrepareProposerFollowsItsChainsRevision(t *testing.T) {
 			EarliestActivation: earliest}}
 	}
 	for name, tuple := range map[string]func(uint64, [32]byte) q3format.ProtocolConfig{
-		"committing-vote rule": q3format.Q3ConfigUTB, "final rule of revision 3": q3format.Q3ConfigUTBFinal, "revision 4": q3format.Q3ConfigDerived,
+		"final rule of revision 3": q3format.Q3ConfigUTBFinal, "revision 4": q3format.Q3ConfigDerived,
 	} {
 		derived := tuple(5, [32]byte{2}).Derived()
 		early := plan(tuple, floor-5)

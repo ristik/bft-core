@@ -3,14 +3,12 @@ package consensus
 import (
 	"bytes"
 	"context"
-	"errors"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-go-base/types"
 
-	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 )
 
@@ -55,9 +53,8 @@ func TestHeavyMemberDownStallsSafely(t *testing.T) {
 }
 
 // With weights (3,2,2,2,2), stopping the heavy root leaves exactly quorum weight 8.
-// The returning light root is absent from the stale sample. TestWeightedStaleSets
-// covers the phases that need a recovery run. Here the live managers must certify
-// the request, whether they need that run or find three live leaders earlier.
+// The returning light root must be able to vote and certify requests
+// even while it has no recent inclusions.
 func TestWeightedRollingRestartCertifies(t *testing.T) {
 	t.Parallel()
 	q4Slot(t)
@@ -78,14 +75,7 @@ func weightedRequestCertifies(t *testing.T, c *q4bLive, live []string) {
 	hash := bytes.Repeat([]byte{0x9e}, 32)
 	sent := map[string]uint64{}
 	var acceptedAt uint64
-	unknown, lastRound := 0, from
 	require.Eventually(t, func() bool {
-		if round := c.state(live[0]).Round; round != lastRound {
-			lastRound = round
-			if _, err := m(live[0]).leaderSelector.GetLeaderForRound(round); errors.Is(err, drctypes.ErrHistoryUnavailable) {
-				unknown++
-			}
-		}
 		if c.certifiedHash(live[0], hash) {
 			return true
 		}
@@ -109,5 +99,5 @@ func weightedRequestCertifies(t *testing.T, c *q4bLive, live []string) {
 	}, 30*time.Minute, 20*time.Millisecond, "the request certifies with weight 8 of 11")
 	now := c.state(live[0])
 	require.Greater(t, now.Committed, committed)
-	t.Logf("heavy member stopped at round %d, committed %d; request accepted at round %d, certified by round %d, %d rounds after the stop, of them about %d seen with an unknown leader; committed %d", from, committed, acceptedAt, now.Round, now.Round-from, unknown, now.Committed)
+	t.Logf("heavy member stopped at round %d, committed %d; request accepted at round %d, certified by round %d, %d rounds after the stop; committed %d", from, committed, acceptedAt, now.Round, now.Round-from, now.Committed)
 }
