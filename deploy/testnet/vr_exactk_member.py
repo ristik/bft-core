@@ -23,9 +23,9 @@ membership and keeps K's own quorum up through the stall:
    exactly K -- the four genesis members and f, still seated although it has requested retirement (the design's retention rule) -- supersede
    J's H record, and carry no proofs, no readiness and no changes. The recovery epoch activates and its acknowledgement certifies.
 
-The stall arithmetic is the shard's request threshold floor(W/2)+1 and the root's floor(2W/3)+1, on unit weights. With K = {1,2,3,4,f} and
+The stall arithmetic is the shard's request threshold floor(W/2)+1 and the root's floor(2W/3)+1, on equal weights. With K = {1,2,3,4,f} and
 J = {1,2,3,4,g}, stopping the shard nodes of g, 3 and 4 leaves J at 2 of 5 (below its threshold of 3) and K at 3 of 5 (its own threshold
-exactly): only the Freeze can explain K's EVM not certifying. The weights are read from K's and J's installed configurations and asserted to be 1
+exactly): only the Freeze can explain K's EVM not certifying. The weights are read from K's and J's installed configurations and asserted to be one bond's
 each, the stopped set is computed and checked to exist at run time, and both sides are re-read in every sample of the window.
 
 Run on a fresh standing v2 generation from a vrdev build of ubft, after the `up` stage:
@@ -44,6 +44,7 @@ import handoff_ops
 import joiner as joiner_lib
 import pos_join
 import vr_exactk
+import vr_genesis
 import vr_late_joiner
 import vr_recover
 from vr_exactk import LOG_KEYWORDS, RECOVERY_ASK_SECONDS, STALL_EVERY, STALL_QUIET, STALL_WINDOW, VR_REGISTRY, ZERO, \
@@ -364,13 +365,17 @@ class MemberChange(vr_exactk.ExactK):
         self.idents_k = {entity: ident for entity, ident in zip(entities, idents)}
         self.k_evms = [self.evm_node_of(entity, second) for entity in self.k_entities]
         self.k_roots = [self.root_node_of(entity, second) for entity in self.k_entities]
-        self.k_weights = {entity: 1 for entity in self.k_entities}
+        self.k_weights = {entity: self.unit_weight() for entity in self.k_entities}
         self.k_assignment = before['lastAckedAssignment']
         self.positions_k = {entity: self.rec.position(ident) for entity, ident in zip(entities, idents)}
         self.seats_k = seats
         (self.ev / 'k.json').write_text(json.dumps({'entities': self.k_entities, 'identities': idents, 'evmNodes': self.k_evms,
                                                     'roots': self.k_roots, 'seats': seats, 'assignment': self.k_assignment,
                                                     'positions': self.positions_k}, indent=1) + '\n')
+
+    def unit_weight(self):
+        """The voting weight of one package bond (UNIT_WEI), in the generation's own vote unit: every genesis member and joiner holds one."""
+        return UNIT_WEI // int(vr_genesis.genesis_plan(self.gen)['pos']['bondUnit'])
 
     def entity_of(self, ident, second=None):
         """The generation entity holding identity `ident`: a genesis member, the seated joiner, or the second joiner once enrolled."""
@@ -466,12 +471,12 @@ class MemberChange(vr_exactk.ExactK):
         #    K a stop for every stop it takes from J)
         r.expect(second['index'] not in self.k_entities, 'K does not seat the second joiner yet: the change election adds it', str(self.k_entities))
         # K's weights are the installed configuration's, not the harness's; J's are read from J's own configuration once it installs (step 3), and
-        # the stop set is chosen with the joiner at the unit weight every standing enrollment of the package is given (asserted there too)
+        # the stop set is chosen with the joiner at the one-bond weight every standing enrollment of the package is given (asserted there too)
         nodes = self.node_entities(second)
         shard_k0, conf_k0 = self.installed_k(rec.root_view(observer)['activeEpoch'])
         k_weights = self.node_weights(conf_k0, nodes)
         j_weights = {entity: weight for entity, weight in k_weights.items() if entity != self.k['index']}
-        j_weights.setdefault(second['index'], 1)
+        j_weights.setdefault(second['index'], self.unit_weight())
         stopped = stop_shards([j_weights], k_weights, protect=(self.k['index'],))
         facts = stall_facts([j_weights], k_weights, stopped)
         (ev / 'stall-arithmetic.json').write_text(json.dumps(facts, indent=1) + '\n')
@@ -517,7 +522,7 @@ class MemberChange(vr_exactk.ExactK):
         r.expect(not problems, f'the step K -> J is admissible under the continuity rule (removed {removed}, added {added})', '; '.join(problems))
         r.expect(set(self.k_evms) - set(j_evms) == {self.k['evm']}, 'the member K loses is the one that requested retirement', str(self.k['evm']))
         r.expect(set(j_evms) - set(self.k_evms) == {second['evm']}, 'the member J gains is the joiner bound for this election', str(second['evm']))
-        # the arithmetic the window must confirm, from the two installed configurations: the harness's stop set is right only on unit weights,
+        # the arithmetic the window must confirm, from the two installed configurations: the harness's stop set is right only on equal weights,
         # and the samples below check it against these numbers rather than against the assumption that chose them
         shard_k, conf_k = self.installed_k(shard_j)
         self.stall_k, self.stall_j = self.node_weights(conf_k, nodes), self.node_weights(conf_j, nodes)
@@ -525,7 +530,7 @@ class MemberChange(vr_exactk.ExactK):
                              'J': {'shardEpoch': shard_j, 'weights': self.stall_j, 'threshold': threshold(self.stall_j)}}
         (ev / 'installed-weights.json').write_text(json.dumps(installed_weights, indent=1) + '\n')
         every = list(self.stall_k.values()) + list(self.stall_j.values())
-        r.expect(all(weight == 1 for weight in every), 'both installed committees carry unit weights: the stall arithmetic is their own, read from '
+        r.expect(all(weight == self.unit_weight() for weight in every), 'both installed committees carry one bond\'s weight each: the stall arithmetic is their own, read from '
                  'the configurations, not the harness\'s assumption', f'K {sorted(self.stall_k.values())}, J {sorted(self.stall_j.values())}')
         r.expect(set(self.stall_k) == set(self.k_entities) and set(self.stall_j) == (set(self.k_entities) - {self.k['index']}) | {second['index']},
                  'the installed configurations seat exactly K and exactly J, as entities of this generation',

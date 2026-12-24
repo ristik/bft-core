@@ -156,6 +156,31 @@ def trace(old, targets, kind, health, overdue, funded):
 
 
 class Progress(unittest.TestCase):
+    def test_fine_raises_and_guard(self):
+        uct = 10**18
+        p = ref.Parameters(bond_unit=10*uct, min_bond=100*uct, max_voting_stake=200*uct)
+        for n, expected in ((5, [11]*4 + [10]*12), (16, [20]*16)):
+            old = tuple(ref.Seat(i, (200 if i <= n else 100)*uct, 10, allocation=10 if i <= n else None)
+                        for i in range(1, 17))
+            c = classes(old, EMPTY, EMPTY)
+            d = ref.select(old, c, (), p)
+            self.assertEqual([s.weight for s in d.seats], expected)
+            invariant(old, d.seats, EMPTY)
+        for field in ('bond_unit', 'min_bond', 'max_voting_stake'):
+            with self.assertRaises(ValueError):
+                ref.select(old, c, (), ref.replace(p, **{field: getattr(p, field) + 1}))
+
+        barred = frozenset(range(1, 5))
+        bids = tuple(ref.Offer(ref.Seat(i, amount*uct))
+                     for i, amount in enumerate((210, 200, 190, 150), 17))
+        scheduled = tuple((i, i, i+4) for i in range(1, 5))
+        done = 0
+        for page in range(2):
+            d = ref.select(old, c, bids, p, barred, scheduled, resume=done)
+            self.assertEqual(bool(d.resume), page == 0)
+            done = d.resume
+            invariant(old, d.seats, EMPTY)
+
     def test_silent_light_seat_after_two_failed_heavy_departures(self):
         old = tuple(ref.Seat(i, 2, 2) if i <= 6 else ref.Seat(i) for i in range(1, 12))
         silent = frozenset((1, 2, 7))

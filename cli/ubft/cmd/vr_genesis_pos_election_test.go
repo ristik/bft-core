@@ -316,8 +316,8 @@ func TestPosCustodyOversizedBondIsRefused(t *testing.T) {
 func TestVRGenesisPolicyDigestBindsPrivateChain(t *testing.T) {
 	policy := common.HexToAddress("0x328e42012fbbf7c4f50fa303fbf802a90ff8db71")
 	for chain, expected := range map[uint64]string{
-		3:         "0x2d4c6060fdb1dbf50c4e4770850b4287b56555f0a27ed6cca7297293f3b312a5",
-		479096353: "0xb0348b8a977c0d0cf98c3d6604920f40f868e484007a69388f2283e5895e6679",
+		3:         "0x9bb7877849c250edb72b4a5985f551167468a06376e52e2b688080d8addc268e",
+		479096353: "0x05346c2d0f8e3a2aad5c2c8596d5e493889d868713f48df25909c0e8aae567c6",
 	} {
 		in := vrGenesisInput{ChainID: chain, Pos: &vrInputPos{RewardRate: "1000000000000000000"}}
 		digest, err := genesisPolicyDigest(in, policy)

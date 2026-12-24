@@ -22,8 +22,8 @@ func TestThePackageMeasurementsDeriveTheReviewedProfiles(t *testing.T) {
 		combined                    int
 	}{
 		{"poa", "vr-hook-measurement.json", "", b1state.VRBuildPoA, 15_890_148, 2_758_177, 70_609_330, 3},
-		{"pos16", "measurements/vr-hook-pos16.json", "measurements/vr-hook-pos16-independent.json", b1state.VRBuildPos16, 23_630_133, 4_992_535, 63_904_440, 3},
-		{"pos16-standing", "measurements/vr-hook-pos16-standing.json", "measurements/vr-hook-pos16-standing-independent.json", b1state.VRBuildPos16Standing, 23_630_133, 7_914_761, 101_308_930, 8},
+		{"pos16", "measurements/vr-hook-pos16.json", "measurements/vr-hook-pos16-independent.json", b1state.VRBuildPos16, 31_370_118, 4_992_535, 63_904_440, 3},
+		{"pos16-standing", "measurements/vr-hook-pos16-standing.json", "measurements/vr-hook-pos16-standing-independent.json", b1state.VRBuildPos16Standing, 31_370_118, 7_914_761, 101_308_930, 8},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			m, err := readVRHookMeasurement(filepath.Join(root, c.recorded))
