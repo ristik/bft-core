@@ -55,6 +55,20 @@ func vrFixtureInput(t *testing.T) vrVerifyInput {
 	return v
 }
 
+func TestVRGenesisRefusesQualityContractsWithoutGovernedInput(t *testing.T) {
+	v := vrFixtureInput(t)
+	v.deployment.QualityProfile = 1
+	_, err := vrVerify(v)
+	require.ErrorIs(t, err, ErrVRGenesis)
+	require.ErrorContains(t, err, "--governed-genesis --quality-profile 1")
+
+	// Omitting the report's profile cannot downgrade the installed gate.
+	v.deployment.QualityProfile = 0
+	v.deployment.QualityFacet0 = "0xff0000000000000000000000000000000000000b"
+	_, err = vrVerify(v)
+	require.ErrorContains(t, err, "require governed genesis")
+}
+
 func TestTheVRGenerationIsConsistent(t *testing.T) {
 	dep, err := vrVerify(vrFixtureInput(t))
 	require.NoError(t, err)

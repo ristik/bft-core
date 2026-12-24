@@ -647,7 +647,7 @@ def build_parser(require_all=True):
     p.add_argument('--pos',action='store_true',help='the proof-of-stake profile: the contracts genesis (custody, election, evidence) in the EVM genesis, the roots on the P85 flags')
     p.add_argument('--quality-profile',type=int,choices=(1,2),help='governed validator quality profile (testnet or production)')
     p.add_argument('--quality-genesis-units',help='governed genesis full stake in whole bond units per validator, comma separated')
-    p.add_argument('--vr-pos',action='store_true',help='VR/P85 with the #1215 sixteen-seat profile, four genesis validators and UTB')
+    p.add_argument('--vr-pos',action='store_true',help='governed VR/P85 with 4..16 genesis validators and UTB')
     p.add_argument('--vr-weighted-rehearsal',action='store_true',help='select target seven for a private standing-consent rehearsal, with four genesis validators and one lot per identity')
     p.add_argument('--vr-recovery-after',type=int,default=TESTNET_VR_RECOVERY_AFTER,help=f'VR: the generation\'s T_ack, every root\'s `--vr-recovery-after` and the '
                    f'release manifest\'s vr_recovery_after (default {TESTNET_VR_RECOVERY_AFTER}, a trial value; 0 turns the automatic exact recovery off, as the '
@@ -710,9 +710,18 @@ def apply_timing_defaults(a):
         a.pos_cadence_seconds = (1200 if a.quality_profile == 1 else 604800) if governed else (VR_POS_CADENCE_SECONDS if a.vr_pos else pos.CADENCE_SECONDS)
 
 
+def check_vr_profile(vr_pos, rule, profile):
+    if vr_pos and (rule != utb_protocol.GOVERNED_GENESIS or profile is None):
+        raise ValueError(utb_protocol.QUALITY_REQUIRED)
+
+
 def main():
     p=build_parser()
     a=p.parse_args()
+    try:
+        check_vr_profile(a.vr_pos, a.utb_rule, a.quality_profile)
+    except ValueError as error:
+        p.error(str(error))
     # sudo's secure_path can exclude the operator's installed Foundry.
     # Limit the override to the VR ceremony, after system programs.
     if a.vr_pos and os.environ.get('FOUNDRY_BIN'):
@@ -740,8 +749,8 @@ def main():
     else:
         a.quality_principals = None
     if a.vr_weighted_rehearsal:
-        if not a.vr_pos or a.utb_rule != utb_protocol.SUCCESSOR_DERIVATION or a.public_project_name:
-            p.error('--vr-weighted-rehearsal needs a private generation with --vr-pos and --successor-derivation')
+        if not governed or a.quality_profile != 1 or a.validators != 4 or a.public_project_name:
+            p.error('--vr-weighted-rehearsal needs a private generation with four validators and --governed-genesis --quality-profile 1')
         try:
             out = output_target(a.out)
         except ValueError as error:
@@ -802,10 +811,9 @@ def main():
         except (OSError, ValueError, bridge_receipts.BridgeReceiptsError) as e:
             p.error(f'invalid pinned ERC20 factory build: {e}')
     if a.vr_pos:
-        if a.pos or a.pos_weights is not None or (not governed and a.validators != 4) or not a.utb or not a.pos_contracts or not a.fresh_measurement:
-            p.error('--vr-pos needs four validators, UTB, --pos-contracts and --vr-fresh-measurement; it excludes --pos and --pos-weights')
-        # a successor-derivation generation is a standing-consent one (revision 4): its VR core is the standing build, measured on its own
-        a.measurement = HERE / ('measurements/vr-hook-pos16-standing.json' if utb_protocol.derived(a.utb_rule) else 'measurements/vr-hook-pos16.json')
+        if a.pos or a.pos_weights is not None or not a.pos_contracts or not a.fresh_measurement:
+            p.error('--vr-pos needs --pos-contracts and --vr-fresh-measurement and excludes --pos and --pos-weights')
+        a.measurement = HERE / 'measurements/vr-hook-pos16-standing.json'
         if vr_genesis.git_commit(a.pos_contracts) != PINS['vr-contracts']:
             p.error('--pos-contracts must be a clean checkout at the package pin')
         if a.fresh_measurement.resolve() == a.measurement or not a.fresh_measurement.is_file():

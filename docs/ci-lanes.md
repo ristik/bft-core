@@ -13,11 +13,11 @@ original token is now a certificate of the aggregator's. Nothing is relaxed for 
 evidence goes.
 
 The lane exercises protocol revision 3 only: no `--successor-derivation`, no protocol pin and no standing VR build. Exact-K recovery on the amended
-revision-4 (standing, `D3-checkpoint-consent-v2`) profile is the testnet-package stage `vr-exactk-recover`, below.
+revision-4 (standing, `D3-checkpoint-quality-v1`) profile is the testnet-package stage `vr-exactk-recover`, below.
 
 ## Exact-K recovery on revision 4 (manual package stage)
 
-`deploy/testnet/rehearse.py --stages up,vr-exactk-recover` (`deploy/testnet/vr_exactk.py`) runs on a fresh generation made with `--vr-pos --successor-derivation --utb --vr-recovery-after 0`
+`deploy/testnet/rehearse.py --stages up,vr-exactk-recover` (`deploy/testnet/vr_exactk.py`) runs on a fresh generation made with `--vr-pos --utb --governed-genesis --quality-profile 1 --vr-recovery-after 0`
 from a vrdev `ubft` (its `vr-freeze.hold` marker holds the election's Freeze; no other hook is used) and the helper
 `go build -o BIN ./deploy/testnet/checkpoint-evidence` (`--checkpoint-evidence BIN`). It is **manual, not in CI**: it needs the vrdev build, which no hosted workflow
 builds, and one whole generation of its own. The first election commits J; the stage stops the shard nodes of enough members that J's EVM quorum cannot form (no product

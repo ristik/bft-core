@@ -10,6 +10,7 @@ AUTHORITY_FLAG = '--lineage-protocol-config-id'
 FINAL_HANDOFF = '--final-handoff-endorsement'
 SUCCESSOR_DERIVATION = '--successor-derivation'
 GOVERNED_GENESIS = '--governed-genesis'
+QUALITY_REQUIRED = 'VR contracts with quality rules require governed genesis (for testnet use --governed-genesis --quality-profile 1)'
 # Fresh codec-4 networks use the order authenticated by the pinned binary.
 CODEC4_ORDER = 'root-reputation-v3'
 # (protocol revision, vote codec, signing scheme) from the runtime's manifest.
@@ -122,6 +123,22 @@ def generation_rule(utb):
         if type(revision) is int and revision == TUPLES[rule][0]:
             return rule
     raise ValueError(f'unsupported generation UTB protocol revision {revision!r}')
+
+
+def check_vr_quality(network, utb):
+    """Check the deployment and plan independently of the installed ubft version."""
+    deployment = network / 'deployment.json'
+    if not deployment.is_file():
+        return
+    report = json.loads(deployment.read_bytes())
+    if not (report.get('qualityProfile') or report.get('qualityFacet0') or report.get('views')):
+        return
+    plan = network / 'vr-input.json'
+    if generation_rule(utb or {}) != GOVERNED_GENESIS or not plan.is_file():
+        raise ValueError(QUALITY_REQUIRED)
+    profile = json.loads(plan.read_bytes()).get('qualityProfile')
+    if type(profile) is not int or profile not in (1, 2) or profile != report.get('qualityProfile'):
+        raise ValueError(QUALITY_REQUIRED)
 
 
 def generation_pin(network, utb, *, config_sha256=None):

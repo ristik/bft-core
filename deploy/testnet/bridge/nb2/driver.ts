@@ -78,7 +78,9 @@ interface Lane {
   test?: { gamma: string; vaultInitcode?: string };
 }
 const lane: Lane = JSON.parse(readFileSync(join(WORK, 'lane.json'), 'utf8'));
-const release = JSON.parse(readFileSync(lane.release, 'utf8'));
+const releaseBytes = readFileSync(lane.release);
+const release = JSON.parse(releaseBytes.toString('utf8'));
+const releaseSha256 = toHex(sha256(releaseBytes));
 const UNIT = BigInt(lane.unit);
 
 const unhex = (s: string): Uint8Array => Uint8Array.from(Buffer.from(s.replace(/^0x/, ''), 'hex'));
@@ -111,7 +113,7 @@ function laneKey(name: string): Uint8Array {
 class Wallet extends ReferenceWallet {
   public readonly name: string;
   public constructor(name: string) {
-    super(join(WORK, 'wallets', name), laneKey(name), { release: lane.release, trustBundle: lane.trustBundle, trustPin: lane.trustPin, rpc: lane.rpc, aggregator: lane.agg });
+    super(join(WORK, 'wallets', name), laneKey(name), { release: lane.release, releaseSha256, trustBundle: lane.trustBundle, trustPin: lane.trustPin, rpc: lane.rpc, aggregator: lane.agg });
     this.name = name;
   }
   public override open(opts: OpenOptions = {}): Promise<this> {

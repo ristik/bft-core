@@ -119,4 +119,9 @@ A `progress` that stops rising, or `recordCursor` staying below `recordCount` fo
 
 ## 7. Integrate with the wallet or NB2
 
+The [reference wallet pinned by the package](../../../deploy/testnet/bridge/pins.json)
+verifies the vault, recovery and ERC20 factory against the certified genesis
+table. Keep the release SHA-256 for the transaction limits and the UTB pin for
+the chain. See the [operator checks](../validator-handbook.md#native-bridge).
+
 Use the [browser wallet](https://pos.staging.unicity.network/demo/) or the [pinned NB2 CLI setup](https://github.com/ristik/native-bridge-plugins/blob/main/docs/nb2-wallet-guide.md#connect-the-cli-to-the-public-testnet). Use the SHA-256 and UTB EntryID above to pin the [NB2 manifest](https://pos.staging.unicity.network/release/nb2-release.json) and trust history. The [aggregator endpoint](https://pos.staging.unicity.network/aggregator) and [UTB history endpoint](https://pos.staging.unicity.network/api/v1/trustbases) share the RPC origin.
