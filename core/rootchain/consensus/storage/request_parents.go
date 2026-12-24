@@ -15,8 +15,9 @@ import (
 // RequestParents is the one snapshot the leader selects the requests and timeouts of a block with: the shards' states in the parent, each
 // with the reference the block derives from the certificate it carries. The executor of every root, the leader's included, derives the same.
 type RequestParents struct {
-	id     []byte
-	shards map[types.PartitionShardID]*ShardInfo
+	id         []byte
+	parentTime uint64
+	shards     map[types.PartitionShardID]*ShardInfo
 }
 
 // RequestParents is the snapshot for a block that extends the block of round and carries qc, the certificate for it (nil for the first
@@ -30,7 +31,7 @@ func (x *BlockStore) RequestParents(round uint64, qc *rctypes.QuorumCert) (*Requ
 	if err != nil {
 		return nil, fmt.Errorf("hashing the parent block: %w", err)
 	}
-	return NewRequestParents(id, shards...), nil
+	return NewRequestParents(id, block.Timestamp, shards...), nil
 }
 
 // requestShards copies the shards of the round's block under the tree lock: a commit of an earlier block writes the certification responses of
@@ -50,13 +51,16 @@ func (bt *BlockTree) requestShards(round uint64, qc *rctypes.QuorumCert) (*rctyp
 }
 
 // NewRequestParents is the snapshot of the block id with these shard states; each already has the reference of the block to be proposed.
-func NewRequestParents(id []byte, shards ...*ShardInfo) *RequestParents {
-	p := &RequestParents{id: id, shards: make(map[types.PartitionShardID]*ShardInfo, len(shards))}
+func NewRequestParents(id []byte, parentTime uint64, shards ...*ShardInfo) *RequestParents {
+	p := &RequestParents{id: id, parentTime: parentTime, shards: make(map[types.PartitionShardID]*ShardInfo, len(shards))}
 	for _, si := range shards {
 		p.shards[types.PartitionShardID{PartitionID: si.PartitionID, ShardID: si.ShardID.Key()}] = si
 	}
 	return p
 }
+
+// ParentTime is the timestamp of the block this snapshot extends.
+func (p *RequestParents) ParentTime() uint64 { return p.parentTime }
 
 // Shard is the shard's state in the snapshot (nil for a shard the parent does not hold) and the identity of the parent.
 func (p *RequestParents) Shard(partition types.PartitionID, shard types.ShardID) (*ShardInfo, []byte) {

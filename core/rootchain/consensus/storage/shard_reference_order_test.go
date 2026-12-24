@@ -69,7 +69,8 @@ func TestEveryRootNamesTheSameLeaderAtEveryCommitTimingAndFromACheckpoint(t *tes
 			require.NoError(t, err)
 			_, switches := switching[key]
 			before, _ := parents.Shard(1, types.ShardID{})
-			due := !switches && !before.Reference.Inherited && c.round+1+c.skip >= before.Reference.Round+c.t2
+			due := !switches && !before.Reference.Inherited && c.round+1+c.skip >= before.Reference.Round+c.t2 &&
+				before.Reference.T2TimeElapsed(parents.ParentTime(), before.T2Timeout)
 			var changed, timedOut []types.PartitionID
 			switch {
 			case due:
