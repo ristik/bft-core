@@ -784,14 +784,24 @@ func testCheckpointStartedLock(t *testing.T, kept bool) {
 	_, missing, err := fresh.cm.missingLock()
 	require.NoError(t, err)
 	require.True(t, missing, "the unclean stop lost the certificate")
-	// The gate checks duties before the lock. Derive them at the reopened
-	// head while the manager is still stopped, then check the exact refusal.
-	fresh.cm.duties.kick()
-	awaitIdle(t, fresh.cm.duties)
+	// A hard stop can keep a jump but lose the replay that followed it. Start
+	// the same backfill as startContext, leaving lock recovery and consensus
+	// stopped. The gate checks duties before it checks the lock.
+	store := fresh.cm.blockStore()
+	epoch, round := store.CommittedPosition()
+	fresh.cm.continueBackfill(t.Context())
+	if !assert.Eventually(t, func() bool {
+		backfill := store.SuffixBackfill()
+		return (backfill == nil || backfill.Complete()) && fresh.cm.duties.DutiesComplete(epoch, round) == nil
+	}, replayWait, 10*time.Millisecond, "complete duties at the reopened head (%d,%d)", epoch, round) {
+		logLockGate(t, fresh.cm, fresh.cm.CheckpointVoting())
+		t.FailNow()
+	}
 	status := fresh.cm.CheckpointVoting()
-	if status.Missing != PrereqLock {
+	if status.Voting || status.Missing != PrereqLock {
 		logLockGate(t, fresh.cm, status)
 	}
+	require.False(t, status.Voting)
 	require.Equal(t, PrereqLock, status.Missing, "voting gate: %s", status.Detail)
 	if kept {
 		// it also survives a failure in the middle of the restoration, which ends the process
