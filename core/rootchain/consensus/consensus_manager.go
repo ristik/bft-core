@@ -189,6 +189,7 @@ type (
 		recoveryHistory  *trusthistorystore.Store
 		// stageRecovery, when set (tests), replaces the staged validation of a recovery state
 		stageRecovery func(*abdrc.StateMsg, *drctypes.QuorumCert) error
+		lockCerts     []*drctypes.QuorumCert // the certificates for a lock whose block the start did not find, highest first (restoreLock)
 		// recoveryBeforeSwap, when set (tests), runs after a recovered head is written and before its store replaces the one in memory
 		recoveryBeforeSwap atomic.Pointer[func() error]
 		// stageEvidence and retainEvidence, when set (tests), replace the fetch of a recovery head's handoff evidence and its promotion
@@ -893,6 +894,9 @@ func (x *ConsensusManager) runWorker(ctx context.Context, started bool) (*errEpo
 // (beginContext) and the loop.
 func (x *ConsensusManager) startAndLoop(ctx context.Context, started bool) error {
 	if !started {
+		if err := x.restoreLock(ctx); err != nil {
+			return err
+		}
 		if err := x.startContext(ctx); err != nil {
 			return err
 		}
@@ -1027,7 +1031,7 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 			if polledRecovery && err != nil {
 				x.recovery.Clear()
 			}
-			if errors.Is(err, errCheckpointRecoveryWrite) {
+			if errors.Is(err, errRecoveryWrite) && x.IsCheckpointFollower() {
 				return err
 			}
 			if err != nil {
@@ -1210,6 +1214,9 @@ func (x *ConsensusManager) onLocalTimeout(ctx context.Context) {
 func (x *ConsensusManager) sendTimeoutVote(ctx context.Context, trigger string) {
 	if x.checkpointSilent() {
 		x.holdBack(func(s *silencedRound) { s.timeout = true })
+		if x.voting != nil {
+			x.requestLock(ctx) // a missing lock certificate is one of the things that silence a key in custody
+		}
 		return
 	}
 	// has the validator voted in this round, if true send the same (timeout)vote
@@ -1259,6 +1266,9 @@ func (x *ConsensusManager) sendTimeoutVote(ctx context.Context, trigger string) 
 					return
 				}
 				x.log.WarnContext(ctx, "failed to sign timeout", logger.Error(err))
+				if errors.Is(err, ErrHighQcRoundTooLow) {
+					x.requestLock(ctx)
+				}
 				return
 			}
 			x.log.InfoContext(ctx, "signed timeout vote", "epoch", timeout.Epoch, "round", timeout.Round, "messageID", timeoutMessageID(timeoutVoteMsg), "trigger", trigger)
@@ -1942,6 +1952,9 @@ func (x *ConsensusManager) castVote(ctx context.Context, block *drctypes.BlockDa
 		x.holdBack(func(s *silencedRound) { s.vote = &deferredVote{block: block, stateID: execStateId} })
 		return nil
 	}
+	if err := x.stageVote(block); err != nil {
+		return fmt.Errorf("vote withheld: %w", err)
+	}
 	voteMsg, err := x.safety.MakeVote(block, execStateId, x.blockStore().GetHighQc(), x.pacemaker.LastRoundTC())
 	if err != nil {
 		// wait for timeout, if others make progress this node will need to recover
@@ -2569,7 +2582,8 @@ func (x *ConsensusManager) ordinaryPayload(ctx context.Context, round uint64, pa
 }
 
 func (x *ConsensusManager) onStateReq(ctx context.Context, req *abdrc.StateRequestMsg) error {
-	if x.recovery.InRecovery() {
+	// A root that only looks for the block of its own lock answers: two such roots can hold what the other one needs.
+	if target := x.recovery.currentTarget(); target.qc != nil && !target.lock {
 		return fmt.Errorf("node is in recovery: %s", x.recovery)
 	}
 	peerID, err := peer.Decode(req.NodeId)
@@ -2675,9 +2689,7 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 		if x.frontier != nil {
 			x.frontier.latchFault(fmt.Errorf("recovery failed after its first write: %w", rErr))
 		}
-		if x.IsCheckpointFollower() {
-			rErr = errors.Join(errCheckpointRecoveryWrite, rErr)
-		}
+		rErr = errors.Join(errRecoveryWrite, rErr)
 	}()
 	var blockStore *storage.BlockStore
 	// The head commits a source log this root may not retain in full (the records committed while it was away): complete it from the
@@ -2989,6 +3001,9 @@ func (x *ConsensusManager) voteAfterRecovery(ctx context.Context, prop *abdrc.Pr
 		return nil
 	}
 	// send a vote message to next leader
+	if err := x.stageVote(prop.Block); err != nil {
+		return fmt.Errorf("vote after recovery withheld: %w", err)
+	}
 	voteMsg, err := x.safety.MakeVote(prop.Block, stateHash, x.blockStore().GetHighQc(), x.pacemaker.LastRoundTC())
 	if err != nil {
 		// wait for timeout, if others make progress this node will need to recover
@@ -3014,6 +3029,10 @@ func (x *ConsensusManager) voteAfterRecovery(ctx context.Context, prop *abdrc.Pr
 }
 
 func (x *ConsensusManager) sendRecoveryRequests(ctx context.Context, triggerMsg any) error {
+	return x.requestRecovery(ctx, triggerMsg, false)
+}
+
+func (x *ConsensusManager) requestRecovery(ctx context.Context, triggerMsg any, lock bool) error {
 	ctx, span := x.tracer.Start(ctx, "ConsensusManager.sendRecoveryRequests")
 	defer span.End()
 
@@ -3024,13 +3043,14 @@ func (x *ConsensusManager) sendRecoveryRequests(ctx context.Context, triggerMsg 
 	if qc.VoteInfo.Epoch != x.trustBase.Load().Epoch {
 		return fmt.Errorf("recovery QC is outside the installed epoch: %w", ErrVoteEpoch)
 	}
-	if qc.GetRound() < x.blockStore().CommittedRound() || qc.GetRound() <= x.recovery.ToRound() {
+	current := x.recovery.currentTarget()
+	if qc.GetRound() < x.blockStore().CommittedRound() || !current.lock && qc.GetRound() <= current.qc.GetRound() {
 		return nil
 	}
 	if err := qc.VerifyWith(x.trustBaseStore); err != nil {
 		return fmt.Errorf("verifying recovery QC: %w", err)
 	}
-	if !x.recovery.setTarget(recoveryTarget{qc: qc, trigger: triggerMsg}) {
+	if !x.recovery.setTarget(recoveryTarget{qc: qc, trigger: triggerMsg, lock: lock}) {
 		return nil
 	}
 	return x.sendRecoveryBatch(ctx, x.recovery.startRequests(x.Validators(), x.id))

@@ -33,6 +33,7 @@ type (
 		root         *node
 		roundToNode  map[uint64]*node
 		highQc       *abdrc.QuorumCert
+		unsynced     []*abdrc.BlockData // committed since the synced head, oldest first (noteUnsynced)
 		blocksDB     PersistentStore
 		cuts         cutRing                                     // control cuts of recent commits, for the shards' authenticated record feed
 		log          *slog.Logger                                // optional: set by the BlockStore that owns the tree
@@ -516,6 +517,7 @@ type pendingTreeCommit struct {
 	block   *ExecutedBlock
 	old     *ExecutedBlock
 	prune   []uint64
+	path    []*ExecutedBlock // the blocks it commits, newest first
 	certs   []*certification.CertificationResponse
 	records []rootrecords.Record
 	obs     []ObservationInput
@@ -535,6 +537,10 @@ func (bt *BlockTree) commit(commitQc *abdrc.QuorumCert, quorumReadiness bool, lo
 	if err := bt.persistCommit(pending); err != nil {
 		return nil, persistenceUncertain(err)
 	}
+	synced, err := bt.syncedRound()
+	if err != nil {
+		return nil, persistenceUncertain(err)
+	}
 
 	bt.m.Lock()
 	defer bt.m.Unlock()
@@ -550,6 +556,7 @@ func (bt *BlockTree) commit(commitQc *abdrc.QuorumCert, quorumReadiness bool, lo
 		shard.LastCR = pending.block.ShardState.States[key].LastCR
 	}
 	bt.root = pending.node
+	bt.noteUnsynced(pending.path, synced)
 	propagateLastCR(pending.node)
 	bt.publishCommitted()
 	return pending.certs, nil
@@ -617,7 +624,7 @@ func (bt *BlockTree) prepareCommit(commitQc *abdrc.QuorumCert, quorumReadiness b
 	if bt.observed != nil {
 		observed = bt.observed.Load()
 	}
-	pending.block, pending.prune, pending.certs = &block, prune, certs
+	pending.block, pending.prune, pending.path, pending.certs = &block, prune, path, certs
 	pending.records, pending.obs = committedRecords(path), observationsOf(path, observed, certified.data)
 	return pending, nil
 }
