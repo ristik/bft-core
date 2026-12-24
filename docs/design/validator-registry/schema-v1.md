@@ -18,6 +18,10 @@ of them; neither silently wins.
 
 ---
 
+**Runtime note.** The 10 s local timeout recorded in the frozen v1 table describes the original build.
+For current node defaults and the target interval limit, see [root timing](../../operations/testnet/OPERATOR.md).
+The timer is absent from the signed wire format.
+
 ## 0. Conventions
 
 - **Words.** An EVM word is 32 bytes, big-endian. `uintN` (N ≤ 64) in a word is right-aligned; every byte above its width is zero. An

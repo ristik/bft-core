@@ -22,20 +22,6 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 )
 
-// eachEndorsementRule plays a schedule under both rules (#1493). By the committing-vote rule a root signs the successor entry in the vote that would commit
-// the handoff, and the tests expect the violations that allows: they show that the schedule still reaches the weak point. By the final rule the same schedule
-// must leave no honest signature on an entry that never committed, and the committed entry must get its quorum. play returns the finished world, and both
-// rules must have committed the same handoff, so it is the same attack.
-func eachEndorsementRule(t *testing.T, play func(t *testing.T, final bool) *utbWorld4) {
-	var committed [2]map[string]uint64
-	for i, name := range []string{"endorsed with the committing vote", "endorsed once final"} {
-		t.Run(name, func(t *testing.T) { committed[i] = play(t, i == 1).committed })
-	}
-	if !t.Failed() {
-		require.Equal(t, committed[0], committed[1], "the schedule has the same outcome under both rules")
-	}
-}
-
 const (
 	utbF = 0 // the faulty root
 	utbA = 1
@@ -75,101 +61,58 @@ func (w *utbWorld4) trace() {
 	}
 }
 
-// The faulty root gets a quorum of raw signatures for the entry of an ordering that was abandoned, and the handoff commits with another entry. It
-// never signs a conflicting consensus message: it holds its certificate back, and signs the abandoned entry.
-func TestUTBAbandonedOrderingGetsAQuorum(t *testing.T) {
-	eachEndorsementRule(t, func(t *testing.T, final bool) *utbWorld4 {
-		// The genesis selector draws from the certified head, which binds the shard's reference and the start
-		// of its EVM order. This time keeps the same round-43 premise for both codecs.
-		w := utbLegacyWorld(t, func(o *utbWorldOptions) { o.now, o.final = 4102444825, final })
-		w.play(utbAbandonedOrdering()[:1])
-		elected, err := w.roots[utbC].cm.leaderSelector.GetLeaderForRound(43)
-		require.NoError(t, err)
-		require.Equal(t, utbF, w.index(elected), "premise: C gives its vote for round 42 to F")
-		w.playFrom(1, utbAbandonedOrdering())
-		require.True(t, w.settleHandoff())
-		w.trace()
-		require.Len(t, w.committed, 1, "the handoff commits once")
-		requireAbandoned(t, w, true)
-		return w
-	})
+// Only the surviving handoff can receive endorsements.
+func TestUTBAbandonedOrderingGetsNoEndorsement(t *testing.T) {
+	// The genesis selector draws from the certified head, which binds the shard's reference and the start
+	// of its EVM order. This time selects F for round 43.
+	w := utbLegacyWorld(t, func(o *utbWorldOptions) { o.now = 4102444825 })
+	w.play(utbAbandonedOrdering()[:1])
+	elected, err := w.roots[utbC].cm.leaderSelector.GetLeaderForRound(43)
+	require.NoError(t, err)
+	require.Equal(t, utbF, w.index(elected), "premise: C gives its vote for round 42 to F")
+	w.playFrom(1, utbAbandonedOrdering())
+	require.True(t, w.settleHandoff())
+	w.trace()
+	require.Len(t, w.committed, 1, "the handoff commits once")
+	requireAbandoned(t, w)
 }
 
-// requireAbandoned checks the faulty root's shares (or, if only issued is meant, all shares ever signed) after a schedule.
-func requireAbandoned(t *testing.T, w *utbWorld4, collected bool) {
+// Check every share issued, including votes that never reached the collector.
+func requireAbandoned(t *testing.T, w *utbWorld4) {
 	t.Helper()
-	of := w.issued
-	if collected {
-		of = w.held
+	require.NoError(t, w.check(w.issued), "no quorum exists for an entry whose handoff never committed")
+	require.Empty(t, w.abandoned(w.issued), "nor a single honest signature")
+	if len(w.committed) != 0 {
+		w.requireEndorsed()
+	} else {
+		require.Empty(t, w.issued)
 	}
-	if w.o.final {
-		require.NoError(t, w.check(w.issued), "no quorum exists for an entry whose handoff never committed")
-		require.Empty(t, w.abandoned(w.issued), "nor a single honest signature")
-		if len(w.committed) != 0 {
-			w.requireEndorsed()
-		} else {
-			require.Empty(t, w.issued)
-		}
-		return
-	}
-	require.Error(t, w.check(of), "today's rule allows the violation")
-	var accepted int
-	for _, unsigned := range w.abandoned(of) {
-		if w.witness(unsigned, of[unsigned]) == nil { // a client that has the predecessor accepts the entry of a handoff that never committed
-			accepted++
-		}
-	}
-	require.Equal(t, 1, accepted)
 }
 
 // The same with an expired handoff: H1 is abandoned, the next ordered record is the mandatory abort, and the epoch does not change at all. A second
 // attempt with another body then commits, on the stores of the first, and the two entries have the same predecessor.
-func TestUTBAbortedHandoffGetsAQuorum(t *testing.T) {
-	eachEndorsementRule(t, func(t *testing.T, final bool) *utbWorld4 {
-		w := utbLegacyWorld(t, func(o *utbWorldOptions) { o.freeze, o.now, o.final = 20, 4102444819, final }) // it expires in round 45
-		w.play(utbAbandonedOrdering()[:1])
-		elected, err := w.roots[utbC].cm.leaderSelector.GetLeaderForRound(43)
-		require.NoError(t, err)
-		require.Equal(t, utbF, w.index(elected), "premise: C gives its vote for round 42 to F; the time above selects it for this state root")
-		w.playFrom(1, utbAbandonedOrdering())
-		require.True(t, w.settleHandoff())
-		w.trace()
-		require.Empty(t, w.committed, "the handoff is aborted")
-		requireAbandoned(t, w, true)
-
-		first := slices.Collect(maps.Keys(w.issued))
-		w.again(func(o *utbWorldOptions) { o.base, o.freeze, o.activation, o.stake = 100, 98, 106, "-second" })
-		require.True(t, w.settleHandoff())
-		require.Len(t, w.committed, 1)
-		if final {
-			w.requireEndorsed()
-		}
-		w.trace()
-		for unsigned := range w.committed {
-			require.NotContains(t, first, unsigned)
-			require.NoError(t, w.witness(unsigned, w.issued[unsigned]), "the second attempt has its own quorum from the same predecessor")
-		}
-		return w
-	})
-}
-
-// By the committing-vote rule, a crash between signing and sending: C's endorsement of round 42 is durable and never leaves it. A restarted root does not send it again: it
-// retransmits its timeout, not its vote. So the faulty root does not get it, and the shares that exist reach a quorum all the same.
-func TestUTBEndorsementOfACrashedRoot(t *testing.T) {
-	w := utbLegacyWorld(t, nil)
-	w.roots[utbC].crashOnVote = true
-	s := utbAbandonedOrdering()
-	w.play(s[:6])
-	require.True(t, w.roots[utbC].down)
-	require.Len(t, w.issued, 1, "the crashed root's share is durable")
-	require.Empty(t, w.held)
-	w.restart(utbC)
-	w.play(append(make([]utbRound, 6, len(s)), s[6:]...))
+func TestUTBAbortedHandoffGetsNoEndorsement(t *testing.T) {
+	w := utbLegacyWorld(t, func(o *utbWorldOptions) { o.freeze, o.now = 20, 4102444800 }) // expires in round 45
+	w.play(utbAbandonedOrdering()[:1])
+	elected, err := w.roots[utbC].cm.leaderSelector.GetLeaderForRound(43)
+	require.NoError(t, err)
+	require.Equal(t, utbF, w.index(elected), "premise: C gives its vote for round 42 to F; the time above selects it for this state root")
+	w.playFrom(1, utbAbandonedOrdering())
 	require.True(t, w.settleHandoff())
 	w.trace()
+	require.Empty(t, w.committed, "the handoff is aborted")
+	requireAbandoned(t, w)
+
+	first := slices.Collect(maps.Keys(w.issued))
+	w.again(func(o *utbWorldOptions) { o.base, o.freeze, o.activation, o.stake = 100, 98, 106, "-second" })
+	require.True(t, w.settleHandoff())
 	require.Len(t, w.committed, 1)
-	require.NoError(t, w.check(w.held))
-	requireAbandoned(t, w, false)
+	w.requireEndorsed()
+	w.trace()
+	for unsigned := range w.committed {
+		require.NotContains(t, first, unsigned)
+		require.NoError(t, w.witness(unsigned, w.issued[unsigned]), "the second attempt has its own quorum from the same predecessor")
+	}
 }
 
 // The key signs before the vote is durable, so a root whose disk fails has made a share it knows nothing of, and after a restart it may vote for another block of
@@ -208,26 +151,19 @@ func utbFixedRotation(w *utbWorld4) Leader {
 	return l
 }
 
-// Under a fixed rotation the same schedule gives the faulty root one share less. The round of an abandoned endorsement is led by its only honest
-// endorser (any other honest root that got the proposal would hold the certificate of H1 as well, and no later timeout certificate could miss
-// both), and the votes of a round go to the next leader: F gets endorsements in the rounds its predecessor leads, all from that one root. The shares
-// that were signed and sent reach a quorum, so this is a limit of F's collection and not of the rule.
 func TestUTBAbandonedOrderingUnderAFixedRotation(t *testing.T) {
 	for _, scheme := range []uint64{votesig.SchemeLegacy, votesig.SchemeDomainBound} {
 		t.Run("scheme "+strconv.FormatUint(scheme, 10), func(t *testing.T) {
-			eachEndorsementRule(t, func(t *testing.T, final bool) *utbWorld4 {
-				w := utbLegacyWorld(t, func(o *utbWorldOptions) {
-					o.selector, o.final = utbFixedRotation, final
-					o.useScheme(scheme)
-				})
-				w.play(utbAbandonedOrdering())
-				require.True(t, w.settleHandoff())
-				w.trace()
-				require.Len(t, w.committed, 1)
-				require.NoError(t, w.check(w.held))
-				requireAbandoned(t, w, false)
-				return w
+			w := utbLegacyWorld(t, func(o *utbWorldOptions) {
+				o.selector = utbFixedRotation
+				o.useScheme(scheme)
 			})
+			w.play(utbAbandonedOrdering())
+			require.True(t, w.settleHandoff())
+			w.trace()
+			require.Len(t, w.committed, 1)
+			require.NoError(t, w.check(w.held))
+			requireAbandoned(t, w)
 		})
 	}
 }
@@ -318,15 +254,11 @@ func (w *utbWorld4) heardTimeouts(round uint64) (high *drctypes.QuorumCert, tc *
 	return high, tc
 }
 
-// The recovery run of root-reputation-v2, the policy of every later epoch, gives the faulty root four rounds in a row, and with them the votes of the
+// The recovery run of root-reputation-v3, the policy of every later epoch, gives the faulty root four rounds in a row, and with them the votes of the
 // round before and of its first three. Here it signs two proposals of one round, which its key alone allows.
 func TestUTBAbandonedOrderingInARecoveryRun(t *testing.T) {
-	eachEndorsementRule(t, playUTBRecoveryRun)
-}
-
-func playUTBRecoveryRun(t *testing.T, final bool) *utbWorld4 {
 	const r = uint64(utbRun)
-	w := newUTBWorld4(t, utbWorldOptions{faulty: utbF, base: r - 4, freeze: r - 6, activation: r + 3, author: utbA, now: 4102444800, selector: utbRecoverySelector, final: final,
+	w := newUTBWorld4(t, utbWorldOptions{faulty: utbF, base: r - 4, freeze: r - 6, activation: r + 3, author: utbA, now: 4102444800, selector: utbRecoverySelector,
 		signing: votesig.Config{Scheme: votesig.SchemeDomainBound, Network: 5, Genesis: [32]byte{7}, UTB: true}}) // the policy needs scheme 2
 	is := func(kind string, round uint64) func(*utbEnvelope) bool {
 		return func(e *utbEnvelope) bool { return e.kind == kind && e.round == round }
@@ -359,8 +291,7 @@ func playUTBRecoveryRun(t *testing.T, final bool) *utbWorld4 {
 	w.trace()
 	require.True(t, resolved)
 	require.Len(t, w.committed, 1)
-	requireAbandoned(t, w, true)
-	return w
+	requireAbandoned(t, w)
 }
 
 // utbRandomGroups gives the old committee of a later epoch equal or unequal weights, and the handoff a successor that keeps its members or has none of them. No
@@ -408,7 +339,7 @@ func utbRandomSchedule(rng *rand.Rand, o *utbWorldOptions) []utbRound {
 }
 
 // A bounded random search, reproducible by its seed. UTB_SCHEDULES sets the number of schedules of each policy, UTB_SEED the first seed. It runs under the
-// final rule, with both signing schemes; UTB_COMMITTING=1 searches for the violations of the committing-vote rule instead.
+// final rule with both signing schemes.
 func TestUTBEndorsementRandomSchedules(t *testing.T) {
 	number := func(name string, or uint64) uint64 {
 		v, err := strconv.ParseUint(os.Getenv(name), 10, 64)
@@ -417,7 +348,7 @@ func TestUTBEndorsementRandomSchedules(t *testing.T) {
 		}
 		return v
 	}
-	schedules, first, final := number("UTB_SCHEDULES", 16), number("UTB_SEED", 1), os.Getenv("UTB_COMMITTING") == ""
+	schedules, first := number("UTB_SCHEDULES", 16), number("UTB_SEED", 1)
 	for _, policy := range []struct {
 		name     string
 		selector func(*utbWorld4) Leader
@@ -432,21 +363,17 @@ func TestUTBEndorsementRandomSchedules(t *testing.T) {
 				if policy.selector != nil {
 					require.Zero(t, collected.Load(), "a fixed rotation never gives the faulty root the quorum")
 				}
-				if final {
-					require.Zero(t, stuck.Load(), "once the network is synchronous again, every handoff commits or aborts")
-					require.Zero(t, issued.Load())
-					require.Zero(t, unsigned.Load(), "every committed entry got its quorum")
-				}
+				require.Zero(t, stuck.Load(), "once the network is synchronous again, every handoff commits or aborts")
+				require.Zero(t, issued.Load())
+				require.Zero(t, unsigned.Load(), "every committed entry got its quorum")
 			})
 			for seed := first; seed < first+schedules; seed++ {
 				t.Run(strconv.FormatUint(seed, 10), func(t *testing.T) {
 					t.Parallel()
 					rng := rand.New(rand.NewPCG(seed, 1493))
-					o := utbWorldOptions{base: 40, activation: 46, now: 4102444800 + uint64(rng.IntN(1000)), selector: policy.selector, final: final}
+					o := utbWorldOptions{base: 40, activation: 46, now: 4102444800 + uint64(rng.IntN(1000)), selector: policy.selector}
 					s := utbRandomSchedule(rng, &o)
-					if final {
-						utbRandomGroups(rng, policy.scheme, &o)
-					}
+					utbRandomGroups(rng, policy.scheme, &o)
 					o.useScheme(policy.scheme)
 					w := newUTBWorld4(t, o)
 					w.play(s)
@@ -459,7 +386,7 @@ func TestUTBEndorsementRandomSchedules(t *testing.T) {
 					if len(w.committed) > 1 {
 						conflicts.Add(1)
 					}
-					if final && len(w.committed) == 1 {
+					if len(w.committed) == 1 {
 						if !w.settleEndorsement() {
 							unsigned.Add(1)
 							w.trace()
@@ -484,7 +411,7 @@ func TestUTBEndorsementRandomSchedules(t *testing.T) {
 // suffixWorld is a world of the final rule, up to a chosen point of an ordinary handoff.
 func suffixWorld(t *testing.T, scheme uint64) *utbWorld4 {
 	w := utbLegacyWorld(t, func(o *utbWorldOptions) {
-		o.selector, o.final = utbFixedRotation, true
+		o.selector = utbFixedRotation
 		o.useScheme(scheme)
 	})
 	return w

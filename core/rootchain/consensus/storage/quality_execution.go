@@ -85,8 +85,8 @@ func ValidateQualityGenesis(orchestration Orchestration, leaders LeaderInputs) e
 	if err != nil {
 		return err
 	}
-	if root.Policy != q3format.LeaderPolicyReputationV2 {
-		return fmt.Errorf("%w: governed genesis requires reputation v2", ErrLeaderInputs)
+	if root.Policy != q3format.LeaderPolicyReputationV3 {
+		return fmt.Errorf("%w: governed genesis requires reputation v3", ErrLeaderInputs)
 	}
 	conf := configs[key]
 	history, ok := orchestration.(identityHistory)

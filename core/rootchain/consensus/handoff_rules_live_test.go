@@ -529,6 +529,22 @@ func planned(first abdrc.HandoffApprovalMsg, replan func() abdrc.HandoffApproval
 // whose chain already froze the plan without its endorsement is fine (nothing is left for it to endorse), provided a quorum of the roots
 // endorsed; any other refusal is the error.
 func (c *rulesCluster) handoffAttempt(plan abdrc.HandoffApprovalMsg) error {
+	if c.gated != nil {
+		// The closed gate leaves exactly three voters. Once one has
+		// committed Prepare, keep its next vote in flight until we have
+		// observed the refusal and the three genuine endorsements. Otherwise
+		// the incumbents can spend the entire Freeze window while the
+		// checkpoint follower processes the same Prepare.
+		first := c.roots[0]
+		release := c.net.holdVotes(c.t, func(from peer.ID, _ *abdrc.VoteMsg) bool {
+			if from != first.node.PeerConf.ID {
+				return false
+			}
+			_, _, control := first.head()
+			return control.Phase == "prepared" && control.Attempt == plan.Attempt
+		})
+		defer release()
+	}
 	for _, r := range c.roots {
 		if err := r.cm.AcceptHandoffIntent(plan); err != nil {
 			return err
@@ -711,9 +727,34 @@ func requireSuccessorEntries(t *testing.T, c *rulesCluster, amended bool) {
 func TestLiveRevision4RecoveryFromACheckpointPastPrepare(t *testing.T) {
 	c := newRulesClusterOf(t, q3format.Q3ConfigDerived)
 	lagging, holder := c.roots[3], c.roots[0]
+	// A second recovery can race the switch. Ordinary state responses
+	// cannot cross epochs. Give the late root the same authenticated
+	// activation source as a live follower, and serve the Freeze bytes
+	// by hash if it still catches up in the old epoch.
+	lagging.cm.switcher.(*Q3EpochSwitch).Fetch = c.activationFromPeers()
+	lagging.cm.witnesses = func(ctx context.Context, hash [32]byte, ids []peer.ID, limit int) ([]byte, error) {
+		for _, r := range c.roots[:3] {
+			if slices.Contains(ids, r.node.PeerConf.ID) {
+				if data, err := r.cm.blockStore().Witness(hash); err == nil && len(data) <= limit {
+					return data, nil
+				}
+			}
+		}
+		return nil, storage.ErrWitnessUnavailable
+	}
 	id := lagging.node.PeerConf.ID
 	var online atomic.Bool
 	c.net.setFilter(func(_, to peer.ID, _ any) bool { return to == id && !online.Load() })
+	// Preserve the post-Prepare checkpoint until the late root has
+	// installed it. The original three voters are all needed until then.
+	release := c.net.holdVotes(t, func(from peer.ID, _ *abdrc.VoteMsg) bool {
+		if from != holder.node.PeerConf.ID {
+			return false
+		}
+		_, round, control := holder.head()
+		return control.Phase == "prepared" && round > control.OrderedRound
+	})
+	defer release()
 	plan := c.plan(nil)
 	body, err := q3format.DecodeBody(plan.Body)
 	require.NoError(t, err)
@@ -761,6 +802,7 @@ func TestLiveRevision4RecoveryFromACheckpointPastPrepare(t *testing.T) {
 		_, round, control := lagging.head()
 		return round >= state.CommittedHead.GetRound() && control.Phase == "prepared" && bytes.Equal(control.RecordBytes, state.CommittedHead.Control.RecordBytes)
 	}, 15*time.Second, 20*time.Millisecond, "the lagging root installs the peer's post-Prepare checkpoint")
+	release()
 	for _, r := range c.roots {
 		require.NoError(t, r.cm.EndorseHandoff(t.Context(), plan))
 	}
@@ -1004,7 +1046,7 @@ func TestTheFreezeOfAnOlderChainIsTheOlderDecodersDomain(t *testing.T) {
 		name  string
 		tuple func(uint64, [32]byte) q3format.ProtocolConfig
 	}{
-		{"revision 2", q3format.Q3Config}, {"revision 3, vote codec 3", q3format.Q3ConfigUTB}, {"revision 3, vote codec 4", q3format.Q3ConfigUTBFinal},
+		{"revision 2", q3format.Q3Config}, {"revision 3, vote codec 4", q3format.Q3ConfigUTBFinal},
 		{"revision 4", q3format.Q3ConfigDerived},
 	}
 	for _, pin := range tuples {

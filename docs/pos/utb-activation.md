@@ -7,7 +7,7 @@ Design §11. The profile is one fresh-deployment choice made at genesis; nothing
 
 - **Genesis.** `ubft trust-base utb-manifest --trust-base <epoch-1 trust base> --out-dir D [--component name=pin ...]` derives, in dependency order, the canonical V2 genesis
   entry (null signatures, zero predecessor), its EntryID (the pin) and `utb-manifest.json`: the input trust base (file digest), the root-chain genesis identity, the UTB
-  EntryID, the protocol tuple identity (`Q3ConfigUTB`: revision 3, vote codec/envelope 3, signing scheme 2) and the plain tuple's, the bft-core revision and the exact
+  EntryID, the protocol tuple identity (`Q3ConfigUTBFinal`: revision 3, vote codec/envelope 3, signing scheme 2) and the plain tuple's, the bft-core revision and the exact
   `bft-go-base` module (version, sum) of the running binary, and the other pinned components as given. The three identities stay distinct. `--check manifest.json`
   recomputes everything (and re-reads the files); the lane checks it at generation, in the preflight and on the evidence. Nothing is hand-edited.
 - **Nodes.** `--utb-genesis FILE --utb-genesis-id 0x…` (and `--utb-entries-db`) on `root-node run` and `shard-node run`. At start the node first runs
@@ -18,7 +18,7 @@ Design §11. The profile is one fresh-deployment choice made at genesis; nothing
 
 ## Selecting the endorsement rule
 
-For a fresh deployment, `ubft trust-base utb-manifest` defaults to revision 3 with vote codec 4 and `root-reputation-v2`.
+For a fresh deployment, `ubft trust-base utb-manifest` defaults to revision 3 with vote codec 4 and `root-reputation-v3`.
 Revision 4 uses the same order and final endorsement. Supply the checked manifest's `protocolConfigId` to each process.
 
 | Process | Flag |
@@ -26,8 +26,7 @@ Revision 4 uses the same order and final endorsement. Supply the checked manifes
 | `root-node run`, `shard-node run`, `seed restore-pin` | `--utb-protocol-config-id 0x…` |
 | signing authority | `--lineage-protocol-config-id 0x…` |
 
-Missing and foreign pins stop startup. Nodes also need `--q3-lane`. The two archived revision 3, codec 3 genesis identities retain their
-original committing votes and `root-reputation-v1`. Only these identities allow an omitted pin. A fresh manifest cannot relabel them.
+Missing and foreign pins stop startup. Nodes also need `--q3-lane`.
 The signing database remains bound to its original rule.
 
 The testnet generator carries the protocol pin to the nodes and signing authorities. The old release pinned at `9384285b` can still

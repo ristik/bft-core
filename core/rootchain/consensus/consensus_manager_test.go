@@ -328,7 +328,7 @@ func TestIRChangeRequestFromRootValidator_RootTimeout(t *testing.T) {
 	// advance round with timeout
 	mockNet.WaitReceive(t, lastProposalMsg)
 	lastVoteMsg = testutils.MockAwaitMessage[*abdrc.VoteMsg](t, mockNet, network.ProtocolRootVote)
-	// Avoid waiting for the default LocalTimeout (10s), and
+	// Avoid waiting for the default LocalTimeout, and
 	// simulate local timeout by calling the method -> race/hack accessing from different go routines not safe
 	cm.onLocalTimeout(ctx)
 	lastTimeoutMsg := testutils.MockAwaitMessage[*abdrc.TimeoutMsg](t, mockNet, network.ProtocolRootTimeout)
@@ -761,20 +761,6 @@ func Test_ConsensusManager_onVoteMsg(t *testing.T) {
 		require.EqualError(t, err, `have received vote weight 1 but no proposal, entering recovery`)
 		require.Equal(t, vote, cms[0].voteBuffer[vote.Author], "expected vote to be buffered")
 	})
-	/* todo - need a way to mock storage
-	t.Run("not the leader of the (next) round", func(t *testing.T) {
-		const votedRound = 10
-		cms, _, _ := createConsensusManagers(t, 2, []*genesis.PartitionRecord{partitionRecord})
-		cms[0].leaderSelector = constLeader{leader: cms[1].id, nodes: cms[1].leaderSelector.GetNodes()} // make sure this CM won't be the leader
-		cms[0].pacemaker.Reset(context.Background(), votedRound-1, nil, nil)
-		defer cms[0].pacemaker.Stop()
-
-		vote := makeVoteMsg(t, cms, votedRound)
-		err := cms[0].onVoteMsg(context.Background(), vote)
-		require.EqualError(t, err, fmt.Sprintf("validator is not the leader for round %d", votedRound+1))
-		require.Empty(t, cms[0].voteBuffer)
-	})
-	*/
 }
 
 func Test_ConsensusManager_handleRootNetMsg(t *testing.T) {

@@ -87,7 +87,7 @@ func TestFollowerRefreshesProposerPriorityAcrossTimeouts(t *testing.T) {
 			require.NoError(t, receiver.manager.onTimeoutMsg(ctx, v))
 		}
 		require.Equal(t, round+1, receiver.manager.pacemaker.GetCurrentRound())
-		receiver.manager.timeoutUnknownLeader(ctx)
+		receiver.manager.forwardOnRoundEntry(ctx)
 		receiver.manager.refreshProposers() // the loop's call before the next event
 		tc := receiver.manager.pacemaker.LastRoundTC()
 		require.NotNil(t, tc)

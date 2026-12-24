@@ -160,14 +160,9 @@ func TestLeaderRingIsFrozenInTheSuffix(t *testing.T) {
 	forged.ShardState.Leader = nil
 	require.ErrorIs(t, checkStoredSuffix(closing, &forged), ErrHandoffSuffix)
 
-	// sealed: the head reads as sealed and the suffix's header round is not the ring's
-	round, ring, sealed := func() (uint64, *rctypes.LeaderState, bool) {
-		return previous.GetRound(), previous.ShardState.Leader, previous.ShardState.Control.Phase == "committed"
-	}()
-	require.True(t, sealed)
-	voters, err := ring.Select(round+1000, round, sealed)
-	require.NoError(t, err)
-	require.Equal(t, []byte{0b0111}, voters)
+	require.Equal(t, "committed", previous.ShardState.Control.Phase)
+	records := previous.ShardState.Leader.Records
+	require.Equal(t, []byte{0b0111}, records[len(records)-1].Voters)
 }
 
 func leaderCheckpoint(t *testing.T, b *ExecutedBlock) *abdrc.CommittedBlock {

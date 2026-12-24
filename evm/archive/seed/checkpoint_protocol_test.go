@@ -25,8 +25,8 @@ import (
 )
 
 // activatedChain is a UTB deployment one activation in: its genesis, the signed trust-base history through epoch 2 and the activation bundle of
-// epoch 2. newRevisionFourChain is one of protocol revision 4 (q3format.Q3ConfigDerived), newLegacyChain one of the committing-vote rule
-// (q3format.Q3ConfigUTB), the tuple of a deployment that pins none.
+// epoch 2. newRevisionFourChain is one of protocol revision 4 (q3format.Q3ConfigDerived), newLegacyChain one of the final-handoff rule
+// (q3format.Q3ConfigUTBFinal), the tuple of a deployment that pins none.
 type activatedChain struct {
 	f          *q3fixture.Fixture
 	utbRaw     []byte
@@ -45,8 +45,8 @@ func newRevisionFourChain(t *testing.T) *activatedChain {
 
 func newLegacyChain(t *testing.T) *activatedChain {
 	t.Helper()
-	c := newActivatedChain(t, q3fixture.Options{UTB: true})
-	require.Equal(t, c.tuple(t, q3format.Q3ConfigUTB), c.f.Protocol())
+	c := newActivatedChain(t, q3fixture.Options{UTBFinal: true})
+	require.Equal(t, c.tuple(t, q3format.Q3ConfigUTBFinal), c.f.Protocol())
 	return c
 }
 
@@ -129,7 +129,7 @@ func (c *activatedChain) tuple(t *testing.T, tuple func(uint64, [32]byte) q3form
 }
 
 // A checkpoint of a revision-4 deployment verifies under the deployment's pin only. The evidence never selects the rule it is verified under: without
-// a pin the default (the committing-vote rule, as a root without a pin) is selected and the revision-4 history refused, and a pin of another tuple
+// a pin the default (the final-handoff rule, as a root without a pin) is selected and the revision-4 history refused, and a pin of another tuple
 // is refused, never replaced (#1511 final review B4).
 func TestARevisionFourCheckpointIsVerifiedUnderTheDeploymentsPinOnly(t *testing.T) {
 	c := newRevisionFourChain(t)
@@ -145,7 +145,7 @@ func TestARevisionFourCheckpointIsVerifiedUnderTheDeploymentsPinOnly(t *testing.
 	_, _, err = verifyCheckpointEvidence(raw, m, files, c.options().Pins, c.f.Old, q3format.ProtocolConfig{})
 	require.ErrorContains(t, err, "pin the deployment's tuple", "no pin selects the default")
 	for name, tuple := range map[string]func(uint64, [32]byte) q3format.ProtocolConfig{
-		"the committing-vote rule": q3format.Q3ConfigUTB, "the final rule of revision 3": q3format.Q3ConfigUTBFinal,
+		"the final rule of revision 3": q3format.Q3ConfigUTBFinal,
 	} {
 		_, _, err := verifyCheckpointEvidence(raw, m, files, c.options().Pins, c.f.Old, c.tuple(t, tuple))
 		require.ErrorContains(t, err, "the deployment pins", name)
@@ -164,11 +164,11 @@ func TestARevisionFourCheckpointIsVerifiedUnderTheDeploymentsPinOnly(t *testing.
 func TestHistoryProtocolSelectsTheTupleIndependentlyOfTheEvidence(t *testing.T) {
 	legacy := newLegacyChain(t)
 	got, err := HistoryProtocol(legacy.f.Old, q3format.ProtocolConfig{}, [][]byte{legacy.activation})
-	require.NoError(t, err, "the default is the committing-vote rule")
-	require.Equal(t, legacy.tuple(t, q3format.Q3ConfigUTB), got)
+	require.NoError(t, err, "the default is the final-handoff rule")
+	require.Equal(t, legacy.tuple(t, q3format.Q3ConfigUTBFinal), got)
 	got, err = HistoryProtocol(legacy.f.Old, q3format.ProtocolConfig{}, nil)
 	require.NoError(t, err)
-	require.Equal(t, legacy.tuple(t, q3format.Q3ConfigUTB), got, "no history: the default stands")
+	require.Equal(t, legacy.tuple(t, q3format.Q3ConfigUTBFinal), got, "no history: the default stands")
 
 	c := newRevisionFourChain(t)
 	_, err = HistoryProtocol(c.f.Old, q3format.ProtocolConfig{}, [][]byte{c.activation})
@@ -189,13 +189,16 @@ func TestHistoryProtocolSelectsTheTupleIndependentlyOfTheEvidence(t *testing.T) 
 
 // The checkpoint path of a deployment after its first activation: `seed publish` from a replica's archive, `seed fetch --checkpoint` from the
 // published catalog and `seed restore-pin --checkpoint` of the fetched directory. Each step verifies with the deployment's own pin and refuses the
-// pin of another tuple before it writes anything. Without a pin, the committing-vote rule (the default) verifies and revision 4 is refused.
+// pin of another tuple before it writes anything. Without a pin, the final-handoff rule (the default) verifies and revision 4 is refused.
 func TestACheckpointAfterTheFirstActivationIsPublishedFetchedAndRestored(t *testing.T) {
-	for name, c := range map[string]*activatedChain{"revision 4": newRevisionFourChain(t), "committing-vote rule": newLegacyChain(t)} {
+	for name, c := range map[string]*activatedChain{"revision 4": newRevisionFourChain(t), "final-handoff rule": newLegacyChain(t)} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			derived := c.f.Protocol().Derived()
 			wrong := c.tuple(t, q3format.Q3ConfigUTBFinal)
+			if !derived {
+				wrong = c.tuple(t, q3format.Q3ConfigDerived)
+			}
 			opt := c.options()
 			opt.MaxBytes = 1 << 20
 			pinned := opt

@@ -17,9 +17,6 @@ const LeaderStateDomain = "unicity/root-leader-state/v1"
 const QualityLeaderStateDomain = "unicity/root-leader-state/v2"
 
 var (
-	// ErrHistoryUnavailable is the committed state not covering a cutoff yet: nobody has to have the history, so it is neither an empty
-	// history nor a reason for state recovery (#886 B2). The node has no leader for the round and times it out (B1).
-	ErrHistoryUnavailable = errors.New("leader history is not committed yet")
 	// ErrHistoryRefused is a cutoff below the retained coverage: an obsolete lookup, refused rather than answered differently.
 	ErrHistoryRefused = errors.New("leader history below the retained coverage")
 	// ErrLeaderState is a leader-state leaf that breaks the transition rule's invariants.
@@ -237,44 +234,6 @@ func checkLeaderBitmap(voters []byte, members uint64) error {
 		return fmt.Errorf("%w: bitmap bits above the committee", ErrLeaderState)
 	}
 	return nil
-}
-
-// SelectionRecords keeps today's selector and recovery timer on their
-// existing window: the newest record at or below head-D and all newer ones.
-// The history bound always covers these at most D+1 records.
-func (s *LeaderState) SelectionRecords() []LeaderRecord {
-	for i := len(s.Records) - 1; i > 0; i-- {
-		if s.Records[len(s.Records)-1].Round-s.Records[i].Round >= s.Lag {
-			return s.Records[i:]
-		}
-	}
-	return s.Records
-}
-
-// Select returns the voters of the newest sample at or before cutoff in this ring, read as the committed head at head: nil voters with no
-// error is a covered prefix with no sample (the full committee). A ring of a sealed epoch (sealed: the closing block's control state is
-// terminal, so no further sample can exist) answers every cutoff at or above its last record from that record; an unsealed one answers
-// only up to its head, ErrHistoryUnavailable above it. Below the floor it is ErrHistoryRefused.
-func (s *LeaderState) Select(cutoff, head uint64, sealed bool) ([]byte, error) {
-	if err := s.Valid(); err != nil {
-		return nil, err
-	}
-	if last := s.Records[len(s.Records)-1].Round; !sealed && last != head {
-		return nil, fmt.Errorf("%w: last record %d, unsealed committed head %d", ErrLeaderState, last, head)
-	}
-	if !sealed && cutoff > head {
-		return nil, fmt.Errorf("%w: cutoff %d, committed head %d", ErrHistoryUnavailable, cutoff, head)
-	}
-	records := s.SelectionRecords()
-	if cutoff < records[0].Round {
-		return nil, fmt.Errorf("%w: cutoff %d, floor %d", ErrHistoryRefused, cutoff, records[0].Round)
-	}
-	for i := len(records) - 1; i >= 0; i-- {
-		if records[i].Round <= cutoff && len(records[i].Voters) != 0 {
-			return records[i].Voters, nil
-		}
-	}
-	return nil, nil
 }
 
 // Digest is the leaf's value in the unicity tree.

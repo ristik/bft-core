@@ -81,7 +81,7 @@ configuration-ID hash.
 
 ```text
 tuple = [4, network, rootGenesisID, 2, 4, "D3-checkpoint-consent-v2",
-         "root-reputation-v1", "mirrored-root-v1", "unit-v1"]
+         "root-reputation-v3", "mirrored-root-v1", "unit-v1"]
 configID = SHA-256(CBOR(["UNICITY_Q3_PROTOCOL_CONFIG", tuple]))
 ```
 

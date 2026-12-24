@@ -51,10 +51,11 @@ func (e *EpochReputation) position(cycle, j uint64) uint64 {
 	return uint64(e.order[j])
 }
 
-// orderedLeader runs only after the actual round has selected the table.
+// orderedLeader permutes positions of the full epoch table.
 // Reduce the cycle base before adding the permuted index. The partial cycle
 // containing MaxUint64 may otherwise wrap, even with a valid input round.
-func (e *EpochReputation) orderedLeader(round uint64, t *Weighted) peer.ID {
+func (e *EpochReputation) orderedLeader(round uint64) peer.ID {
+	t := e.bootstrap
 	x, n, p := round-e.start, uint64(len(e.members)), uint64(len(t.table))
 	cycle, j := x/n, x%n
 	slot := ((x-j)%p + e.position(cycle, j)) % p
