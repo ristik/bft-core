@@ -1214,7 +1214,7 @@ class GovernedRemoval(unittest.TestCase):
         self.assertTrue(callable(rehearse.Rehearsal.governed_removal))
         self.before = dict(acknowledged=True, caughtUp=True, operational=True, rootEpoch=1, shardEpoch=1,
                            assignmentId='old', assignmentDigest='digest', dueProgress='600', dueTime='1200',
-                           seats=[dict(id=i, weight=1) for i in range(1, 6)], profile=1,
+                           seats=[dict(id=i, weight=10) for i in range(1, 6)], profile=1,
                            regular=stage.CADENCE, emergencyMinimum=stage.CADENCE, lastAssessment=None)
         self.result = dict(mode='EmergencyRepair', resultId='0xab', assignmentId='old', assignmentDigest='digest',
                            evaluatedSeats=5, samples=40, evaluatedAt=dict(progress=600, ucTime=1200))
@@ -1258,13 +1258,17 @@ class GovernedRemoval(unittest.TestCase):
             r.wait.side_effect = lambda label, probe, *a, **k: next(v for _ in range(5) if (v := probe()))
             r.exec_in.side_effect = [json.dumps({'quality': q}) for q in (self.before, self.after)]
             rec = recovery.return_value
+            r.gen = Path(work) / 'tn-rehearsal-pos'   # its plan, as the generator states it: one 100 UCT bond each in its own vote unit
+            (r.gen / 'network').mkdir(parents=True)
+            (r.gen / 'network/vr-input.json').write_text(json.dumps({'pos': {'bondUnit': str(vr_genesis.QUALITY_VOTE_UNIT)},
+                'identities': [dict(rootNodeID=f'root{i}', principal=str(vr_genesis.POS_BOND_UNIT)) for i in range(1, 6)]}))
             rec.gen = r.gen
             parts = ('participant5', 'root5', 'shard5', 'ureth5')
             rows = [dict(service=name, id=name, startedAt='start', restarts=0, project=r.gen.name,
                          paused=False, restarting=False, running=True) for name in parts]
             snapshot.side_effect = [rows] + [[dict(x, running=False) for x in rows]] * 2
             def roster(prefix):
-                return [dict(nodeId=f'{prefix}{i}', stake=1) for i in range(1, 5)]
+                return [dict(nodeId=f'{prefix}{i}', stake=10) for i in range(1, 5)]
             rec.fetch.side_effect = [json.dumps({'rootNodes': roster('root')}), json.dumps({'validators': roster('evm')})]
             rec.verified_uc.side_effect = [dict(rootRound=3)] + [dict(rootRound=i, shardEpoch=2, blockHash=str(i)) for i in (10, 11, 12)]
             rec.transport.post.side_effect = [(200, json.dumps(dict(epoch=2, quorum=True, round=i))) for i in (10, 10, 12)]
@@ -1275,6 +1279,20 @@ class GovernedRemoval(unittest.TestCase):
             rec.dc.assert_called_once_with('stop', *parts, timeout=180)
             proof = json.loads((Path(work) / 'removal.json').read_text())
             self.assertEqual(16, proof['later']['height'])  # 15 had no root progress
+
+
+class GovernedGenesisWeights(unittest.TestCase):
+    def plan(self, *bonds, unit=None):
+        return {'pos': {'bondUnit': str(unit or vr_genesis.QUALITY_VOTE_UNIT)},
+                'identities': [dict(rootNodeID=f'root{i}', principal=str(n * vr_genesis.POS_BOND_UNIT)) for i, n in enumerate(bonds, 1)]}
+
+    def test_weights_follow_the_vote_unit_and_the_stake(self):
+        self.assertEqual({10}, set(vr_genesis.genesis_weights(self.plan(1, 1, 1, 1, 1)).values()))
+        self.assertEqual({1}, set(vr_genesis.genesis_weights(self.plan(1, 1, 1, 1, 1, unit=vr_genesis.POS_BOND_UNIT)).values()))
+        # the release's five seats (validate-generation.py), and a stake above the voting ceiling
+        self.assertEqual([10, 10, 20, 20, 20], list(vr_genesis.genesis_weights(self.plan(1, 1, 2, 2, 20000)).values()))
+        # no seat above a quarter of the total
+        self.assertEqual([10, 10, 10, 10], list(vr_genesis.genesis_weights(self.plan(2, 1, 1, 1)).values()))
 
 
 class RehearsalFinalLifecycle(unittest.TestCase):

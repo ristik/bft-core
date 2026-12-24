@@ -56,6 +56,7 @@ VR = '0xff00000000000000000000000000000000000003'
 # measured deployment limit (script/VRPosGenesis.s.sol): nMax 5, an index of 8 identities of one lot each.
 POS_BOND_UNIT = 100 * 10**18
 QUALITY_VOTE_UNIT = 10 * 10**18
+QUALITY_MAX_VOTING_STAKE = 200 * 10**18   # assignment.QualityMaxVotingStake
 POS_TREASURY = '0x00000000000000000000000000000000000000ee'
 POS_REWARD_FUNDING = 10_000 * 10**18
 POS_REWARD_RATE = 10**18
@@ -306,6 +307,20 @@ def pos_sample_deployment(contracts, work):
     (work / 'sample-input.json').write_text(json.dumps(sample))
     run(contracts / 'script/vr-pos-genesis.sh', work / 'sample-input.json', work / 'out', cwd=contracts, env=pos_genesis_env())
     return json.loads((work / 'out/deployment.json').read_text())
+
+
+def genesis_plan(gen):
+    """The plan a governed generation's genesis was built from (public: network/vr-input.json)."""
+    return json.loads((Path(gen) / 'network/vr-input.json').read_text())
+
+
+def genesis_weights(plan):
+    """{root node id: voting weight} of a governed genesis, from the plan's own vote unit and stakes: whole vote units of the stake up to the
+    voting ceiling, with no seat above a quarter of the total."""
+    unit = int(plan['pos']['bondUnit'])
+    units = {i['rootNodeID']: min(int(i['principal']), QUALITY_MAX_VOTING_STAKE) // unit for i in plan['identities']}
+    cap = max(c for c in range(1, max(units.values()) + 1) if 4 * c <= sum(min(v, c) for v in units.values()))
+    return {root: min(v, cap) for root, v in units.items()}
 
 
 def standing_policy(generation, chain_id, root_network, root_genesis, custody, election, authorized=()):

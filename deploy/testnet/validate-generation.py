@@ -252,6 +252,8 @@ with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
         assert sorted((int(row['rawWeight']),int(row['weight'])) for row in accounts) == [
             (10,10),(10,10),*[(20,20)]*3]
         plan = json.loads((release/'vr-input.json').read_bytes())
+        # what the rehearsals expect of a generation is what ubft gave it
+        assert vr_genesis.genesis_weights(plan) == {row['rootNodeID']: row['weight'] for row in accounts}
         assert int(plan['pos']['bondUnit']) == 10 * 10**18
         minimum = int(plan['pos']['minBond'])
         assert minimum == 100 * 10**18
