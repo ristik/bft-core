@@ -53,6 +53,13 @@ func TestAheadLeaderExtendsTheSameShardState(t *testing.T) {
 		r.manager.leaderSelector = turns
 		require.Less(t, r.manager.blockStore().CommittedRound(), committed)
 	}
+	// Stop every root's clock, so that only this test moves certified time: rounds repeat their parent's time and T2
+	// cannot expire by accident. The times set below stay within MaxClockSkew of the stopped clock.
+	stopped := types.NewTimestamp()
+	for _, r := range c.replicas {
+		r.manager.safety.now = func() uint64 { return stopped }
+	}
+	ahead.manager.safety.now = func() uint64 { return stopped }
 	for round := last.Block.Round - 1; round < m; round++ {
 		var msgs []*abdrc.TimeoutMsg
 		for _, r := range c.replicas {
@@ -72,10 +79,6 @@ func TestAheadLeaderExtendsTheSameShardState(t *testing.T) {
 	p := c.replicas[turns.other].net.WaitRootProposal(t)
 	require.Equal(t, m, p.Block.Round)
 	require.Equal(t, committed, p.Block.GetParentRound())
-	// Fix the seal a few seconds ahead so advancing rounds cannot expire
-	// T2 by accident. The voters allow up to 30 seconds of clock skew.
-	p.Block.Timestamp += 5
-	require.NoError(t, p.Sign(c.replicas[turns.other].manager.safety.signer))
 	// One of the three goes offline. The other two and the returning
 	// leader all know p. Its QC seals nothing because of the gap.
 	for k := range c.replicas {

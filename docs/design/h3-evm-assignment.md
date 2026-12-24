@@ -273,7 +273,7 @@ See [PoS architecture](pos-architecture.md) and [PR #415](https://github.com/ris
   never backwards; a record cannot be ordered before a time was imported. `rootrecords/testdata/records-vectors.json` is produced by this
   projection and replayed verbatim by the custody contracts' tests.
 - **UC time is an authenticated physical-time annotation.** An honest proposer uses the later of its clock and the authenticated
-  parent time; equal seconds are valid. Root consensus enforces non-decrease and a 30 s live voter future bound (#479). The
+  parent time; equal seconds are valid. Root consensus enforces non-decrease and a 5 s live voter future bound (`MaxClockSkew`, #479). The
   bound relative to UTC depends on honest-clock accuracy; it supplies no past-time bound. Custody consumes UC time, not EVM time.
   A UC-time delay alone does not prove a real-time hold after retirement without an anchor-freshness premise (see Root UC time below).
   The importer also enforces non-decrease on one lineage; this is defence in depth and does not replace the root rule.
