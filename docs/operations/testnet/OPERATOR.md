@@ -16,6 +16,7 @@ reboot on a network you intend to keep. Design detail: [deploy/testnet/README.md
 - One Debian 12/bookworm server (the runtime glibc). It builds the images too: `images.json` records *local* image IDs.
   Plan 24 GiB RAM, 8 cores, 100 GiB SSD for N=4 (budgets; measured on a 12-core, 62 GiB server: all containers together 1.3-1.5 GiB idle and 1.9 GiB at 100 transfers/s, +0.6 GiB of disk per 9,000 transfers, see X-56) plus off-host backup space.
   **On a newer-glibc host (Ubuntu 24.04 was tried) build in the Debian 12 container of step 3b**: `build-images.py` run directly on the host links the binaries against the host's glibc, which the bookworm runtime image does not have.
+- Install `qemu-user-static` on the host for `qemu-x86_64-static`. The CPU check also needs Foundry v1.8.1 at `$HOME/.foundry/bin/cast` and a C compiler with static libc (`build-essential`) to build the handoff CLI.
 - Docker Engine with the Compose v2 plugin (not pinned: record versions), Go 1.27.4 (official tarball), Rust 1.97.1
   (rustup), clang/libclang, make, git, Python 3.11+, jq, curl, and Foundry's `cast` on PATH (v1.8.1 in CI: `generate.py` takes the registry's genesis commitment from the finalized genesis with `cast keccak`, the PoS profile checks code hashes with it, and the rehearsal signs its transactions with it). Work as a non-root user in the `docker` group who
   owns `/srv/src`; only the commands shown with `sudo` need root (they keep your PATH, so `go` is found). **`go` and `cast` must be on the host even when the images were built in a container**: `generate.py` runs `go version -m` on the built `ubft`/`b1genesis`, and `generate.py`, `rehearse.py` and `loadgen.py` run `cast`. `sudo` drops a `$HOME`-based PATH, so use `sudo env PATH="$PATH:$HOME/.foundry/bin" …`. The generation directory is owned by uid 10001 with mode 0700: every host tool that reads `manifest.json`, `faucet-secrets/` or the compose file (`observe.py`, `loadgen.py`, `du`) needs `sudo`.
@@ -42,14 +43,16 @@ for r in bft:bft-core ureth:ureth aggregator-go:aggregator-go; do n=${r%%:*}; pi
 cd /srv/src/pkg
 python3 deploy/testnet/build-images.py --bft-source /srv/src/bft-pinned \
   --ureth-source /srv/src/ureth-pinned --aggregator-go-source /srv/src/aggregator-go-pinned
+python3 deploy/testnet/check_release_cpu.py /srv/src/bft-pinned /srv/src/ureth-pinned
 go build -o build/tn-keygen ./deploy/testnet/keygen
 go build -C /srv/src/bft-pinned -o build/b1genesis ./scripts/b1genesis   # the independent genesis-registry regeneration, from the pinned source
 EOF
 ```
-Success: it prints the path of `deploy/testnet/artifacts/images.json` (pins, binary SHA-256, local image IDs).
+Keep `deploy/testnet/artifacts/images.json` (pins, binary SHA-256, local image IDs) and the `Nehalem passed` output together for release review. Stop if the CPU check fails. Repeat it after every rebuild.
 
 **3b. Building on a host that is not Debian 12.** Build the same step in a Debian 12 container (`deploy/testnet/Dockerfile.builder`: bookworm, Go 1.27.4, Rust 1.97.1, clang, the static Docker CLI), with the Docker socket and `/srv/src` mounted at the same paths. The binaries it produces run on the newer host and in the runtime image; on 12 cores the whole build took 9 minutes. Install `go` (official tarball) and Foundry v1.8.1 on the host as well (§2).
 ```sh
+bash -eo pipefail <<'EOF'
 docker build -t tn1-builder:bookworm -f /srv/src/pkg/deploy/testnet/Dockerfile.builder /srv/src/pkg/deploy/testnet
 docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v /srv/src:/srv/src -w /srv/src/pkg tn1-builder:bookworm bash -eo pipefail -c '
   git config --global --add safe.directory "*"
@@ -57,6 +60,9 @@ docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v /srv/src:/srv/sr
   go build -o build/tn-keygen ./deploy/testnet/keygen
   go build -C /srv/src/bft-pinned -o build/b1genesis ./scripts/b1genesis'
 sudo chown -R "$USER" /srv/src   # the container wrote as root
+cd /srv/src/pkg
+python3 deploy/testnet/check_release_cpu.py /srv/src/bft-pinned /srv/src/ureth-pinned
+EOF
 ```
 
 ## 4. Generate a fresh generation and start it

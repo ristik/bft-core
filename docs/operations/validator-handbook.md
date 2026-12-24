@@ -55,7 +55,7 @@ The loader checks the archive and OCI platform before importing the image. Use t
 
 ### Optional operator builds
 
-Use an image with operator build support. Verify the base image as above. From the authenticated **release** `manifest.json`, check out the exact `artifacts.sources.ureth` or `artifacts.sources.bft` commit. Build for Linux amd64 on Debian 12 or with a compatible glibc. For a portable release, use the x86-64-v2 settings in [release_cpu.py](../../deploy/testnet/release_cpu.py). Use `cargo build --locked --release -p unicity-reth` for ureth. For `ubft`, reproduce the release's `make build` flags, including its checkpoint voting generations, and compare `ubft build-info --json` with the original.
+Use an image with operator build support. Verify the base image as above. From the authenticated **release** `manifest.json`, check out the exact `artifacts.sources.ureth` or `artifacts.sources.bft` commit. Build for Linux amd64 on Debian 12 or with a compatible glibc. For a portable release, use the compiler settings in [release_cpu.py](../../deploy/testnet/release_cpu.py). Use `cargo build --locked --release -p unicity-reth` for ureth. For `ubft`, reproduce the release's `make build` flags, including its checkpoint voting generations, and compare `ubft build-info --json` with the original.
 
 For example, put only your tested `unicity-reth` in an empty build directory. Run these commands there with `IMAGE` set by the loader.
 

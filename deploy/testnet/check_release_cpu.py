@@ -18,8 +18,8 @@ REGISTRY = '0xff00000000000000000000000000000000000002'
 
 def check_go(binary):
     metadata = subprocess.check_output(['go', 'version', '-m', binary], text=True, timeout=30)
-    if 'GOAMD64=v2' not in metadata.split():
-        raise RuntimeError(f'{binary} was not built with GOAMD64=v2')
+    if 'GOAMD64=v1' not in metadata.split():
+        raise RuntimeError(f'{binary} was not built with GOAMD64=v1')
 
 
 def check_tools(artifacts, bft, scratch):

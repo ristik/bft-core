@@ -8,16 +8,17 @@ def build_env(go_version):
     # target-specific flags after CFLAGS, so clear those inherited overrides.
     env = os.environ.copy()
     for name in ('CARGO_ENCODED_RUSTFLAGS', 'CARGO_BUILD_TARGET', 'CARGO_TARGET_DIR',
-                 'CGO_CPPFLAGS', 'CGO_LDFLAGS', 'CGO_FFLAGS'):
+                 'GOAMD64', 'CGO_CPPFLAGS', 'CGO_LDFLAGS', 'CGO_FFLAGS'):
         env.pop(name, None)
     for flags in ('CFLAGS', 'CXXFLAGS'):
         for target in ('x86_64-unknown-linux-gnu', 'x86_64_unknown_linux_gnu'):
             env.pop(f'{flags}_{target}', None)
         env.pop('HOST_' + flags, None)
         env.pop('TARGET_' + flags, None)
-        env[flags] = '-march=x86-64-v2'
-        env['CGO_' + flags] = '-O2 -g -march=x86-64-v2'
-    env.update(RUSTFLAGS='-Ctarget-cpu=x86-64-v2', GOOS='linux', GOARCH='amd64', GOAMD64='v2',
+        env.pop(flags, None)
+        env.pop('CGO_' + flags, None)
+    # Keep Rust's default target explicit. The v2 target slows down Keccak.
+    env.update(RUSTFLAGS='-Ctarget-cpu=x86-64', GOOS='linux', GOARCH='amd64',
                CGO_ENABLED='1', GOENV='off', GOFLAGS='', GOWORK='off', GOTOOLCHAIN='go' + go_version)
     return env
 
