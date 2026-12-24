@@ -13,14 +13,25 @@ import (
 // together determine the exact raw and voting weights of both projections.
 const QualityGenesisBondUnitParam = "validator_quality_bond_unit"
 
+func fineVoteUnit() *big.Int { return new(big.Int).Mul(big.NewInt(10), big.NewInt(1e18)) }
+
+// QualityMinBond keeps admission at 100 UCT when votes use 10 UCT increments.
+func QualityMinBond(unit *big.Int) *big.Int {
+	if unit.Cmp(fineVoteUnit()) == 0 {
+		return new(big.Int).Mul(big.NewInt(100), big.NewInt(1e18))
+	}
+	return new(big.Int).Set(unit)
+}
+
 func QualityGenesisVotes(principals []*big.Int, bondUnit *big.Int) (raw, votes []uint64, err error) {
 	if !uintFits(bondUnit, 128) || bondUnit.Sign() == 0 {
 		return nil, nil, fmt.Errorf("%w: genesis bond unit", ErrQualityResult)
 	}
 	units := make([]uint64, len(principals))
 	cap := QualityMaxVotingStake()
+	minimum := QualityMinBond(bondUnit)
 	for i, principal := range principals {
-		if !uintFits(principal, 128) { // the initial release admits one genesis custody lot per seat
+		if !uintFits(principal, 128) || principal.Cmp(minimum) < 0 { // one genesis custody lot per seat
 			return nil, nil, fmt.Errorf("%w: genesis principal at seat %d", ErrQualityResult, i)
 		}
 		// Preserve the full principal in the PDR and custody commitment.

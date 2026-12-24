@@ -105,6 +105,9 @@ class WeightedRosterTest(unittest.TestCase):
                 rec.fetch.assert_any_call('root1', 'q3', 'shard-conf', '--root-rpc', 'root', '--epoch', '1')
                 raise AuthorityStarted
 
+            (gen / 'network').mkdir(exist_ok=True)
+            (gen / 'network/vr-input.json').write_text(json.dumps({'pos': {'bondUnit': str(10 * 10**18)},
+                'identities': [{'rootNodeID': f'root{i}', 'principal': str(100 * 10**18)} for i in range(1, 5)]}))
             r = SimpleNamespace(gen=gen, ubft='ubft', evidence=gen / 'evidence', members=list,
                                 manifest={'chain_id': 3, 'genesis_hash': 'genesis', 'pos': {'cadence_seconds': 300}},
                                 expect=lambda ok, msg: self.assertTrue(ok, msg), wait=wait, rescan=Mock())

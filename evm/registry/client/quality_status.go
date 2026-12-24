@@ -9,6 +9,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/rpc"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
 )
 
 // QualityClock and QualityInterval use the certified progress and UC-time
@@ -105,6 +106,8 @@ type QualityOverview struct {
 	DueTime          string                   `json:"dueTime"`
 	LastAssessment   *QualityAssessmentStatus `json:"lastAssessment"`
 	IdentityOffer    *QualityOfferStatus      `json:"identityOffer,omitempty"`
+	BondUnit         string                   `json:"-"`
+	MaxVotingStake   string                   `json:"-"`
 }
 
 // QualityPolicyWords is the length of qualityPolicy()'s answer, the static tuple PolicySpec, in ABI words.
@@ -194,6 +197,7 @@ func (c *Client) QualityOverview(ctx context.Context, profile uint8) (*QualityOv
 	if out.Profile != uint64(profile) || out.PolicyID != p.uint(0, 32) || out.Regular != p.interval(10) || out.EmergencyMinimum != p.interval(12) || r.err != nil || p.err != nil {
 		return nil, fmt.Errorf("quality status differs from the selected policy")
 	}
+	out.BondUnit, out.MaxVotingStake = p.decimal(18), p.decimal(20)
 	raw, err := c.qualityWords(ctx, "qualityAssignment()", (6+16*11)*32)
 	if err != nil {
 		return nil, err
@@ -218,6 +222,57 @@ func (c *Client) QualityOverview(ctx context.Context, profile uint8) (*QualityOv
 		a.AgeUCSeconds = out.Now.UCTime - a.EvaluatedAt.UCTime
 	}
 	return out, nil
+}
+
+// ReservedStake reads the primary snapshot. Before publication the registry
+// has no qualityOutput yet, but the election has already locked the assignment.
+func (c *Client) ReservedStake(ctx context.Context, m ModuleView, rid [32]byte, output OutputView, id uint64) (*QualityStatusSeat, error) {
+	if output.OutputCommit != ([32]byte{}) {
+		sel := vrword.Keccak([]byte("qualityOutput(bytes32)"))
+		raw, err := c.CallRaw(ctx, c.Registry, append(sel[:4:4], rid[:]...))
+		if err != nil {
+			return nil, err
+		}
+		body, err := assignment.DecodeQualityOutput(raw)
+		if err != nil {
+			return nil, err
+		}
+		result, err := assignment.DecodeQualityResult(body)
+		if err != nil || result.ResultId != rid || result.Attempt != output.Attempt {
+			return nil, fmt.Errorf("inconsistent quality output for %x", rid)
+		}
+		for _, seat := range result.Primary {
+			if seat.Id == id {
+				return &QualityStatusSeat{ID: id, Generation: seat.Generation, Principal: seat.Principal.String(), Weight: seat.Weight, RawWeight: seat.RawWeight}, nil
+			}
+		}
+		return nil, nil
+	}
+	custody, election, err := c.PosContracts(ctx, m)
+	if err != nil {
+		return nil, err
+	}
+	r, err := c.Result(ctx, election, rid)
+	if err != nil {
+		return nil, err
+	}
+	if r.AssignmentID == ([32]byte{}) || r.Attempt != output.Attempt {
+		return nil, fmt.Errorf("no matching reserved assignment")
+	}
+	seats, err := c.FrozenMembers(ctx, election, rid)
+	if err != nil {
+		return nil, err
+	}
+	for _, seat := range seats {
+		if seat.Id == id {
+			var principal *big.Int
+			if err = c.CallPos(ctx, custody, CustodyABI, "assignmentPrincipal", &principal, r.AssignmentID, id); err != nil {
+				return nil, err
+			}
+			return &QualityStatusSeat{ID: id, Generation: seat.Generation, Principal: principal.String(), Weight: seat.Weight, RawWeight: seat.Raw}, nil
+		}
+	}
+	return nil, nil
 }
 
 func (c *Client) qualityWords(ctx context.Context, signature string, maxBytes int) ([]byte, error) {

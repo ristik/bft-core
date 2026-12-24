@@ -377,7 +377,9 @@ Use the new SHA-256 values for issuer admission. A host source change requires s
 Build ubft and b1genesis at the BFT source pin before committing the package pins.
 For the five-seat example add `--utb --vr-pos --governed-genesis --quality-profile 1 --validators 5
 --quality-genesis-units 20000,20000,20000,10001,9999` to the ceremony with the independent
-standing measurement and the pinned VR checkout. Set `FOUNDRY_BIN` to an absolute Foundry
+standing measurement and the pinned VR checkout. Each input unit funds 100 UCT, the minimum
+bond. Votes use 10 UCT increments up to 200 UCT. The initial minimum top-up is 1 UCT.
+Set `FOUNDRY_BIN` to an absolute Foundry
 bin directory if the system PATH excludes it. The default pairs are 600 rounds and 1200
 UC seconds each. Override both using `--pos-cadence-rounds` and `--pos-cadence-seconds`
 for a compressed private trial. The genesis planner reports whether each validator can be

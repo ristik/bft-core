@@ -587,6 +587,27 @@ func TestResolveIsolatesAnArchiveFailureFromAnActiveAttempt(t *testing.T) {
 	}
 }
 
+func TestResolveRebroadcastRevertsAlreadyFinal(t *testing.T) {
+	s, plan, rpc := retrySender(t)
+	s, err := s.WithJournal(t.TempDir())
+	require.NoError(t, err)
+	defer s.CloseJournal()
+	rpc.finalizedNonce = 7
+	rpc.sendErr = errors.New("connection lost")
+	_, _, err = s.Send(t.Context(), plan)
+	require.ErrorIs(t, err, rpc.sendErr)
+	rpc.sendErr = nil
+	rpc.receipt = func(ethcommon.Hash) *Receipt {
+		if len(rpc.sent) == 2 {
+			return &Receipt{Status: 0, BlockNumber: 75}
+		}
+		return nil
+	}
+	_, err = s.ResolveJournal(t.Context())
+	require.ErrorContains(t, err, "reverted in block 75")
+	require.Nil(t, s.journal.pending)
+}
+
 func TestResolveRetainsRevertedAttemptUntilFinality(t *testing.T) {
 	for _, replaced := range []bool{false, true} {
 		name := "finalized revert"

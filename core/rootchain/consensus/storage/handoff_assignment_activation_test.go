@@ -116,11 +116,11 @@ func (f *assignmentFixture) commitAssignment(t *testing.T) committedAssignment {
 
 func (f *assignmentFixture) addSuccessorBlock(t *testing.T, s *BlockStore, round uint64, anchor *rctypes.EpochAnchor) *ExecutedBlock {
 	t.Helper()
-	block := &rctypes.BlockData{Version: 3, Round: round, Epoch: 2, Payload: &rctypes.Payload{Version: 3}}
+	block := &rctypes.BlockData{Version: 3, Round: round, Epoch: 2, Timestamp: pipelineTime(round), Payload: &rctypes.Payload{Version: 3}}
 	if anchor != nil {
 		block.Anchor = anchor
 	} else {
-		block.Qc = certOf(t, s, round-1)
+		block.Qc = pipelineCert(t, s, round-1)
 	}
 	_, err := s.Add(block, nil)
 	require.NoError(t, err)
@@ -236,7 +236,7 @@ func TestEVMAssignmentActivatesOnceFromCommittedHistoryAndSurvivesRestart(t *tes
 	// The first round of the assignment ends with a timeout once its record is certified, no earlier, and the next seat of the order follows.
 	timeout := &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{{Partition: f.shard.PartitionID, CertReason: rctypes.T2Timeout}}}
 	extend := func(round uint64) (*ExecutedBlock, error) {
-		block := &rctypes.BlockData{Version: 3, Round: round, Epoch: 2, Timestamp: round, Payload: timeout, Qc: certOf(t, s, round-1)}
+		block := &rctypes.BlockData{Version: 3, Round: round, Epoch: 2, Timestamp: pipelineTime(round), Payload: timeout, Qc: pipelineCert(t, s, round-1)}
 		return mustBlock(t, s, round-1).Extend(block, chainVerifierT2{s, 1}, f.orch, crypto.SHA256, logger.New(t))
 	}
 	_, err = extend(h.genesis.Start + 1)

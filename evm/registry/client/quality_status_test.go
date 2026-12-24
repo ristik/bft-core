@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/stretchr/testify/require"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
@@ -23,6 +24,35 @@ func (r qualityStatusRPC) CallContext(_ context.Context, result any, method stri
 	}
 	*result.(*hexutil.Bytes) = raw
 	return nil
+}
+
+func TestReservedStakeBeforePublication(t *testing.T) {
+	rpc := qualityStatusRPC{}
+	client := &Client{RPC: rpc, Block: "0x17"}
+	m := ModuleView{Meta: ModuleMeta{LiabilityHolder: common.Address{1}}}
+	rid, assignment := vrword.U64(17), vrword.U64(21)
+	call := func(sig string, args ...vrword.Word) string {
+		h := vrword.Keccak([]byte(sig))
+		return hexutil.Encode(append(h[:4:4], vrword.Encode(args...)...))
+	}
+	rpc[call("election()")] = vrword.Encode(vrword.U64(5))
+	result, err := PosPublishABI.Methods["result"].Outputs.Pack(ResultRecord{State: 1, Attempt: 3, AssignmentID: assignment})
+	require.NoError(t, err)
+	rpc[call("result(bytes32)", rid)] = result
+	seats, err := PosPublishABI.Methods["frozenMembers"].Outputs.Pack([]FrozenMember{{Id: 1, Generation: 4, Weight: 2, Raw: 2}})
+	require.NoError(t, err)
+	rpc[call("frozenMembers(bytes32)", rid)] = seats
+	rpc[call("assignmentPrincipal(bytes32,uint64)", assignment, vrword.U64(1))] = vrword.Encode(vrword.U64(205))
+	output := OutputView{Attempt: 3}
+	got, err := client.ReservedStake(t.Context(), m, rid, output, 1)
+	require.NoError(t, err)
+	require.Equal(t, &QualityStatusSeat{ID: 1, Generation: 4, Weight: 2, RawWeight: 2, Principal: "205"}, got)
+	got, err = client.ReservedStake(t.Context(), m, rid, output, 2)
+	require.NoError(t, err)
+	require.Nil(t, got)
+	output.Attempt++
+	_, err = client.ReservedStake(t.Context(), m, rid, output, 1)
+	require.Error(t, err)
 }
 
 func TestGovernedQualityStatusReadsPinnedOverview(t *testing.T) {

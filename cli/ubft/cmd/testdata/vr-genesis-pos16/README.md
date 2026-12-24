@@ -5,8 +5,9 @@ VR build. The regression uses the authentic custody runtime because it contains 
 the writer hash and unrelated protocol digests.
 
 - `custody-runtimes-governed.json.gz` (current plain and standing builds).
-  The compact sample from contracts #131 pins StakeCustody
-  `0x033f5bbb…` and CustodyGenesis `0xd93b84b8…`.
+  The compact sample from contracts `4d6985c8e037b518e9b3cfccc66223490256aa69`
+  pins StakeCustody `0x1cf3441e…` and CustodyGenesis `0x252b9765…`.
+  The four public fixture identities each bond 100 UCT for ten votes.
 - `custody-runtimes-98bd8b8.json.gz` (historical build `pos16`). It was taken from the alloc of a
   `vr-pos-genesis.sh` run at unicity-pos-contracts
   `98bd8b8cf37f12c976aff756708a0baa8f029863`, whose `src/` is the standing-consent merge

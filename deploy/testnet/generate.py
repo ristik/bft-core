@@ -646,7 +646,7 @@ def build_parser(require_all=True):
     p.add_argument('--checkpoint-voting-generation',metavar='0xUTBGENESIS',help='the generation this package build admits checkpoint-started voting in (the UTB genesis entry ID the build allowlist names): the generation being made must be exactly it, and the pinned ubft must permit exactly it and no other')
     p.add_argument('--pos',action='store_true',help='the proof-of-stake profile: the contracts genesis (custody, election, evidence) in the EVM genesis, the roots on the P85 flags')
     p.add_argument('--quality-profile',type=int,choices=(1,2),help='governed validator quality profile (testnet or production)')
-    p.add_argument('--quality-genesis-units',help='governed genesis full stake in whole bond units per validator, comma separated')
+    p.add_argument('--quality-genesis-units',help='governed genesis full stake in multiples of 100 UCT per validator, comma separated')
     p.add_argument('--vr-pos',action='store_true',help='governed VR/P85 with 4..16 genesis validators and UTB')
     p.add_argument('--vr-weighted-rehearsal',action='store_true',help='select target seven for a private standing-consent rehearsal, with four genesis validators and one lot per identity')
     p.add_argument('--vr-recovery-after',type=int,default=TESTNET_VR_RECOVERY_AFTER,help=f'VR: the generation\'s T_ack, every root\'s `--vr-recovery-after` and the '
@@ -740,7 +740,7 @@ def main():
         unit_text = a.quality_genesis_units or ','.join(['1'] * a.validators)
         units = unit_text.split(',')
         if len(units) != a.validators or any(not re.fullmatch(r'[1-9][0-9]{0,38}', u) for u in units):
-            p.error('--quality-genesis-units needs one positive whole bond-unit amount per validator')
+            p.error('--quality-genesis-units needs a positive multiple of 100 UCT per validator')
         a.quality_principals = [int(u) * vr_genesis.POS_BOND_UNIT for u in units]
         if any(principal >= 2**128 for principal in a.quality_principals):
             p.error('each governed genesis principal must fit one custody lot')
@@ -886,7 +886,7 @@ def main():
         try:
             artifacts.checked_inputs(PINS)
             conversion = json.loads(subprocess.check_output([ubft, 'vr-genesis', 'quality-votes',
-                '--principals', ','.join(map(str, a.quality_principals)), '--bond-unit', str(vr_genesis.POS_BOND_UNIT)], text=True, timeout=30))
+                '--principals', ','.join(map(str, a.quality_principals)), '--bond-unit', str(vr_genesis.QUALITY_VOTE_UNIT)], text=True, timeout=30))
             quality_weights = conversion['votes']
         except (ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
             p.error(f'governed genesis weights: {error}')
@@ -1143,7 +1143,7 @@ def main():
                         'keys':'bridge-deployer-secrets','alloc':deployer_alloc}
                 partition_params=','.join([partition_params,*bridge_receipts.partition_params(pins)])
             if governed:
-                partition_params += f',validator_coupling=true,validator_quality_profile={a.quality_profile},validator_quality_bond_unit={vr_genesis.POS_BOND_UNIT}'
+                partition_params += f',validator_coupling=true,validator_quality_profile={a.quality_profile},validator_quality_bond_unit={vr_genesis.QUALITY_VOTE_UNIT}'
             cli('shard-conf','generate','--home',home,'--network-id',str(network_id),'--partition-id','8','--partition-type-id','8',
                 '--shard-id','0x80','--epoch-start','1','--t2-timeout',str(shard_t2_ms),'--partition-params',partition_params,
                 *certified_interval_flags, *shard_conf_protocol,

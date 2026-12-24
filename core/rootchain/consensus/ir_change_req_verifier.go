@@ -196,7 +196,8 @@ func (x *PartitionTimeoutGenerator) GetT2Timeouts(currentRound uint64, parents *
 			errs = append(errs, fmt.Errorf("round %d is before the reference round %d of %s-%s", currentRound, si.Reference.Round, si.PartitionID, si.ShardID))
 			continue
 		}
-		if currentRound-si.Reference.Round >= t2TimeoutToRootRounds(si.T2Timeout, x.blockRate/2) {
+		if currentRound-si.Reference.Round >= t2TimeoutToRootRounds(si.T2Timeout, x.blockRate/2) &&
+			si.Reference.T2TimeElapsed(parents.ParentTime(), si.T2Timeout) {
 			timedOut = append(timedOut, si)
 		}
 	}
@@ -219,7 +220,7 @@ func t2TimeoutToRootRounds(t2Timeout time.Duration, blockRate time.Duration) uin
 }
 
 // GetT2TimeoutsView is GetT2Timeouts with T2 and the reference taken from the view resolved for each shard (purpose timeout), so all shards
-// of one proposal are judged under one snapshot: res must resolve against parents. Time is elapsed root rounds only: weights and the
+// of one proposal are judged under one snapshot. Both round age and certified time must suffice. Weights and the
 // assignment never enter. A shard whose view cannot be resolved is reported in the returned error and never timed out from other state; the
 // rest are still returned.
 func (x *PartitionTimeoutGenerator) GetT2TimeoutsView(currentRound uint64, parents *storage.RequestParents, res ViewResolver, skip ...storage.ShardSet) ([]*storage.ShardInfo, error) {
@@ -239,7 +240,8 @@ func (x *PartitionTimeoutGenerator) GetT2TimeoutsView(currentRound uint64, paren
 			errs = append(errs, fmt.Errorf("round %d is before the reference round %d of %s-%s: %w", currentRound, last, si.PartitionID, si.ShardID, storage.ErrStaleRequestContext))
 			continue
 		}
-		if currentRound-last >= t2TimeoutToRootRounds(view.T2Timeout(), x.blockRate/2) {
+		if currentRound-last >= t2TimeoutToRootRounds(view.T2Timeout(), x.blockRate/2) &&
+			view.Reference().T2TimeElapsed(parents.ParentTime(), view.T2Timeout()) {
 			timedOut = append(timedOut, si)
 		}
 	}

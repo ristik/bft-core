@@ -351,9 +351,10 @@ func Test_BlockStore_PendingChangeIsPerBranch(t *testing.T) {
 
 	// B1 (root)--> B2--> B3 (changes the shard, gets TC)
 	//               ╰--> B4 (changes the shard)--> B5
-	rh2, err := bs.Add(&rctypes.BlockData{Round: 2, Payload: &rctypes.Payload{}, Qc: bs.GetHighQc()}, irVer)
+	rh2, err := bs.Add(&rctypes.BlockData{Round: 2, Timestamp: types.GenesisTime + 3, Payload: &rctypes.Payload{}, Qc: bs.GetHighQc()}, irVer)
 	require.NoError(t, err)
 	qc2 := qcFor(2, 1, rh2, 0)
+	qc2.VoteInfo.Timestamp = types.GenesisTime + 3
 	_, err = bs.ProcessQc(qc2)
 	require.NoError(t, err)
 	require.False(t, inChild(2, qc2).Inherited)
@@ -410,9 +411,10 @@ func Test_BlockStore_ShardInfoDuringCommit(t *testing.T) {
 	change := &rctypes.Payload{Requests: []*rctypes.IRChangeReq{{Partition: partition, Shard: shard, CertReason: rctypes.T2Timeout}}}
 
 	// B1 (root)--> B2--> B3 (changes the shard)--> B4; the QC of B4 commits B3
-	rh2, err := bs.Add(&rctypes.BlockData{Round: 2, Payload: &rctypes.Payload{}, Qc: bs.GetHighQc()}, irVer)
+	rh2, err := bs.Add(&rctypes.BlockData{Round: 2, Timestamp: types.GenesisTime + 3, Payload: &rctypes.Payload{}, Qc: bs.GetHighQc()}, irVer)
 	require.NoError(t, err)
 	qc2 := qcFor(2, 1, rh2, 0)
+	qc2.VoteInfo.Timestamp = types.GenesisTime + 3
 	_, err = bs.ProcessQc(qc2)
 	require.NoError(t, err)
 	rh3, err := bs.Add(&rctypes.BlockData{Round: 3, Payload: change, Qc: qc2}, irVer)

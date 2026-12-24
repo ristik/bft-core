@@ -833,6 +833,19 @@ func (c *Chain) custody(from ethcommon.Address, data []byte, write bool) ([]byte
 		return pack(a, "network", c.Network), nil
 	case "bondUnit":
 		return pack(a, "bondUnit", big.NewInt(1e18)), nil
+	case "policySource":
+		return pack(a, "policySource", c.Registry), nil
+	case "topUp":
+		id, generation := in[0].(uint64), in[1].(uint64)
+		p := c.posOf(id)
+		if p == nil || generation != p.Generation || p.principal().Cmp(in[2].(*big.Int)) != 0 {
+			return nil, revert(vrclient.PosErrorsABI, "StalePrincipal")
+		}
+		if write {
+			p.Remaining = new(big.Int).Add(p.principal(), c.txValue)
+			topics := []ethcommon.Hash{a.Events["ToppedUp"].ID, idTopic(id), idTopic(generation), ethcommon.BytesToHash(from.Bytes())}
+			c.Logs = append(c.Logs, map[string]any{"address": c.Custody, "topics": topics, "data": hexutil.Bytes(c.txValue.FillBytes(make([]byte, 32)))})
+		}
 	case "minBond":
 		return pack(a, "minBond", c.MinBond), nil
 	case "registerNonce":

@@ -53,7 +53,7 @@ func TestARequestOfTheClosedEpochIsNotCertifiedAfterARootOnlyActivation(t *testi
 	body := bytes.Repeat([]byte{1}, 32)
 
 	block := func(epoch, round uint64, payload *rctypes.Payload, anchor *rctypes.EpochAnchor) *rctypes.BlockData {
-		b := &rctypes.BlockData{Version: 3, Epoch: epoch, Round: round, Timestamp: round, Payload: payload, Anchor: anchor}
+		b := &rctypes.BlockData{Version: 3, Epoch: epoch, Round: round, Timestamp: 1_000 + round, Payload: payload, Anchor: anchor}
 		if anchor == nil {
 			prior, err := s.Block(round - 1)
 			require.NoError(t, err)

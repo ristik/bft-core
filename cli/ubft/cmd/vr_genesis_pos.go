@@ -35,8 +35,8 @@ const (
 // writer's address is a CREATE address of the genesis script's fixed deployer and nonce, the same in both builds.
 //
 // Provenance: the code of the custody and genesisImpl accounts of a script/vr-pos-genesis.sh run (testdata/vr-genesis-pos16/README.md;
-// TestPosCustodyImplementationMismatchIsRefused hashes the committed runtimes). pos16: unicity-pos-contracts 98bd8b8 (the standing-consent
-// build of #120, whose src is its merge cc8766734). pos16-legacy: unicity-pos-contracts e5d6bb77 (#111), unchanged to e54a0225; only the
+// TestPosCustodyImplementationMismatchIsRefused hashes the committed runtimes). pos16 uses the governed top-up stack.
+// pos16-legacy uses unicity-pos-contracts e5d6bb77 (#111), unchanged to e54a0225. Only the
 // generations made with it (testdata/vr-genesis-pos) still use it.
 type vrPosCustodyPair struct{ runtime, writer common.Hash }
 
@@ -44,14 +44,14 @@ var (
 	vrPosCustodyWriterAddress = common.HexToAddress("0xcD220EA34A9d650f58317411A2be2733e4F0c46f")
 	vrPosCustodyBuilds        = map[string]vrPosCustodyPair{
 		b1state.VRBuildPos16.Name: {
-			runtime: common.HexToHash("0x033f5bbb884b8cf7fc83f76ce122f03f72af10cdf4e31755511edb0d119cec22"),
-			writer:  common.HexToHash("0xd93b84b89c9600237dc388ef1be087281ba69ba8ce9b1d063d7bc7cc5c6d1f10"),
+			runtime: common.HexToHash("0x1cf3441e537128eb9cba58df23484a0df3eaabe7c91cb52f4e99062bb5c453c2"),
+			writer:  common.HexToHash("0x252b9765ddc18d0e3c85bc727929477a30e6c6bdc086b4ebf9d6e89da255733d"),
 		},
 		// the standing build runs the plain build's custody and writer: contracts #122 and #123 change the VR core and facets only
 		// (git diff 98bd8b8 40e84b1 -- src touches src/vr alone), and the e2e verify of a plain and a standing genesis confirms it
 		b1state.VRBuildPos16Standing.Name: {
-			runtime: common.HexToHash("0x033f5bbb884b8cf7fc83f76ce122f03f72af10cdf4e31755511edb0d119cec22"),
-			writer:  common.HexToHash("0xd93b84b89c9600237dc388ef1be087281ba69ba8ce9b1d063d7bc7cc5c6d1f10"),
+			runtime: common.HexToHash("0x1cf3441e537128eb9cba58df23484a0df3eaabe7c91cb52f4e99062bb5c453c2"),
+			writer:  common.HexToHash("0x252b9765ddc18d0e3c85bc727929477a30e6c6bdc086b4ebf9d6e89da255733d"),
 		},
 		b1state.VRBuildPos16Legacy.Name: {
 			runtime: common.HexToHash("0x0009cadd857d5a7dd4ba48d0cfd493692541864ef05ee226f6157748883cb5a5"),
@@ -581,10 +581,10 @@ func vrPosCustodyExpected(in vrGenesisInput, d vrDeploymentFile, network []byte,
 	e.set(U(7), A(policy))
 	e.set(U(8), A(common.Address(vrschema.SealRegistry)))
 	e.set(U(9), A(treasury))
-	// bondUnit and minBond (both the plan's unit) share a word: bondUnit low, minBond high
+	// bondUnit low, minBond high.
 	var bw vrword.Word
 	put128(&bw, 0, bondUnit)
-	put128(&bw, 16, bondUnit)
+	put128(&bw, 16, vrMinimumBond(in.QualityProfile, bondUnit))
 	e.set(U(10), bw)
 	e.set(U(11), packed([3]uint64{0, 4, uint64(in.Limits.VMax)}, [3]uint64{4, 4, uint64(in.Limits.LMax)}, [3]uint64{8, 4, uint64(in.Limits.RMax)}, [3]uint64{12, 4, uint64(in.Limits.MaxBatch)}))
 	n := uint64(len(in.Identities))

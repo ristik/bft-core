@@ -6,6 +6,7 @@ import secrets
 import checkpoint_live_gate
 import handoff_ops
 import utb_protocol
+import vr_genesis
 import vr_recover
 from vr_weighted_roster import DepartureWatch, assert_weights
 
@@ -76,16 +77,18 @@ def run(r):
     require_profile(r)
     rec = vr_recover.Recovery(r, 1)
     directory = r.evh()
+    weights = vr_genesis.genesis_weights(vr_genesis.genesis_plan(r.gen))
     seats = []
     for i in r.members():
         ident, _, root, evm = vr_recover.genesis_identity(r.gen, i)
-        seats.append(dict(ident=ident, root=root, evm=evm, weight=1))
+        seats.append(dict(ident=ident, root=root, evm=evm, weight=weights[root]))
     victim = seats.pop()  # last directory, which need not hold the largest staking ID
     before = r.wait('the participant reads acknowledged governed genesis',
                     lambda: q if (q := quality(r))['acknowledged'] and q['caughtUp'] else None, 180)
     r.expect(before['profile'] == 1 and before['regular'] == CADENCE and before['emergencyMinimum'] == CADENCE
              and before['operational'] and before['rootEpoch'] == 1 and not before['lastAssessment']
-             and {s['id']: s['weight'] for s in before['seats']} == {s['ident']: 1 for s in seats + [victim]},
+             and {s['id']: s['weight'] for s in before['seats']} == {s['ident']: s['weight'] for s in seats + [victim]}
+             and len({s['weight'] for s in seats + [victim]}) == 1,
              'five equal genesis voters before the first test-profile assessment', str(before))
     signed = r.wait(f"root5 ({victim['root']}) signs a verified genesis-epoch certificate",
                     lambda: rec.verified_uc(1, 1, signer=victim['root']), 180)
