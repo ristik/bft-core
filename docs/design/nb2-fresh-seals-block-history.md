@@ -1,6 +1,6 @@
 # Native bridge: fresh seals and the block-hash history
 
-**Specification for the next bridge generation · issue [#1702](https://github.com/ristik/bft-core/issues/1702).** Bridge protocol version **11**. Flat evidence and continuation packets use `w = u16(0x0102)`. This document amends [NB2 continuation v1.1](nb2-continuation-v1.1.md) (§2 root allocation, §3 RootMint openings, §4 claim map, §5 authority and receipt proof), [B1 admission at the imported tip](b1-imported-tip.md) (one flag) and the [SealRegistry contract](f4a-seal-registry-contract.md) (`open` calldata, layout words, two views). Everything they say and this document doesn't mention stays. The deployed bridge profile commits to the bytes of those three documents, so they are not edited; this one names the clauses it replaces. Notation is that of v1.1 §1.
+**Specification for the next bridge generation · issue [#1702](https://github.com/ristik/bft-core/issues/1702).** Bridge protocol version **11**. Flat evidence and continuation packets use `w = u16(0x0102)`. This document amends [NB2 continuation v1.1](nb2-continuation-v1.1.md) (§2 root allocation, §3 opcodes and RootMint openings, §4 claim map, §5 authority and receipt proof, §7 limits), [B1 admission at the imported tip](b1-imported-tip.md) (one flag) and the [SealRegistry contract](f4a-seal-registry-contract.md) (`open` calldata, layout words, two views). Everything they say and this document doesn't mention stays. The deployed bridge profile commits to the bytes of those three documents, so they are not edited; this one names the clauses it replaces. Notation is that of v1.1 §1.
 
 ## 1. What it closes
 
@@ -18,7 +18,7 @@ Whoever later holds a quorum of the keys of a retired root committee can sign a 
 The request stays `u8(2) || u8(flags) || u16(count) || claim…` at `0x0100`. `flags` is 0 or 1. Any other value is malformed, as every nonzero value is today.
 
 - `flags = 0`: the imported-tip relation, byte for byte as today.
-- `flags = 1`: the same relation with the lower bound raised. Let `g` be the genesis epoch and `T` the imported tip, both from the registry's common words in the call's state, and `lo = max(g, T − 1)` (`lo = g` when `T = g`). A seal of epoch `e` counts only if `lo ≤ e ≤ T`.
+- `flags = 1`: the same relation with the lower bound raised. Let `g` be the genesis epoch (`b1.genesisEpoch`) and `T` the imported tip (`b1.importedTipEpoch`), both read from the registry in the call's state, and `lo = max(g, T − 1)` (`lo = g` when `T = g`). A seal of epoch `e` counts only if `lo ≤ e ≤ T`.
 
 An epoch outside `[lo, T]` is not loaded: no entry word is read for it, and every seal that declares it makes the verdict false. It is never a malformed request and never a registry error. An epoch inside the range is loaded and validated as today, so a missing or malformed entry there is a registry error. Interval, quorum, folds, limits and the answer `abi.encode(uint256(2), bool)` don't change. The charge is the same function of the same dimensions; `E` counts the distinct declared epochs whether or not they are loaded.
 
@@ -28,7 +28,7 @@ The native and ERC20 bridge verifiers send `flags = 1` in every batch and every 
 
 ### 3.1 Words
 
-Fixed words are `F(name) = keccak256(UTF8("unicity.seal-registry/" || name))`, as for every other field.
+Fixed words are `F(name) = keccak256(UTF8("unicity.seal-registry/" || name))`. This is the prefix the deployed contract uses for every field and the valid one; §4.1 of the registry document still shows `unicity.seal-registry.v1/`.
 
 | Word | Key | Meaning |
 |---|---|---|
@@ -73,7 +73,30 @@ An append reads at most 32 words, hashes at most 32 times and writes two words (
 
 ### 3.3 `open`
 
-`open` gets one more parameter, the last: `bytes32 parentHash`. The executing node passes the hash of the parent block, the same value it requires the header's parent hash to equal. That is an execution-client rule like the other projections of the root input; the contract checks only that the word is nonzero.
+`open` gets one more parameter, the last: `bytes32 parentHash`.
+
+```solidity
+function open(
+    uint64 n, uint64 rootRound, uint64 rootEpoch, uint64 timestamp,
+    bytes32 treeRoot, bytes32 originIdentity, bytes32 trHash, bytes32 shardConfHash,
+    uint64 certifiedRound, uint64 certEpoch, uint64 authEpoch,
+    bytes32 stateHash, bool hasBlockHash, bytes32 blockHash, bytes32 inputCommitment,
+    uint64 transitionCount, bytes32 bodyID, bytes32 genesisID, bytes32 frozenID,
+    bytes32 commitID, bytes32 frozenParent, bytes32 successorTR, bytes32 activeConfHash,
+    AssignmentProjection calldata assignment, B1Update calldata update,
+    bytes32 parentHash
+) external;
+```
+
+The canonical type string is the current one with `,bytes32` before the closing parenthesis:
+
+```text
+open(uint64,uint64,uint64,uint64,bytes32,bytes32,bytes32,bytes32,uint64,uint64,uint64,bytes32,bool,bytes32,bytes32,uint64,bytes32,bytes32,bytes32,bytes32,bytes32,bytes32,bytes32,(uint64,uint64,bytes32,uint64,uint64,bytes32,uint64,bytes32,bytes32),(uint64,bool,uint64,(uint64,uint64,bytes32,bytes32,uint64,bool,uint64,uint64,bytes32,(uint64,bytes32[4],bytes32[2],uint64)[])[]),bytes32)
+```
+
+Its selector is `0xc9e67fac` (today `0x724236c0`). `update` is the only dynamic parameter, so the added word changes its offset. The head has 34 words: words 0 to 22 are the scalars, 23 to 31 the nine static words of `assignment`, word 32 the offset of `update`, now `0x440` where it was `0x420`, and word 33 is `parentHash`. A golden calldata vector fixes this (§8).
+
+The executing node passes the hash of the parent block, the same value it requires the header's parent hash to equal. That is an execution-client rule like the other projections of the root input; the contract checks only that the word is nonzero.
 
 Effects, in this order inside `open`:
 
@@ -83,7 +106,7 @@ Effects, in this order inside `open`:
 
 A revert anywhere reverts all of it, as today.
 
-**Invariant.** In the state after `open` of block `b`, for every `b ≥ 1`: `count = b`, and leaf `i` is the hash of block `i` for every `i < b`. An epoch record therefore covers every block before the one that installed the epoch. The registry installs an epoch only in a block whose root origin is of that epoch, so every block certified under an earlier epoch is covered.
+**Invariant.** In the state after `open` of block `b`, for every `b ≥ 1`: `count = b`, and leaf `i` is the hash of block `i` for every `i < b`. An epoch record therefore covers every block before the one that installed the epoch. The registry installs an epoch only in a block whose root origin is of that epoch or a later one (when one block installs two epochs, only the last is the origin's), so every block certified under an earlier epoch is covered.
 
 What guarantees it:
 
@@ -93,6 +116,8 @@ What guarantees it:
 - **Blocks that don't become canonical.** The tree is ordinary contract state. A block that is built but not certified, or replaced, takes its append with it, because the next block builds on another parent state.
 - **Replay and state import.** Replaying a block runs the same `open` with the same parent hash and must reach the same state root. A node started from a state snapshot has the words with the state.
 - **Tracing and simulated calls.** They run on a copy and commit nothing. A call to `open` from any address but the system caller reverts. The parent hash is an argument and not the `BLOCKHASH` opcode, so the result doesn't depend on the block environment a path runs with.
+
+**Client check.** After `open` the executing client reads `history.count` and requires it to equal the parent's block number plus one, next to its existing checks of the stored round and the input commitment. If it doesn't, the block is invalid, as when one of those checks fails. A broken invariant could not get a wrong header accepted, because every leaf is a real parent hash and the index comes from the number inside the hashed header. But it would refuse valid paths silently and for good, so the check makes it show at the first block.
 
 **Why a counter and not the parent's number as an argument.** The node always knows the parent's number. But the registry holds no word that follows the block number (`round.authorized` is the shard round and may advance by more than one), so checking "one above the last appended" needs the last index stored. Once it is stored the argument adds nothing. The counter costs one word and about 5,000 gas of system gas a block.
 
@@ -112,6 +137,8 @@ The runtime, its code hash, the `open` selector and the layout list of the artif
 
 ## 4. Receipt proofs
 
+This section holds for the native verifier and recovery and, unchanged and with the same `w`, for the ERC20 verifier and recovery.
+
 ### 4.1 Containers
 
 ```text
@@ -122,7 +149,7 @@ witness = u64(epoch) || s[0] || … || s[31]                               // ex
 
 Bounds on header, indices and nodes are those of v1.1.
 
-- The deposit proof inside the signed root reason `J` is always v1. Its witness, when one is used, is the **root level's allocation blob** of the flat evidence: empty, or exactly the 1,032 witness bytes. Any other length is refused.
+- The deposit proof inside the signed root reason `J` is always v1. Its witness, when one is used, is the **root level's allocation blob** of the flat evidence: empty, or exactly the 1,032 witness bytes. Any other length is `BadStep()`, decided from the blob's four-byte length prefix before a byte of its payload is read.
 - A receipt proof that travels by itself (the predecessor Progress of `run`, the Complete and Gap receipts of `redeemRecovered` and `advanceGaps`) is v1 or v2.
 
 ### 4.2 By path
@@ -133,15 +160,39 @@ Used for a v2 container, and for the deposit when the root allocation holds a wi
 2. `blockInHistory(epoch, header.number, Kec(headerRLP), s)` on the pinned registry must be true.
 3. Prove the receipt under `header.receiptsRoot` and select the log as today.
 
-The certificate bytes of a v1 deposit proof are then not parsed. No claim is formed: nothing is added to the batch, nothing is entered in the claim map, and a recovery RootMint carries one claim opening (the mint's) in place of two.
+The certificate field of a v1 deposit proof must still be a byte string of at most 16,384 bytes, as today; its content is not parsed. No claim is formed: nothing is added to the batch and nothing is entered in the claim map. In `run` the root mint then uses opcode 4 (§4.4).
 
 ### 4.3 By certificate
 
-As v1.1 §5, with `flags = 1`. A RootMint then carries two openings as today.
+As v1.1 §5, with `flags = 1`. In `run` the root mint uses opcode 1 with two openings, as today.
 
-### 4.4 Refusals
+### 4.4 Opcodes of `run`
 
-The ordinary verifier refuses with `BadStep()`, the predecessor and settlement checks with `BadPredecessor()`, as for the receipt faults they have today. A wrong root allocation length is a framing fault of the level.
+v1.1 §3 frames the whole packet before any page is authenticated, and the opcode alone says how many claim openings follow. So the path gets an opcode of its own.
+
+| Opcode | Operation | Claim openings after the SID opening | Root allocation |
+|---|---|---|---|
+| 1 | RootMint by certificate | two, deposit then mint | length 0 |
+| 2 | ChildMint | one | |
+| 3 | Transfer | one | |
+| 4 | RootMint by path | one, the mint's | length 1,032 |
+
+Opcode 4 consumes one certified source like opcode 1 and is valid in phase 1 only, where opcode 1 is. Opcode 0 and opcodes above 4 are `BadPacket()` at framing, as unknown opcodes are today. An opcode that doesn't match the phase, or a root opcode that doesn't match the allocation length, is `BadStep()`.
+
+### 4.5 Refusals
+
+- **Ordinary verifier.** Every fault of the deposit receipt, by either route, and a root allocation of another length: `BadStep()`.
+- **`run`.** The same faults of the root mint, and an opcode that doesn't match the allocation: `BadStep()`. A fault of the predecessor receipt, v1 or v2: `BadPredecessor()`.
+- **`redeemRecovered` and `advanceGaps`.** A fault of their receipt, v1 or v2: `BadPredecessor()`.
+
+The allocation length is judged on its prefix, before its payload is read, so a page that is missing behind a wrong length never turns the refusal into `BadPage()`.
+
+### 4.6 Limits (v1.1 §7)
+
+- Mint object: the root allocation has length 0 or 1,032 (was 0).
+- `run`: one maximal root operation including the prelude spans at most 108,066 bytes (was 107,034). It still fits 28 pages.
+
+Every other limit of v1.1 §7 stays.
 
 ## 5. Wallet rules
 
@@ -150,10 +201,10 @@ The ordinary verifier refuses with `BadStep()`, the predecessor and settlement c
 **Receiving.** Let `T` be the tip of the wallet's verified trust-base history, synchronized within its freshness window.
 
 - Every aggregator seal, at every level, is of epoch `T` or `T − 1`.
-- A receipt (deposit, segment seal, recovery event) is accepted by certificate under the same rule, or by path. For a path the wallet verifies an EVM certificate of epoch `T` or `T − 1`, the header it certifies, the account of the registry at `0xff…02` under that header's state root with the pinned runtime code hash, and the two epoch-record words under the account's storage root. It then runs `contains` itself.
+- A receipt (deposit, segment seal, recovery event) is accepted by certificate under the same rule, or by path. For a path the wallet verifies an EVM certificate of epoch `T` or `T − 1` for the configured network, EVM partition and shard, the header it certifies, the account of the registry at `0xff…02` under that header's state root with the pinned runtime code hash, and the two epoch-record words under the account's storage root. It then runs `contains` itself.
 - "Already paid" is taken only from vault state proven the same way, or from a segment chain that ends at such a state.
 
-**Around a switch.** A seal of an epoch the EVM hasn't imported yet is refused there; the wallet waits for the import, as today. Proofs of the previous epoch keep counting until the next switch. After two switches a return reverts; the wallet replaces the proofs and resends. A recovery session in that state restarts.
+**Around a switch.** A seal of an epoch the EVM hasn't imported yet is refused there; the wallet waits for the import, as today. A proof of epoch `e` counts on the EVM while its imported tip is `e` or `e + 1`. Normally the tip advances by one, so a return in flight across one switch passes and one across two reverts. The tip can also advance by two epochs in one block. Then every proof of the two epochs that counted before stops counting at once, also for a return in flight. In both cases the wallet reads the imported tip, replaces the proofs and resends; the redemption ID doesn't change. A recovery session in that state restarts. The wallet applies the same to its own `T`: after its history advances by two or more epochs, nothing it verified under the older epochs counts for a new acceptance.
 
 ## 6. Path RPC
 
@@ -174,4 +225,4 @@ Without `epoch` the node picks the earliest recorded epoch whose count exceeds t
 
 ## 8. Vectors and reference
 
-The corpus `testvectors/nb2-fresh-history-v1` and the Go reference (`reference/sealregistry` for the flag, tree and views; `reference/nativebridge` for receipts by path, the packet version and the wallet rules) follow in the same pull request. Families: flag, tree (including the first blocks of a chain: genesis state, blocks 1 to 3 with every word, and proofs of blocks 0 to 2), receipt by path, recovery, wallet.
+The corpus `testvectors/nb2-fresh-history-v1` and the Go reference (`reference/sealregistry` for the flag, tree and views; `reference/nativebridge` for receipts by path, the packet version and the wallet rules) follow in the same pull request. Families: flag, tree (including the first blocks of a chain: genesis state, blocks 1 to 3 with every word, and proofs of blocks 0 to 2; the golden `open` calldata with selector, the offset of `update` and `parentHash`; two epochs installed in one block; the client's count check), receipt by path, recovery (opcode 4 with one opening, opcode and allocation mismatched both ways, opcode 4 outside phase 1, a wrong allocation length with its payload page missing), wallet (including a tip that advances by two epochs).
