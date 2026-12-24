@@ -668,6 +668,10 @@ class Rehearsal:
         import vr_recover
         vr_recover.vr_pos_publish(self)
 
+    def governed_raise(self):
+        import governed_rehearsal
+        governed_rehearsal.raise_stake(self)
+
     def governed_removal(self):
         import governed_rehearsal
         governed_rehearsal.run(self)
@@ -2459,16 +2463,18 @@ def main():
         ('vr-wait-epoch', 'vr_wait_epoch'),
         ('vr-weighted-roster', 'vr_weighted_roster'),
         ('governed-removal', 'governed_removal'),
+        ('governed-raise', 'governed_raise'),
     )
     unknown = set(wanted) - {s for s, _ in ordered}
     if unknown:
         p.error(f'unknown stages {sorted(unknown)}')
-    if 'governed-removal' in wanted:
-        import governed_rehearsal
-        try:
-            governed_rehearsal.require_profile(r)
-        except (RuntimeError, ValueError) as error:
-            p.error(str(error))
+    for stage, clocks in (('governed-removal', 'CADENCE'), ('governed-raise', 'RAISE_CADENCE')):
+        if stage in wanted:
+            import governed_rehearsal
+            try:
+                governed_rehearsal.require_profile(r, getattr(governed_rehearsal, clocks))
+            except (RuntimeError, ValueError) as error:
+                p.error(str(error))
     if 'vr-weighted-roster' in wanted:
         import vr_weighted_roster
         try:

@@ -5,6 +5,7 @@ import (
 	"math/big"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/unicitynetwork/bft-core/core/continuity"
 	"github.com/unicitynetwork/bft-core/evm/registry/client"
 )
 
@@ -110,6 +111,10 @@ func (s *validatorStake) reason(q *vrclient.QualityOverview, pending bool) strin
 		if units.Cmp(raw) == 0 && !open && seat.Principal == s.Live {
 			return "live stake installed"
 		}
+		if !open && units.Cmp(raw) > 0 && atQuarterLimit(q, seat, units, new(big.Int).Div(ceiling, unit)) {
+			return "quarter limit reached (no validator holds more than a quarter of the voting weight): " +
+				"the raise counts once other validators raise their stake or one joins"
+		}
 		if open && units.Cmp(raw) > 0 {
 			if a := q.LastAssessment; a != nil && !a.Historical && a.ResultID == *s.ResultID && a.Mode == "EmergencyRepair" {
 				return "emergency repair retains the prior weight"
@@ -134,4 +139,22 @@ func (s *validatorStake) reason(q *vrclient.QualityOverview, pending bool) strin
 		return fmt.Sprintf("next regular assessment due at progress %s and UC time %s", q.DueProgress, q.DueTime)
 	}
 	return "unknown"
+}
+
+// atQuarterLimit reports whether the seat could not gain weight from its live
+// stake while every other seat keeps its own: the quarter limit alone holds it.
+func atQuarterLimit(q *vrclient.QualityOverview, seat *vrclient.QualityStatusSeat, units, ceiling *big.Int) bool {
+	if units.Cmp(ceiling) > 0 {
+		units = ceiling
+	}
+	at := -1
+	raws := make([]uint64, len(q.Seats))
+	for i, other := range q.Seats {
+		raws[i] = other.RawWeight
+		if other.ID == seat.ID && units.IsUint64() {
+			at, raws[i] = i, units.Uint64()
+		}
+	}
+	capped, _, err := continuity.CappedVotes(raws)
+	return err == nil && at >= 0 && capped[at] <= seat.RawWeight
 }

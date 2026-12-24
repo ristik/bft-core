@@ -218,4 +218,17 @@ func TestStakeWaitingReasons(t *testing.T) {
 	s.Installed = &q.Seats[0]
 	s.Live = "150"
 	require.Contains(t, s.reason(q, false), "whole bond unit")
+
+	// four equal seats: a quarter of the total is one equal share, so a raise alone cannot count; a fifth seat makes room
+	q.BondUnit = "10"
+	q.Seats = nil
+	for id := uint64(1); id <= 4; id++ {
+		q.Seats = append(q.Seats, vrclient.QualityStatusSeat{ID: id, Generation: 1, Principal: "100", Weight: 10, RawWeight: 10})
+	}
+	q.LastAssessment = &vrclient.QualityAssessmentStatus{Mode: "Routine", Reason: 3}
+	s = identityStake(q, 1)
+	s.Live, o.Principal = "110", "110"
+	require.Contains(t, s.reason(q, false), "quarter limit")
+	q.Seats = append(q.Seats, vrclient.QualityStatusSeat{ID: 5, Generation: 1, Principal: "100", Weight: 10, RawWeight: 10})
+	require.NotContains(t, s.reason(q, false), "quarter limit")
 }

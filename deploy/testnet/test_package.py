@@ -1295,6 +1295,18 @@ class GovernedGenesisWeights(unittest.TestCase):
         self.assertEqual([10, 10, 10, 10], list(vr_genesis.genesis_weights(self.plan(2, 1, 1, 1)).values()))
 
 
+class GovernedRaise(unittest.TestCase):
+    def test_the_raise_has_its_own_profile_with_the_clocks_the_stage_requires(self):
+        import governed_rehearsal as stage
+        import rehearse
+        workflow = (generate.REPO / '.github/workflows/testnet-rehearsal.yml').read_text()
+        self.assertTrue(callable(rehearse.Rehearsal.governed_raise))
+        self.assertIn('["pos","governed","raise"]', workflow)
+        self.assertIn('--stages up,governed-raise\n', workflow)
+        for name, key in (('ROUNDS', 'rounds'), ('SECONDS_UC', 'ucSeconds')):
+            self.assertIn(f"{name}: ${{{{ matrix.profile == 'raise' && '{stage.RAISE_CADENCE[key]}' || '{stage.CADENCE[key]}' }}}}", workflow)
+
+
 class RehearsalFinalLifecycle(unittest.TestCase):
     def test_main_checks_lifecycle_after_the_last_requested_stage(self):
         import rehearse
