@@ -18,7 +18,7 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
-// #1113 (astra on #1183): a trust base stored while the root runs (PUT /api/v1/trustbases) admits its committee at once, without waiting
+// #1113 (astra on #1183): a trust base stored while the root runs admits its committee at once, without waiting
 // for the installed trust base to change.
 func TestKnownRootFollowsTrustBaseStoreWrites(t *testing.T) {
 	a, b := testnode.NewTestNode(t), testnode.NewTestNode(t)
@@ -39,7 +39,7 @@ func TestKnownRootFollowsTrustBaseStoreWrites(t *testing.T) {
 		types.WithEpoch(2), types.WithEpochStart(10), types.WithPreviousTrustBaseHash(prev))
 	require.NoError(t, err)
 	require.NoError(t, second.Sign(a.PeerConf.ID.String(), a.Signer))
-	require.NoError(t, store.Store(second)) // same write used by PUT /api/v1/trustbases
+	require.NoError(t, store.Store(second))
 	require.Same(t, first, cm.trustBase.Load(), "the installed epoch has not changed")
 	require.True(t, cm.KnownRoot(b.PeerConf.ID), "a newly stored adjacent committee must be admitted before this root advances")
 }
