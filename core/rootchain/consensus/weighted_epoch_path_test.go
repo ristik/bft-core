@@ -51,7 +51,6 @@ func TestOldEpochVotesAndTimeoutsThroughTheLiveHandlers(t *testing.T) {
 		cm := stoppedHandoffReplica(t, source)
 		t.Cleanup(cm.pacemaker.Stop)
 		cm.pacemaker.Reset(ctx, round-2, nil, nil)
-		cm.updateTrustBase()
 		require.EqualValues(t, 1, cm.trustBase.Load().Epoch)
 		require.Nil(t, cm.epochAnchor)
 		require.NoError(t, vote.Verify(cm.trustBaseStore))

@@ -38,6 +38,9 @@ import (
 // permitCheckpointVoting lets this test binary sign from a checkpoint start in the generation, as a qualification build's ldflags would.
 func permitCheckpointVoting(t *testing.T, generation [32]byte) {
 	t.Helper()
+	if CheckpointVotingPermitted(generation) {
+		return // roots that run already read it
+	}
 	prior := checkpointVotingGenerations
 	checkpointVotingGenerations = hex.EncodeToString(generation[:])
 	t.Cleanup(func() { checkpointVotingGenerations = prior })
@@ -124,19 +127,30 @@ func startReturningCustody(t *testing.T, hooks ...custodyHooks) *returningCustod
 			h.cluster(c)
 		}
 	}
-	old := c.roots[3]
-	id := old.node.PeerConf.ID
-	log := newSignedLog()
-	cut := &atomic.Bool{}
+	log, cut := c.watch(c.roots[3].node.PeerConf.ID)
+	c.run()
+	require.NoError(t, c.handoff(func() abdrc.HandoffApprovalMsg { return c.plan(nil) }))
+	c.all(30*time.Second, "incumbents installed the executed handoff", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
+	return replaceHost(t, c, log, cut, hooks...)
+}
+
+// watch records what the root signs, and drops the messages to it while cut is set.
+func (c *rulesCluster) watch(id peer.ID) (log *signedLog, cut *atomic.Bool) {
+	log, cut = newSignedLog(), &atomic.Bool{}
+	before := c.net.getFilter()
 	c.net.setFilter(func(from, to peer.ID, msg any) bool {
 		if from == id {
 			log.note(msg)
 		}
-		return cut.Load() && to == id
+		return cut.Load() && to == id || before != nil && before(from, to, msg)
 	})
-	c.run()
-	require.NoError(t, c.handoff(func() abdrc.HandoffApprovalMsg { return c.plan(nil) }))
-	c.all(30*time.Second, "incumbents installed the executed handoff", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
+	return log, cut
+}
+
+// replaceHost moves the last root of a running cluster in epoch 2, which the caller watches, to a new home started from a checkpoint.
+func replaceHost(t *testing.T, c *rulesCluster, log *signedLog, cut *atomic.Bool, hooks ...custodyHooks) *returningCustody {
+	old := c.roots[3]
+	id := old.node.PeerConf.ID
 	require.Eventually(t, func() bool { n, _ := log.snapshot(); return n > 0 }, 10*time.Second, 20*time.Millisecond)
 
 	require.True(t, c.commits(2, 3, 30*time.Second), "the old host votes on certificates of the new epoch")
@@ -157,8 +171,8 @@ func startReturningCustody(t *testing.T, hooks ...custodyHooks) *returningCustod
 
 	// the new home: a fresh checkpoint follower store, and a key fence that can receive the key
 	dir := t.TempDir()
-	fresh := &rulesRoot{node: old.node, trustDB: memorydb.New(), historyDB: memorydb.New(), journalDB: memorydb.New(), utbDB: memorydb.New()}
-	fresh.db, err = storage.NewBoltStorage(filepath.Join(dir, "root.db"))
+	fresh := &rulesRoot{node: old.node, path: filepath.Join(dir, "root.db"), trustDB: memorydb.New(), historyDB: memorydb.New(), journalDB: memorydb.New(), utbDB: memorydb.New()}
+	fresh.db, err = storage.NewBoltStorage(fresh.path)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = fresh.db.Close() })
 	require.NoError(t, fresh.db.MarkCheckpointFollower(entryID))

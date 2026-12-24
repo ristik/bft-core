@@ -20,6 +20,7 @@ import (
 )
 
 type retryRPC struct {
+	head           func() (uint64, error) // the node's head; nil: ahead of every block
 	t              *testing.T
 	sent           []*types.Transaction
 	nonceReads     int
@@ -65,6 +66,13 @@ func (s *retryRPC) CallContext(ctx context.Context, result any, method string, a
 				r.BlockHash = ethcommon.BigToHash(new(big.Int).SetUint64(uint64(r.BlockNumber) + 1))
 				*result.(**Receipt) = r
 			}
+		}
+	case "eth_blockNumber": // the head has every mined block (see AwaitHead)
+		*result.(*hexutil.Uint64) = 1 << 62
+		if s.head != nil {
+			head, err := s.head()
+			*result.(*hexutil.Uint64) = hexutil.Uint64(head)
+			return err
 		}
 	case "eth_getBlockByNumber":
 		tag := args[0].(string)

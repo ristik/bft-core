@@ -64,6 +64,7 @@ type anchorCluster struct {
 	replicas  map[peer.ID]*anchorReplica
 	anchor    *rctypes.EpochAnchor
 	proposals []*abdrc.ProposalMsg
+	voted     func(collector *anchorReplica) // when set, runs after all have voted and before the votes are collected
 }
 
 func newAnchorCluster(t *testing.T) *anchorCluster {
@@ -95,6 +96,9 @@ func (c *anchorCluster) advance() *abdrc.ProposalMsg {
 	}
 	next, err := firstReplica(c.replicas).manager.leaderSelector.GetLeaderForRound(last.Block.Round + 1)
 	require.NoError(c.t, err)
+	if c.voted != nil {
+		c.voted(c.replicas[next])
+	}
 	c.replicas[next].manager.pacemaker.setState(ctx, pmsRoundMatured)
 	for _, replica := range c.replicas {
 		if c.replicas[next].manager.pacemaker.GetCurrentRound() > last.Block.Round {
