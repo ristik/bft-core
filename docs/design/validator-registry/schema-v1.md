@@ -107,7 +107,7 @@ rule) and *measured*.
 | `MAX_BASE_FEE` | `1 << 62` | existing |
 | partition ceiling | 64 | rule |
 | `--target-block-interval` | default 450 ms, ≥ 100 ms, < `LocalTimeout/2` | local, non-consensus |
-| `MaxClockSkew` / `LocalTimeout` | 30 s / 10 s | existing |
+| `MaxClockSkew` / `LocalTimeout` | 5 s / 10 s | existing |
 | ρ | 10⁻⁴ | **premise** |
 | `G_f` | 8, provisional | **premise** |
 | `τ_tgt` | 450 ms | **premise** |

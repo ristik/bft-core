@@ -30,8 +30,8 @@ func TestProposalTimestamp(t *testing.T) {
 }
 
 // The #447 stall: with a strict whole-second increase and rounds shorter than a second, the seal time ran ahead of the wall clock by one
-// second per round it was ahead, until the 30 s voter skew bound refused every proposal. Under the non-decreasing rule 250 consecutive rounds
-// at 800 ms (over three minutes of rounds, twice the 30 s bound's worth of drift) are all proposed and voted without a skew refusal, and the
+// second per round it was ahead, until the voter skew bound (30 s then) refused every proposal. Under the non-decreasing rule 250 consecutive rounds
+// at 800 ms (over three minutes of rounds, far more than the skew bound of drift) are all proposed and voted without a skew refusal, and the
 // seal time never leads the wall clock.
 func TestSubSecondRoundsNeverDriftPastTheVoterSkew(t *testing.T) {
 	r := newDecisionRig(t)
@@ -75,8 +75,8 @@ func TestVoteTimestampGuards(t *testing.T) {
 			}{
 				{"equal parent", 100, nil},
 				{"before parent", 99, ErrTimestampNotIncreasing},
-				{"one ahead", 101, nil}, {"skew boundary", 130, nil},
-				{"too far ahead", 131, ErrTimestampTooFarAhead},
+				{"one ahead", 101, nil}, {"skew boundary", 105, nil},
+				{"too far ahead", 106, ErrTimestampTooFarAhead},
 				{"overflow attack", math.MaxUint64, ErrTimestampTooFarAhead},
 			} {
 				t.Run(name+"/"+path+"/"+tc.name, func(t *testing.T) {
@@ -142,7 +142,7 @@ func TestVoteTimestampRestartRechecksClockBeforeRecordedDecision(t *testing.T) {
 	WithParentTimestamp(func(uint64) (uint64, error) { return 100, nil })(m)
 	m.now = func() uint64 { return 100 }
 	block := r.committingBlock(8)
-	block.Timestamp = 130
+	block.Timestamp = 105
 	vote, err := m.MakeVote(block, hash32(2), nil, nil)
 	require.NoError(t, err)
 	restarted, _ := r.open(r.signer, r.scheme2())

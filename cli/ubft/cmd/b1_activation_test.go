@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/evm/registry/artifact"
 	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
@@ -411,11 +412,11 @@ func TestB1ProfileCommand_PinsFreshPosGenerationTime(t *testing.T) {
 			var logs bytes.Buffer
 			logger := slog.New(slog.NewTextHandler(&logs, nil))
 			cfg := &b1paired.Config{Profile: got}
-			tick := time.Unix(int64(anchor)-30, 0)
+			tick := time.Unix(int64(anchor)-int64(consensus.MaxClockSkew/time.Second), 0)
 			clock := func() time.Time { return tick }
 			monitorGenesisClock(cfg, logger, clock)
 			require.Empty(t, logs.String())
-			tick = tick.Add(-3570 * time.Second)
+			tick = tick.Add(consensus.MaxClockSkew - time.Hour)
 			monitorGenesisClock(cfg, logger, clock)
 			require.Contains(t, logs.String(), "level=WARN")
 			require.Contains(t, logs.String(), fmt.Sprintf("genesisUnix=%d nodeUnix=%d", anchor, anchor-3600))

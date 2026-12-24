@@ -347,7 +347,7 @@ eventual time advancement depend on consensus progress.
 [UC seal timestamps](../pos/specification/bft.tex) (`sec:root-time-semantics`).
 
 For a block `B`, let `P(B)` be its authenticated parent, `R(B)` its consensus position under epoch/round ordering, and `T(B)` its
-nonzero Unix timestamp in whole seconds. `C_v(t)` is voter `v`'s clock reading at real time `t`; `Delta = 30 seconds` in DEV.
+nonzero Unix timestamp in whole seconds. `C_v(t)` is voter `v`'s clock reading at real time `t`; `Delta = 5 seconds` (`MaxClockSkew`).
 
 - Positions strictly advance on the selected committed lineage. Round gaps can include timeouts; they measure neither elapsed
   seconds nor a count of committed blocks. Hashes and ancestry still identify the particular block.

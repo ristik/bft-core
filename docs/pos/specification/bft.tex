@@ -1760,7 +1760,7 @@ must still be resolved by consensus. Several successive blocks may share $T$.
 
 \paragraph{Live validity and proposal construction.}
 Let $C_v(t)$ be validator $v$'s Unix clock reading at real time $t$, and let
-$\Delta=30\,\mathrm{s}$ be \texttt{MaxClockSkew} in DEV. In addition to ordinary
+$\Delta=5\,\mathrm{s}$ be \texttt{MaxClockSkew}. In addition to ordinary
 consensus validity and safety checks, an honest validator votes only if
 \[
   T(B) \geq T(P(B)), \qquad

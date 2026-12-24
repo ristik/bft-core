@@ -780,6 +780,8 @@ func TestInProcessSwitchAccountsForEveryManagerField(t *testing.T) {
 		// whatever epoch is installed when a peer answers, so an in-process switch moves it along instead of ending it
 		"resume",
 		"switchPublished", "rules", "upgrades", "log", "tracer", "deferredReady", "admitted", "vr", "vrRecordsForRound",
+		// the clock measurements of other roots are per-process, keyed by author and dropped by age: a clock is not an epoch's
+		"clockOffsets",
 		"mon", "votesMissed", "proposals", "roundTimeout", "handoffRefusedCnt", "handoffStallCnt", "stallNotes", "handoffTrial", "handoffSource", "memberOverride", "leaderCnt", "execMsgCnt", "execMsgDur", "voteCnt", "proposedCR", "qcSize", "qcVoters", "susVotes", "recoveryReq", "frontierFault", "addBlockDur",
 		"autoRecoveryAfter", "autoRecoveryEvery", "autoRecoveryBeforeInstall"} // T_ack is the process's configuration; the other two are test seams
 	reset := []string{"pacemaker", "voteBuffer", "recovery", "lockCerts", "irReqBuffer", "retained", "leaderCheckedRound", "activity", "switchCheckedRound", "posQueue", "refused",
