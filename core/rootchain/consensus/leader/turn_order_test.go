@@ -120,7 +120,7 @@ func TestRootOrderLeadersAndRestoreAgainstModel(t *testing.T) {
 				full := uint(1<<n) - 1
 				commit := func(r uint64, voters uint) {
 					var err error
-					head.State, err = head.State.Next(r, bitmapOf(voters, uint64(n)))
+					head.State, err = head.State.Next(r, bitmapOf(voters, uint64(n)), 1)
 					require.NoError(t, err)
 					head.Round = r
 				}

@@ -1016,6 +1016,75 @@ class UtbProfile(unittest.TestCase):
             self.assertEqual(generate.utb_node_flags(found.group(1))[3],found.group(1))
 
 
+class ReadAfterReceipt(unittest.TestCase):
+    def setUp(self):
+        import rehearse
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        gen = Path(tmp.name) / 'generation'
+        (gen / 'network').mkdir(parents=True)
+        (gen / 'manifest.json').write_text(json.dumps(dict(validators=1, chain_id=1, genesis_hash='0x00',
+                                                           funder_address='sender', pos=True)))
+        self.r = rehearse.Rehearsal.__new__(rehearse.Rehearsal)
+        self.r.adopt(gen)
+        self.r.say = Mock()
+        self.receipt = dict(status='0x1', blockNumber='0x8', blockHash='0xabc', transactionHash='0x123')
+
+    def test_consecutive_funding_never_signs_again_with_the_mined_nonce(self):
+        r = self.r
+        r.raw_tx = Mock(return_value='raw')
+        rpc = {'eth_getTransactionCount': iter(['0x0', '0x0', '0x0', '0x1']), 'eth_gasPrice': iter(['0x2', '0x2']),
+               'eth_sendRawTransaction': iter(['tx1', 'tx2']),
+               'eth_getTransactionReceipt': iter([self.receipt, dict(self.receipt, blockNumber='0x9')])}
+        r.call = lambda method, params=(): next(rpc[method])
+        with patch('rehearse.time.sleep'):
+            r.funder_send('one', 5)
+            r.funder_send('two', 6)
+        self.assertEqual([c.args[1] for c in r.raw_tx.call_args_list], [0, 1])
+
+    def test_stale_funder_nonce_times_out_without_signing(self):
+        import rehearse
+        r = self.r
+        r._last_funding_nonce = 1
+        r.call = Mock(return_value='0x1')
+        r.raw_tx = Mock()
+        with patch('rehearse.time.monotonic', side_effect=[0, 1, 120]), patch('rehearse.time.sleep'):
+            with self.assertRaisesRegex(rehearse.Failure, 'funder nonce advanced: not within 120 s'):
+                r.funder_send('owner', 5)
+        r.raw_tx.assert_not_called()
+
+    def test_backup_nonce_uses_the_verified_marker_block(self):
+        r = self.r
+        r.send_via_gateway = Mock(return_value=json.dumps(self.receipt))
+        r.ureth = Mock(side_effect=[{'hash': '0xabc'}, '0x2'])
+        r.services = Mock(side_effect=StopIteration('before stopping services'))
+        with self.assertRaisesRegex(StopIteration, 'before stopping services'):
+            r.backup_restore()
+        self.assertEqual(r.ureth.call_args_list, [unittest.mock.call(1, 'eth_getBlockByNumber', ['0x8', False]),
+                                                unittest.mock.call(1, 'eth_getTransactionCount', ['sender', '0x8'])])
+
+    def test_election_bond_uses_the_validator_that_has_the_funding_block(self):
+        import rehearse
+        r = self.r
+        r.evidence = r.gen
+        (r.gen / 'network/pos-deployment.json').write_text(json.dumps(dict(custody='custody', election='election')))
+        (r.gen / 'network/pos-plan.json').write_text(json.dumps(dict(identities=[dict(owner='owner', stakingId=2)])))
+        r.view_text = Mock(side_effect=['0x' + '00' * 32, '0x1', '[(1)]'])
+        r.view = Mock(return_value=[1])
+        r.result_state = Mock(return_value=rehearse.RESULT_RESERVED)
+        r.balance = Mock(return_value=0)
+        r.funder_send = Mock(return_value=self.receipt)
+        r.cast_run = Mock(side_effect=lambda cmd, *args: '0xdata' if cmd == 'calldata' else '0x12345678')
+        r.rpc = Mock(side_effect=AssertionError('the gateway may serve stale state'))
+        r.inner_reply = Mock(side_effect=[{'result': None}, {'result': {'hash': '0xabc'}}, {'error': {'data': '0x12345678'}}])
+        with patch('rehearse.time.sleep'):
+            r.pos_election()
+        r.funder_send.assert_called_once_with('owner', 10 ** 18)
+        block = unittest.mock.call('http://ureth1:8545', 'eth_getBlockByNumber', ['0x8', False])
+        bond = {'from': 'owner', 'to': 'custody', 'value': '0x1', 'data': '0xdata'}
+        self.assertEqual(r.inner_reply.call_args_list, [block, block, unittest.mock.call('http://ureth1:8545', 'eth_call', [bond, '0x8'])])
+
+
 class Aggregator(unittest.TestCase):
     def test_height_reply_for_released_java_clients(self):
         import importlib.util

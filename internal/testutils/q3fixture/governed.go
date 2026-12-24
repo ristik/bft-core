@@ -159,7 +159,8 @@ func (f *Fixture) governedClosingState(t *testing.T, si *storage.ShardInfo, hist
 		event := quality.OrdinaryChild{ParentRound: r - 1, ChildRound: r, ParentEpoch: entry.Epoch(), ChildEpoch: entry.Epoch(), ParentOrdinary: r != first, Leader: voters[(r-first)%uint64(len(voters))], ParentVoters: voters}
 		require.NoError(t, live.ApplyOrdinary(event))
 		if r != first {
-			ring, err = ring.Next(r, bitmap)
+			author := ids[(r-first)%uint64(len(ids))].RootNodeID
+			ring, err = ring.Next(r, bitmap, uint64(sort.SearchStrings(committee, author)+1))
 			require.NoError(t, err)
 		}
 	}

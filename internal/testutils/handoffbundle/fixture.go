@@ -64,7 +64,7 @@ func NewWithLeaderState(t *testing.T) Fixture {
 	t.Helper()
 	ring, err := rctypes.NewLeaderState(bytes.Repeat([]byte{7}, 32), 1, 1, 4, 1)
 	require.NoError(t, err)
-	ring, err = ring.Next(4, []byte{0b0111})
+	ring, err = ring.Next(4, []byte{0b0111}, 1)
 	require.NoError(t, err)
 	return newFixture(t, nil, 0, ring, nil)
 }

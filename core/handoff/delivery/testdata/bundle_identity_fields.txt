@@ -254,6 +254,7 @@ Bundle.Snapshot.Leader.Epoch hashed
 Bundle.Snapshot.Leader.Genesis hashed
 Bundle.Snapshot.Leader.Lag hashed
 Bundle.Snapshot.Leader.Members hashed
+Bundle.Snapshot.Leader.Records[].Collector hashed
 Bundle.Snapshot.Leader.Records[].Round hashed
 Bundle.Snapshot.Leader.Records[].Voters hashed
 Bundle.Snapshot.Leader.Service hashed
