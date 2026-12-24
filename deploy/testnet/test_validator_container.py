@@ -2542,6 +2542,21 @@ class JoinInOneRun(unittest.TestCase):
                     validator.join(SimpleNamespace(yes=True, bond=bond), {})
                 self.assertEqual((self.home/'join.json').exists(), accepted, 'a refused bond records nothing')
 
+    def test_a_plan_without_a_minimum_and_stake_above_the_voting_ceiling(self):
+        class Stop(Exception):
+            pass
+        release = self.home/'plan-release'
+        release.mkdir()
+        unit_only = {'qualityProfile': 1, 'pos': {'bondUnit': str(10 * 10**18)}}
+        for bond, noted in ((10, False), (200, False), (210, True)):
+            with self.subTest(bond=bond), patch.object(validator, 'RELEASE', release), patch.object(validator, 'wait_for', side_effect=Stop), \
+                    patch('builtins.print') as said:
+                (release/'vr-input.json').write_text(json.dumps(unit_only))
+                (self.home/'join.json').unlink(missing_ok=True)
+                with self.assertRaises(Stop):   # accepted: one unit is the minimum
+                    validator.join(SimpleNamespace(yes=True, bond=bond), {})
+                self.assertEqual(any('does not count for voting' in str(c) for c in said.call_args_list), noted)
+
     def test_the_bond_of_a_started_join_is_fixed(self):
         for phase in ('applying', 'electing', 'activation', 'activated'):
             for recorded in (None, 300):

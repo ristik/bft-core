@@ -50,6 +50,7 @@ RPC = 'http://127.0.0.1:18485'
 CHECKPOINT_DUTY = 'http://127.0.0.1:29453'
 CHECKPOINT_HEAD_LAG = 2
 BOND_UNIT = 100  # UCT, the default stake of a new identity (vr_genesis.POS_BOND_UNIT)
+VOTING_CEILING = 200  # UCT, the most stake that counts for voting (vr_genesis.QUALITY_MAX_VOTING_STAKE)
 UTB = ['--utb-genesis', RELEASE/'utb-genesis.cbor']
 MAX_RELEASE_FILE = 32 << 20
 FILES = frozenset({
@@ -1756,12 +1757,16 @@ def incumbent(a, _pins):
 
 
 def bond_terms():
-    """(vote unit, minimum) of a new stake in whole UCT, as the release's genesis plan states them; a release without one counts in BOND_UNIT."""
+    """(vote unit, minimum, voting ceiling) of a new stake in whole UCT, as the release's genesis plan states them; a release without one counts in
+    BOND_UNIT. The ceiling is None where the plan is not a governed one."""
     plan = RELEASE/'vr-input.json'
-    pos = read(plan).get('pos') if plan.exists() else None
+    plan = read(plan) if plan.exists() else {}
+    pos = plan.get('pos')
     if not pos:
-        return BOND_UNIT, BOND_UNIT
-    return int(pos['bondUnit']) // 10**18, int(pos['minBond']) // 10**18
+        return BOND_UNIT, BOND_UNIT, None
+    # some packaged plans state no minimum: there it is one unit
+    ceiling = VOTING_CEILING if plan.get('qualityProfile') else None
+    return int(pos['bondUnit']) // 10**18, int(pos.get('minBond') or pos['bondUnit']) // 10**18, ceiling
 
 
 def join(a, pins):
@@ -1785,9 +1790,11 @@ def join(a, pins):
             show_status(a, pins)
             return 0
         if given:
-            unit, minimum = bond_terms()
+            unit, minimum, ceiling = bond_terms()
             if given < minimum or given % unit:
                 raise ValueError(f'--bond is at least {minimum} UCT in steps of {unit} UCT')
+            if ceiling and given > ceiling:
+                print(f'Note: stake above {ceiling} UCT is accepted but does not count for voting.', flush=True)
         progress = HOME/'join.json'
         if not progress.exists():
             journal(progress, 'waiting-funding')
