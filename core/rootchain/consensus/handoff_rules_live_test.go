@@ -42,6 +42,7 @@ import (
 // rulesRoot is one live root of epoch 1 with the V3 rules.
 type rulesRoot struct {
 	node                          *testutils.TestNode
+	path                          string // of db
 	db                            storage.BoltDB
 	orch                          *partitions.Orchestration
 	trustDB, historyDB, journalDB *memorydb.MemoryDB
@@ -197,8 +198,8 @@ func newRulesClusterWith(t *testing.T, tuple func(uint64, [32]byte) q3format.Pro
 	require.NoError(t, err)
 	for _, n := range nodes {
 		dir := t.TempDir()
-		r := &rulesRoot{node: n, trustDB: memorydb.New(), historyDB: memorydb.New(), journalDB: memorydb.New(), utbDB: memorydb.New()}
-		r.db, err = storage.NewBoltStorage(filepath.Join(dir, "root.db"), storage.WithNoSync())
+		r := &rulesRoot{node: n, path: filepath.Join(dir, "root.db"), trustDB: memorydb.New(), historyDB: memorydb.New(), journalDB: memorydb.New(), utbDB: memorydb.New()}
+		r.db, err = storage.NewBoltStorage(r.path, storage.WithNoSync())
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = r.db.Close() })
 		r.orch, err = partitions.NewOrchestration(5, filepath.Join(dir, "orchestration.db"), testobservability.Default(t).Logger(), partitions.WithNoSync())

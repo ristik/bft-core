@@ -39,7 +39,7 @@ class WeightedRosterTest(unittest.TestCase):
 
     def test_weighted_profile_refuses_public_and_legacy_generations_before_ceremony(self):
         for name, flags in (('tn-cp-live-1511-probe', ['--pos']),
-                            ('tn-public-weighted', ['--vr-pos', '--successor-derivation', '--public-project-name'])):
+                            ('tn-public-weighted', ['--vr-pos', '--governed-genesis', '--quality-profile', '1', '--public-project-name'])):
             with self.subTest(flags=flags):
                 self.assertIn('--vr-weighted-rehearsal needs a private generation', self.generate(name, *flags))
 
@@ -52,12 +52,12 @@ class WeightedRosterTest(unittest.TestCase):
             ('tn-cp-live-1511-probe', ['--port-offset', '1000', '--public-p2p-ip', '192.0.2.1'], 'forbids --public-p2p-ip and --public-rpc-url'),
             ('tn-cp-live-1511-probe', ['--port-offset', '3000', '--public-rpc-url', 'https://example.test'], 'forbids --public-p2p-ip and --public-rpc-url'),
             ('tn-cp-live-1511-probe', ['--port-offset', '3000', '--rpc-bind', '0.0.0.0'], 'operator RPC has no authentication and is loopback only'),
-            ('tn-cp-live-1511-probe', ['--port-offset', '1000'], '--vr-pos needs four validators'),
-            ('tn-cp-live-1511-probe', ['--port-offset', '3000'], '--vr-pos needs four validators'),
+            ('tn-cp-live-1511-probe', ['--port-offset', '1000'], '--vr-pos needs --pos-contracts'),
+            ('tn-cp-live-1511-probe', ['--port-offset', '3000'], '--vr-pos needs --pos-contracts'),
         ]
         for name, flags, error in cases:
             with self.subTest(name=name, flags=flags):
-                self.assertIn(error, self.generate(name, '--vr-pos', '--successor-derivation', *flags))
+                self.assertIn(error, self.generate(name, '--vr-pos', '--governed-genesis', '--quality-profile', '1', *flags))
 
     def test_boundary_enrollment_provisions_the_successor_of_the_installed_shard_epoch(self):
         class AuthorityStarted(Exception):

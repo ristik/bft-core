@@ -5,9 +5,8 @@ on:
     paths: ['deploy/testnet/bridge/nb2/**', 'scripts/nb2-evidence/**', 'reference/nativebridge/**', 'deploy/testnet/bridge/sdk_clients.py', 'deploy/testnet/bridge/deploy_bridge.py', 'deploy/testnet/bridge/build-bridge-image.py',
             'deploy/testnet/bridge/Dockerfile.tools',
             'deploy/testnet/bridge/pins.json', 'deploy/testnet/sdk-clients/**', 'scripts/dnb-tool/**', '.github/workflows/testnet-bridge-pos.yml',
-            'deploy/testnet/bridge/ci_generation.py', 'deploy/testnet/utb_protocol.py',
-            # bft-core#1091: pos-advance is the authorities' proof-verified advance on a UTB chain. A bft pin or a
-            # change of how authorities are generated is exercised here too (the hosted rehearsal's package is the one without UTB)
+            'deploy/testnet/bridge/ci_generation.py', 'deploy/testnet/utb_protocol.py', 'deploy/testnet/bridge_receipts.py',
+            'deploy/testnet/rehearse.py', 'deploy/testnet/governed_rehearsal.py', 'deploy/testnet/vr_recover.py',
             'deploy/testnet/pins.json', 'deploy/testnet/generate.py']
   workflow_dispatch:
     inputs:
@@ -18,7 +17,7 @@ on:
       cadence_rounds:
         description: 'election cadence in ordinary root rounds (generate.py --pos-cadence-rounds)'
         required: false
-        default: '800'
+        default: '300'
 permissions:
   contents: read
 concurrency:
@@ -32,7 +31,7 @@ jobs:
     timeout-minutes: 240
     env:
       CADENCE_SECONDS: ${{ inputs.cadence_seconds || '600' }}
-      CADENCE_ROUNDS: ${{ inputs.cadence_rounds || '800' }}
+      CADENCE_ROUNDS: ${{ inputs.cadence_rounds || '300' }}
     steps:
       - uses: actions/checkout@v4
       - name: Free disk (the ureth release build is large)
@@ -44,7 +43,7 @@ jobs:
           python3 - <<'E' >> "$GITHUB_OUTPUT"
           import json
           p = json.load(open('deploy/testnet/pins.json'))
-          for k in ('bft', 'ureth', 'aggregator-go', 'contracts'):
+          for k in ('bft', 'ureth', 'aggregator-go', 'vr-contracts'):
               print(f"{k.replace('-', '_')}={p[k]}")
           b = json.load(open('deploy/testnet/bridge/pins.json'))
           print(f"bridge_contracts={b['contracts']}")
@@ -88,7 +87,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: ristik/unicity-pos-contracts
-          ref: ${{ steps.pins.outputs.contracts }}
+          ref: ${{ steps.pins.outputs.vr_contracts }}
           path: pinned-contracts
           submodules: recursive   # the PoS profile's genesis is built from a clean checkout at the package pin (generate.py refuses any other)
       - uses: actions/checkout@v4
@@ -139,15 +138,17 @@ jobs:
           key: ${{ steps.key.outputs.key }}
       - name: The Go reference verifier and wallet-evidence tool (nb2ref), from this checkout
         run: go build -o /tmp/nb2-evidence ./scripts/nb2-evidence
-      - name: Generate a --pos --utb generation (the cadence declared for the epoch-1 bridge steps)
+      - name: Generate a --vr-pos --utb generation (the cadence declared for the epoch-1 bridge steps)
         id: generation
         run: |
           umask 077
           echo rehearsal-not-a-real-secret > /tmp/captcha-secret
+          sudo install -o 10001 -m 0400 /tmp/captcha-secret /tmp/bridge-captcha
           python3 deploy/testnet/bridge/ci_generation.py sudo -E env "PATH=$PATH" python3 deploy/testnet/generate.py --first-generation --out /srv/tn-bridge-pos --validators 4 --chain-id 31337 \
-            --ubft pinned-bft/build/ubft --b1genesis /tmp/tn-b1genesis --keygen /tmp/tn-keygen --block-interval-ms 0 \
-            --captcha-sitekey rehearsal-sitekey --captcha-secret-file /tmp/captcha-secret \
-            --pos --pos-contracts pinned-contracts --utb \
+            --ubft pinned-bft/build/ubft --b1genesis /tmp/tn-b1genesis --keygen /tmp/tn-keygen --block-interval-ms 1000 \
+            --captcha-sitekey rehearsal-sitekey --captcha-secret-file /tmp/bridge-captcha \
+            --vr-pos --utb --bridge-receipt-rule --pos-contracts pinned-contracts \
+            --governed-genesis --quality-profile 1 --vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json \
             --pos-cadence-seconds "$CADENCE_SECONDS" --pos-cadence-rounds "$CADENCE_ROUNDS"
       - name: 1. Package up, the 5a smoke (epoch 1)
         if: steps.generation.outputs.generated == 'true'
@@ -160,20 +161,21 @@ jobs:
         run: |
           sudo -E env "PATH=$PATH" python3 deploy/testnet/bridge/nb2/deploy_nb2.py /srv/tn-bridge-pos --nb2-evidence /tmp/nb2-evidence
           sudo -E env "PATH=$PATH" python3 deploy/testnet/bridge/nb2/smoke_nb2.py /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/2-nb2-epoch1" --phase mint
-      - name: 3. The handoff (election, proposal, propose, install, advance)
+          sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/2-minted" --stages vr-wait-epoch --vr-target-epoch 1
+      - name: 3. Change the first validator's payee and wait for every root to certify at epoch 2
         if: steps.generation.outputs.generated == 'true'
-        run: sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/3-handoff" --ubft pinned-bft/build/ubft --stages pos-election,pos-proposal,pos-propose,pos-install,pos-advance
+        run: sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/3-handoff" --ubft pinned-bft/build/ubft --stages vr-bridge-rotate,vr-wait-epoch --vr-target-epoch 2
       - name: 4. Transfer, split and return across the epoch change
         if: steps.generation.outputs.generated == 'true'
         run: |
           sudo -E env "PATH=$PATH" python3 deploy/testnet/bridge/nb2/smoke_nb2.py /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/4-nb2-return" --phase return
           sudo cp -R /srv/tn-bridge-pos/bridge/nb2/public "$RUNNER_TEMP/evidence/4-nb2-return/"
-      - name: 5. The second handoff (root epoch 2 -> 3)
+      - name: 5. Change the second validator's payee for the handoff from epoch 2 to 3
         if: steps.generation.outputs.generated == 'true'
-        run: sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/5-handoff-2" --ubft pinned-bft/build/ubft --stages pos-handoff-2
+        run: sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/5-handoff-2" --ubft pinned-bft/build/ubft --stages vr-bridge-rotate,vr-wait-epoch --vr-target-epoch 3
       - name: 6. The pods restarted at epoch 3 (each entity's execution client, root and shard node)
         if: steps.generation.outputs.generated == 'true'
-        run: sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/6-restart-2" --ubft pinned-bft/build/ubft --stages pos-restart-2
+        run: sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/6-restart-2" --ubft pinned-bft/build/ubft --stages pod-restart,vr-wait-epoch --vr-target-epoch 3
       - name: 7. The public SDK clients (JS, Rust, Java main; cold, warm, restart; typed negatives with controls)
         if: steps.generation.outputs.generated == 'true'
         run: sudo -E env "PATH=$PATH" python3 deploy/testnet/bridge/nb2/rehearse_nb2.py --generation /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/7-sdk-clients" --nb2-evidence /tmp/nb2-evidence --ubft pinned-bft/build/ubft --stages pos-sdk-clients

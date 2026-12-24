@@ -184,6 +184,15 @@ groups:
           summary: 'The authority has a session but signs nothing while the shard node is active.'
           description: 'Authority of validator {{ $labels.validator }}: a session is issued and either no signature was ever made in it (3 minutes) or the last one is more than 2 minutes old.'
           runbook: docs/operations/monitoring/runbooks.md#unicityauthoritysigningstalled
+      - alert: UnicityElectionsPaused
+        expr: unicity_vr_elections_paused_in_a_row{profile="production"} >= 2 or unicity_vr_elections_paused_in_a_row{profile="testnet"} >= 6
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Elections keep pausing committee changes.'
+          description: 'Validator {{ $labels.validator }}: {{ $value }} elections in a row paused (history {{ $labels.history }}); joins, exits, removals and weight raises are waiting.'
+          runbook: docs/operations/monitoring/runbooks.md#unicityelectionspaused
       - alert: UnicityVRModuleUnhealthy
         expr: unicity_vr_module_health > 0
         for: 1m

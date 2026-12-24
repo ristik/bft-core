@@ -22,6 +22,14 @@ calibrations retain their measured bounds and name the new ureth commit.
 The shard time reference changes the shared closure fixture and requires
 a fresh genesis.
 
+The #1822 package paired ureth `529f8002635e9c9f8c21bcc35c467cb8b0299f23`
+with governed contracts `92e3781ddb95d532010dc13edb541b18bcc5167e`.
+Ureth #157 updates the shared quality vectors and the manifest hash asserted
+by their test. The contracts revision updates the native closure fixture and
+its cross-repository reference. Neither change affects the measured code or
+hook fixtures. Both issuer calibrations retain their bounds under the new
+ureth revision. Use a fresh genesis with the new root order.
+
 The separate 16-seat governed replay used contracts
 `bb454dce47cf2a0c0e023834eece72e1161e902c` and ureth
 `674d2143835ae182a70ed5e39b9ff78407bf4312`. The tag preserves the
@@ -29,9 +37,9 @@ same production contract sources and the same ureth tree.
 
 ## Fine voting at 16 seats
 
-The package pairs contracts `a7c739f3b486e4d7539915699790d0282f14827d`
-with ureth `2cc22dd96bfc464f1994d07d9c8db434c761d71c`. Only ureth tests
-and test data changed from the portable build. Both issuer measurements
+The package pairs contracts `4a2ca6c242aab3d3009a99691a78c24552eab700`
+with ureth `e4ed4a2a9b7fe2a7d5c57964b1f12a7e225b4c82`. Only ureth tests
+and test data changed from #157. Both issuer measurements
 remain applicable. The PoA hook fixture is unchanged. The governed
 allocation verifies the queue and selection separately.
 Use the vr_hook_measurement command below on each build twice. Set
@@ -117,11 +125,11 @@ VR_HOOK_BUILD=pos VR_HOOK_MODULE_CODE_HASH="$MODULE_CODE_HASH" \
 
 The hook fixture drives the real VR runtime with cap-bounded module paths. The matching contracts revision's `PosCompactSixteenTest` exercises the real adapter. For genesis and the live lane, use `vr-hook-pos16.json` as the recorded measurement and pass the independently generated file as `VR_FRESH_MEASUREMENT`. The run uses 15 genesis validators plus one joiner, `VR_POS16=1`, `VR_POS_RECOVERY=1`, `SIGNING=authority` and `VR_UTB=1`.
 
-The Compose ceremony in package CI uses `vr-hook-pos16-independent.json`,
+The earlier Compose ceremony used `vr-hook-pos16-independent.json`,
 the independently recorded #1215 rerun from
 `~/evidence/1215/vr-hook-measurement-pos16-fresh.json` on the dev host. The two
-runs produced identical bytes. CI rechecks both against a newly generated
-four-member genesis and the pinned contracts build.
+runs produced identical bytes. Current package CI uses the independent
+standing measurement for the governed four-, five- and eight-seat checks.
 
 bft-core#1303 re-measured both files twice: for the parking adapter (contracts#102, `0x307acec9…`) and then for contracts main `d86eb106` (the contracts#103 merge: the adapter emits `ParkSkipped` when a park fails), whose PosElectionAdapter is `0x64e35cd3…` (`script/vr-pos-genesis.sh` on the sample input). The ureth revision, the patch, the VR runtime (`0xbd919cb8…`) and `vr-hook-pos.json` (sha256 `0xe2273a50…`) are unchanged. Each time the two runs are byte-identical and every gas figure equals the #1286 measurement; only the module code hash moved.
 
@@ -160,17 +168,18 @@ independent copy `vr-hook-pos16-standing-independent.json`; `generate.py` select
 
 The #141 re-measurement (the package's `vr-contracts` pin `40897069d`, the contracts #126 merge, test-only over `e0a918fa5`, so the runtimes and module code hashes are unchanged) took all five files at ureth `c810e615b` (the #141 merge), each twice on the dev host; every pair is byte-identical. ureth #141 raises the custody repair step's pre-step allowance to 900,000 (861,682 measured with contracts #126's native-stall tail, ForceRemoves last in pending order, plus 38,318 margin) and adds `standing-foreign-split-staged` (the foreign split with 16 staged consent clears) to the standing build's combined fixtures: it is the new standing maximum. The PoA and PoS16 measurements move only in their `source` strings. For pos16-standing, E moved from 15,664,348 to 15,747,848 (the native-stall-tail elect scenario of contracts #126), and M_H from 100,675,968 to 100,988,938. The E increase alone leaves its election pin where it was, because the custody repair pin dominates ceil(5 E / 4) = 19,684,810. The pins still rise, for the other two changes. The 900,000 allowance raises every build's repair pin, and so `ElectGas`, by 125,000: poa 15,765,148 to 15,890,148, pos16 and pos16-standing 19,635,140 to 19,760,140. The hook envelopes rise with it, poa 103,766,028 to 103,891,028 and pos16 99,255,188 to 99,380,188. The staged fixture raises pos16-standing's `HookRecordGas`, 7,865,310 to 7,889,761. Its envelope takes all of these changes together with the new E and M_H: 145,630,100 to 146,146,316. The module code hashes were supplied unchanged (PosElectionAdapter `0xb17984b4…`, PoaElection `0x78f5c739…`).
 
-## Four-validator PoA recovery
+## Historical four-validator PoA recovery
 
-The Compose generator's `--vr-pos` flag selects the PoS adapter. For a PoA VR
-generation, use the paired devnet with a private contracts checkout at the
-`vr-contracts` pin in `deploy/testnet/pins.json`. The paired lane calls
+For current pins use the [governed package](../README.md#vr-proof-of-stake-package)
+with `--vr-pos --utb --governed-genesis --quality-profile 1` and the standing
+measurement above. The following procedure applies only to archived pre-quality
+contracts and their matching host. The paired lane calls
 `script/vr-genesis.sh` to install the PoA VR runtime and PoaElection. Its
 recorded hook measurement is `deploy/testnet/vr-hook-measurement.json`.
 
-Generate the independent measurement in a private ureth checkout at the
-package's `ureth` pin. Use the PoA fixture `test/vr/fixtures/vr-hook.json` from
-the pinned contracts as `crates/unicity/execution/testdata/vr-hook.json` in ureth.
+Generate the independent measurement in a private checkout of that archived
+host. Use the PoA fixture `test/vr/fixtures/vr-hook.json` from
+the corresponding contracts as `crates/unicity/execution/testdata/vr-hook.json` in ureth.
 Set `MODULE_CODE_HASH` to the PoaElection hash in the recorded measurement and
 `FRESH_MEASUREMENT` to an absolute output path.
 

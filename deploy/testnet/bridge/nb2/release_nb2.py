@@ -15,6 +15,7 @@ import admission_envelopes as b1_admission
 if str(Path(__file__).resolve().parents[2]) not in sys.path:   # deploy/testnet: the guard modules
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import docker_guard
+from bridge_receipts import require_genesis_table
 
 
 HERE = Path(__file__).resolve().parent
@@ -419,6 +420,7 @@ def peer_signed_limit(gen, package, services):
 
 def build(gen, record, image_id, services, *, limits=None):
     package = json.loads((gen / 'manifest.json').read_text())
+    require_genesis_table(gen / 'network', package, record)
     sources, profile_bytes, b1, pool, pool_gas, gw, validators = limits or admission(gen, package, image_id, services)
     spacing = deployment_spacing(package, record)
     vault, recovery = (record['contracts'][role] for role in ('vault', 'recovery'))

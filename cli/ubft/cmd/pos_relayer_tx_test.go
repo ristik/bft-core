@@ -31,6 +31,8 @@ func txRPC(t *testing.T, revert bool) (*httptest.Server, *[]*types.Transaction) 
 		switch req.Method {
 		case "eth_getTransactionCount":
 			res = "0x7"
+		case "eth_blockNumber":
+			res = "0x1"
 		case "eth_getBlockByNumber":
 			res = map[string]any{"baseFeePerGas": "0x3b9aca00"}
 		case "eth_estimateGas":
@@ -44,9 +46,9 @@ func txRPC(t *testing.T, revert bool) (*httptest.Server, *[]*types.Transaction) 
 			res = tx.Hash().Hex()
 		case "eth_getTransactionReceipt":
 			if revert {
-				res = map[string]any{"status": "0x0"}
+				res = map[string]any{"status": "0x0", "blockNumber": "0x1"}
 			} else {
-				res = map[string]any{"status": "0x1"}
+				res = map[string]any{"status": "0x1", "blockNumber": "0x1"}
 			}
 		default:
 			t.Errorf("unexpected method %s", req.Method)

@@ -45,7 +45,7 @@ check alone is not rebinding protection). It is a safeguard against a *network* 
 
 | Endpoint | Guard | Effect if exposed (and the guard does not hold) |
 |---|---|---|
-| `PUT /api/v1/trustbases` | **none** | Stores a trust base. The store accepts only one that extends the previous epoch's (`quorumweight.VerifyTrustBase`: signed by the previous quorum), for an epoch not yet stored, so a stranger cannot install a forged trust base; they can pre-store a *valid* one early (it is what the committee will install anyway) and probe the store. Not a grant of authority, but it is a write: keep it private. **Under the handoff profile (`Profile2`) it answers 403 before reading the body and stores nothing**; trust bases then come only from the verified transition installer. |
+| `PUT /api/v1/trustbases` | none needed | Refuses every write with 403 before it reads the body. After genesis a trust base comes only from a committed handoff. |
 | `PUT /api/v1/configurations` | none; under profile 2 it refuses every write (403) | Without profile 2 (legacy lab setups only): adds a shard configuration to this node. Not used by the testnet or the lanes. |
 | `GET /api/v1/trustbases`, `GET /api/v1/roundInfo`, `/api/v1/metrics` | none | Read-only: trust bases (public), the node's round/state summary, Prometheus metrics (operational detail: peer ids, round timings). |
 | `POST /api/v1/utb/history` | operator sources and hosts, CBOR without `Origin` | Returns a bounded page of finalized signed trust-base entries for the validator stop check. Available on a root with UTB enabled. |
@@ -76,5 +76,5 @@ early/probing writes of *valid* data, and disclosure of operational metadata.
 
 ## If authentication is added later (#533 option)
 
-All write endpoints (`PUT /trustbases` and the loopback-guarded handoff and Q3 endpoints of both nodes) would take the same operator
+All write endpoints (the loopback-guarded handoff and Q3 endpoints of both nodes) would take the same operator
 credential check together; until then this page and the start-up warning are the control.

@@ -22,6 +22,7 @@ import urllib.request
 import operator_rpc
 import pos
 import vr_genesis
+import utb_protocol
 
 
 def code_of(genesis, address):
@@ -157,6 +158,7 @@ def validate(generation, ubft, keygen):
 
 def validate_vr(generation, ubft, manifest):
     net = generation / 'network'
+    utb_protocol.check_vr_quality(net, manifest.get('utb'))
     with tempfile.TemporaryDirectory(prefix='tnops-vr-verify-') as tmp:
         output = Path(tmp) / 'vr-deployment.json'
         vr_genesis.verify_compose_pos(ubft, net, manifest['generation'], output=output)
@@ -165,7 +167,10 @@ def validate_vr(generation, ubft, manifest):
     limits = tuple(manifest['pos']['committee_limits'])
     if plan.get('qualityProfile'):
         assert 4 <= manifest['validators'] <= 16
-        assert limits == (4, manifest['validators'], 16)
+        assert limits == (4, manifest['validators'], 16) or (
+            limits == vr_genesis.WEIGHTED_REHEARSAL_LIMITS and manifest['validators'] == 4
+            and vr_genesis.weighted_rehearsal_name(generation.name)
+        )
         assert tuple(plan['pos']['emergency' + k] for k in ('Rounds', 'Seconds')) == tuple(
             plan['pos']['cadence' + k] for k in ('Rounds', 'Seconds'))
     else:
@@ -214,4 +219,7 @@ if __name__ == '__main__':
     cli.add_argument('--ubft', type=Path, required=True)
     cli.add_argument('--keygen', type=Path)
     args = cli.parse_args()
-    print(json.dumps(validate(args.generation.resolve(), args.ubft.resolve(), args.keygen), indent=2))
+    try:
+        print(json.dumps(validate(args.generation.resolve(), args.ubft.resolve(), args.keygen), indent=2))
+    except ValueError as error:
+        cli.error(str(error))

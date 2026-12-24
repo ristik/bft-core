@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""vr-exactk-recover: exact-K recovery of a committed but unacknowledged assignment on the amended revision-4 (standing, v2) profile.
+"""vr-exactk-recover: exact-K recovery of a committed but unacknowledged assignment on the governed revision-4 profile.
 
-Run on a fresh generation made with `generate.py --vr-pos --successor-derivation --utb ...` (quorumProfile D3-checkpoint-consent-v2) from a
+Run on a fresh generation made with `generate.py --vr-pos --utb --governed-genesis --quality-profile 1 ...` (quorumProfile D3-checkpoint-quality-v1) from a
 vrdev build of ubft (the stage uses the vrdev `vr-freeze.hold` marker and no other hook), after the `up` stage:
 
     rehearse.py --generation G --evidence E --ubft UBFT --checkpoint-evidence BIN --stages up,vr-exactk-recover
@@ -32,7 +32,7 @@ import handoff_ops
 import utb_protocol
 from vr_recover import Recovery, assert_ack_child, certified_freeze_parent, genesis_identity, utc
 
-PROFILE = 'D3-checkpoint-consent-v2'
+PROFILE = utb_protocol.PROFILES[utb_protocol.GOVERNED_GENESIS]
 VR_REGISTRY = '0xff00000000000000000000000000000000000003'
 SEAL_REGISTRY = '0xff00000000000000000000000000000000000002'
 ZERO = '0x' + '00' * 32

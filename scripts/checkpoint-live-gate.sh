@@ -296,7 +296,7 @@ timeout 60 go version -m "$bin/ubft-plain" | grep -E "vcs\.(revision|modified)" 
 
 # The generation arguments, shared by the pin pre-pass and the real generation.
 genargs=(--validators 4 --chain-id "$chain" --port-offset "$OFF" --first-generation
-  --vr-pos --successor-derivation --utb --utb-aggregator integration --bridge-receipt-rule
+  --vr-pos --utb --governed-genesis --quality-profile 1 --utb-aggregator integration --bridge-receipt-rule
   --vr-recovery-after 240 --pos-contracts "$CONTRACTS" --vr-fresh-measurement "$TN/measurements/vr-hook-pos16-standing-independent.json"
   --faucet-subnet "172.30.$((120 + SLOT * 2)).0/24" --edge-subnet "172.30.$((121 + SLOT * 2)).0/24"
   --captcha-sitekey rehearsal-sitekey --captcha-secret-file "$secret"

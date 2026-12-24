@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/fxamacker/cbor/v2"
 	libcrypto "github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
@@ -708,9 +709,10 @@ func TestScoringRejectsWrongEVMSlotLeader(t *testing.T) {
 }
 
 // Exercise both cold paths after the empty markers and the first samples
-// have aged out. Root-node order differs from staking order.
+// have aged out, with more root turns kept than the summary counts.
+// Root-node order differs from staking order.
 func TestLeaderHistoryAfterTrimAndRestart(t *testing.T) {
-	f := newQualityFixture(t, 16, "2")
+	f := newQualityFixture(t, 16, "1")
 	f.ids[0].Weight = 2
 	f.root.Quorum = 12 // 17 votes
 	for _, m := range f.root.Members {
@@ -724,10 +726,10 @@ func TestLeaderHistoryAfterTrimAndRestart(t *testing.T) {
 		}
 	}
 	parent := f.first(t)
-	for i := 0; i < 80; i++ {
+	for i := 0; i < 300; i++ {
 		round := parent.GetRound() + 1
 		if i%10 == 0 {
-			round += 2
+			round += 1 + uint64(i/10%2)
 		}
 		child := f.child(t, parent, round, false)
 		h := child.ShardState.Leader.History(child.BlockData.Epoch)
@@ -743,6 +745,11 @@ func TestLeaderHistoryAfterTrimAndRestart(t *testing.T) {
 		parent = child
 	}
 	require.Len(t, parent.ShardState.Leader.Records, 71)
+	for i, kept := range rootTurnsKept(t, parent) {
+		require.Greater(t, kept, 8, "member %d", i)
+		require.LessOrEqual(t, kept, 16, "member %d", i)
+		require.EqualValues(t, 8, parent.ShardState.qualityLive.Summary(1, 1).Rows[i].RootTurns)
+	}
 	f.commit(t, parent)
 	path := filepath.Join(t.TempDir(), "leader.db")
 	db, err := OpenRootBoltStorageWithDurability(path, RootDurability{})
@@ -779,4 +786,27 @@ func TestLeaderHistoryAfterTrimAndRestart(t *testing.T) {
 	last := &forged.ShardState.Leader.Records[70]
 	last.Collector = last.Collector%16 + 1
 	require.Error(t, replayQualityChild(parent, &forged, f.orch, f))
+}
+
+// rootTurnsKept counts each member's root turns in the stored scoring state.
+func rootTurnsKept(t *testing.T, b *ExecutedBlock) []int {
+	t.Helper()
+	var service struct {
+		_                 struct{} `cbor:",toarray"`
+		Epoch             uint64
+		Assignment        []byte
+		RootSlot, EVMSlot uint64
+		Samples           []cbor.RawMessage
+		Members           []struct {
+			_    struct{} `cbor:",toarray"`
+			Root []byte
+			EVM  []cbor.RawMessage
+		}
+	}
+	require.NoError(t, cbor.Unmarshal(b.ShardState.Leader.Service, &service))
+	kept := make([]int, len(service.Members))
+	for i, m := range service.Members {
+		kept[i] = len(m.Root) / 4
+	}
+	return kept
 }

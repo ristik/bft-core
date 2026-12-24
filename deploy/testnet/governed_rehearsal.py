@@ -1,6 +1,7 @@
-"""One natural governed election on a fresh five-voter test generation."""
+"""Governed elections on disposable test generations."""
 
 import json
+import secrets
 
 import checkpoint_live_gate
 import handoff_ops
@@ -24,6 +25,24 @@ def require_profile(r):
             or utb_protocol.generation_rule(r.manifest.get('utb') or {}) != utb_protocol.GOVERNED_GENESIS):
         raise ValueError('governed removal requires tn-rehearsal-pos with five voters, governed genesis and test clocks')
     checkpoint_live_gate.require_private_gateway(r.gen, r)
+
+
+def bridge_rotation(r):
+    """Give each bridge election real work. An unchanged healthy roster returns NoChange."""
+    if (r.gen.name != 'tn-bridge-pos' or handoff_ops.compose_project(r.gen) != r.gen.name
+            or r.n != 4 or r.chain_id != 31337 or r.target not in (2, 3)
+            or (r.manifest.get('pos') or {}).get('profile') != 'vr-pos16'
+            or utb_protocol.generation_rule(r.manifest.get('utb') or {}) != utb_protocol.GOVERNED_GENESIS):
+        raise ValueError('payee rotation requires the disposable governed bridge rehearsal')
+    r.check_compose_protocol()
+    before = r.wait('the participant sees the acknowledged committee',
+                    lambda: q if (q := quality(r))['acknowledged'] and q['caughtUp'] else None, 180)
+    r.expect(before['profile'] == 1 and before['rootEpoch'] == r.target - 1,
+             'the previous bridge epoch is installed and acknowledged')
+    # Use a different genesis owner each time so each fixture still has its original binding.
+    member = r.target - 1
+    result = vr_recover.Recovery(r, member).rotate_genesis_payee(member, '0x' + secrets.token_hex(20))
+    r.keep_redacted(r.evh() / 'rotate-payee.log', result.stdout + result.stderr)
 
 
 def quality(r):

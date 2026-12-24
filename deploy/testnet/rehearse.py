@@ -364,6 +364,7 @@ class Rehearsal:
     def check_compose_protocol(self, compose=None):
         utb = self.manifest.get('utb') or {}
         network = self.gen / 'network'
+        utb_protocol.check_vr_quality(network, utb)
         pin = utb_protocol.generation_pin(network, utb)
         if compose is None:
             compose = handoff_ops.load_compose(self.gen)
@@ -638,6 +639,25 @@ class Rehearsal:
         logs = self.compose('logs', '--no-color', *names, check=False)
         bad = [line for line in logs.splitlines() if 'AssignmentNotActive' in line or 'revert' in line.lower()]
         self.expect(not bad, 'no revert or AssignmentNotActive in any root or shard log', f'{len(bad)} lines' + (': ' + bad[0][:200] if bad else ''))
+
+    def vr_bridge_rotate(self):
+        import governed_rehearsal
+        governed_rehearsal.bridge_rotation(self)
+
+    def vr_wait_epoch(self):
+        """Observe the automatic handoff without taking over from the VR participants."""
+        pos = self.manifest.get('pos') or {}
+        self.expect(pos.get('profile') == 'vr-pos16', 'waiting for a VR generation')
+        transport = handoff_ops.DockerTransport(self.gen)
+
+        def certified():
+            epochs = [self.root_epoch(i, transport) for i in range(1, self.n + 1)]
+            if all(epoch == self.target for epoch in epochs) or any(epoch and epoch > self.target for epoch in epochs):
+                return epochs
+            return None
+
+        epochs = self.wait(f'every root certifies at epoch {self.target}', certified, 2 * pos['cadence_seconds'] + 300, every=10)
+        self.expect(epochs == [self.target] * self.n, f'every root certified at epoch {self.target}', str(epochs))
 
     def vr_pos_advance(self):
         import vr_advance
@@ -2413,7 +2433,7 @@ def main():
     p.add_argument('--ubft', type=Path, help='the pinned ubft binary, for the handoff stages (they write and read files with it)')
     p.add_argument('--restore-pin', type=Path, help='scripts/h4-restore-pin built from the pinned source: the joiner\'s shard node is restored from a survivor\'s archive with it')
     p.add_argument('--restore-repeat', type=int, default=20, help='pos-restore-repeat: restores at the package pid limit (#905)')
-    p.add_argument('--vr-target-epoch', type=int, default=2, help='certified root epoch to install in the incumbent authorities for vr-pos-advance')
+    p.add_argument('--vr-target-epoch', type=int, default=2, help='root epoch to observe with vr-wait-epoch or install with vr-pos-advance')
     p.add_argument('--vr-recover-validator', type=int, help='vr-pos-recover: the genesis validator whose authority is lost (default: the last)')
     p.add_argument('--checkpoint-evidence', type=Path, help='vr-exactk-recover and vr-exactk-member: the helper built with go build -o BIN ./deploy/testnet/checkpoint-evidence')
     p.add_argument('--checkpoint-archive', type=Path, help='cp-returning: the helper built with go build -o BIN ./deploy/testnet/checkpoint-archive')
@@ -2435,6 +2455,8 @@ def main():
     # These stages either drive publication themselves or exercise the standing-consent hook alone.
     r.manual_vr_publication = bool(set(wanted) & {name for name, _ in VR_STAGES + VR_STANDING_STAGES + VR_EXACTK_STAGES})
     ordered = STAGES + POS_STAGES + VR_STAGES + VR_STANDING_STAGES + VR_EXACTK_STAGES + UTB_STAGES + CHECKPOINT_LIVE_STAGES + (
+        ('vr-bridge-rotate', 'vr_bridge_rotate'),
+        ('vr-wait-epoch', 'vr_wait_epoch'),
         ('vr-weighted-roster', 'vr_weighted_roster'),
         ('governed-removal', 'governed_removal'),
     )
@@ -2474,7 +2496,7 @@ def main():
             p.error(f'legacy PoS stages are unavailable for VR: {sorted(unsupported)}')
     if {name for name, _ in VR_STANDING_STAGES} <= set(wanted):
         p.error('run the two standing-consent stages on separate fresh generations')
-    if 'vr-pos-advance' in wanted:
+    if {'vr-pos-advance', 'vr-wait-epoch', 'vr-bridge-rotate'} & set(wanted):
         r.target = a.vr_target_epoch
     code = 0
     try:

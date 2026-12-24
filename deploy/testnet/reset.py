@@ -62,6 +62,7 @@ try:
     if known.utb and known.utb_rule is None and (rule := utb_protocol.generation_rule(old_utb)):
         args = [*args, rule]
         known.utb_rule = rule
+    generate.check_vr_profile(resolved.vr_pos, known.utb_rule, resolved.quality_profile)
     if known.utb_rule:
         if not known.utb or known.ubft is None:
             p.error(f'{known.utb_rule} needs --utb and --ubft')
