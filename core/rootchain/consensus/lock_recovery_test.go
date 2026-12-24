@@ -710,6 +710,25 @@ func TestLockCertificateOfACheckpointStartedValidator(t *testing.T) {
 	t.Run("never voted for the lock's block", func(t *testing.T) { testCheckpointStartedLock(t, false) })
 }
 
+func logLockGate(t *testing.T, cm *ConsensusManager, status *VotingStatus) {
+	t.Helper()
+	store := cm.blockStore()
+	epoch, round := store.CommittedPosition()
+	last := cm.duties.last.Load()
+	t.Logf("reopened head (%d,%d) voting=%+v", epoch, round, *status)
+	if last == nil {
+		t.Log("last duty derivation: none")
+	} else {
+		t.Logf("last duty derivation (%d,%d) same store=%t err=%v", last.at.epoch, last.at.round, last.at.store == store, last.err)
+	}
+	t.Logf("suffix backfill=%+v replay proof gap=%#v", store.SuffixBackfill(), store.ReplayProofGap())
+	report := cm.checkpointDutiesOf(store)
+	t.Logf("duty report (%d,%d)", report.Epoch, report.Round)
+	for _, d := range report.Duties {
+		t.Logf("duty %s state=%s pending=%#v missing=%#v detail=%q", d.Kind, d.State, d.Pending, d.Missing, d.Detail)
+	}
+}
+
 func testCheckpointStartedLock(t *testing.T, kept bool) {
 	v := startVotingFollower(t)
 	rc := v.rc
@@ -765,7 +784,11 @@ func testCheckpointStartedLock(t *testing.T, kept bool) {
 	_, missing, err := fresh.cm.missingLock()
 	require.NoError(t, err)
 	require.True(t, missing, "the unclean stop lost the certificate")
-	require.Equal(t, PrereqLock, fresh.cm.CheckpointVoting().Missing)
+	status := fresh.cm.CheckpointVoting()
+	if status.Missing != PrereqLock {
+		logLockGate(t, fresh.cm, status)
+	}
+	require.Equal(t, PrereqLock, status.Missing, "voting gate: %s", status.Detail)
 	if kept {
 		// it also survives a failure in the middle of the restoration, which ends the process
 		failure := errors.New("injected")
