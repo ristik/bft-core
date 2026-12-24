@@ -106,7 +106,7 @@ Effects, in this order inside `open`:
 
 A revert anywhere reverts all of it, as today.
 
-**Invariant.** In the state after `open` of block `b`, for every `b ≥ 1`: `count = b`, and leaf `i` is the hash of block `i` for every `i < b`. An epoch record therefore covers every block before the one that installed the epoch. The registry installs an epoch only in a block whose root origin is of that epoch or a later one (when one block installs two epochs, only the last is the origin's), so every block certified under an earlier epoch is covered.
+**Invariant.** In the state after `open` of block `b`, for every `b ≥ 1`: `count = b`, and leaf `i` is the hash of block `i` for every `i < b`. An epoch record therefore covers every block before the one that installed the epoch. The registry installs an epoch only in a block whose root origin is of that epoch or a later one (when one block installs two or more epochs, only the last is the origin's), so every block certified under an earlier epoch is covered.
 
 What guarantees it:
 
@@ -117,7 +117,7 @@ What guarantees it:
 - **Replay and state import.** Replaying a block runs the same `open` with the same parent hash and must reach the same state root. A node started from a state snapshot has the words with the state.
 - **Tracing and simulated calls.** They run on a copy and commit nothing. A call to `open` from any address but the system caller reverts. The parent hash is an argument and not the `BLOCKHASH` opcode, so the result doesn't depend on the block environment a path runs with.
 
-**Client check.** After `open` the executing client reads `history.count` and requires it to equal the parent's block number plus one, next to its existing checks of the stored round and the input commitment. If it doesn't, the block is invalid, as when one of those checks fails. A broken invariant could not get a wrong header accepted, because every leaf is a real parent hash and the index comes from the number inside the hashed header. But it would refuse valid paths silently and for good, so the check makes it show at the first block.
+**Client check.** After `open` the executing client reads `history.count` and requires it to equal the parent's block number plus one, next to its existing checks of the stored round, the outcome commitment and the phase. If it doesn't, the block is invalid, as when one of those checks fails. A broken invariant could not get a wrong header accepted, because every leaf is a real parent hash and the index comes from the number inside the hashed header. But it would refuse valid paths silently and for good, so the check makes it show at the first block.
 
 **Why a counter and not the parent's number as an argument.** The node always knows the parent's number. But the registry holds no word that follows the block number (`round.authorized` is the shard round and may advance by more than one), so checking "one above the last appended" needs the last index stored. Once it is stored the argument adds nothing. The counter costs one word and about 5,000 gas of system gas a block.
 
@@ -177,7 +177,7 @@ v1.1 §3 frames the whole packet before any page is authenticated, and the opcod
 | 3 | Transfer | one | |
 | 4 | RootMint by path | one, the mint's | length 1,032 |
 
-Opcode 4 consumes one certified source like opcode 1 and is valid in phase 1 only, where opcode 1 is. Opcode 0 and opcodes above 4 are `BadPacket()` at framing, as unknown opcodes are today. An opcode that doesn't match the phase, or a root opcode that doesn't match the allocation length, is `BadStep()`.
+Opcode 4 consumes one certified source like opcode 1 and is valid in phase 1 only, where opcode 1 is. Opcode 0 and opcodes above 4 are `BadPacket()` at framing, as unknown opcodes are today. An opcode that doesn't match the phase, or a root opcode that doesn't match the allocation length, is `BadStep()`. The match with the length is judged where the length is (§4.5).
 
 ### 4.5 Refusals
 
@@ -185,7 +185,7 @@ Opcode 4 consumes one certified source like opcode 1 and is valid in phase 1 onl
 - **`run`.** The same faults of the root mint, and an opcode that doesn't match the allocation: `BadStep()`. A fault of the predecessor receipt, v1 or v2: `BadPredecessor()`.
 - **`redeemRecovered` and `advanceGaps`.** A fault of their receipt, v1 or v2: `BadPredecessor()`.
 
-The allocation length is judged on its prefix, before its payload is read, so a page that is missing behind a wrong length never turns the refusal into `BadPage()`.
+The allocation length, and in `run` whether it matches the opcode, are judged on the length prefix, before anything after it is read. So a page that is missing behind a wrong or mismatched length never turns the refusal into `BadPage()`.
 
 ### 4.6 Limits (v1.1 §7)
 
@@ -196,7 +196,7 @@ Every other limit of v1.1 §7 stays.
 
 ## 5. Wallet rules
 
-**Before a return and before handing a token over.** Replace every aggregator proof older than the window, at every level, split parents included. One batch request goes to each shard the lineage touched. With up to eight shards the partition view puts all of them under one seal. With more there is no view: take one proof from each shard and the rest by that exact root, which gives one seal per shard. Signed bytes, leaf times, deadlines and the redemption ID never change. If a shard doesn't answer, wait; nothing else replaces its proof.
+**Before a return and before handing a token over.** Replace every aggregator proof older than the window, at every level, split parents included; for a return, replace every proof that isn't of the current epoch. One batch request goes to each shard the lineage touched. With up to eight shards the partition view puts all of them under one seal. With more there is no view: take one proof from each shard and the rest by that exact root, which gives one seal per shard. Signed bytes, leaf times, deadlines and the redemption ID never change. If a shard doesn't answer, wait; nothing else replaces its proof.
 
 **Receiving.** Let `T` be the tip of the wallet's verified trust-base history, synchronized within its freshness window.
 
@@ -204,7 +204,7 @@ Every other limit of v1.1 §7 stays.
 - A receipt (deposit, segment seal, recovery event) is accepted by certificate under the same rule, or by path. For a path the wallet verifies an EVM certificate of epoch `T` or `T − 1` for the configured network, EVM partition and shard, the header it certifies, the account of the registry at `0xff…02` under that header's state root with the pinned runtime code hash, and the two epoch-record words under the account's storage root. It then runs `contains` itself.
 - "Already paid" is taken only from vault state proven the same way, or from a segment chain that ends at such a state.
 
-**Around a switch.** A seal of an epoch the EVM hasn't imported yet is refused there; the wallet waits for the import, as today. A proof of epoch `e` counts on the EVM while its imported tip is `e` or `e + 1`. Normally the tip advances by one, so a return in flight across one switch passes and one across two reverts. The tip can also advance by two epochs in one block. Then every proof of the two epochs that counted before stops counting at once, also for a return in flight. In both cases the wallet reads the imported tip, replaces the proofs and resends; the redemption ID doesn't change. A recovery session in that state restarts. The wallet applies the same to its own `T`: after its history advances by two or more epochs, nothing it verified under the older epochs counts for a new acceptance.
+**Around a switch.** A seal of an epoch the EVM hasn't imported yet is refused there; the wallet waits for the import, as today. A proof of epoch `e` counts on the EVM while its imported tip is `e` or `e + 1`. A return whose proofs are all of the current tip's epoch survives one switch; with a proof of the previous epoch it reverts at the next one. So the wallet uses proofs of the current epoch for a return. The tip can also advance by two or more epochs in one block. Then every proof of the two epochs that counted before stops counting at once, also for a return in flight. In both cases the wallet reads the imported tip, replaces the proofs and resends; the redemption ID doesn't change. A recovery session in that state restarts. The wallet applies the same to its own `T`: after its history advances by two or more epochs, nothing it verified under the older epochs counts for a new acceptance.
 
 ## 6. Path RPC
 
@@ -225,4 +225,4 @@ Without `epoch` the node picks the earliest recorded epoch whose count exceeds t
 
 ## 8. Vectors and reference
 
-The corpus `testvectors/nb2-fresh-history-v1` and the Go reference (`reference/sealregistry` for the flag, tree and views; `reference/nativebridge` for receipts by path, the packet version and the wallet rules) follow in the same pull request. Families: flag, tree (including the first blocks of a chain: genesis state, blocks 1 to 3 with every word, and proofs of blocks 0 to 2; the golden `open` calldata with selector, the offset of `update` and `parentHash`; two epochs installed in one block; the client's count check), receipt by path, recovery (opcode 4 with one opening, opcode and allocation mismatched both ways, opcode 4 outside phase 1, a wrong allocation length with its payload page missing), wallet (including a tip that advances by two epochs).
+The corpus `testvectors/nb2-fresh-history-v1` and the Go reference (`reference/sealregistry` for the flag, tree and views; `reference/nativebridge` for receipts by path, the packet version and the wallet rules) follow in the same pull request. Families: flag, tree (including the first blocks of a chain: genesis state, blocks 1 to 3 with every word, and proofs of blocks 0 to 2; the golden `open` calldata with selector, the offset of `update` and `parentHash`; two or more epochs installed in one block; the client's count check), receipt by path, recovery (opcode 4 with one opening, opcode and allocation mismatched both ways, opcode 4 outside phase 1, a wrong allocation length with its payload page missing, a mismatched opcode with a later page missing), wallet (including a tip that advances by two or more epochs).
