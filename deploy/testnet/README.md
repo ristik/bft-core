@@ -145,8 +145,15 @@ python3 deploy/testnet/build-images.py \
   --bft-source /srv/src/bft-pinned \
   --ureth-source /srv/src/ureth-pinned \
   --aggregator-go-source /srv/src/aggregator-go-pinned
+python3 deploy/testnet/check_release_cpu.py /srv/src/bft-pinned /srv/src/ureth-pinned
 go build -o build/tn-keygen ./deploy/testnet/keygen
 ```
+
+The Linux amd64 build uses the default x86-64 compiler targets and portable blst.
+The [operator build](../../docs/operations/testnet/OPERATOR.md#2-prerequisites) and each fresh build in
+`testnet-rehearsal` run the node binaries, the static handoff CLI and the
+pinned Foundry `cast` under QEMU Nehalem. This includes
+a genesis hash check and a KZG point evaluation through the node's RPC.
 
 The builder reuses `make build`, `cargo build --locked` (ureth), `go build` with cgo (aggregator-go) and the existing faucet
 Dockerfiles. It checks clean source revisions, builds Linux ELF binaries and
