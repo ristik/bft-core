@@ -30,7 +30,7 @@ SCHEMA, PAPER = "validator-quality/1", "59cdba6"
 ZERO32 = "0x" + "00" * 32
 ZERO20 = "0x" + "00" * 20
 ROW = struct.Struct(">HHHHHBBIBB")
-HEADER = struct.Struct(">BQQQ32sBHQ")
+HEADER = struct.Struct(">BQQQ32sBHQH")
 EXPECTED = "stage error assignmentPreimage assignmentDigest service leaderDigest orders previous current previousHash currentHash pair statHash tr trHash response gate required evidence assessment result qualityDigest outputCommit candidate forward reverse companionJson restoredLeaderDigest".split()
 
 
@@ -115,7 +115,46 @@ def assignment(seats, bindings):
 
 def parameters(network):
     l, q = (8, 4) if network == "test" else (64, 32)
-    return model.Parameters(window=l, collector_min=q)
+    return model.Parameters(window=l, collector_min=q, turn_min=q)
+
+
+def counted(seats, evidence, roots, root_slot, p):
+    """Return (healthy, counted). An empty second set leaves the decision to healthy."""
+    m = model
+    w, f = m.total(seats), m.fault(seats)
+    classes = m.classify(seats, evidence, p)
+    if 2 * m.weight(seats, classes.healthy) > w:
+        return classes.healthy, frozenset()
+    serving = {s.identity for s in seats
+               if s.identity not in classes.poor | classes.unmeasured
+               and evidence.samples == len(seats) * p.window
+               and evidence.rows[s.identity].lower >= p.healthy
+               and evidence.rows[s.identity].evm_successes >= p.healthy * evidence.rows[s.identity].evm_attempts}
+    horizon = root_slot - 2 * len(seats) * p.window
+    history = {i: [t for t in reversed(roots) if t.member == i and t.slot > horizon][:2 * p.window] for i in serving}
+    ids = [s.identity for s in seats]
+    for mask in range(1, 2 ** len(ids)):
+        group = {i for k, i in enumerate(ids) if mask >> k & 1}
+        if m.weight(seats, group) > f:
+            continue
+        names, inside, outside = set(), [], []
+        for i in serving - group:
+            newest, older = history[i][:p.window], history[i][p.window:]
+            chosen = [t for t in newest if t.next_collector not in group]
+            missing = max(0, p.turn_min - len(chosen))
+            chosen += [t for t in older if t.next_collector not in group][:missing]
+            if len(chosen) < p.turn_min or Fraction(sum(t.success for t in chosen), len(chosen)) < p.healthy:
+                continue
+            names.add(i)
+            if i not in classes.healthy:
+                inside += [t for t in newest if t.next_collector in group]
+                outside += chosen
+        if 2 * m.weight(seats, names) <= w:
+            continue
+        rate = lambda turns: Fraction(sum(not t.success for t in turns), len(turns)) if turns else Fraction(0)
+        if rate(inside) >= 3 * rate(outside):
+            return classes.healthy, frozenset(names)
+    return classes.healthy, frozenset()
 
 
 def row_fields(r):
@@ -171,8 +210,12 @@ class Trace:
         e = model.summarize(self.roster, self.samples, self.roots, self.evms,
                             self.root_slot, self.evm_slot, self.p)
         header = HEADER.pack(self.profile, self.epoch, self.shard, issue_round,
-                             h(self.preimage), len(self.ids), e.samples, e.qualifying_weight)
+                             h(self.preimage), len(self.ids), e.samples, e.qualifying_weight, self.mask(e))
         return header + b"".join(ROW.pack(*row_fields(e.rows[i])) for i in self.ids)
+
+    def mask(self, e):
+        _, names = counted(self.roster, e, self.roots, self.root_slot, self.p)
+        return sum(1 << i for i, identity in enumerate(self.ids) if identity in names)
 
     def record(self, counters, issue_round):
         return cbor([*counters, self.evidence(issue_round)])
@@ -252,27 +295,28 @@ def witness_stat_hash(raw):
 
 
 def decode_record(raw):
-    require(150 <= len(raw) <= 423, "record", "length")
+    require(152 <= len(raw) <= 425, "record", "length")
     reader = Reader(raw)
     require(reader.item(4) == 8, "record", "canonical")
     for _ in range(7):
         reader.item(0)
     s = reader.take(reader.item(2))
     require(reader.i == len(raw), "record", "canonical")
-    require(140 <= len(s) <= 356, "record", "length")
-    p, e, se, r, digest, n, m, w = HEADER.unpack(s[:68])
-    require(4 <= n <= 16 and len(s) == 68+18*n, "record", "length")
+    require(142 <= len(s) <= 358, "record", "length")
+    p, e, se, r, digest, n, m, w, mask = HEADER.unpack(s[:70])
+    require(4 <= n <= 16 and len(s) == 70+18*n, "record", "length")
     require(p in (1, 2), "record", "bounds")
     l, q = (8, 4) if p == 1 else (64, 32)
     require(m <= n*l and (m >= q or w == 0), "record", "bounds")
-    rows = list(ROW.iter_unpack(s[68:]))
+    require(mask >> n == 0, "record", "bounds")
+    rows = list(ROW.iter_unpack(s[70:]))
     for included, ln, ld, un, ud, rt, rs, cw, et, es in rows:
         require(0 < ld <= max(1,m) and 0 < ud <= max(1,m), "record", "bounds")
         lower, upper = Fraction(ln,ld), Fraction(un,ud)
         require((ln,ld)==(lower.numerator,lower.denominator) and (un,ud)==(upper.numerator,upper.denominator)
                 and 0 <= lower <= upper <= 1 and included <= m and rs <= rt <= l and es <= et <= l
                 and (cw == 0) == (rs == rt), "record", "bounds")
-    return (p,e,se,r,digest,n,m,w), rows
+    return (p,e,se,r,digest,n,m,w,mask), rows
 
 
 def context_check(actual, derived, seats):
@@ -284,6 +328,24 @@ def context_check(actual, derived, seats):
     if 2*ah[7] <= w:
         require(all(x[1:5] == (0,1,1,1) for x in rows), "context", "bounds")
     require(sum(x[0]*int(s["weight"]) for x,s in zip(rows,seats)) >= ah[6]*(2*w//3+1), "context", "bounds")
+    if ah[8]:
+        mask_check(ah, rows, seats)
+
+
+def mask_check(header, rows, seats):
+    """A nonzero mask as far as the rows show it, with the service classes of the pinned model."""
+    roster = tuple(model.Seat(int(s["id"]), weight=int(s["weight"])) for s in seats)
+    p = parameters("test" if header[0] == 1 else "main")
+    table = {s.identity: model.Row(x[0], Fraction(x[1],x[2]), Fraction(x[3],x[4]), x[5], x[6], x[7], x[8], x[9])
+             for s, x in zip(roster, rows)}
+    classes = model.classify(roster, model.Evidence(header[6], header[7], table), p)
+    names = {s.identity for i, s in enumerate(roster) if header[8] >> i & 1}
+    require(model.mode(roster, classes) == model.Mode.HOLD, "context", "bounds")
+    require(not names & (classes.poor | classes.unmeasured), "context", "bounds")
+    require(header[6] == len(roster)*p.window
+            and all(table[i].lower >= p.healthy and table[i].evm_successes >= p.healthy*table[i].evm_attempts for i in names),
+            "context", "bounds")
+    require(2*model.weight(roster, names) > model.total(roster), "context", "bounds")
 
 
 def derive(case):
@@ -368,7 +430,7 @@ def expected(case):
         auth = case["authorization"]
         a = derived_a if auth["previous"] is None else unhex(auth["previous"])
         b = derived_b if auth["current"] is None else unhex(auth["current"])
-        require(150 <= len(a) <= 423 and 150 <= len(b) <= 423,"frame","length")
+        require(152 <= len(a) <= 425 and 152 <= len(b) <= 425,"frame","length")
         ar, br = decode_record(a), decode_record(b)
         pair = len(a).to_bytes(2,"big")+a+b
         stat = h(a+b)
@@ -386,13 +448,13 @@ def expected(case):
         for actual,reference in ((br,expected_b),(ar,expected_a)):
             require(actual[0][3]==reference[0][3] and actual[0][3]<=int(auth["sealRound"]),"context","stale")
             if actual[0][3]==0:
-                require(actual[0][6:8]==(0,0) and all(row==(0,0,1,1,1,0,0,0,0,0) for row in actual[1]),"context","bounds")
+                require(actual[0][6:9]==(0,0,0) and all(row==(0,0,1,1,1,0,0,0,0,0) for row in actual[1]),"context","bounds")
         service=t.service()
         scheduler=unhex(case["context"]["scheduler"])
         leaf=h(b"\x82"+cbor("unicity/root-leader-state/v2")+b"\x87"+scheduler[1:]+service)
-        p,e,se,r,digest,n,m,w=br[0]
+        p,e,se,r,digest,n,m,w,mask=br[0]
         fields="inclusions lowerNum lowerDen upperNum upperDen rootTurns rootSuccesses nextCollectorWeight evmTurns evmSuccesses".split()
-        evidence=dict(origin=auth["origin"],trHash=hx(h(tr)),statHash=hx(stat),authorizedRound=auth["authorizedRound"],profile=str(p),rootEpoch=str(e),shardEpoch=str(se),observationRound=str(r),assignmentDigest=hx(digest),n=str(n),samples=str(m),collectorWeight=str(w),rows=[dict(zip(fields,map(str,row))) for row in br[1]])
+        evidence=dict(origin=auth["origin"],trHash=hx(h(tr)),statHash=hx(stat),authorizedRound=auth["authorizedRound"],profile=str(p),rootEpoch=str(e),shardEpoch=str(se),observationRound=str(r),assignmentDigest=hx(digest),n=str(n),samples=str(m),collectorWeight=str(w),counted=str(mask),rows=[dict(zip(fields,map(str,row))) for row in br[1]])
         out.update(stage="accept",error="",assignmentPreimage=hx(t.preimage),assignmentDigest=hx(h(t.preimage)),service=hx(service),leaderDigest=hx(leaf),previous=hx(a),current=hx(b),previousHash=hx(h(a)),currentHash=hx(h(b)),pair=hx(pair),statHash=hx(stat),tr=hx(tr),trHash=hx(h(tr)),evidence=evidence,restoredLeaderDigest=hx(leaf))
         if case["group"] == "continuity":
             out["forward"], out["reverse"] = narrowed_verdicts(case, t)
@@ -431,8 +493,8 @@ def fixtures(n, weights):
     return seats,bindings
 
 
-def event(kind,round_,epoch=1,shard=1,leader=0,missed=0,voters=(),resolution="none",evm=0):
-    return dict(kind=kind,rootEpoch=str(epoch),shardEpoch=str(shard),round=str(round_),leader=str(leader),missedLeader=str(missed),nextLeader="0",voters=list(map(str,voters)),evmLeader=str(evm),resolution=resolution)
+def event(kind,round_,epoch=1,shard=1,leader=0,missed=0,voters=(),resolution="none",evm=0,following=0):
+    return dict(kind=kind,rootEpoch=str(epoch),shardEpoch=str(shard),round=str(round_),leader=str(leader),missedLeader=str(missed),nextLeader=str(following),voters=list(map(str,voters)),evmLeader=str(evm),resolution=resolution)
 
 
 def policy(network):
@@ -443,12 +505,12 @@ def policy(network):
 
 
 def source_case(id,network,seats,bindings,history,counters=None,previous=None):
-    # The trace names each ordinary round's next leader outright: a fixed function
-    # of the round, so it draws nothing from the random traces.
+    # Unless a trace names its next leaders, they are a fixed function of the round,
+    # so they draw nothing from the random traces.
     ids=[s["id"] for s in previous or seats]
     for e in history:
         if e["kind"]=="reset": ids=[s["id"] for s in seats]
-        if e["kind"]=="ordinary": e["nextLeader"]=ids[int(e["round"])%len(ids)]
+        if e["kind"]=="ordinary" and e["nextLeader"]=="0": e["nextLeader"]=ids[int(e["round"])%len(ids)]
     reset=next((x for x in reversed(history) if x["kind"] in ("genesis","reset")),None)
     start=int(reset["round"])+1;epoch=int(reset["rootEpoch"])
     last=next((x for x in reversed(history) if x["kind"] in ("ordinary","reset","genesis")),None)
@@ -473,6 +535,24 @@ def random_history(weights,length,seed,long=False):
         resolution=rng.choice(["none","none","block","timeout","impossible","cancelled","recertified"])
         if i==length-1: resolution="block"
         history.append(event("ordinary",round_,leader=rng.choice(ids),missed=rng.choice(ids) if advance>1 else 0,voters=voters,resolution=resolution,evm=rng.choice(ids) if resolution in ("block","timeout","impossible") else 0))
+    return history
+
+
+def dropping_history(weights, group, drop, noise, length, seed):
+    """Every cycle has a random order. A round fails if the next collector drops it, or by chance."""
+    rng=random.Random(seed); ids=list(range(1,len(weights)+1)); order=[]
+    def leader(r):
+        while len(order)<=r: order.extend(rng.sample(ids,len(ids)))
+        return order[r]
+    history=[event("genesis",0)]; last=0; r=1; evm=0
+    while len(history)<=length:
+        fails=rng.random()<drop if leader(r+1) in group and leader(r) not in group else rng.random()<noise
+        if not fails:
+            evm+=1
+            history.append(event("ordinary",r,leader=leader(r),missed=leader(r-1) if r-last>1 else 0,voters=ids,
+                                 resolution="block",evm=ids[evm%len(ids)],following=leader(r+1)))
+            last=r
+        r+=1
     return history
 
 
@@ -518,6 +598,21 @@ def make_cases():
             current=[dict(s,weight="1",rawWeight="1") for s in earlier[:4]]
         trace=[event("genesis",0),event("ordinary",1,leader=1,resolution="block",evm=1),event("suffix",40),event("anchor",50),event("reset",50,2,2 if changed else 1,resolution="recertified"),event("ordinary",51,2,2 if changed else 1,leader=2,resolution="none"),event("repeat",52,2,2 if changed else 1)]
         cases.append(source_case("reset-shard" if changed else "reset-root-only","test",current,bindings,trace,[1,2,3,4,5,6,7],earlier))
+    # One group of collectors drops blocks; in the last case rounds fail everywhere.
+    # "want" is whether a mask names counted members in the end.
+    for name,network,weights,group,drop,noise,length,seed,want in (
+        ("group-test-04","test",[1]*4,{1},1,0,90,3,True),
+        ("group-test-uneven","test",[3,2,2,2,1],{1},1,0,120,2,True),
+        ("group-test-16","test",[1]*16,{2,5,9,11,14},.9,.01,300,1,True),
+        ("group-main-05","main",[1]*5,{3},.9,.01,900,1,True),
+        ("slowdown-test-16","test",[1]*16,set(),0,.25,300,1,False)):
+        seats16,bindings16=fixtures(len(weights),weights)
+        case=source_case(name,network,seats16,bindings16,dropping_history(weights,group,drop,noise,length,seed),[12,23,34,45,56,67,78])
+        t,_,_,_=derive(case)
+        evidence=model.summarize(t.roster,t.samples,t.roots,t.evms,t.root_slot,t.evm_slot,t.p)
+        assert model.mode(t.roster,model.classify(t.roster,evidence,t.p))==model.Mode.HOLD, name
+        assert (t.mask(evidence)!=0)==want, name
+        cases.append(case)
     # Canonical wire overrides are recorded in the source, not generated by
     # a consumer. Negative cases use the exact previous/current operands.
     good=next(x for x in cases if x["id"]=="test-04-genesis")
@@ -537,8 +632,8 @@ def make_cases():
     negative("bad-prefix",prev=b"")
     negative("noncanonical-integer",current=b0[:1]+b"\x18\x00"+b0[2:])
     negative("trailing",current=b0+b"\x00")
-    off=len(b0)-140
-    altered=bytearray(b0);altered[off+68+4:off+68+6]=b"\x00\x00";negative("zero-denominator",current=bytes(altered))
+    off=len(b0)-142
+    altered=bytearray(b0);altered[off+70+4:off+70+6]=b"\x00\x00";negative("zero-denominator",current=bytes(altered))
     altered=bytearray(b0);altered[off]=3;negative("unknown-profile",current=bytes(altered))
     altered=bytearray(b0);altered[off+25]^=1;negative("wrong-assignment",current=bytes(altered))
     altered=bytearray(b0);altered[off+8]^=1;negative("wrong-epoch",current=bytes(altered))
@@ -547,8 +642,8 @@ def make_cases():
     negative("tr-wrong-stat", tr=cbor([100,1,good["bindings"][0]["evmNodeID"],bytes(32),bytes(32)]))
     altered=bytearray(b0);altered[1]=1;negative("stat-hash",current=bytes(altered),tr=original)
     half=next(x for x in cases if x["id"]=="test-exact-half")
-    _,ha,hb,_=derive(half);offset=len(hb)-140
-    altered=bytearray(hb);altered[offset+68:offset+86],altered[offset+86:offset+104]=hb[offset+86:offset+104],hb[offset+68:offset+86]
+    _,ha,hb,_=derive(half);offset=len(hb)-142
+    altered=bytearray(hb);altered[offset+70:offset+88],altered[offset+88:offset+106]=hb[offset+88:offset+106],hb[offset+70:offset+88]
     half_tr=cbor([100,1,half["bindings"][0]["evmNodeID"],h(ha+hb),bytes(32)])
     negative("permuted-rows",current=bytes(altered),tr=half_tr,base=half)
     altered=bytearray(hb);altered[offset+17:offset+25]=bytes(8)
@@ -556,9 +651,21 @@ def make_cases():
     altered=bytearray(hb);altered[offset+60:offset+68]=(65536).to_bytes(8,"big")
     negative("collector-weight",current=bytes(altered),base=half)
     reset=next(x for x in cases if x["id"]=="reset-shard")
-    _,ra,rb,_=derive(reset);offset=len(ra)-(68+18*5)
+    _,ra,rb,_=derive(reset);offset=len(ra)-(70+18*5)
     altered=bytearray(ra);altered[offset+25]^=1
     negative("wrong-previous-assignment",prev=bytes(altered),base=reset)
+    group=next(x for x in cases if x["id"]=="group-test-04")
+    _,_,gb,_=derive(group);offset=len(gb)-142
+    mask=int.from_bytes(gb[offset+68:offset+70],"big")
+    assert mask==14
+    for name,value in (("mask-outside",mask|16),("mask-half",6),("mask-single",2)):
+        altered=bytearray(gb);altered[offset+68:offset+70]=value.to_bytes(2,"big")
+        negative(name,current=bytes(altered),base=group)
+    # Row 0 loses its EVM service, so naming it is wrong.
+    altered=bytearray(gb);altered[offset+68:offset+70]=(15).to_bytes(2,"big");altered[offset+70+17]=6
+    negative("mask-unhealthy-evm",current=bytes(altered),base=group)
+    altered=bytearray(hb);offset=len(hb)-142;altered[offset+68:offset+70]=(15).to_bytes(2,"big")
+    negative("mask-half-voting",current=bytes(altered),base=half)
     for name, old_n, new_n, minimum, maximum in (
         ("grow-into", 7, 8, 8, 16),
         ("grow-toward", 7, 8, 9, 16),

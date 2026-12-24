@@ -45,8 +45,8 @@ type fixtureExpectation struct {
 	Stage, Error                                                                                                                                                string
 	AssignmentPreimage, AssignmentDigest, Service, LeaderDigest, Previous, Current, PreviousHash, CurrentHash, Pair, StatHash, TR, TRHash, RestoredLeaderDigest string
 	Evidence                                                                                                                                                    struct {
-		Profile, RootEpoch, ShardEpoch, ObservationRound, AssignmentDigest, N, Samples, CollectorWeight string
-		Rows                                                                                            []struct{ Inclusions, LowerNum, LowerDen, UpperNum, UpperDen, RootTurns, RootSuccesses, NextCollectorWeight, EVMTurns, EVMSuccesses string }
+		Profile, RootEpoch, ShardEpoch, ObservationRound, AssignmentDigest, N, Samples, CollectorWeight, Counted string
+		Rows                                                                                                     []struct{ Inclusions, LowerNum, LowerDen, UpperNum, UpperDen, RootTurns, RootSuccesses, NextCollectorWeight, EVMTurns, EVMSuccesses string }
 	}
 }
 type vector struct {
@@ -88,7 +88,7 @@ func loadCorpus(t *testing.T) []vector {
 		return b
 	}
 	source, vectors, manifest := read("cases.json"), read("vectors.json"), read("manifest.json")
-	require.Equal(t, "0x93cfd5f171b2bfcfaaedbe914e0fb635f0ee3afca415de92e6ce1def9f39571b", hashString(manifest))
+	require.Equal(t, "0xef8fac88de464d832658d7fcce3ee5ccdea2eb707318f039bd11d7185d780eb6", hashString(manifest))
 	var m struct{ Schema, Paper, ModelCommit, SourceSha256, VectorsSha256, Count string }
 	require.NoError(t, json.Unmarshal(manifest, &m))
 	require.Equal(t, "validator-quality/1", m.Schema)
@@ -354,6 +354,7 @@ func RunSharedQualityVectors(t *testing.T, encodeTR func(TechnicalRecord) ([]byt
 			require.Equal(t, number(t, ev.ObservationRound), s.ObservationRound)
 			require.Equal(t, number(t, ev.Samples), uint64(s.Samples))
 			require.Equal(t, number(t, ev.CollectorWeight), s.CollectorWeight)
+			require.Equal(t, number(t, ev.Counted), uint64(s.Counted))
 			require.Len(t, s.Rows, len(ev.Rows))
 			for i, w := range ev.Rows {
 				row := s.Rows[i]

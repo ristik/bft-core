@@ -46,8 +46,8 @@ func TestGovernedQualityStatusReadsPinnedOverview(t *testing.T) {
 	assessment := func(rootEpoch, shardEpoch uint64, priorID, priorDigest vrword.Word) []byte {
 		a := make([]vrword.Word, 26)
 		a[0], a[1], a[2], a[3], a[4], a[9], a[10], a[11], a[19], a[20] = u(2), u(99), priorID, u(700), u(1400), u(1), u(3), u(0), u(20*32), u(5)
-		e := make([]vrword.Word, 14+5*10)
-		e[0], e[3], e[4], e[5], e[6], e[7], e[8], e[9], e[10], e[11], e[12], e[13] = u(42), u(12), u(1), u(rootEpoch), u(shardEpoch), u(90), priorDigest, u(5), u(32), u(39996), u(13*32), u(5)
+		e := make([]vrword.Word, 15+5*10)
+		e[0], e[3], e[4], e[5], e[6], e[7], e[8], e[9], e[10], e[11], e[12], e[13], e[14] = u(42), u(12), u(1), u(rootEpoch), u(shardEpoch), u(90), priorDigest, u(5), u(32), u(39996), u(0b10110), u(14*32), u(5)
 		rawEvidence := vrword.Encode(e...)
 		domain, offset := vrword.Keccak([]byte("unicity.vr.evidence.v1")), u(64)
 		a[7] = vrword.Keccak(domain[:], offset[:], rawEvidence)
@@ -73,6 +73,7 @@ func TestGovernedQualityStatusReadsPinnedOverview(t *testing.T) {
 	require.Equal(t, QualityClock{Progress: 700, UCTime: 1400}, got.LastAttempt)
 	require.Equal(t, QualityInterval{Rounds: 600, UCSeconds: 1200}, got.EmergencyMinimum)
 	require.Equal(t, "Routine", got.LastAssessment.Mode)
+	require.EqualValues(t, 0b10110, got.LastAssessment.CountedMembers)
 	require.True(t, got.LastAssessment.Historical)
 	require.EqualValues(t, 1, got.LastAssessment.RootEpoch)
 	require.Zero(t, got.LastAssessment.ShardEpoch)

@@ -52,7 +52,7 @@ func TestResponseV4CarriesExactPairAndRejection(t *testing.T) {
 	require.Equal(t, legacy, again)
 	back.Legacy().QualityPair[0] ^= 1
 	require.Equal(t, base.QualityPair, back.QualityPair)
-	require.Equal(t, 1311571, MaxCertificationResponseV4Frame)
+	require.Equal(t, 1311575, MaxCertificationResponseV4Frame)
 	var v3 CertificationResponseV3
 	require.Error(t, types.Cbor.Unmarshal(raw, &v3))
 }
