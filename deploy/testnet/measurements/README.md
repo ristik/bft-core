@@ -29,7 +29,7 @@ same production contract sources and the same ureth tree.
 
 ## Fine voting at 16 seats
 
-The package pairs contracts `1145b7d4d719c76ee4ccd6f99dffa842125f785a`
+The package pairs contracts `a7c739f3b486e4d7539915699790d0282f14827d`
 with ureth `2cc22dd96bfc464f1994d07d9c8db434c761d71c`. Only ureth tests
 and test data changed from the portable build. Both issuer measurements
 remain applicable. The PoA hook fixture is unchanged. The governed
