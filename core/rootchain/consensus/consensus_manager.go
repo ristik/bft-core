@@ -2774,9 +2774,10 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	if a := blockStore.RootAnchor(); a != nil && recoveryRound < a.Slot {
 		recoveryRound = a.Slot
 	}
-	// A root on the way to the certificate of its lock can already be in a later round, entered by a timeout certificate. It stays there: it must
-	// not propose in a round it has left.
-	if !target.lock || x.pacemaker.GetCurrentRound() <= recoveryRound {
+	// A running root can already be in a later round, entered by a timeout certificate or the certificate of the round before. It stays there
+	// with the votes it has collected: it must not propose in a round it has left. The certificates of the replay below move it on. At a start,
+	// also that of the next epoch, it is in no round yet.
+	if x.pacemaker.GetCurrentRound() <= recoveryRound {
 		x.pacemaker.Reset(ctx, recoveryRound, nil, nil)
 	}
 
