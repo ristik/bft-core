@@ -1,3 +1,4 @@
+import contextlib
 import hashlib
 import importlib.util
 import io
@@ -1111,11 +1112,13 @@ class SlowDisk(unittest.TestCase):
 class SlowFirstStart(unittest.TestCase):
     """#1829 review: the waits of a slow first start still end when they cannot succeed any more."""
 
-    def first_start(self, **patches):
-        with tempfile.TemporaryDirectory() as d:
-            home = Path(d)
+    def first_start(self, home=None, stored=None, checkpoint=False, **patches):
+        with contextlib.ExitStack() as stack:
+            if home is None:
+                home = Path(stack.enter_context(tempfile.TemporaryDirectory()))
             (home/'validator.json').write_text('{}')
-            (home/'network.json').write_text(json.dumps({'rpc': 'public', 'rootEpoch': 1}))
+            if not (home/'network.json').exists():
+                (home/'network.json').write_text(json.dumps(stored or {'rpc': 'public', 'rootEpoch': 1}))
             children = {}
 
             def process(args, **_):
@@ -1124,16 +1127,44 @@ class SlowFirstStart(unittest.TestCase):
                 children[args[0]] = proc
                 return proc
 
+            if checkpoint:
+                (home/'checkpoint-start.json').write_text(json.dumps({'pin': 'p'}))
+                stack.enter_context(patch.multiple(
+                    validator, check_checkpoint_release=Mock(), require_checkpoint_signer_history=Mock(return_value='3'*64),
+                    checkpoint_scope_or_none=Mock(return_value={'rootEpoch': 1}), shard_command=Mock(return_value=['shard']),
+                    checkpoint_initial_scope=Mock(return_value={'rootEpoch': 1, 'shardEpoch': 1})))
+            stack.enter_context(patch.multiple(validator, HOME=home, CONFIG=home/'validator.json', bootstrap=Mock(), REPORT=5, **{
+                name: value(children) for name, value in patches.items()}))
+            for target, replacement in (
+                    ('rpc', Mock(return_value='0x3')), ('ureth_command', Mock(return_value=['ureth'])),
+                    ('root_command', Mock(return_value=['root']))):
+                stack.enter_context(patch.object(validator, target, replacement))
+            stack.enter_context(patch.object(validator.time, 'sleep'))
+            stack.enter_context(patch.object(validator.time, 'monotonic', side_effect=itertools.count(step=1.0).__next__))
+            stack.enter_context(patch.object(validator.Progress, 'idle', return_value=10**6))
+            stack.enter_context(patch.object(validator.subprocess, 'Popen', side_effect=process))
+            stack.enter_context(patch.object(validator.signal, 'signal'))
+            said = io.StringIO()
+            stack.enter_context(contextlib.redirect_stdout(said))
+            stack.enter_context(contextlib.redirect_stderr(said))
             try:
-                with patch.multiple(validator, HOME=home, CONFIG=home/'validator.json', bootstrap=Mock(), **{
-                        name: value(children) for name, value in patches.items()}), \
-                        patch.object(validator, 'rpc', return_value='0x3'), patch.object(validator, 'ureth_command', return_value=['ureth']), \
-                        patch.object(validator, 'root_command', return_value=['root']), patch.object(validator.time, 'sleep'), \
-                        patch.object(validator.subprocess, 'Popen', side_effect=process), patch.object(validator.signal, 'signal'), \
-                        patch('sys.stderr', new_callable=io.StringIO):
-                    validator.node(SimpleNamespace(action='run'), {'utb_genesis_id': 'g'})
+                validator.node(SimpleNamespace(action='run', checkpoint_pin_checked=True), {'utb_genesis_id': 'g'})
             finally:
+                self.said = said.getvalue()
                 self.network = json.loads((home/'network.json').read_text())
+
+    @staticmethod
+    def unanswering(calls=100):
+        """An authority that does not answer, long enough for a wait to report, then ends the test."""
+        def status(*_):
+            if next(count) >= calls:
+                raise RuntimeError('enough')
+            raise OSError('no answer')
+        count = itertools.count()
+        return lambda _: Mock(side_effect=status)
+
+    ROOT_AT_1 = {'root_status': lambda _: Mock(return_value={'activeEpoch': 1, 'follower': True}),
+                 'provision_scope': lambda _: Mock(return_value={'rootEpoch': 1, 'shardEpoch': 1})}
 
     def test_a_service_that_exits_during_the_authority_wait_ends_it(self):
         def authority_status(children):
@@ -1152,13 +1183,39 @@ class SlowFirstStart(unittest.TestCase):
         # the next start asks the registry instead of reading the same stale number again
         self.assertEqual({'rpc': 'public', 'rootEpoch': None}, self.network)
 
+    def test_stored_numbers_the_chain_has_passed_do_not_reach_the_authority(self):
+        chain = {'root_status': lambda _: Mock(return_value={'activeEpoch': 4, 'follower': True}),
+                 'registry_root_epoch': lambda _: Mock(return_value=4),
+                 'command': lambda _: Mock(return_value=SimpleNamespace(stdout='{"rootEpoch": 4, "shardEpoch": 6}'))}
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            with self.assertRaisesRegex(RuntimeError, 'past the epoch 2'):
+                self.first_start(home, stored={'rpc': 'public', 'rootEpoch': 2, 'shardEpoch': 3}, **chain)
+            with self.assertRaisesRegex(RuntimeError, 'linked'):
+                self.first_start(home, link_authority=lambda _: Mock(side_effect=RuntimeError('linked')), **chain)
+            self.assertEqual({'rootEpoch': 4, 'shardEpoch': 7}, json.loads((home/'authority-scope.json').read_text()))
+
     def test_the_first_starts_authority_wait_says_to_start_the_container(self):
-        link = Mock(side_effect=RuntimeError('stop here'))
-        with self.assertRaisesRegex(RuntimeError, 'stop here'):
-            self.first_start(link_authority=lambda _: link,
-                             root_status=lambda _: Mock(return_value={'activeEpoch': 1, 'follower': True}),
-                             provision_scope=lambda _: Mock(return_value={'rootEpoch': 1, 'shardEpoch': 1}))
-        self.assertIn('start the authority container', link.call_args.kwargs['hint'])
+        for checkpoint in (False, True):
+            with self.subTest(checkpoint=checkpoint), self.assertRaisesRegex(RuntimeError, 'enough'):
+                self.first_start(checkpoint=checkpoint, authority_status=self.unanswering(), **self.ROOT_AT_1)
+            self.assertIn('the long-lived authority container (start the authority container if it is not running)', self.said)
+
+    def test_no_wait_says_to_start_an_authority_whose_lifetime_started(self):
+        # before the fingerprint was recorded (first start) and after it (restarts): a lost one must not be started again
+        for checkpoint, linked in itertools.product((False, True), (False, True)):
+            with self.subTest(checkpoint=checkpoint, linked=linked), tempfile.TemporaryDirectory() as d:
+                home = Path(d)
+                (home/'authority').mkdir()
+                (home/'authority/lifetime').write_text('fail-stop')
+                if linked:
+                    (home/'authority/fingerprint').write_text('f')
+                with self.assertRaisesRegex(RuntimeError, 'enough'):
+                    # a restart that is not a checkpoint voter's outlives the authority wait and goes on to the shard node
+                    shard = {} if checkpoint else {'shard_command': lambda _: Mock(side_effect=RuntimeError('enough'))}
+                    self.first_start(home, checkpoint=checkpoint, authority_status=self.unanswering(), **shard, **self.ROOT_AT_1)
+                self.assertIn('waiting for the ', self.said)
+                self.assertNotIn('start the authority container', self.said)
 
     def test_a_missed_target_epoch_ends_the_wait_although_blocks_arrive(self):
         clock = itertools.count(step=1.0)

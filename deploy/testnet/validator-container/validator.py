@@ -899,7 +899,8 @@ def provision_scope(network, epoch):
     certified = json.loads(result.stdout)
     if not certified or certified['rootEpoch'] != epoch:
         return None
-    return {'rootEpoch': epoch, 'shardEpoch': network['shardEpoch'] or certified['shardEpoch'] + 1}
+    # a stored --shard-epoch the chain has passed can never be elected; the authority has one lifetime
+    return {'rootEpoch': epoch, 'shardEpoch': max(network['shardEpoch'] or 0, certified['shardEpoch'] + 1)}
 
 
 def recovery_scope():
@@ -1571,7 +1572,8 @@ def node(a, pins):
                 write(HOME/'checkpoint-root-signing-id', signing_id.encode())
                 root_args += ['--retained-signing-store', signing_id]
             write(HOME/'authority-scope.json', json.dumps(scope).encode())
-            hint = ' (start the authority container if it is not running)'
+            # once the authority's lifetime has started, a lost one must not be started again
+            hint = '' if (d/'lifetime').exists() else ' (start the authority container if it is not running)'
             if checkpoint_voter:
                 link_authority(limit=None, refresh_offer=lambda: refresh_checkpoint_offer(n), progress=Progress(procs), usual=3600,
                                hint=hint)
