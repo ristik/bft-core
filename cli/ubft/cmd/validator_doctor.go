@@ -201,6 +201,7 @@ func gb(b uint64) string { return fmt.Sprintf("%.0f GB", float64(b)/1e9) }
 type validatorDoctorFlags struct {
 	validatorFlags
 	DialTimeout time.Duration
+	RootRPC     string
 }
 
 func validatorDoctorCmd(base *baseFlags) *cobra.Command {
@@ -218,6 +219,7 @@ validator it loads the disk for a few seconds. The node services' own checks are
 		},
 	}
 	f.validatorFlags.add(cmd)
+	cmd.Flags().StringVar(&f.RootRPC, "root-rpc", "", "this validator's own root RPC (or the config's rootRpc), for the direct connection check")
 	cmd.Flags().DurationVar(&f.DialTimeout, "dial-timeout", 5*time.Second, "timeout of each network check")
 	return cmd
 }
@@ -233,6 +235,7 @@ func validatorDoctor(ctx context.Context, w io.Writer, f *validatorDoctorFlags, 
 	checks := append(hardwareChecks(v, h), keyChecks(v)...)
 	checks = append(checks, rpcChecks(v, h)...)
 	checks = append(checks, shardDutyChecks(v)...)
+	checks = append(checks, linkChecks(v, f.RootRPC)...)
 	failed, warned := 0, 0
 	for _, c := range checks {
 		cctx, cancel := context.WithTimeout(ctx, h.HTTPTimeout*3)
@@ -258,6 +261,49 @@ func validatorDoctor(ctx context.Context, w io.Writer, f *validatorDoctorFlags, 
 	}
 	fmt.Fprintf(w, "all %d checks passed (%d warnings)\n", len(checks), warned)
 	return nil
+}
+
+// linkChecks asks the node services which committee members they cannot connect to. A missing connection is a warning: it does not stop a
+// validator from joining, and the fault may be the other side's.
+func linkChecks(v *loadedValidator, rootRPC string) []doctorCheck {
+	src := v.linkSources(rootRPC, "")
+	if src.Root == "" && src.Shard == "" {
+		return nil
+	}
+	return []doctorCheck{{"direct links", func(ctx context.Context) (bool, string, string) {
+		ch, err := v.dial(ctx)
+		if err != nil {
+			return true, "not checked: the registry cannot be read", "repeat when the public RPC answers"
+		}
+		defer ch.close()
+		committee, err := ch.vr.Committee(ctx)
+		if err != nil {
+			return true, "not checked: the registry cannot be read", "repeat when the public RPC answers"
+		}
+		return linkVerdict(readLinks(ctx, src, ch.vr, committee))
+	}}}
+}
+
+func linkVerdict(r *linkReport) (bool, string, string) {
+	if len(r.Missing) > 0 {
+		var lines, notes []string
+		for _, l := range r.Missing {
+			if now := time.Now(); l.warns(now) {
+				lines = append(lines, l.message(now))
+			} else {
+				notes = append(notes, l.message(now))
+			}
+		}
+		detail := fmt.Sprintf("%d committee members not reachable from here", len(r.Missing))
+		if len(notes) > 0 {
+			detail += "\n       note: " + strings.Join(notes, "\n       note: ")
+		}
+		return true, detail, strings.Join(lines, "\n       ")
+	}
+	if len(r.Checked) == 0 {
+		return true, "not checked (" + strings.Join(r.NotChecked, "; ") + ")", "start the node services, then repeat"
+	}
+	return true, "the committee is reachable from here (" + strings.Join(r.Checked, ", ") + ")", ""
 }
 
 // shardDutyChecks asks the configured shard node whether it can vote. One that is not running yet is a warning: doctor runs before it exists.

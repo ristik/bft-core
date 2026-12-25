@@ -260,6 +260,58 @@ run. If another election activates before the one that carries the new key,
 prepares slot 3. `status` shows `authorityDirectory`, `shardHome` and the
 recovery phase.
 
+## Direct connections between validators
+
+Votes and proposals go directly from one committee member to another. If two members cannot connect, the whole network slows down, although both look healthy to everybody else. `validator status` and `validator doctor` name the members this host cannot reach and since when, and `validator apply` (run by `join`) tests them before anything is bonded and warns. A member missing for less than a minute is only listed, as a restart takes that long; after that it is a warning. A member whose signature is on no recent certificate may be down for everybody (this is not proof, since a certificate holds only a quorum of signatures), so it is warned about only after ten minutes. A warning does not stop the command.
+
+With the container, `status` needs no extra flags; for `doctor` name the local root:
+
+```bash
+docker exec unicity-node ubft-validator status
+docker exec unicity-node handoff-ubft validator doctor --root-rpc http://127.0.0.1:26852
+```
+
+On a host installation give `--root-rpc` (or set `rootRpc` in `validator.json`) and `shardRpc`.
+
+A member that is down is unreachable from everywhere, and nothing is wrong on your side. The report says whether a recent certificate carries the member's root signature. If it does, the member is running and the path between your two hosts is broken. If it does not, the member may be down for everybody (this is not proof, since a certificate holds only a quorum of signatures): ask its operator before changing anything. A root signature says nothing about the shard node: if only the shard connection is missing, the member's shard node may be down, or the path to its shard port blocked.
+
+### Hosts in one provider subnet
+
+Some providers block direct traffic between two of their customers' hosts in the same subnet, while both are reachable from everywhere else. Suspect this when the unreachable member is running and its address is in your subnet. Get the address and ports from its operator, and keep other operators' addresses out of anything you publish.
+
+1. Test a TCP connection to its root and shard ports (27652 and 29252 with the container):
+
+   ```bash
+   for port in 27652 29252; do
+     timeout 5 bash -c "exec 3<>/dev/tcp/$PEER_IP/$port" && echo "$port open" || echo "$port blocked"
+   done
+   ```
+
+2. If it is blocked, send the traffic to that one host through the gateway instead of directly. Both operators do this, each for the other's address:
+
+   ```bash
+   ip route show default   # the gateway and the interface
+   sudo ip route add "$PEER_IP/32" via "$GATEWAY" dev "$IFACE"
+   ```
+
+   Check that the route is used; the answer must name the gateway (`via ...`):
+
+   ```bash
+   ip route get "$PEER_IP"
+   ```
+
+   Then repeat the test. To undo the change:
+
+   ```bash
+   sudo ip route del "$PEER_IP/32"
+   ```
+
+   The route is lost at reboot: add it to your distribution's network configuration.
+
+   A gateway may answer such traffic with ICMP redirects, which can send it back to the direct path. If `ip route get` shows the gateway but the test still fails, check whether the interface accepts redirects (`sysctl net.ipv4.conf.$IFACE.accept_redirects net.ipv4.conf.all.accept_redirects`).
+
+3. If it still fails, one of the two hosts needs to move to another subnet. Ask the provider, or order the host elsewhere.
+
 ## Rehearsal shell
 
 When rehearsing on a remote machine, use the assigned operator account and verify the host fingerprint through the operator’s authenticated channel. Keep services supervised across disconnects. Preserve the authority process, private volume and signing state through the acknowledged exclusion. If the authority process exits, follow [Authority loss](#authority-loss).
