@@ -7,6 +7,7 @@ store and signer custody.
 """
 import json
 import pathlib
+import tempfile
 import unittest
 from unittest import mock
 
@@ -885,6 +886,37 @@ class QualificationBuild(unittest.TestCase):
             source = (HERE / name).read_text()
             self.assertNotIn('qual_ubft', source, name)
             self.assertNotIn('checkpointqual', source, name)
+
+
+
+class EpochChange(unittest.TestCase):
+    """An election that changes nothing starts no epoch, so the gate raises every stake before it waits for one."""
+
+    def gate(self, base, sent='sent: 0xabc'):
+        g = checkpoint_live_gate.LiveGate.__new__(checkpoint_live_gate.LiveGate)
+        g.gen, g.compose = pathlib.Path(base), {}
+        (g.gen / 'network').mkdir()
+        (g.gen / 'network/vr-input.json').write_text(json.dumps({'pos': {'bondUnit': '100'}}))
+        g.r = mock.Mock(manifest={'validators': 4}, scrub=lambda text: text)
+        g.r.wait = lambda what, probe, seconds, every: probe() or probe()
+        g.rec = mock.Mock()
+        g.rec.home = lambda j, name: f'home{j}'
+        g.rec.status = lambda j, home, auth: {'stake': {'live': str(100 * j)}}
+        g.rec.cli.return_value = mock.Mock(stdout=sent)
+        return g
+
+    def test_every_stake_is_raised_before_the_wait(self):
+        with tempfile.TemporaryDirectory() as base, mock.patch.object(checkpoint_live_gate.vr_recover, 'authority_dir', return_value='auth'):
+            g = self.gate(base)
+            g.chain_position = mock.Mock(side_effect=[((3, 90), False), ((4, 1), False)])
+            self.assertEqual(g.wait_epoch_after(3, 60), (4, 1))
+            self.assertEqual([c.args for c in g.rec.cli.call_args_list],
+                             [(j, f'home{j}', 'validator', 'top-up', '--amount', '100', '--expected-principal', str(100 * j)) for j in range(1, 5)])
+
+    def test_a_raise_that_was_not_sent_fails(self):
+        with tempfile.TemporaryDirectory() as base, mock.patch.object(checkpoint_live_gate.vr_recover, 'authority_dir', return_value='auth'):
+            with self.assertRaisesRegex(RuntimeError, 'validator 1: the top-up was not sent'):
+                self.gate(base, sent='dry run: nothing sent').raise_stakes()
 
 
 if __name__ == '__main__':

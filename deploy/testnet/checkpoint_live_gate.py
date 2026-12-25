@@ -433,7 +433,26 @@ class LiveGate:
             (self.ev / 'replacement-at-timeout.log').write_text(self.r.scrub(self.logs(self.container('replacement')), True))
             raise
 
+    def raise_stakes(self):
+        """Every genesis validator adds one vote unit to its stake, and the next election installs the new weights in a new epoch. An election
+        that changes neither a member nor a weight starts no epoch, so a stage that needs one has to give it a change. All raise together:
+        with four seats a validator is at the quarter limit already, and its weight cannot rise alone."""
+        unit = int(json.loads((self.gen / 'network/vr-input.json').read_text())['pos']['bondUnit'])
+        raised = []
+        for j in range(1, self.r.manifest['validators'] + 1):
+            home, auth = self.rec.home(j, 'stake-operator'), vr_recover.authority_dir(self.gen, self.compose, j)
+            live = self.rec.status(j, home, auth)['stake']['live']
+            sent = self.rec.cli(j, home, 'validator', 'top-up', '--amount', str(unit), '--expected-principal', live,
+                                mounts=[(auth, '/home/authority:ro')])
+            if 'sent: 0x' not in sent.stdout:
+                raise RuntimeError(f'validator {j}: the top-up was not sent: {self.r.scrub(sent.stdout[-300:])}')
+            raised.append(f'validator{j} from {live}')
+        self.r.say(f'  every stake raised by {unit} for the next election: {", ".join(raised)}')
+
     def wait_epoch_after(self, epoch, seconds):
+        """A new epoch, caused by raised stakes."""
+        self.raise_stakes()
+
         def probe():
             at, _ = self.chain_position()
             return at if at and at[0] > epoch else None
@@ -584,9 +603,11 @@ class LiveGate:
         if boundary not in BOUNDARY_MODES:
             raise ValueError(f'boundary mode {boundary!r}: one of {BOUNDARY_MODES}')
         start, _ = self.chain_position()
+        r.expect(start is not None, 'an incumbent serves its committed certificate')
         need = 3 if boundary == 'previous' else 2          # `previous` takes one boundary back, so the chain must be one epoch further on
-        at = r.wait('the generation changes epoch (a boundary to build the archive from)',
-                    lambda: (p := self.chain_position()[0]) and p[0] > (start or (0, 0))[0] and p[0] >= need and p, 1800, every=5)
+        at = start
+        while at[0] <= start[0] or at[0] < need:
+            at = self.wait_epoch_after(at[0], 1800)        # a boundary to build the archive from
         time.sleep(BOUNDARY_SETTLE)   # the activation's entry and proof envelope are written a moment after the switch
         live = self.chain_position()[0]
         epoch = boundary_epoch(boundary, at[0], live[0] if live else at[0])
@@ -846,6 +867,7 @@ class LiveGate:
         # at once (a fault is the pass, not an early exit that then fails a read count).
         baseline, _ = self.chain_position()
         r.expect(baseline is not None, 'an incumbent serves its committed certificate when the copy starts')
+        self.raise_stakes()
         fault, reads, observed = None, 0, time.monotonic()
         position = baseline
         deadline = time.monotonic() + TWIN_SECONDS
@@ -1045,6 +1067,7 @@ class LiveGate:
         self.require_running()
         since = utc()
         at, _ = self.chain_position()
+        self.raise_stakes()
         new = self.r.wait(f'the next epoch after {at[0]} activates', lambda: (p := self.chain_position()[0]) and p[0] > at[0] and p, 1500, every=1)
         self.kill('replacement')
         self.mark('activation-crash-killed')
