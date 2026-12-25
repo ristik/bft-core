@@ -13,7 +13,8 @@ import (
 )
 
 // The registry counts its own results from 0 and an election module from 1.
-// The file holds both kinds as the contracts' registry returns them.
+// The file holds both kinds as the contracts' registry returns them. The contracts
+// produce it (xrepo/fixtures.json); this is a copy.
 func TestFirstRegistryRepairResult(t *testing.T) {
 	var file struct {
 		Election, Repair string
@@ -40,7 +41,9 @@ func TestFirstRegistryRepairResult(t *testing.T) {
 	require.NoError(t, err, "the registry's first own result has attempt 0")
 	require.EqualValues(t, continuity.Native, q.Authority)
 	require.Zero(t, q.Attempt)
-	require.Len(t, q.Primary, 16)
+	// the repair carries scheduled work with an unchanged committee
+	require.NotEmpty(t, q.Primary)
+	require.Len(t, q.Recovery, len(q.Primary))
 	require.NoError(t, q.verifySeatWeights(q.Primary))
 	require.NoError(t, q.verifySeatWeights(q.Recovery))
 	require.NoError(t, q.checkLimits(qualityMembers(q.Recovery), qualityMembers(q.Primary)))
