@@ -71,6 +71,9 @@ func DecodeBundle(raw []byte) (Bundle, q3format.Envelope, error) {
 	if len(b.Envelope) == 0 || b.Snapshot == nil {
 		return Bundle{}, q3format.Envelope{}, fmt.Errorf("%w: an envelope and a snapshot are required", ErrBundle)
 	}
+	if err := b.Snapshot.CheckStructure(); err != nil {
+		return Bundle{}, q3format.Envelope{}, errors.Join(ErrBundle, err)
+	}
 	env, err := q3format.DecodeEnvelope(b.Envelope)
 	if err != nil {
 		return Bundle{}, q3format.Envelope{}, errors.Join(ErrBundle, err)

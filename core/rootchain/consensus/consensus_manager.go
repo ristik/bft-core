@@ -1025,11 +1025,19 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 			if !ok {
 				return fmt.Errorf("root network received channel has been closed")
 			}
+			origin, now := x.takeOrigin(msg), time.Now()
+			// A message that lacks a part every message of its type has, or carries an oversized identifier, is dropped before anything
+			// reads it: the log line below, the parking of a later epoch's messages, the handlers and the evidence tap all rely on the
+			// structure. The root consensus network refuses such a message itself, right after decoding; this is the same check for
+			// every other network a manager is given.
+			if err := network.CheckStructure(msg); err != nil {
+				x.log.WarnContext(ctx, fmt.Sprintf("dropping a malformed %T", msg), logger.Error(err))
+				continue
+			}
 			x.log.LogAttrs(ctx, logger.LevelTrace, fmt.Sprintf("received %T", msg), logger.Data(msg))
 			// a proposal, vote or timeout of the next epoch, sent by a member that switched into it first, waits for this root's own
 			// switch unverified, within the bounds its authenticated sender has; it is handled by the successor's worker or dropped (#1086).
 			// Any later epoch's message from an authenticated root also tells a root that is behind to acquire the activation (PR 2).
-			origin, now := x.takeOrigin(msg), time.Now()
 			x.noteAhead(msg, origin, now)
 			if x.parkFuture(msg, origin, now) {
 				continue

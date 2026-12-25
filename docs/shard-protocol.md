@@ -39,6 +39,12 @@ sign, then set the field, never the reverse. `ZkProof` is empty for
 `proof_type = exec` (see the build plan §8) and populated once stateless or
 succinct validation is in use.
 
+A receiver checks the structure of a message right after decoding and
+refuses it, resetting the stream, when a required part is missing or an
+identifier is oversized: a `ShardID` is at most 4096 bits, a `NodeID` at most
+128 bytes, a request carries its `InputRecord`, and a handshake frame is at
+most 1024 bytes.
+
 `CertificationResponse.Status` is transport-level and is never hashed into
 the UC: `CertStatusOK` means the wrapped `UC` is newly certified;
 `CertStatusRequestInvalid` means the *request* was structurally rejected
