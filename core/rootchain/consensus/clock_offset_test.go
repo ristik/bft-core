@@ -29,49 +29,80 @@ func TestClockOffsetWarnings(t *testing.T) {
 		return c
 	}
 
+	// a warning takes two measurements in a row of one author
+	twice := func(c *clockOffsets, author string, seconds int64, others int) *clockWarning {
+		require.Nil(t, c.observe(author, seconds, others), "a single measurement")
+		return c.observe(author, seconds, others)
+	}
+
 	for _, seconds := range []int64{-1, 0, 1} {
-		require.Nil(t, newOffsets().observe("a", seconds, 3), "delay and rounding: %d", seconds)
+		c := newOffsets()
+		for range 3 {
+			require.Nil(t, c.observe("a", seconds, 3), "delay and rounding: %d", seconds)
+		}
 	}
 	for _, seconds := range []int64{-2, 2} {
 		c := newOffsets()
-		require.Equal(t, &clockWarning{author: "a", seconds: seconds}, c.observe("a", seconds, 3), "nothing to compare with yet")
+		require.Equal(t, &clockWarning{author: "a", seconds: seconds}, twice(c, "a", seconds, 3), "nothing to compare with yet")
 		require.Nil(t, c.observe("a", seconds, 3), "rate limited")
 		clock = clock.Add(clockOffsetWarnEvery)
 		require.NotNil(t, c.observe("a", seconds, 3))
 	}
+	// whole seconds make a steady offset read one apart; anything further apart, or on the other side, starts over
+	c := newOffsets()
+	require.Nil(t, c.observe("a", 7, 3))
+	require.NotNil(t, c.observe("a", 8, 3))
+	c = newOffsets()
+	require.Nil(t, c.observe("a", 7, 3))
+	require.Nil(t, c.observe("a", 4, 3))
+	require.Nil(t, c.observe("a", -4, 3))
 
 	// one author differs from the others: it is named
-	c := newOffsets()
+	c = newOffsets()
 	require.Nil(t, c.observe("b", 0, 3))
 	require.Nil(t, c.observe("c", -1, 3))
-	require.Equal(t, &clockWarning{author: "a", seconds: 7, agreed: 2}, c.observe("a", 7, 3))
+	require.Equal(t, &clockWarning{author: "a", seconds: 7, agreed: 2}, twice(c, "a", 7, 3))
 
 	// this root differs from most others, in either direction; the first of them is named before the second has been measured
 	for _, sign := range []int64{-1, 1} {
 		c = newOffsets()
-		require.Equal(t, &clockWarning{author: "a", seconds: 9 * sign}, c.observe("a", 9*sign, 3))
-		require.Equal(t, &clockWarning{own: true, seconds: 10 * sign}, sortedOwn(c.observe("b", 10*sign, 3), sign))
-		require.Nil(t, c.observe("c", 9*sign, 3), "rate limited as one warning about this root")
+		require.Equal(t, &clockWarning{author: "a", seconds: 9 * sign}, twice(c, "a", 9*sign, 3))
+		require.Equal(t, &clockWarning{own: true, seconds: 10 * sign}, sortedOwn(twice(c, "b", 10*sign, 3), sign))
+		require.Nil(t, twice(c, "c", 9*sign, 3), "rate limited as one warning about this root")
 	}
 
 	// roots off in opposite directions do not add up to this root being wrong
 	c = newOffsets()
-	require.NotNil(t, c.observe("a", 9, 3))
-	require.False(t, c.observe("b", -9, 3).own)
+	require.NotNil(t, twice(c, "a", 9, 3))
+	require.False(t, twice(c, "b", -9, 3).own)
 
 	// two differing roots of seven are not most of them, and with a single other root nothing tells which is wrong
 	c = newOffsets()
-	require.NotNil(t, c.observe("a", 9, 6))
-	require.False(t, c.observe("b", 9, 6).own)
-	require.False(t, newOffsets().observe("a", 9, 1).own)
+	require.NotNil(t, twice(c, "a", 9, 6))
+	require.False(t, twice(c, "b", 9, 6).own)
+	require.False(t, twice(newOffsets(), "a", 9, 1).own)
 
-	// old measurements are neither exported nor counted
+	// old measurements are neither exported, counted nor confirmed
 	c = newOffsets()
-	require.NotNil(t, c.observe("a", 9, 3))
+	require.NotNil(t, twice(c, "a", 9, 3))
 	require.Len(t, collectOffsets(c), 1)
 	clock = clock.Add(clockOffsetLifetime + time.Second)
 	require.Empty(t, collectOffsets(c))
-	require.False(t, c.observe("b", 9, 3).own)
+	require.Nil(t, c.observe("a", 9, 3))
+	require.False(t, twice(c, "b", 9, 3).own)
+}
+
+// After a 4 s interruption of this root's link the held up proposals of every other root arrive late at once and look like a slow clock here.
+// The next ones are on time again, so nothing is said.
+func TestClockOffsetsIgnoreANetworkInterruption(t *testing.T) {
+	c := newClockOffsets()
+	for _, author := range []string{"a", "b", "c"} {
+		require.Nil(t, c.observe(author, 0, 3))
+	}
+	for i, author := range []string{"a", "b", "c", "a", "b", "c"} {
+		late := []int64{-4, -4, -3, -2, -1, -1}[i]
+		require.Nil(t, c.observe(author, late, 3), "%s delayed %d s", author, -late)
+	}
 }
 
 // the median of two values is the upper one; make the expectation independent of the direction
@@ -128,11 +159,10 @@ func TestProposalClockOffsetIsMeasured(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		skew int64 // the receiver's clock minus the proposer's
-		warn bool
 	}{
-		{"delayed by a slow link and rounding", 1, false},
-		{"receiver behind", -30, true},
-		{"receiver ahead", 30, true},
+		{"delayed by a slow link and rounding", 1},
+		{"receiver behind", -30},
+		{"receiver ahead", 30},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newAnchorCluster(t)
@@ -158,7 +188,7 @@ func TestProposalClockOffsetIsMeasured(t *testing.T) {
 			sample, ok := receiver.manager.clockOffsets.samples[proposal.Block.Author]
 			require.True(t, ok)
 			require.Equal(t, -tc.skew, sample.seconds)
-			require.Equal(t, tc.warn, strings.Contains(logs.String(), "clock of another root differs"), logs.String())
+			require.NotContains(t, logs.String(), "clock of another root", "one measurement is not yet a warning")
 		})
 	}
 

@@ -15,12 +15,15 @@ import (
 
 // A proposal's block time is the clock of its author, so the difference to this root's clock at receipt shows whose clock is off, long
 // before the difference reaches MaxClockSkew. Message delay and whole-second times account for one second; the alert rule of
-// deploy/testnet/monitoring uses the same threshold.
+// deploy/testnet/monitoring uses the same threshold. A single large difference can also be a proposal that was held up, by an interrupted
+// link for example, so a root is warned only about an offset that two measurements in a row of the same author agree on.
 const (
 	clockOffsetWarnSeconds = 2
 	// clockOffsetLifetime bounds how long a measurement is exported and counted: an author that stops proposing does not stay reported.
 	clockOffsetLifetime  = 10 * time.Minute
 	clockOffsetWarnEvery = time.Minute
+	// clockOffsetAgreement is how far two measurements of a steady offset may differ: whole-second times.
+	clockOffsetAgreement = 1
 )
 
 type (
@@ -33,6 +36,8 @@ type (
 	clockSample struct {
 		seconds int64 // block time minus this root's clock: positive when the author is ahead of this root
 		at      time.Time
+		// confirmed: beyond the threshold, and so was the measurement before it, by about as much
+		confirmed bool
 	}
 	clockWarning struct {
 		own    bool   // this root's clock is the one that differs from most others
@@ -50,14 +55,16 @@ func newClockOffsets() *clockOffsets {
 	return &clockOffsets{now: time.Now, samples: map[string]clockSample{}, warned: map[string]time.Time{}}
 }
 
-// observe records one measurement and returns the warning it calls for, nil when there is none or one of its kind was given recently.
-// others is the number of committee members besides this root.
+// observe records one measurement and returns the warning it calls for, nil when there is none or one of its kind was given recently. Only
+// an offset confirmed by the author's previous measurement calls for one. others is the number of committee members besides this root.
 func (c *clockOffsets) observe(author string, seconds int64, others int) *clockWarning {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
-	c.samples[author] = clockSample{seconds: seconds, at: now}
-	if !offsetExceeds(seconds) {
+	last, measured := c.samples[author]
+	confirmed := measured && now.Sub(last.at) <= clockOffsetLifetime && offsetsAgree(last.seconds, seconds)
+	c.samples[author] = clockSample{seconds: seconds, at: now, confirmed: confirmed}
+	if !confirmed {
 		return nil
 	}
 	var same []int64 // roots that differ in the same direction as this one
@@ -68,7 +75,7 @@ func (c *clockOffsets) observe(author string, seconds int64, others int) *clockW
 			delete(c.samples, id)
 		case !offsetExceeds(s.seconds):
 			agreed++
-		case (s.seconds > 0) == (seconds > 0):
+		case s.confirmed && (s.seconds > 0) == (seconds > 0):
 			same = append(same, s.seconds)
 		}
 	}
@@ -88,6 +95,11 @@ func (c *clockOffsets) observe(author string, seconds int64, others int) *clockW
 
 func offsetExceeds(seconds int64) bool {
 	return seconds >= clockOffsetWarnSeconds || seconds <= -clockOffsetWarnSeconds
+}
+
+// offsetsAgree reports whether two measurements show the same offset beyond the threshold.
+func offsetsAgree(a, b int64) bool {
+	return offsetExceeds(a) && offsetExceeds(b) && (a > 0) == (b > 0) && a-b <= clockOffsetAgreement && b-a <= clockOffsetAgreement
 }
 
 func (c *clockOffsets) Describe(ch chan<- *prometheus.Desc) { ch <- clockOffsetDesc }

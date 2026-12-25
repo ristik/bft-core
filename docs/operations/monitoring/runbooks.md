@@ -77,7 +77,7 @@ Severity: warning.
 
 **What it means.** The block time of another root's proposals differs from this node's clock by 2 seconds or more for over 2 minutes. Above 5 seconds ahead a root refuses to vote for the block. Message delay and whole-second times account for at most about 1 second.
 
-**Confirm.** Graph `unicity_root_proposal_clock_offset_seconds` by `instance` and `author`. Positive: the author is ahead of this node. One root reporting most authors, all with the same sign: that root's own clock is wrong. Most roots reporting one author: that author's clock is wrong. The log says which (`clock is probably wrong`, or `the clock of another root differs`). Check the host with `chronyc tracking` or `timedatectl`, and `ubft validator doctor`.
+**Confirm.** Graph `unicity_root_proposal_clock_offset_seconds` by `instance` and `author`. Positive: the author is ahead of this node. One root reporting most authors, all with the same sign: that root's own clock is wrong. Most roots reporting one author: that author's clock is wrong. The log says which (`clock is probably wrong`, or `the clock of another root differs`), once two measurements in a row of an author agree; a single large value can be a proposal held up by an interrupted link. Check the host with `chronyc tracking` or `timedatectl`, and `ubft validator doctor`.
 
 **Fix.** Restore time synchronisation on the wrong host ([time synchronisation](../validator-handbook.md#time-synchronisation)). No restart is needed. A measurement is kept until the author's next proposal that carries its clock, at most 10 minutes.
 
