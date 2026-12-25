@@ -2,6 +2,7 @@
 paired devnet's VR_LANE guard (which must refuse before setup touches test-nodes)."""
 import itertools
 from contextlib import redirect_stderr
+import hashlib
 import io
 import json
 import os
@@ -467,6 +468,30 @@ class FreezeCommitExpiryGate(unittest.TestCase):
         self.assertIn(f'genesis_freeze_commit_expiry_release_digest={self.DIGEST}', params.split(','))
         params = self.vg.partition_params(3, self.MEASUREMENT)
         self.assertNotIn('genesis_freeze_commit_expiry_release_digest', params)
+
+    def test_the_default_digest_is_of_the_ubft_binary(self):
+        with tempfile.TemporaryDirectory() as d:
+            ubft = Path(d) / 'ubft'
+            ubft.write_bytes(b'a release')
+            digest = self.vg.freeze_commit_release_digest(ubft)
+        self.assertEqual(digest, '0x' + hashlib.sha256(b'a release').hexdigest())
+        self.assertIn(f'genesis_freeze_commit_expiry_release_digest={digest}', self.vg.partition_params(3, self.MEASUREMENT, digest).split(','))
+
+    def test_a_governed_genesis_is_refused_on_a_ureth_without_the_rule(self):
+        import generate
+
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / 'package'
+            argv = [str(HERE / 'generate.py'), '--out', str(out), '--captcha-sitekey', 'x',
+                    '--captcha-secret-file', str(Path(d) / 'absent'), '--vr-pos',
+                    '--governed-genesis', '--quality-profile', '1']
+            stderr = io.StringIO()
+            with patch.dict(generate.PINS, {'ureth': 'b' * 40}), patch.object(sys, 'argv', argv):
+                with redirect_stderr(stderr), self.assertRaises(SystemExit) as refused:
+                    generate.main()
+            self.assertEqual(refused.exception.code, 2, stderr.getvalue())
+            self.assertIn('needs a ureth that knows freeze-commit-expiry-v1-n24', stderr.getvalue())
+            self.assertFalse(out.exists())
 
     def test_a_recognizing_ureth_enables_the_opt_in(self):
         known = 'a' * 40

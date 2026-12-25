@@ -653,7 +653,7 @@ def build_parser(require_all=True):
                    f'release manifest\'s vr_recovery_after (default {TESTNET_VR_RECOVERY_AFTER}, a trial value; 0 turns the automatic exact recovery off, as the '
                    'manual vr-exactk-recover stage requires: its operator request must find the one recovery unused)')
     p.add_argument('--vr-fresh-measurement',dest='fresh_measurement',type=Path,help='independent #1215 hook measurement for the pinned release')
-    p.add_argument('--vr-freeze-commit-release-digest',help='genesis release digest for root Freeze/Commit expiry (epoch 1)')
+    p.add_argument('--vr-freeze-commit-release-digest',help='genesis release digest for root Freeze/Commit expiry (epoch 1). A --governed-genesis always has the rule; default: SHA-256 of --ubft')
     p.add_argument('--pos-contracts',type=Path,help='a clean unicity-pos-contracts checkout at the pinned commit (needs forge on PATH)')
     p.add_argument('--rpc-bind',default=operator_rpc.DEFAULT_BIND,help='bind address of the root and shard operator RPC listeners; loopback only (default 127.0.0.1): they have no authentication')
     p.add_argument('--pos-weights',default=None,help='proof-of-stake genesis weights, comma separated, one per validator (default all 1; the genesis rules accept only 1, see pos.genesis_weights)')
@@ -784,7 +784,7 @@ def main():
         if not a.prepare_for: p.error('--prepare-only needs --prepare-for with the final generation path')
     elif a.prepare_for:
         p.error('--prepare-for is only for --prepare-only')
-    if a.vr_freeze_commit_release_digest is not None:
+    if governed or a.vr_freeze_commit_release_digest is not None:
         try:
             vr_genesis.check_freeze_commit_ureth(PINS['ureth'])
         except vr_genesis.VRGenesisError as e:
@@ -881,6 +881,12 @@ def main():
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         p.error(str(error))
     quality_weights = []
+    if governed and a.vr_freeze_commit_release_digest is None:
+        # a governed genesis always ends a handover that was frozen and not committed by itself
+        try:
+            a.vr_freeze_commit_release_digest = vr_genesis.freeze_commit_release_digest(ubft)
+        except OSError as error:
+            p.error(f'Freeze/Commit expiry release digest: {error}')
     if governed:
         import governed_artifacts as artifacts
         try:

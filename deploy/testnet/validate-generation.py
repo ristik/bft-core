@@ -194,6 +194,9 @@ with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
             document = json.loads((target/'manifest.json').read_bytes())
             evidence = json.loads((target/'network/governed-genesis.json').read_bytes())
             assert evidence['sources'] == document['artifacts']['sources'] == records['sources']
+            # a governed genesis always carries the automatic end of a frozen, uncommitted handover
+            params = json.loads((target/'network/shard-conf-8_0.json').read_bytes())['partitionParams']
+            assert params.get('genesis_freeze_commit_expiry_release_digest') == vr_genesis.freeze_commit_release_digest(a.ubft.resolve())
             return document
 
         # Exercise the actual plan, standing consent, Solidity composition and

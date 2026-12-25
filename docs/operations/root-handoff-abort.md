@@ -82,14 +82,17 @@ separate operator approvals. An in-time Commit can still finalize through an
 empty old-epoch suffix after the cutoff. Pre-gate attempts use the signed
 Abort procedure above throughout their lifetime.
 
-On a fresh VR generation, the genesis EVM shard configuration can supply
-`genesis_freeze_commit_expiry_release_digest` as a nonzero 32-byte release
-digest. Genesis commits the rule as a latched epoch-1 schedule entry. Use the
-same authenticated genesis configuration on all roots. For a fresh deployment
-package, pass `--vr-pos --utb --governed-genesis --quality-profile 1 --vr-freeze-commit-release-digest DIGEST` to
-`deploy/testnet/generate.py` when generating the configuration.
+A governed genesis always has this rule. `deploy/testnet/generate.py
+--governed-genesis` puts `genesis_freeze_commit_expiry_release_digest` into the
+genesis EVM shard configuration, and genesis commits the rule as a latched
+epoch-1 schedule entry. Use the same authenticated genesis configuration on all
+roots. The digest is the SHA-256 of the `--ubft` binary, the release that
+carries the rule; `--vr-freeze-commit-release-digest DIGEST` records another
+one. A root does not check the digest: it decides by the rules its binary
+supports. A network generated without the rule keeps the signed Abort procedure
+above.
 
-The generator refuses the opt-in until `deploy/testnet/pins.json` pins a ureth
+The generator refuses to generate until `deploy/testnet/pins.json` pins a ureth
 that knows `freeze-commit-expiry-v1-n24` (ristik/ureth#127, listed in
 `vr_genesis.URETH_FREEZE_COMMIT_EXPIRY`). On the opted-in chain itself the
 genesis entry stays in the roots' schedule only. Governance cannot record the
