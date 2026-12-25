@@ -412,12 +412,14 @@ func TestStateAnswersBeingSentAreLimited(t *testing.T) {
 	require.EqualValues(t, 5*(24<<20), limit.bytes.Used()/(1<<20)*(1<<20))
 	require.ErrorIs(t, out.Send(t.Context(), state, receiver(true)), ErrSendLimit, "the bytes of all are limited")
 	close(release)
-	require.Eventually(t, func() bool {
+	allFree := func() bool {
 		limit.mu.Lock()
 		defer limit.mu.Unlock()
 		return limit.bytes.Used() == 0 && len(limit.busy) == 0 && limit.strangers == RootStateStrangers
-	}, 10*time.Second, 10*time.Millisecond)
+	}
+	require.Eventually(t, allFree, 10*time.Second, 10*time.Millisecond)
 	require.NoError(t, out.Send(t.Context(), state, strangers[2]))
+	require.Eventually(t, allFree, 10*time.Second, 10*time.Millisecond)
 }
 
 // The certificate of the largest supported committee, both of its parts signed by all, fits its frame with a wide margin.
