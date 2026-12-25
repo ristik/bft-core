@@ -46,6 +46,8 @@ The timer is absent from the signed wire format.
   `0x`-prefixed lowercase hex. Integers are JSON numbers; fields that may exceed 2^53 are decimal strings where the vector says so.
   Vectors are sorted by `(op, name)`.
 
+**Events and logs (note for integrators).** An event that VR or its holder emits during a system call (`applyRootRecords`, `elect`, `electWithQuality`) is in no receipt, `eth_getLogs` answer or logs bloom, because protocol operations get no receipt ([ADR 0004](../../adr/0004-reth-system-call-fee-profile.md)). Do not reconstruct registry state from logs; read the views. See [the validator handbook](../../operations/validator-handbook.md#registry-events-that-no-log-shows).
+
 ---
 
 ## 1. Canonical constants
@@ -107,7 +109,7 @@ rule) and *measured*.
 | `MAX_BASE_FEE` | `1 << 62` | existing |
 | partition ceiling | 64 | rule |
 | `--target-block-interval` | default 450 ms, ≥ 100 ms, < `LocalTimeout/2` | local, non-consensus |
-| `MaxClockSkew` / `LocalTimeout` | 30 s / 10 s | existing |
+| `MaxClockSkew` / `LocalTimeout` | 5 s / 10 s | existing |
 | ρ | 10⁻⁴ | **premise** |
 | `G_f` | 8, provisional | **premise** |
 | `τ_tgt` | 450 ms | **premise** |

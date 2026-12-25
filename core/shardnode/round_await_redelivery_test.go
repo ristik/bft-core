@@ -270,7 +270,7 @@ func (d *lateBlockDisseminator) Publish(ctx context.Context, round uint64, b sha
 	return d.inner.Publish(ctx, round, b)
 }
 
-func (d *lateBlockDisseminator) Await(ctx context.Context, round uint64) (shardnode.Block, error) {
+func (d *lateBlockDisseminator) Await(ctx context.Context, round uint64, leader string) (shardnode.Block, error) {
 	d.mu.Lock()
 	d.calls++
 	first := d.calls == 1
@@ -279,7 +279,7 @@ func (d *lateBlockDisseminator) Await(ctx context.Context, round uint64) (shardn
 		<-ctx.Done()
 		return shardnode.Block{}, ctx.Err()
 	}
-	return d.inner.Await(ctx, round)
+	return d.inner.Await(ctx, round, leader)
 }
 
 // The block that lands in the same instant as the repeat UC is taken by the short poll after the cancelled wait, and signed.

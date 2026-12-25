@@ -2,6 +2,8 @@
 paired devnet's VR_LANE guard (which must refuse before setup touches test-nodes)."""
 import itertools
 from contextlib import redirect_stderr
+import argparse
+import hashlib
 import io
 import json
 import os
@@ -142,6 +144,37 @@ class PinnedFixtureTable(unittest.TestCase):
         subprocess.run(self.argv, check=True)
         self.assertEqual(self.current.read_text(), current)
         self.assertIn('copy', json.loads(self.manifest.read_text())['sha256'])
+
+    def test_new_ureth_commit_with_the_same_tree(self):
+        host = Path(self.argv[-1])
+        package = self.manifest.parent
+        old = json.loads((package/'pins.json').read_text())['ureth']
+        admitted = [package/name for name in ('bridge_receipts.py', 'vr_genesis.py')]
+        for path in admitted:
+            path.write_text(f"URETH = '{old}'\n")
+        (host/'notes').write_text('not part of the host')
+        new = self.commit(host)
+        self.assertNotEqual(new, old)
+        self.assertNotEqual(subprocess.run(self.argv + ['--check'], capture_output=True).returncode, 0)
+        subprocess.run(self.argv, check=True)
+        subprocess.run(self.argv + ['--check'], check=True)
+        self.assertEqual(json.loads((package/'pins.json').read_text())['ureth'], new)
+        for path in admitted:
+            self.assertEqual(path.read_text(), f"URETH = '{new}'\n")
+
+        # a file that no longer names the old commit, then a changed host: refuse and write nothing
+        (host/'notes').write_text('again')
+        self.commit(host)
+        admitted[0].write_text('')
+        result = subprocess.run(self.argv, text=True, capture_output=True)
+        self.assertIn('check host admission in', result.stderr)
+        admitted[0].write_text(f"URETH = '{new}'\n")
+        (host/'Cargo.lock').write_text('another host')
+        self.commit(host)
+        result = subprocess.run(self.argv, text=True, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('ureth Cargo.lock changed', result.stderr)
+        self.assertEqual(json.loads((package/'pins.json').read_text())['ureth'], new)
 
     def test_wrong_contract_in_pinned_table(self):
         table = json.loads(self.table.read_text())
@@ -467,6 +500,114 @@ class FreezeCommitExpiryGate(unittest.TestCase):
         self.assertIn(f'genesis_freeze_commit_expiry_release_digest={self.DIGEST}', params.split(','))
         params = self.vg.partition_params(3, self.MEASUREMENT)
         self.assertNotIn('genesis_freeze_commit_expiry_release_digest', params)
+
+    def test_the_default_digest_is_of_the_ubft_binary(self):
+        with tempfile.TemporaryDirectory() as d:
+            ubft = Path(d) / 'ubft'
+            ubft.write_bytes(b'a release')
+            digest = self.vg.freeze_commit_release_digest(ubft)
+        self.assertEqual(digest, '0x' + hashlib.sha256(b'a release').hexdigest())
+        self.assertIn(f'genesis_freeze_commit_expiry_release_digest={digest}', self.vg.partition_params(3, self.MEASUREMENT, digest).split(','))
+
+    def test_a_governed_genesis_is_refused_on_a_ureth_without_the_rule(self):
+        import generate
+
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / 'package'
+            argv = [str(HERE / 'generate.py'), '--out', str(out), '--captcha-sitekey', 'x',
+                    '--captcha-secret-file', str(Path(d) / 'absent'), '--vr-pos',
+                    '--governed-genesis', '--quality-profile', '1']
+            stderr = io.StringIO()
+            with patch.dict(generate.PINS, {'ureth': 'b' * 40}), patch.object(sys, 'argv', argv):
+                with redirect_stderr(stderr), self.assertRaises(SystemExit) as refused:
+                    generate.main()
+            self.assertEqual(refused.exception.code, 2, stderr.getvalue())
+            self.assertIn('needs a ureth that knows freeze-commit-expiry-v1-n24', stderr.getvalue())
+            self.assertFalse(out.exists())
+
+    def test_an_existing_governed_package_must_carry_the_rule(self):
+        import utb_protocol
+
+        governed = {'protocol_revision': 4, 'protocol_config_id': '0x' + '11' * 32,
+                    'quorum_profile': utb_protocol.PROFILES[utb_protocol.GOVERNED_GENESIS]}
+        rule = {'genesis_freeze_commit_expiry_release_digest': self.DIGEST}
+        for name, utb, params, refused in (('with the rule', governed, rule, False),
+                                           ('without the rule', governed, {}, True),
+                                           ('ungoverned, without the rule', {}, {}, False)):
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                generation = Path(tmp)
+                (generation / 'network').mkdir()
+                (generation / 'manifest.json').write_text(json.dumps({'utb': utb}))
+                (generation / 'network/full-shard-conf.json').write_text(json.dumps({'partitionParams': params}))
+                # the package holds nothing else: one that passes the check stops at the next file it reads
+                result = subprocess.run([sys.executable, str(HERE / 'validate-generation.py'), '--generation', tmp,
+                                         '--ubft', '/absent', '--keygen', '/absent', '--b1genesis', '/absent'],
+                                        text=True, capture_output=True)
+                if refused:
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn('lacks the rule freeze-commit-expiry-v1-n24', result.stderr)
+                else:
+                    self.assertNotIn('freeze-commit-expiry', result.stderr)
+                    self.assertIn('network.json', result.stderr)
+
+    def test_generate_gives_a_governed_genesis_the_default_digest(self):
+        import generate
+        import governed_artifacts
+        import utb_protocol
+
+        class Stop(Exception):
+            pass
+
+        seen = []
+
+        def stop(args, _error):
+            seen.append(args.vr_freeze_commit_release_digest)
+            raise Stop
+
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            ubft = d / 'ubft'
+            ubft.write_text('#!/bin/sh\necho \'{"votes":[1,1,1,1]}\'\n')
+            ubft.chmod(0o700)
+            for name in ('captcha', 'fresh.json'):
+                (d / name).write_text('{}')
+            argv = [str(HERE / 'generate.py'), '--out', str(d / 'tn-test'), '--ubft', str(ubft), '--keygen', str(ubft),
+                    '--b1genesis', str(ubft), '--offline-validation', '--first-generation', '--captcha-sitekey', 'x',
+                    '--captcha-secret-file', str(d / 'captcha'), '--vr-pos', '--governed-genesis', '--quality-profile', '1',
+                    '--no-bridge-receipt-rule', '--pos-contracts', str(d), '--vr-fresh-measurement', str(d / 'fresh.json')]
+            with patch.object(sys, 'argv', argv), patch.object(generate.vr_genesis, 'git_commit', return_value=generate.PINS['vr-contracts']), \
+                    patch.object(generate, 'require_pinned_bft_tools'), patch.object(utb_protocol, 'require_binary'), \
+                    patch.object(governed_artifacts, 'checked_inputs'), patch.object(generate, 'load_image_records', stop), \
+                    self.assertRaises(Stop):
+                generate.main()
+            self.assertEqual(seen, [self.vg.freeze_commit_release_digest(ubft)])
+
+    def test_vr_genesis_gives_its_genesis_the_default_digest(self):
+        class Stop(Exception):
+            pass
+
+        seen = []
+
+        def run(*args):
+            if args[1:3] == ('shard-conf', 'generate'):
+                seen.extend(args[args.index('--partition-params') + 1].split(','))
+                raise Stop
+            return 'node'
+
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / 'ubft').write_bytes(b'a release')
+            (d / 'measurement.json').write_text(json.dumps(dict(self.MEASUREMENT, registry=self.vg.VR)))
+            (d / 'script').mkdir()
+            (d / 'script/vr-genesis.sh').touch()
+            args = argparse.Namespace(out=d / 'generation', ubft=d / 'ubft', contracts=d, freeze_commit_release_digest=None,
+                                      min_certified_block_interval_ms=0, ureth=None, pos=False, measurement=d / 'measurement.json',
+                                      generation=None, validators=1, chain_id=3)
+            with patch.object(self.vg, 'run', run), patch.object(self.vg, 'certified_block_interval_flags', return_value=[]), \
+                    self.assertRaises(Stop):
+                self.vg.plan(args, 5)
+            digest = self.vg.freeze_commit_release_digest(d / 'ubft')
+        self.assertIn(f'genesis_freeze_commit_expiry_release_digest={digest}', seen)
 
     def test_a_recognizing_ureth_enables_the_opt_in(self):
         known = 'a' * 40

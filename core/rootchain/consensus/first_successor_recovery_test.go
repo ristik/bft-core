@@ -2,7 +2,6 @@ package consensus
 
 import (
 	"testing"
-	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
@@ -130,9 +129,7 @@ func TestFirstSuccessorCheckpointPoll(t *testing.T) {
 	state, err := c.byID(id).manager.blockStore().GetState()
 	require.NoError(t, err)
 	require.Equal(t, a.Slot+1, state.CommittedHead.GetRound())
-	now := time.Now()
-	m.follow.requested, m.follow.until = id, now.Add(time.Second)
-	ok, _, err := m.beginPolledRecovery(t.Context(), state, messageOrigin{from: id, known: true}, now)
+	ok, err := m.beginPolledRecovery(state, messageOrigin{from: id, known: true})
 	require.NoError(t, err)
 	require.True(t, ok)
 	defer m.recovery.Clear()

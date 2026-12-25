@@ -760,6 +760,9 @@ func TestInProcessSwitchAccountsForEveryManagerField(t *testing.T) {
 		// and its poll state: the in-flight request and its deadline expire within one checkpoint-state interval, and the next poll overwrites
 		// both (as the recovery request bookkeeping is kept)
 		"follow",
+		// and the open requests for the state of another root: they expire by themselves, only let the network read an answer, and the answer is
+		// checked against the installed epoch
+		"states",
 		// the duty report's guard and the certified custody proof: per-process state, derived from the store and re-derivable after a switch.
 		// The reader itself is a binding of the process (the CLI installs it once at startup), so the successor must keep it or the custody
 		// duty would go missing on every epoch switch; its cooldown clock is per-process and is reset by nothing.
@@ -769,7 +772,7 @@ func TestInProcessSwitchAccountsForEveryManagerField(t *testing.T) {
 		// keeps all of them. The worker runs under Run's context (backfillCtx), so it dies with the process, not with the epoch: a
 		// reconstruction in flight at a switch goes on (TestCheckpointFollowerBackfillInFlightSurvivesAnInProcessSwitch), and its item, gap
 		// and anchor are durable or fixed when named. backfillActivation is a test seam, nil in production.
-		"backfillMu", "backfillSources", "backfillErr", "backfillTries", "backfillNext", "backfillWork", "backfillCtx", "backfillRunning",
+		"backfillMu", "backfillSources", "backfillPeers", "backfillErr", "backfillTries", "backfillNext", "backfillWork", "backfillCtx", "backfillRunning",
 		"backfillActivation",
 		"approvalSink", "judgeHook", "handoffMu", "handoffIntentGen", "switcher", "ctxMu", "ctxGen", "switchCtx", "workerRunning", "future", "switchDeclined", "origins", "acq",
 		// the durable signing-conflict fence (#1611) reads the operator's append-only record and nothing about the epoch: it is a binding of the
@@ -780,7 +783,9 @@ func TestInProcessSwitchAccountsForEveryManagerField(t *testing.T) {
 		// whatever epoch is installed when a peer answers, so an in-process switch moves it along instead of ending it
 		"resume",
 		"switchPublished", "rules", "upgrades", "log", "tracer", "deferredReady", "admitted", "vr", "vrRecordsForRound",
-		"mon", "votesMissed", "proposals", "roundTimeout", "handoffRefusedCnt", "handoffStallCnt", "stallNotes", "handoffTrial", "handoffSource", "memberOverride", "leaderCnt", "execMsgCnt", "execMsgDur", "voteCnt", "proposedCR", "qcSize", "qcVoters", "susVotes", "recoveryReq", "frontierFault", "addBlockDur",
+		// the clock measurements of other roots are per-process, keyed by author and dropped by age: a clock is not an epoch's
+		"clockOffsets",
+		"mon", "votesMissed", "proposals", "roundTimeout", "handoffRefusedCnt", "handoffStallCnt", "stallNotes", "handoffTrial", "handoffSource", "memberOverride", "leaderCnt", "execMsgCnt", "execMsgDur", "voteCnt", "proposedCR", "qcSize", "qcVoters", "susVotes", "recoveryReq", "frontierFault", "addBlockDur", "withheldCerts",
 		"autoRecoveryAfter", "autoRecoveryEvery", "autoRecoveryBeforeInstall"} // T_ack is the process's configuration; the other two are test seams
 	reset := []string{"pacemaker", "voteBuffer", "recovery", "lockCerts", "irReqBuffer", "retained", "leaderCheckedRound", "activity", "switchCheckedRound", "posQueue", "refused",
 		"missedRun", "lastTimeoutRound", "primaryCache", "v3Planned", "q3Staged", "q3StagedEVM", "residence", "deferred", "heldBack", "proposers", "handoffReady", "autoRecovery"}

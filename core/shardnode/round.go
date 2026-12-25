@@ -939,6 +939,12 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 		}
 		return fmt.Errorf("producing round %d block: %w", exp.Round, err)
 	}
+	if sizer, ok := r.executor.(BlockSizer); ok && leader != r.nodeID {
+		// The size is part of what this validator signs, so it is taken from the block, not from the leader's message.
+		if block.BlockSize, err = sizer.BlockSize(block); err != nil {
+			return fmt.Errorf("%w: size of the round %d block: %w", ErrProposalRejected, exp.Round, err)
+		}
+	}
 	if leader != r.nodeID && r.journal != nil {
 		if len(block.Raw) == 0 {
 			err := fmt.Errorf("%w: round %d proposal has no raw body to retain", ErrProposalRejected, exp.Round)
@@ -1938,7 +1944,7 @@ func (r *Round) produceBlock(ctx context.Context, head BlockRef, exp Expectation
 		defer watch(held, func() { cut(errAwaitSuperseded) })()
 	}
 	waitStart := time.Now()
-	block, err := r.disseminator.Await(waitCtx, exp.Round)
+	block, err := r.disseminator.Await(waitCtx, exp.Round, leader)
 	if traceWait {
 		waited := time.Since(waitStart)
 		outcome := "block"
@@ -1961,7 +1967,7 @@ func (r *Round) produceBlock(ctx context.Context, head BlockRef, exp Expectation
 	}
 	if err != nil && errors.Is(context.Cause(waitCtx), errAwaitSuperseded) {
 		pollCtx, pollCancel := context.WithTimeout(ctx, redeliveryPoll)
-		lateBlock, lateErr := r.disseminator.Await(pollCtx, exp.Round) // a block that landed in the same instant is still taken
+		lateBlock, lateErr := r.disseminator.Await(pollCtx, exp.Round, leader) // a block that landed in the same instant is still taken
 		pollCancel()
 		if lateErr == nil {
 			r.pacer.mark(time.Now())

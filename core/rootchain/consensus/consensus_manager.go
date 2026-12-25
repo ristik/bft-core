@@ -116,11 +116,13 @@ type (
 		// heldBack is what this root owes the current round because its gate was closed when it was asked (loop-owned, checkpoint_duties.go)
 		heldBack *silencedRound
 		follow   checkpointFollow
-		// backfillMu guards the suffix sources, the outcome of the last reconstruction attempt and its retry backoff; the sources are fixed
-		// at startup, the outcome is local (it is what the status endpoint reports, never a durable claim), and a failure is retried from the
+		states   stateRequests
+		// backfillMu guards the suffix sources, the outcome of the last reconstruction attempt and its retry backoff; the peers are listed
+		// anew for each attempt, the outcome is local (it is what the status endpoint reports, never a durable claim), and a failure is retried from the
 		// first round it owes on the next install, backing off so an unreachable source costs one attempt per interval.
 		backfillMu      sync.Mutex
-		backfillSources []SuffixSource
+		backfillSources []SuffixSource        // configured by the operator
+		backfillPeers   func() []SuffixSource // the roots to ask at this moment
 		backfillErr     string
 		backfillTries   int
 		backfillNext    time.Time
@@ -168,6 +170,7 @@ type (
 		voteBuffer map[string]*abdrc.VoteMsg
 		// the unicity_* metrics (VT-12, docs/operations/monitoring/metrics-catalogue.md); nil-safe
 		mon          *monitoring.Registry
+		clockOffsets *clockOffsets
 		votesMissed  *prometheus.CounterVec
 		proposals    prometheus.Counter
 		roundTimeout prometheus.Counter
@@ -271,15 +274,16 @@ type (
 		log    *slog.Logger
 		tracer trace.Tracer
 
-		leaderCnt   metric.Int64Counter
-		execMsgCnt  metric.Int64Counter
-		execMsgDur  metric.Float64Histogram
-		voteCnt     metric.Int64Counter
-		proposedCR  metric.Int64Counter
-		qcSize      metric.Int64Counter
-		qcVoters    metric.Int64Counter
-		susVotes    metric.Int64Counter
-		recoveryReq metric.Int64Counter
+		leaderCnt     metric.Int64Counter
+		execMsgCnt    metric.Int64Counter
+		execMsgDur    metric.Float64Histogram
+		voteCnt       metric.Int64Counter
+		withheldCerts metric.Int64Counter // shard certificates held back, see late_certificates.go
+		proposedCR    metric.Int64Counter
+		qcSize        metric.Int64Counter
+		qcVoters      metric.Int64Counter
+		susVotes      metric.Int64Counter
+		recoveryReq   metric.Int64Counter
 		// frontierFault counts the latch of the frontier fault (once per process)
 		frontierFault metric.Int64Counter
 		addBlockDur   metric.Float64Histogram
@@ -757,6 +761,11 @@ func (x *ConsensusManager) initMetrics(observe Observability) (err error) {
 		return fmt.Errorf("creating counter for frontier faults: %w", err)
 	}
 
+	x.withheldCerts, err = m.Int64Counter("shard.certificate.withheld", metric.WithDescription("Shard certificates not sent because their seal is at or after the start of the next root epoch"))
+	if err != nil {
+		return fmt.Errorf("creating counter for withheld shard certificates: %w", err)
+	}
+
 	x.initUnicityMetrics()
 	if x.pacemaker != nil {
 		x.pacemaker.roundEnded = x.roundEnded
@@ -1018,11 +1027,22 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 			if !ok {
 				return fmt.Errorf("root network received channel has been closed")
 			}
+			origin, now := x.takeOrigin(msg), time.Now()
+			// A message that lacks a part every message of its type has, or carries an oversized identifier, is dropped before anything
+			// reads it: the log line below, the parking of a later epoch's messages, the handlers and the evidence tap all rely on the
+			// structure. The root consensus network refuses such a message itself, right after decoding; this is the same check for
+			// every other network a manager is given.
+			if err := network.CheckStructure(msg); err != nil {
+				x.log.WarnContext(ctx, fmt.Sprintf("dropping a malformed %T", msg), logger.Error(err))
+				if _, ok := msg.(*abdrc.StateMsg); ok {
+					x.states.answered(origin.from, now) // it was the answer: a recovery need not wait for it any longer
+				}
+				continue
+			}
 			x.log.LogAttrs(ctx, logger.LevelTrace, fmt.Sprintf("received %T", msg), logger.Data(msg))
 			// a proposal, vote or timeout of the next epoch, sent by a member that switched into it first, waits for this root's own
 			// switch unverified, within the bounds its authenticated sender has; it is handled by the successor's worker or dropped (#1086).
 			// Any later epoch's message from an authenticated root also tells a root that is behind to acquire the activation (PR 2).
-			origin, now := x.takeOrigin(msg), time.Now()
 			x.noteAhead(msg, origin, now)
 			if x.parkFuture(msg, origin, now) {
 				continue
@@ -1032,9 +1052,19 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 			handled := time.Now()
 			var polledRecovery, used bool
 			var err error
-			if rsp, ok := msg.(*abdrc.StateMsg); ok {
+			switch rsp := msg.(type) {
+			case *abdrc.StateMsg:
 				x.checkResumeState(ctx, rsp, origin) // a resume cross-check reads every peer state it is given, solicited or not (#1611)
-				if polledRecovery, used, err = x.beginPolledRecovery(ctx, rsp, origin, now); errors.Is(err, errRecoveryWrite) {
+				if x.states.answered(origin.from, now) {
+					polledRecovery, err = x.beginPolledRecovery(rsp, origin)
+				}
+			case *abdrc.StateRequestMsg:
+				err = origin.names(rsp.NodeId)
+			case *abdrc.CommitCertRequestMsg:
+				err = origin.names(rsp.NodeId)
+			case *abdrc.CommitCertMsg:
+				used = true
+				if err = x.onCommitCert(ctx, rsp, origin, now); errors.Is(err, errRecoveryWrite) {
 					return err
 				}
 			}
@@ -1081,6 +1111,10 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 		case now := <-resumeTick:
 			x.pollResumeState(ctx, now)
 		case <-recoveryTick:
+			if x.states.arriving(time.Now()) {
+				x.recovery.postpone(recoveryTick)
+				break
+			}
 			if err := x.sendRecoveryBatch(ctx, x.recovery.retry(recoveryTick)); err != nil {
 				x.log.WarnContext(ctx, "retrying recovery request", logger.Error(err))
 			}
@@ -1148,6 +1182,8 @@ func (x *ConsensusManager) handleRootNetMsg(ctx context.Context, msg any) (rErr 
 		return x.onTimeoutMsg(ctx, mt)
 	case *abdrc.StateRequestMsg:
 		return x.onStateReq(ctx, mt)
+	case *abdrc.CommitCertRequestMsg:
+		return x.onCommitCertReq(ctx, mt)
 	case *abdrc.StateMsg:
 		return x.onStateResponse(ctx, mt)
 	case *abdrc.HandoffApprovalMsg:
@@ -1820,6 +1856,8 @@ func (x *ConsensusManager) onProposalMsg(ctx context.Context, proposal *abdrc.Pr
 	if err := proposal.Verify(x.trustBaseStore); err != nil {
 		return fmt.Errorf("invalid proposal: %w", err)
 	}
+	// measured before anything can refuse the proposal: a root whose clock is behind refuses them and still has to learn why
+	x.noteClockOffset(ctx, proposal.Block)
 	x.observeSignature(proposal.Block.Author, proposal.Block.Epoch, proposal.Block.Round, nil)
 	if err := x.noteOwnProposal(proposal); err != nil {
 		return err
@@ -2007,12 +2045,8 @@ func (x *ConsensusManager) processQC(ctx context.Context, qc *drctypes.QuorumCer
 	x.observeVR() // the residence rule's clock starts when this root first holds a committed opening
 	// a checkpoint-started root that follows consensus names the rounds it owes from its own commits, not only from installs
 	x.continueBackfill(ctx)
-	if shouldSendCertificateBatch(x.params.NetworkProfileVersion, certs) {
-		select {
-		case <-ctx.Done():
-			return nil // node is exiting certificates have been stored and we are done
-		case x.ucSink <- certs: // trigger update to partition nodes
-		}
+	if !x.handOverCertificates(ctx, certs) {
+		return nil // node is exiting certificates have been stored and we are done
 	}
 
 	if !x.pacemaker.AdvanceRoundQC(ctx, qc) {
@@ -2455,7 +2489,7 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 		x.log.WarnContext(ctx, "cannot read proposal parent timestamp", logger.Error(err))
 		return
 	}
-	timestamp := proposalTimestamp(types.NewTimestamp(), parent.EarliestChildTime())
+	timestamp := proposalTimestamp(x.safety.now(), parent.EarliestChildTime())
 	if oldSuffix && x.blockStore().DerivedRules() { // the time stands still from the final handoff record on (storage.ErrHandoffSuffixTime)
 		timestamp = parent.BlockData.Timestamp
 	}
@@ -2600,7 +2634,7 @@ func (x *ConsensusManager) onStateReq(ctx context.Context, req *abdrc.StateReque
 	if err != nil {
 		return fmt.Errorf("invalid receiver identifier %q: %w", req.NodeId, err)
 	}
-	stateMsg, err := x.blockStore().GetState()
+	stateMsg, err := x.blockStore().RecoveryAnswer(req.Round)
 	if err != nil {
 		return fmt.Errorf("creating state message: %w", err)
 	}
@@ -3080,7 +3114,7 @@ func (x *ConsensusManager) sendRecoveryBatch(ctx context.Context, peers []peer.I
 		return nil
 	}
 	x.recoveryReq.Add(ctx, 1)
-	if err := x.net.Send(ctx, &abdrc.StateRequestMsg{NodeId: x.id.String()}, peers...); err != nil {
+	if err := x.askForState(ctx, peers); err != nil {
 		return fmt.Errorf("failed to send recovery request: %w", err)
 	}
 	return nil

@@ -349,6 +349,9 @@ func (j ProposalJournal) RetainCandidate(ctx context.Context, b shardnode.Block,
 		}
 	}
 	if !bytes.Equal(b.ParentHash, p.Parent.Hash) {
+		if !locallyBuilt {
+			return fmt.Errorf("%w: candidate parent differs from held executor head", shardnode.ErrProposalRejected)
+		}
 		return fmt.Errorf("configuredadmission: candidate parent differs from held executor head")
 	}
 	err := j.Store.PutJournalCandidate(ctx, j.Context, j.Limits, configuredprogress.JournalCandidate{
@@ -373,7 +376,9 @@ func (j ProposalJournal) RetainCandidate(ctx context.Context, b shardnode.Block,
 	if locallyBuilt && errors.Is(err, configuredprogress.ErrLocalProposalConflict) {
 		return fmt.Errorf("%w: %v", shardnode.ErrLeaderProposalConflict, err)
 	}
-	if !locallyBuilt && errors.Is(err, configuredprogress.ErrConflict) {
+	if !locallyBuilt && (errors.Is(err, configuredprogress.ErrConflict) || errors.Is(err, configuredprogress.ErrBounds)) {
+		// The leader chose the candidate, so one that conflicts or does not fit is no fault of this node: it abstains from the round. A
+		// journal that is itself over its bounds still stops the node when the next certificate is admitted.
 		return fmt.Errorf("%w: %v", shardnode.ErrProposalRejected, err)
 	}
 	return err

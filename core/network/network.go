@@ -3,6 +3,7 @@ package network
 import (
 	"bufio"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -39,6 +40,13 @@ type (
 		// opened or the message not written, mostly the Timeout running out on a loaded host), while the host is still connected to the
 		// receiver. Each attempt has its own Timeout; a receiver that is not connected (down, or never reached) gets no retry.
 		Retries int
+		// MinRate, when non-zero, is the slowest rate in bytes per second a message is sent at: its size at this rate is added to Timeout.
+		MinRate uint64
+		// MaxFrameSize, when non-zero, is the receivers' limit: a message with a larger encoding is not sent, and Send returns
+		// ErrFrameTooLarge.
+		MaxFrameSize uint64
+		// Limit, when set, bounds the messages being sent. One over it is not sent, and Send returns ErrSendLimit.
+		Limit *SendLimit
 	}
 
 	ReceiveProtocolDescription struct {
@@ -64,15 +72,24 @@ type (
 		// when non-zero, frames with CBOR payload larger than this are rejected before
 		// allocation and the payload must be consumed exactly.
 		MaxFrameSize uint64
-		// Ingress, with MaxFrameSize, reserves each frame's declared bytes before its payload is read and keeps the reservation
+		// Ingress, with MaxFrameSize, reserves each frame's bytes before they are read and keeps the reservation
 		// while the message is queued, until the consumer takes it from ReceivedChannel. Register it before ReceivedChannel is called.
 		Ingress *IngressBudget
+		// Grace and MinRate, when set, replace the fixed read deadline of a stream for frames that may take long: a sender that at any time
+		// after Grace is behind MinRate bytes per second is cut off.
+		Grace   time.Duration
+		MinRate uint64
+		// OneFrame ends a stream after its first message, so that every message needs its own admission.
+		OneFrame bool
 	}
 
 	sendProtocolData struct {
 		protocolID string
 		timeout    time.Duration // per receiver timeout, ie when sending batch this is for each msg!
 		retries    int           // more attempts per receiver after an undelivered one (SendProtocolDescription.Retries)
+		minRate    uint64        // SendProtocolDescription.MinRate
+		maxFrame   uint64        // SendProtocolDescription.MaxFrameSize
+		limit      *SendLimit    // SendProtocolDescription.Limit
 	}
 
 	Observability interface {
@@ -93,9 +110,12 @@ type LibP2PNetwork struct {
 	receivedMsgs  chan any // messages from LibP2PNetwork sent to this peer
 	tracer        trace.Tracer
 	log           *slog.Logger
+	refused       metric.Int64Counter // frames refused before their payload was read
 
 	// limits the log of streams rejected by a ReceiveProtocolDescription.AdmitPeer callback
 	rejectLog rateLimitedLog
+	// malformedLog limits the log lines about messages refused for their structure (StructureChecker)
+	malformedLog rateLimitedLog
 
 	// rootGate, on a root consensus network, admits and prioritizes received proposals (SetRootConsensusGate, #1113)
 	rootGate *rootGate
@@ -192,7 +212,12 @@ func NewLibP2PNetwork(self *Peer, capacity uint, obs Observability) (*LibP2PNetw
 		return nil, errors.New("peer is nil")
 	}
 
+	refused, err := obs.Meter("LibP2PNetwork").Int64Counter("p2p.refused_frames", metric.WithDescription("Number of received frames refused before their payload was read"))
+	if err != nil {
+		return nil, fmt.Errorf("creating counter for refused frames: %w", err)
+	}
 	n := &LibP2PNetwork{
+		refused:       refused,
 		self:          self,
 		sendProtocols: make(map[reflect.Type]*sendProtocolData),
 		receivedMsgs:  make(chan any, capacity),
@@ -283,12 +308,47 @@ func (n *LibP2PNetwork) SendMsgs(ctx context.Context, messages MsgQueue, receive
 }
 
 func (n *LibP2PNetwork) sendAsync(ctx context.Context, protocol *sendProtocolData, msg any, receivers []peer.ID) error {
+	if protocol.limit != nil { // before the message is encoded
+		return n.sendLimited(ctx, protocol, msg, receivers)
+	}
+	return n.sendEncoded(ctx, protocol, msg, receivers, nil)
+}
+
+// sendLimited sends to each receiver on its own, within the protocol's limit.
+func (n *LibP2PNetwork) sendLimited(ctx context.Context, protocol *sendProtocolData, msg any, receivers []peer.ID) (rErr error) {
+	for _, receiver := range receivers {
+		done, err := protocol.limit.begin(receiver)
+		if err == nil {
+			err = n.sendEncoded(ctx, protocol, msg, []peer.ID{receiver}, done)
+		}
+		if err != nil {
+			rErr = errors.Join(rErr, fmt.Errorf("%s to %s: %w", protocol.protocolID, receiver, err))
+		}
+	}
+	return rErr
+}
+
+// sendEncoded calls done, when set, once the message to the only receiver is sent or given up.
+func (n *LibP2PNetwork) sendEncoded(ctx context.Context, protocol *sendProtocolData, msg any, receivers []peer.ID, done *limitedSend) error {
 	ctx, span := n.tracer.Start(ctx, "LibP2PNetwork.sendAsync")
 	defer span.End()
+	started := false
+	defer func() {
+		if !started {
+			done.end()
+		}
+	}()
 
 	data, err := serializeMsg(msg)
 	if err != nil {
 		return fmt.Errorf("serializing message: %w", err)
+	}
+	if payload, _ := binary.Uvarint(data); protocol.maxFrame > 0 && payload > protocol.maxFrame {
+		return fmt.Errorf("%w: %s of %d bytes, the limit is %d", ErrFrameTooLarge, protocol.protocolID, payload, protocol.maxFrame)
+	}
+
+	if err := done.charge(int64(len(data))); err != nil {
+		return err
 	}
 
 	for _, receiver := range receivers {
@@ -301,7 +361,9 @@ func (n *LibP2PNetwork) sendAsync(ctx context.Context, protocol *sendProtocolDat
 			}
 			continue
 		}
+		started = true
 		go func(host *Peer, receiverID peer.ID) {
+			defer done.end()
 			ctx, span := n.tracer.Start(ctx, "LibP2PNetwork.sendAsync.func", trace.WithNewRoot(), trace.WithLinks(trace.LinkFromContext(ctx)), trace.WithAttributes(attribute.String("protocol", protocol.protocolID)))
 			defer span.End()
 			// network nodes
@@ -340,7 +402,7 @@ func (n *LibP2PNetwork) sendWithRetries(ctx context.Context, host *Peer, protoco
 				return faultErr
 			}
 		}
-		sendCtx, cancel := context.WithTimeout(ctx, protocol.timeout)
+		sendCtx, cancel := context.WithTimeout(ctx, protocol.timeout+atRate(uint64(len(data)), protocol.minRate))
 		defer cancel()
 		if err := n.sendData(sendCtx, host, protocol.protocolID, data, receiverID); err != nil {
 			return err
@@ -361,6 +423,36 @@ func (n *LibP2PNetwork) sendWithRetries(ctx context.Context, host *Peer, protoco
 		err = attempt(libp2pNetwork.WithNoDial(ctx, "repeat of an undelivered consensus message"))
 	}
 	return attempts, err
+}
+
+// ErrFrameTooLarge is a message, sent or received, over the frame limit of its protocol.
+var ErrFrameTooLarge = errors.New("frame over the limit of its protocol")
+
+// atRate is how long n bytes take at rate bytes per second, zero without a rate.
+func atRate(n, rate uint64) time.Duration {
+	if rate == 0 {
+		return 0
+	}
+	return time.Duration(float64(n) / float64(rate) * float64(time.Second))
+}
+
+// pacedReader reads a stream whose sender must keep to a minimum rate: before every read the deadline is set to when the bytes read so far,
+// and one more chunk, have to be there.
+type pacedReader struct {
+	libp2pNetwork.Stream
+	start time.Time
+	grace time.Duration
+	rate  uint64
+	n     uint64
+}
+
+func (r *pacedReader) Read(p []byte) (int, error) {
+	if err := r.SetReadDeadline(r.start.Add(r.grace + atRate(r.n+frameReadChunk, r.rate))); err != nil {
+		return 0, err
+	}
+	n, err := r.Stream.Read(p)
+	r.n += uint64(n) /* #nosec G115 not negative */
+	return n, err
 }
 
 // ErrNotDelivered marks a send whose delivery is not confirmed: the stream was not opened, or writing the message failed. After a failed
@@ -461,6 +553,30 @@ func (l *rateLimitedLog) allow(now time.Time) (bool, uint64) {
 	return true, n
 }
 
+// StructureChecker is implemented by a message type that can tell whether a decoded value has every part that each valid value of the
+// type has (a body, the nested parts, no missing list entries) and no identifier far beyond any real one. A decoder turns an absent part
+// into a nil pointer or a nil entry and takes an identifier of any length, so the network asks every received message that implements it
+// right after decoding and refuses one that fails, before it is queued. The check is about structure only: it must be cheap, must not
+// panic on any decoded value, and must not refuse a message its validation accepts.
+type StructureChecker interface {
+	CheckStructure() error
+}
+
+// CheckStructure is the structure check of a message that has one; any other value passes. A consumer whose network may be another one
+// than this (a test network, a wrapper) calls it itself before it reads a received message.
+func CheckStructure(msg any) error {
+	if c, ok := msg.(StructureChecker); ok {
+		return c.CheckStructure()
+	}
+	return nil
+}
+
+func (n *LibP2PNetwork) logMalformed(protocolID string, from peer.ID, err error) {
+	if ok, suppressed := n.malformedLog.allow(time.Now()); ok {
+		n.log.Warn(fmt.Sprintf("refused a malformed %q message from peer %s (%d similar refusals not logged)", protocolID, from, suppressed), logger.Error(err))
+	}
+}
+
 func (n *LibP2PNetwork) logRejectedPeer(protocolID string, from peer.ID) {
 	if ok, suppressed := n.rejectLog.allow(time.Now()); ok {
 		n.log.Warn(fmt.Sprintf("rejected %q stream from peer %s that is not admitted (%d similar rejections not logged)", protocolID, from, suppressed))
@@ -532,7 +648,8 @@ func (n *LibP2PNetwork) Delivered(msg any) {
 	}
 }
 
-func (n *LibP2PNetwork) streamHandlerForProtocol(protocolID string, ctor func() any, maxFrame uint64, admit, revalidate func(peer.ID) bool, ingress *IngressBudget) libp2pNetwork.StreamHandler {
+func (n *LibP2PNetwork) streamHandlerForProtocol(p ReceiveProtocolDescription) libp2pNetwork.StreamHandler {
+	protocolID, ctor, maxFrame, admit, revalidate, ingress := p.ProtocolID, p.TypeFn, p.MaxFrameSize, p.AdmitPeer, p.RevalidatePeer, p.Ingress
 	return func(s libp2pNetwork.Stream) {
 		success := false
 		defer func() {
@@ -558,6 +675,9 @@ func (n *LibP2PNetwork) streamHandlerForProtocol(protocolID string, ctor func() 
 			return
 		}
 		reader := bufio.NewReader(s)
+		if p.MinRate > 0 {
+			reader = bufio.NewReaderSize(&pacedReader{Stream: s, start: time.Now(), grace: p.Grace, rate: p.MinRate}, frameReadChunk)
+		}
 		remote := s.Conn().RemotePeer()
 		for {
 			// admission is decided on the authenticated peer before a frame is read, and again for
@@ -574,9 +694,17 @@ func (n *LibP2PNetwork) streamHandlerForProtocol(protocolID string, ctor func() 
 				var length uint64
 				if length, err = readFrameLength(reader, maxFrame); err == nil {
 					frame = length
+					if ingress.shared {
+						charge = ingressCharge{peer: remote}
+						if err = readFrameInSteps(reader, msg, length, chargeStep, func(more int64) error { return ingress.grow(&charge, more) }); err != nil {
+							ingress.release(charge)
+						}
+						break
+					}
 					var ok bool
 					if charge, ok = ingress.reserve(remote, int64(length)); !ok { /* #nosec G115 bounded by maxFrame */
 						n.log.Warn(fmt.Sprintf("refusing a %d byte %q frame from %s: ingress budget exhausted", length, protocolID, remote))
+						n.countRefused(protocolID, "budget")
 						return
 					}
 					if err = readFramePayload(reader, msg, length); err != nil {
@@ -594,7 +722,21 @@ func (n *LibP2PNetwork) streamHandlerForProtocol(protocolID string, ctor func() 
 				if errors.Is(err, io.EOF) {
 					break
 				}
-				n.log.Warn(fmt.Sprintf("reading %q message", protocolID), logger.Error(err))
+				n.log.Warn(fmt.Sprintf("reading %q message from %s", protocolID, remote), logger.Error(err))
+				if errors.Is(err, ErrFrameTooLarge) {
+					n.countRefused(protocolID, "size")
+				} else if errors.Is(err, errIngressBudget) {
+					n.countRefused(protocolID, "budget")
+				}
+				return
+			}
+			// a message that lacks a part every message of its type has, or carries an oversized identifier, is refused here, decoded and
+			// not yet visible to anybody: the consumer, its handlers, its logging and its taps never see it (the stream is reset)
+			if err = CheckStructure(msg); err != nil {
+				if ingress != nil {
+					ingress.release(charge)
+				}
+				n.logMalformed(protocolID, remote, err)
 				return
 			}
 			// the check above ran before a possibly long wait for this frame: the peer may have been
@@ -619,9 +761,16 @@ func (n *LibP2PNetwork) streamHandlerForProtocol(protocolID string, ctor func() 
 				n.log.Warn(fmt.Sprintf("failed to process message: %v", err))
 				return
 			}
+			if p.OneFrame {
+				break
+			}
 		}
 		success = true
 	}
+}
+
+func (n *LibP2PNetwork) countRefused(protocolID, reason string) {
+	n.refused.Add(context.Background(), 1, metric.WithAttributes(attribute.String("protocol", protocolID), attribute.String("reason", reason)))
 }
 
 func (n *LibP2PNetwork) receivedMsg(from peer.ID, protocolID string, msg any) error {
@@ -700,7 +849,7 @@ func (n *LibP2PNetwork) registerReceiveProtocol(protoc ReceiveProtocolDescriptio
 		n.ingress = append(n.ingress, protoc.Ingress)
 		n.ingressMu.Unlock()
 	}
-	n.self.RegisterProtocolHandler(protoc.ProtocolID, n.streamHandlerForProtocol(protoc.ProtocolID, protoc.TypeFn, protoc.MaxFrameSize, protoc.AdmitPeer, protoc.RevalidatePeer, protoc.Ingress))
+	n.self.RegisterProtocolHandler(protoc.ProtocolID, n.streamHandlerForProtocol(protoc))
 	return nil
 }
 
@@ -745,7 +894,8 @@ func (n *LibP2PNetwork) registerSendProtocol(protocol SendProtocolDescription) e
 	if protocol.Retries < 0 {
 		return fmt.Errorf("negative retry count is not allowed, got %d for %s", protocol.Retries, protocol.ProtocolID)
 	}
-	spx := &sendProtocolData{protocolID: protocol.ProtocolID, timeout: protocol.Timeout, retries: protocol.Retries}
+	spx := &sendProtocolData{protocolID: protocol.ProtocolID, timeout: protocol.Timeout, retries: protocol.Retries,
+		minRate: protocol.MinRate, maxFrame: protocol.MaxFrameSize, limit: protocol.Limit}
 	n.sendProtocols[typ] = spx
 	n.sendProtocols[reflect.PointerTo(typ)] = spx
 	return nil

@@ -389,6 +389,38 @@ func firstVote(tc *rctypes.TimeoutCert) *rctypes.TimeoutVote {
 	return nil
 }
 
+// The last signature is a vote in a round that was entered by a timeout certificate: the root starts in that round again (review of #1850).
+func TestHardStopKeepsTheRoundOfAVote(t *testing.T) {
+	replicas, anchor, _ := newAnchorReplicasWith(t, anchorOptions{splitDB: true}, 4)
+	c := startAnchorCluster(t, replicas, anchor)
+	for range 5 {
+		c.advance()
+	}
+	advanceByTimeouts(c) // the next proposal follows a timeout certificate
+	proposal := c.proposals[len(c.proposals)-1]
+	require.NotNil(t, proposal.LastRoundTc)
+	c.advance() // everyone votes for it
+	checked := 0
+	for _, root := range replicas {
+		voted := mustRound(t, root.db.GetHighestVotedRound)
+		if voted != proposal.Block.Round {
+			continue
+		}
+		checked++
+		kept, err := root.db.RoundTC()
+		require.NoError(t, err)
+		require.Equal(t, proposal.Block.Round-1, kept.GetRound())
+		root.manager.pacemaker.Stop()
+		m, _ := startFrom(t, root, lockImage(t, root.dbPath), nil)
+		require.NoError(t, restoreOnly(t, m))
+		require.NoError(t, m.startContext(t.Context()))
+		require.Equal(t, voted, m.pacemaker.GetCurrentRound())
+		_, err = m.blockStore().Block(voted)
+		require.NoError(t, err)
+	}
+	require.NotZero(t, checked, "somebody voted in the round after the timeout")
+}
+
 // A root that timed out in a round without a vote there is in that round again after an unclean stop, also if it did not vote for the block of
 // the certificate it signed the timeout with: its lock is lower, so the lock does not show that something is missing.
 func TestHardStopKeepsTheRoundOfAQuorumCertificate(t *testing.T) {
