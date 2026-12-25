@@ -1033,6 +1033,9 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 			// every other network a manager is given.
 			if err := network.CheckStructure(msg); err != nil {
 				x.log.WarnContext(ctx, fmt.Sprintf("dropping a malformed %T", msg), logger.Error(err))
+				if _, ok := msg.(*abdrc.StateMsg); ok {
+					x.states.answered(origin.from, now) // it was the answer: a recovery need not wait for it any longer
+				}
 				continue
 			}
 			x.log.LogAttrs(ctx, logger.LevelTrace, fmt.Sprintf("received %T", msg), logger.Data(msg))
