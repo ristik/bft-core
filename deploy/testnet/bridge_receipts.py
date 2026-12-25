@@ -62,6 +62,8 @@ RULE_URETH_RELEASES = {
     'e4ed4a2a9b7fe2a7d5c57964b1f12a7e225b4c82': '422dafcc14962a93e918b63239657ad86d8ca3d338721e6dfb6b7368c4c0722b',
     # Ureth #159 checks counted members in the service evidence. The receipt rule and Cargo.lock are unchanged.
     '9137a57125fc2982d33683fa57711be46d75df36': '422dafcc14962a93e918b63239657ad86d8ca3d338721e6dfb6b7368c4c0722b',
+    # Ureth #160 keeps the block-hash history and knows the fresh flag of CERT_BATCH_V2. The receipt rule is unchanged, Cargo.lock names one more dependency of the execution crate.
+    '29be4d8c9052e7e0858dd2446a41eb44b7e949b9': '171ed3c478c883967fe7f26b4378802b4821109717513d83d36a78114345163a',
 }
 
 VR = '0xff00000000000000000000000000000000000003'
