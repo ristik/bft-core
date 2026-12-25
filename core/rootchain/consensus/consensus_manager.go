@@ -169,6 +169,7 @@ type (
 		voteBuffer map[string]*abdrc.VoteMsg
 		// the unicity_* metrics (VT-12, docs/operations/monitoring/metrics-catalogue.md); nil-safe
 		mon          *monitoring.Registry
+		clockOffsets *clockOffsets
 		votesMissed  *prometheus.CounterVec
 		proposals    prometheus.Counter
 		roundTimeout prometheus.Counter
@@ -1851,6 +1852,8 @@ func (x *ConsensusManager) onProposalMsg(ctx context.Context, proposal *abdrc.Pr
 	if err := proposal.Verify(x.trustBaseStore); err != nil {
 		return fmt.Errorf("invalid proposal: %w", err)
 	}
+	// measured before anything can refuse the proposal: a root whose clock is behind refuses them and still has to learn why
+	x.noteClockOffset(ctx, proposal.Block)
 	x.observeSignature(proposal.Block.Author, proposal.Block.Epoch, proposal.Block.Round, nil)
 	if err := x.noteOwnProposal(proposal); err != nil {
 		return err
@@ -2482,7 +2485,7 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 		x.log.WarnContext(ctx, "cannot read proposal parent timestamp", logger.Error(err))
 		return
 	}
-	timestamp := proposalTimestamp(types.NewTimestamp(), parent.EarliestChildTime())
+	timestamp := proposalTimestamp(x.safety.now(), parent.EarliestChildTime())
 	if oldSuffix && x.blockStore().DerivedRules() { // the time stands still from the final handoff record on (storage.ErrHandoffSuffixTime)
 		timestamp = parent.BlockData.Timestamp
 	}
