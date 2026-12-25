@@ -1,6 +1,7 @@
 package network
 
 import (
+	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -17,15 +18,23 @@ import (
 // only the complete one arrives.
 func requireOnlyCompleteDelivered(t *testing.T, cases []messagecases.Case, out *LibP2PNetwork, to peer.ID, received <-chan any) {
 	t.Helper()
+	send := func(t *testing.T, msg any, why string) {
+		var err error
+		require.Eventually(t, func() bool { // of some types one at a time is sent: this one waits for the one before
+			err = out.Send(t.Context(), msg, to)
+			return !errors.Is(err, ErrSendLimit)
+		}, 30*time.Second, time.Millisecond, why)
+		require.NoError(t, err, why)
+	}
 	for _, c := range cases {
 		t.Run(c.Name, func(t *testing.T) {
 			require.NoError(t, CheckStructure(c.Complete))
 			require.NotEmpty(t, c.Malformed)
 			for _, m := range c.Malformed {
 				require.Error(t, CheckStructure(m.Msg), m.Why)
-				require.NoError(t, out.Send(t.Context(), m.Msg, to), m.Why)
+				send(t, m.Msg, m.Why)
 			}
-			require.NoError(t, out.Send(t.Context(), c.Complete, to))
+			send(t, c.Complete, "the complete message")
 			want, err := messagecases.OverTheWire(c.Complete)
 			require.NoError(t, err)
 			select {

@@ -3,6 +3,7 @@ package consensus
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -66,7 +67,7 @@ func TestMalformedMessagesAreDroppedByTheLoop(t *testing.T) {
 	}
 	// a nil message of each type, which no decoder produces, is dropped the same way
 	for _, m := range []any{(*abdrc.ProposalMsg)(nil), (*abdrc.VoteMsg)(nil), (*abdrc.TimeoutMsg)(nil), (*abdrc.IrChangeReqMsg)(nil), (*abdrc.StateMsg)(nil),
-		(*abdrc.StateRequestMsg)(nil), (*abdrc.HandoffApprovalMsg)(nil), (*abdrc.HandoffAbortApprovalMsg)(nil), (*abdrc.PosControlSubmissionMsg)(nil)} {
+		(*abdrc.StateRequestMsg)(nil), (*abdrc.CommitCertRequestMsg)(nil), (*abdrc.CommitCertMsg)(nil), (*abdrc.HandoffApprovalMsg)(nil), (*abdrc.HandoffAbortApprovalMsg)(nil), (*abdrc.PosControlSubmissionMsg)(nil)} {
 		mockNet.Receive(m)
 		requireAnswer(fmt.Sprintf("a nil %T", m))
 	}
@@ -105,20 +106,30 @@ func TestMalformedMessagesOverTheNetworkLeaveTheRootRunning(t *testing.T) {
 
 	requireAnswer := func(after string) {
 		t.Helper()
-		require.NoError(t, otherNet.Send(ctx, &abdrc.StateRequestMsg{NodeId: otherPeer.ID().String()}, rootPeer.ID()))
-		select {
-		case m := <-otherNet.ReceivedChannel():
-			require.IsType(t, &abdrc.StateMsg{}, m)
-		case err := <-done:
-			t.Fatalf("the manager stopped after %s: %v", after, err)
-		case <-time.After(30 * time.Second):
-			t.Fatalf("no answer to a state request after %s", after)
+		require.NoError(t, otherNet.Send(ctx, &abdrc.CommitCertRequestMsg{NodeId: otherPeer.ID().String()}, rootPeer.ID()))
+		deadline := time.After(30 * time.Second)
+		for {
+			select {
+			case m := <-otherNet.ReceivedChannel():
+				if _, answered := m.(*abdrc.CommitCertMsg); answered { // the root's timeout votes arrive too
+					return
+				}
+			case err := <-done:
+				t.Fatalf("the manager stopped after %s: %v", after, err)
+			case <-deadline:
+				t.Fatalf("no answer to a request after %s", after)
+			}
 		}
 	}
 	requireAnswer("the start")
 	for _, c := range messagecases.RootConsensus() {
 		for _, m := range c.Malformed {
-			require.NoError(t, otherNet.Send(ctx, m.Msg, rootPeer.ID()), "a %s %s", c.Name, m.Why)
+			var err error
+			require.Eventually(t, func() bool { // of some types one at a time is sent: this one waits for the one before
+				err = otherNet.Send(ctx, m.Msg, rootPeer.ID())
+				return !errors.Is(err, network.ErrSendLimit)
+			}, 30*time.Second, time.Millisecond)
+			require.NoError(t, err, "a %s %s", c.Name, m.Why)
 		}
 		requireAnswer("the malformed messages of type " + c.Name)
 	}

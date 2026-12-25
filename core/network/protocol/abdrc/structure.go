@@ -98,6 +98,26 @@ func (x *StateMsg) CheckStructure() error {
 	return nil
 }
 
+func (x *CommitCertRequestMsg) CheckStructure() error {
+	if x == nil {
+		return missing("commit certificate request")
+	}
+	return nil
+}
+
+// CheckStructure reports an incomplete certificate. The answer of a root without a commit certificate has none.
+func (x *CommitCertMsg) CheckStructure() error {
+	if x == nil {
+		return missing("commit certificate message")
+	}
+	if x.CommitQc != nil {
+		if err := x.CommitQc.CheckStructure(); err != nil {
+			return fmt.Errorf("commit certificate message: %w", err)
+		}
+	}
+	return nil
+}
+
 // CheckStructure reports a committed head without its block, or with an oversized shard identifier or an incomplete change request. A
 // head arrives in a recovery state and as the checkpoint of an epoch or handoff bundle.
 func (r *CommittedBlock) CheckStructure() error {

@@ -114,6 +114,8 @@ func state() *abdrc.StateMsg {
 	}
 }
 
+func commitCert() *abdrc.CommitCertMsg { return &abdrc.CommitCertMsg{CommitQc: qc()} }
+
 func certificationResponse() *certification.CertificationResponse {
 	return &certification.CertificationResponse{Partition: 1, Shard: ShardOfBits(3),
 		UC: types.UnicityCertificate{Version: 1, InputRecord: &types.InputRecord{Version: 1},
@@ -179,6 +181,10 @@ func RootConsensus() []Case {
 			malformed("with an oversized shard identifier in a payload entry of the head", state, func(m *abdrc.StateMsg) {
 				m.CommittedHead.Block.Payload.Requests[0].Shard = oversizedShard()
 			}),
+		}},
+		{Name: "commit certificate", Complete: commitCert(), Malformed: []Malformed{
+			malformed("without the vote info", commitCert, func(m *abdrc.CommitCertMsg) { m.CommitQc.VoteInfo = nil }),
+			malformed("without the commit info", commitCert, func(m *abdrc.CommitCertMsg) { m.CommitQc.LedgerCommitInfo = nil }),
 		}},
 	}
 }
