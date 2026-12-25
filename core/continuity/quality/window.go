@@ -332,6 +332,7 @@ func (s *State) Summary(shardEpoch, observationRound uint64) Summary {
 			}
 		}
 	}
+	out.Counted = s.CountedMembers(out)
 	return out
 }
 
