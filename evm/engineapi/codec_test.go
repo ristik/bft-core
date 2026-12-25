@@ -156,6 +156,9 @@ func TestBlockSizeIsThePayloadJSONAlone(t *testing.T) {
 	// BlockSize is the payload JSON length, not the envelope's. If EncodeBlock ever sized the
 	// envelope instead, this would be larger.
 	require.Equal(t, uint64(len(payloadJSON)), block.BlockSize)
+	size, err := BlockSize(shardnode.Block{Raw: block.Raw, BlockSize: 1})
+	require.NoError(t, err)
+	require.Equal(t, block.BlockSize, size, "a follower computes the same size from the raw body")
 
 	// TRIPWIRE: the companion cannot reach BlockSize today only because EncodeBlock has no
 	// parameter for it. W2 gives EncodeBlock a companion, and the invariant then stops being
