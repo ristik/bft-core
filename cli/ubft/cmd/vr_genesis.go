@@ -13,6 +13,7 @@ import (
 	"os"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -128,6 +129,8 @@ type vrGenesisInput struct {
 // pool's funding and rate, the election cadence, and the retirement report profile. Decimal strings for the amounts (forge parses them exactly).
 type vrInputPos struct {
 	BondUnit         string `json:"bondUnit"`
+	MinBond          string `json:"minBond"`
+	MinTopUp         string `json:"minTopUp"`
 	Treasury         string `json:"treasury"`
 	RootNetwork      uint64 `json:"rootNetwork"`
 	RootGenesis      string `json:"rootGenesis"`
@@ -431,6 +434,9 @@ func vrPlan(in vrPlanInput) (vrGenesisInput, []assignment.Identity, error) {
 		if err := vrCheckPos(&pos, in.tb); err != nil {
 			return out, nil, err
 		}
+		unit, _ := new(big.Int).SetString(pos.BondUnit, 10)
+		pos.MinBond = vrMinimumBond(profile, unit).String()
+		pos.MinTopUp = strconv.FormatUint(vrMinTopUp, 10)
 		out.Pos = &pos
 	}
 	for i, b := range bindings {

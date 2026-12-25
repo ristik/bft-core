@@ -557,7 +557,8 @@ func (c *rulesCluster) handoffAttempt(plan abdrc.HandoffApprovalMsg) error {
 	endorse := func(r *rulesRoot) error {
 		for deadline := time.Now().Add(60 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 			err := r.cm.EndorseHandoff(context.Background(), plan)
-			if !errors.Is(err, ErrEndorseBeforePrepare) || time.Now().After(deadline) {
+			// a root that is switching epochs refuses every operator call until the successor is published
+			if !errors.Is(err, ErrEndorseBeforePrepare) && !errors.Is(err, ErrSwitching) || time.Now().After(deadline) {
 				return err
 			}
 		}
@@ -637,6 +638,50 @@ func TestHandoffReplansALapsedPrepare(t *testing.T) {
 		require.ErrorContains(t, err, fmt.Sprintf("gave up after %d attempts", handoffAttempts))
 		require.EqualValues(t, 1, c.roots[0].cm.InstalledRootEpoch())
 	})
+}
+
+// An operator whose handover succeeded may reach a root that has already installed the new epoch: a quorum endorses, and the fourth root is
+// asked only after its own switch. It answers that the plan's epoch is installed, both before and after the new epoch has committed blocks of
+// its own. Any other plan is still refused as before.
+func TestEndorseAfterTheRootSwitched(t *testing.T) {
+	c := newRulesClusterOf(t, q3format.Q3ConfigCheckpointConsent)
+	c.run()
+	plan := c.plan(nil)
+	otherBody := c.plan(func(b *q3format.BodyV3) { b.EarliestActivation++ })
+	for _, r := range c.roots {
+		require.NoError(t, r.cm.AcceptHandoffIntent(plan))
+	}
+	for _, r := range c.roots[:3] {
+		require.Eventually(t, func() bool {
+			err := r.cm.EndorseHandoff(context.Background(), plan)
+			if errors.Is(err, ErrEndorseBeforePrepare) {
+				return false
+			}
+			require.NoError(t, err)
+			return true
+		}, 60*time.Second, 20*time.Millisecond)
+	}
+	late := c.roots[3]
+	require.Eventually(t, func() bool { return late.cm.InstalledRootEpoch() == 2 }, 60*time.Second, 20*time.Millisecond)
+
+	otherAttempt := plan
+	otherAttempt.Attempt++
+	otherCandidate := plan
+	otherCandidate.Candidate = bytes.Repeat([]byte{1}, len(plan.Candidate))
+	check := func() {
+		err := late.cm.EndorseHandoff(context.Background(), plan)
+		require.ErrorIs(t, err, ErrEndorseAfterFreeze)
+		require.NotErrorIs(t, err, ErrHandoffApproval)
+		require.ErrorContains(t, err, "this plan's epoch 2 is already installed")
+		for name, other := range map[string]abdrc.HandoffApprovalMsg{"body": otherBody, "attempt": otherAttempt, "candidate": otherCandidate} {
+			err := late.cm.EndorseHandoff(context.Background(), other)
+			require.ErrorIs(t, err, ErrHandoffApproval, name)
+			require.NotErrorIs(t, err, ErrEndorseAfterFreeze, name)
+		}
+	}
+	check()
+	require.True(t, c.commits(2, 3, 60*time.Second))
+	check()
 }
 
 // planV2 is the operators' plan of a version 2 successor body: the same four keys, unit weights.

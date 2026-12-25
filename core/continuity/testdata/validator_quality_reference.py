@@ -36,6 +36,11 @@ class Parameters:
     time_interval: int = 1200
     cooldown_first: int = 2
     cooldown_max: int = 8
+    min_bond: int | None = None
+
+    @property
+    def fine(self):
+        return (self.bond_unit, self.min_bond, self.voting_cap) == (10**19, 10**20, 2 * 10**20)
 
 
 @dataclass(frozen=True)
@@ -403,14 +408,22 @@ def select(old: tuple[Seat, ...], classes: Classes, offers: tuple[Offer, ...],
            double_signed: frozenset[int] = frozenset(),
            rebindings: tuple[Seat, ...] = (), resume: int = 0) -> Decision:
     """7.3 ordered trials. scheduled=(position, change ID, identity); exits=(position,id)."""
+    if p.voting_cap > 4 * p.bond_unit and not p.fine:
+        raise ValueError("unsupported voting stake for paged selection")
     m = mode(old, classes)
     if m == Mode.HOLD:
         return Decision(m, old, (), resume)
     previous = {s.identity: s for s in old}
     queue = sorted((o for o in offers if o.eligible and o.seat.identity not in previous
-                    and o.seat.identity not in barred),
+                    and o.seat.identity not in barred and o.seat.principal >= (p.min_bond or p.bond_unit)),
                    key=lambda a: (-a.seat.principal, a.position, a.seat.identity))
-    roster = old
+    def backed(s):
+        return min(s.principal, p.voting_cap) // p.bond_unit
+
+    def allocate(s, amount):
+        return replace(s, allocation=amount if amount < backed(s) else None)
+
+    roster = tuple(allocate(s, s.weight) for s in old) if p.fine else old
     reasons = {}
     scheduled_ids = {i for _, _, i in scheduled}
     exit_ids = {i for _, i in exits}
@@ -438,7 +451,10 @@ def select(old: tuple[Seat, ...], classes: Classes, offers: tuple[Offer, ...],
             s = o.seat
             if s.identity in used:
                 continue
-            key = min(s.principal, p.voting_cap) // p.bond_unit, s.principal > p.voting_cap
+            start = backed(s)
+            if p.fine:
+                start -= start % 5
+            key = start, s.principal > p.voting_cap or start < backed(s)
             if key not in seen:
                 seen.add(key)
                 yield s
@@ -478,8 +494,9 @@ def select(old: tuple[Seat, ...], classes: Classes, offers: tuple[Offer, ...],
             return None
         installed = {s.authority for s in roster}
         arrival = next((s for s in trial if s.authority not in installed), None)
-        top = min(arrival.principal, p.voting_cap) // p.bond_unit if arrival else 1
-        for award in range(top, 0, -1):
+        top = backed(arrival) if arrival else 1
+        awards = range(top - top % 5, 9, -5) if p.fine and arrival else range(top, 0, -1)
+        for award in awards:
             candidate = tuple(replace(s, allocation=award) if s == arrival and award < top
                               else s for s in trial)
             accepted = evaluate(candidate, service)
@@ -577,25 +594,54 @@ def select(old: tuple[Seat, ...], classes: Classes, offers: tuple[Offer, ...],
                     roster = trial
                     reasons[lowest.identity] = "excluded" if lowest.identity in barred else "displacement"
     if m == Mode.ROUTINE:
-        for seat in old:
-            i = seat.identity
-            if i in reasons or not begin(64 + slots[i]):
-                continue
-            if i in barred & double_signed:
-                if reasons or len(roster) != len(old):
+        raisers = classes.healthy - barred - exit_ids - pending - reasons.keys()
+        if p.fine:
+            if not reasons and len(roster) == len(old):
+                for seat in old:
+                    i = seat.identity
+                    if i in barred & double_signed and begin(64 + slots[i]) and seat.weight > 1:
+                        trial = tuple(allocate(a, 1) if a.identity == i else a for a in roster)
+                        roster = evaluate(trial) or roster
+
+            def raised(step, identities):
+                return tuple(allocate(a, min(backed(a), (a.allocation or backed(a)) + step))
+                             if a.identity in identities else a for a in roster)
+
+            if begin(95):
+                gap = max((backed(s) - s.weight for s in old if s.identity in raisers), default=0)
+                for step in range(gap, 0, -1):
+                    candidate = evaluate(raised(step, raisers))
+                    if candidate is not None:
+                        roster = candidate
+                        break
+                    if stopped:
+                        break
+            for i in sorted(raisers):
+                if begin(64 + slots[i]):
+                    trial = raised(1, {i})
+                    if trial != roster:
+                        roster = evaluate(trial) or roster
+        else:
+            for seat in old:
+                i = seat.identity
+                if i in reasons or not begin(64 + slots[i]):
                     continue
-                allocation = 1
-            elif i in classes.healthy - barred - exit_ids - pending:
-                allocation = None
-            else:
-                continue
-            trial = tuple(replace(a, allocation=allocation) if a.identity == i else a for a in roster)
-            if trial != roster:
-                candidate = evaluate(trial)
-                if candidate is not None and any(a.weight != b.weight for a,b in zip(candidate,roster)):
-                    roster = candidate
+                if i in barred & double_signed:
+                    if reasons or len(roster) != len(old):
+                        continue
+                    allocation = 1
+                elif i in classes.healthy - barred - exit_ids - pending:
+                    allocation = None
+                else:
+                    continue
+                trial = tuple(replace(a, allocation=allocation) if a.identity == i else a for a in roster)
+                if trial != roster:
+                    candidate = evaluate(trial)
+                    if candidate is not None and any(a.weight != b.weight for a,b in zip(candidate,roster)):
+                        roster = candidate
     resume = done ^ current if stopped else done & (repair if m == Mode.ROUTINE else ~repair)
-    if roster == old:
+    if roster == old or (p.fine and not reasons and len(roster) == len(old)
+                         and all(a.weight == b.weight for a, b in zip(roster, old))):
         return Decision(m, old, (), resume)
     service = next((i for i, why in reasons.items() if why in ("service", "excluded")), None)
     final = evaluate(roster, service, final=True)

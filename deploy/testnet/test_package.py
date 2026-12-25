@@ -1214,7 +1214,7 @@ class GovernedRemoval(unittest.TestCase):
         self.assertTrue(callable(rehearse.Rehearsal.governed_removal))
         self.before = dict(acknowledged=True, caughtUp=True, operational=True, rootEpoch=1, shardEpoch=1,
                            assignmentId='old', assignmentDigest='digest', dueProgress='600', dueTime='1200',
-                           seats=[dict(id=i, weight=1) for i in range(1, 6)], profile=1,
+                           seats=[dict(id=i, weight=10) for i in range(1, 6)], profile=1,
                            regular=stage.CADENCE, emergencyMinimum=stage.CADENCE, lastAssessment=None)
         self.result = dict(mode='EmergencyRepair', resultId='0xab', assignmentId='old', assignmentDigest='digest',
                            evaluatedSeats=5, samples=40, evaluatedAt=dict(progress=600, ucTime=1200))
@@ -1258,13 +1258,17 @@ class GovernedRemoval(unittest.TestCase):
             r.wait.side_effect = lambda label, probe, *a, **k: next(v for _ in range(5) if (v := probe()))
             r.exec_in.side_effect = [json.dumps({'quality': q}) for q in (self.before, self.after)]
             rec = recovery.return_value
+            r.gen = Path(work) / 'tn-rehearsal-pos'   # its plan, as the generator states it: one 100 UCT bond each in its own vote unit
+            (r.gen / 'network').mkdir(parents=True)
+            (r.gen / 'network/vr-input.json').write_text(json.dumps({'pos': {'bondUnit': str(vr_genesis.QUALITY_VOTE_UNIT)},
+                'identities': [dict(rootNodeID=f'root{i}', principal=str(vr_genesis.POS_BOND_UNIT)) for i in range(1, 6)]}))
             rec.gen = r.gen
             parts = ('participant5', 'root5', 'shard5', 'ureth5')
             rows = [dict(service=name, id=name, startedAt='start', restarts=0, project=r.gen.name,
                          paused=False, restarting=False, running=True) for name in parts]
             snapshot.side_effect = [rows] + [[dict(x, running=False) for x in rows]] * 2
             def roster(prefix):
-                return [dict(nodeId=f'{prefix}{i}', stake=1) for i in range(1, 5)]
+                return [dict(nodeId=f'{prefix}{i}', stake=10) for i in range(1, 5)]
             rec.fetch.side_effect = [json.dumps({'rootNodes': roster('root')}), json.dumps({'validators': roster('evm')})]
             rec.verified_uc.side_effect = [dict(rootRound=3)] + [dict(rootRound=i, shardEpoch=2, blockHash=str(i)) for i in (10, 11, 12)]
             rec.transport.post.side_effect = [(200, json.dumps(dict(epoch=2, quorum=True, round=i))) for i in (10, 10, 12)]
@@ -1275,6 +1279,75 @@ class GovernedRemoval(unittest.TestCase):
             rec.dc.assert_called_once_with('stop', *parts, timeout=180)
             proof = json.loads((Path(work) / 'removal.json').read_text())
             self.assertEqual(16, proof['later']['height'])  # 15 had no root progress
+
+
+class GovernedGenesisWeights(unittest.TestCase):
+    def plan(self, *bonds, unit=None):
+        return {'pos': {'bondUnit': str(unit or vr_genesis.QUALITY_VOTE_UNIT)},
+                'identities': [dict(rootNodeID=f'root{i}', principal=str(n * vr_genesis.POS_BOND_UNIT)) for i, n in enumerate(bonds, 1)]}
+
+    def test_weights_follow_the_vote_unit_and_the_stake(self):
+        self.assertEqual({10}, set(vr_genesis.genesis_weights(self.plan(1, 1, 1, 1, 1)).values()))
+        self.assertEqual({1}, set(vr_genesis.genesis_weights(self.plan(1, 1, 1, 1, 1, unit=vr_genesis.POS_BOND_UNIT)).values()))
+        # the release's five seats (validate-generation.py), and a stake above the voting ceiling
+        self.assertEqual([10, 10, 20, 20, 20], list(vr_genesis.genesis_weights(self.plan(1, 1, 2, 2, 20000)).values()))
+        # no seat above a quarter of the total
+        self.assertEqual([10, 10, 10, 10], list(vr_genesis.genesis_weights(self.plan(2, 1, 1, 1)).values()))
+
+
+class GovernedRaise(unittest.TestCase):
+    def test_the_raise_has_its_own_profile_with_the_clocks_the_stage_requires(self):
+        import governed_rehearsal as stage
+        import rehearse
+        workflow = (generate.REPO / '.github/workflows/testnet-rehearsal.yml').read_text()
+        self.assertTrue(callable(rehearse.Rehearsal.governed_raise))
+        self.assertIn('["pos","governed","raise"]', workflow)
+        self.assertIn('--stages up,governed-raise\n', workflow)
+        for name, key in (('ROUNDS', 'rounds'), ('SECONDS_UC', 'ucSeconds')):
+            self.assertIn(f"{name}: ${{{{ matrix.profile == 'raise' && '{stage.RAISE_CADENCE[key]}' || '{stage.CADENCE[key]}' }}}}", workflow)
+
+
+class GovernedRaiseBoundary(unittest.TestCase):
+    def test_a_weight_that_changes_before_the_boundary_fails_the_stage(self):
+        import governed_rehearsal as stage
+        unit, bond = vr_genesis.QUALITY_VOTE_UNIT, vr_genesis.POS_BOND_UNIT
+        plan = {'pos': {'bondUnit': str(unit)}, 'identities': [dict(rootNodeID=f'root{i}', principal=str(bond)) for i in range(1, 6)]}
+        seats = [dict(id=i, weight=10) for i in range(1, 6)]
+        q = dict(acknowledged=True, caughtUp=True, profile=1, regular=stage.RAISE_CADENCE, rootEpoch=1, seats=seats)
+
+        def report(live, principal, weight, reserved=None, acknowledged=True):
+            return {'quality': dict(q, acknowledged=acknowledged, seats=[dict(seats[0], weight=weight), *seats[1:]]),
+                    'stake': dict(live=str(live), installed=dict(principal=str(principal), weight=weight), reserved=reserved,
+                                  reservedKnown=True, reason='')}
+
+        new = bond + unit
+        held = dict(principal=str(new), weight=11)
+        # the weight takes effect at the reservation instead of at the boundary, with the old or the new (unacknowledged) principal
+        for principal, acknowledged in ((bond, True), (new, False)):
+            with self.subTest(principal=principal), tempfile.TemporaryDirectory() as work:
+                def wait(_what, probe, _seconds, every=1):
+                    for _ in range(3):
+                        try:
+                            if value := probe():
+                                return value
+                        except Exception:   # as Rehearsal.wait: what a probe raises means "not yet"
+                            pass
+                    return report(new, new, 11)
+
+                def expect(ok, what, detail=''):
+                    self.assertTrue(ok, what)
+
+                r = Mock(members=lambda: range(1, 6), evh=lambda: Path(work), wait=wait, expect=expect, gen=Path(work))
+                rec = Mock()
+                rec.status.side_effect = [report(bond, bond, 10), report(new, bond, 10), report(new, bond, 10, held),
+                                          report(new, principal, 11, held, acknowledged), report(new, new, 11)]
+                rec.cli.side_effect = [Mock(stdout='dry run: nothing sent', stderr=''), Mock(stdout='sent: 0x1', stderr='')]
+                with patch.object(stage, 'require_profile'), patch.object(stage, 'quality', return_value=q), \
+                     patch.object(stage.vr_genesis, 'genesis_plan', return_value=plan), \
+                     patch.object(stage.vr_recover, 'Recovery', return_value=rec), patch.object(stage.vr_recover, 'authority_dir'), \
+                     patch.object(stage.vr_recover, 'genesis_identity', side_effect=lambda _gen, i: (i, 'payee', f'root{i}', f'evm{i}')):
+                    with self.assertRaisesRegex(AssertionError, 'before the epoch boundary'):
+                        stage.raise_stake(r)
 
 
 class RehearsalFinalLifecycle(unittest.TestCase):
@@ -2364,7 +2437,7 @@ class HandoffWrapper(unittest.TestCase):
                                     'quorumThreshold': threshold}))
         return base
 
-    def test_revision4_selects_the_preceding_trust_base_for_the_wrapper(self):
+    def test_a_proposal_selects_the_preceding_trust_base_for_the_wrapper(self):
         with tempfile.TemporaryDirectory() as tmp:
             generation = Path(tmp)
             (generation / 'manifest.json').write_text(json.dumps({'utb': {'protocol_revision': 4, 'protocol_config_id': 'selected'}}))
@@ -2374,9 +2447,26 @@ class HandoffWrapper(unittest.TestCase):
             old.write_text('{"epoch":2}')
             next_base = network / 'handoff' / 'trust-base-epoch3.json'
             next_base.write_text('{"epoch":3}')
-            self.assertEqual(handoff_ops.revision4_incumbent_base(generation, next_base, None), old)
+            self.assertEqual(handoff_ops.proposal_incumbent_base(generation, next_base, None), old)
             with self.assertRaisesRegex(handoff_ops.HandoffError, 'does not name incumbent epoch 2'):
-                handoff_ops.revision4_incumbent_base(generation, next_base, next_base)
+                handoff_ops.proposal_incumbent_base(generation, next_base, next_base)
+
+    def test_the_quorum_is_the_incumbent_weight_not_a_count_of_roots(self):
+        refused = [(422, b'refused')]
+        for weights, threshold, refusing, accepted in (
+                ([2, 1, 1, 1], 4, [4], 3),      # the heavy root and two others
+                ([2, 1, 1, 1], 4, [1], None),   # three of four roots, weight 3: too light
+                ([1, 1, 1, 1], 3, [4], 3),
+                ([1, 1, 1, 1], 3, [3, 4], None),
+                ([6, 1, 1, 1], 7, [3, 4], 2)):  # two of four roots are a quorum
+            with self.subTest(weights=weights, refusing=refusing), tempfile.TemporaryDirectory() as tmp:
+                fake = self.Fake([1, 2, 3, 4], endorse_script={entity: refused for entity in refusing})
+                wrapper = self.wrapper(fake, [], incumbent_trust_base=self.incumbent_base(tmp, weights, threshold), tolerate_unavailable=False)
+                if accepted:
+                    self.assertEqual(wrapper.propose(b'REQUEST'), accepted)
+                else:
+                    with self.assertRaisesRegex(handoff_ops.HandoffError, f'need {threshold}'):
+                        wrapper.propose(b'REQUEST')
 
     def test_revision4_intents_must_cover_the_full_incumbent_weight_threshold(self):
         fake = self.Fake([1, 2, 3, 4])

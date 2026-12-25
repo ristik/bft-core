@@ -48,6 +48,9 @@ type Quality struct {
 
 // principal is the open stake: one bond unit per lot.
 func (p *Position) principal() *big.Int {
+	if p.Remaining != nil {
+		return p.Remaining
+	}
 	return new(big.Int).Mul(big.NewInt(int64(p.OpenLots)), big.NewInt(1e18))
 }
 
@@ -64,7 +67,12 @@ func (c *Chain) quality(data []byte) ([]byte, bool) {
 		return nil, false
 	}
 	policy, offer := vrword.Keccak([]byte("qualityPolicy()")), vrword.Keccak([]byte("qualityOffer(uint64)"))
+	economic := vrword.Keccak([]byte("policy()"))
 	switch {
+	case bytes.Equal(data, economic[:4]):
+		words := make([]vrword.Word, 11)
+		words[10] = vrword.U64(10)
+		return vrword.Encode(words...), true
 	case bytes.Equal(data, policy[:4]):
 		words := make([]vrword.Word, vrclient.QualityPolicyWords)
 		words[3] = vrword.U64(1)
@@ -95,6 +103,7 @@ func (c *Chain) quality(data []byte) ([]byte, bool) {
 
 // Position is custody's position of one identity; the owner is the VR identity's unless Owner is set.
 type Position struct {
+	Remaining           *big.Int
 	Owner               ethcommon.Address
 	Withdrawal          ethcommon.Address
 	RootKeyHash         [32]byte

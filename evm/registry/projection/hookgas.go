@@ -132,13 +132,13 @@ var vrCapsPosLegacy = func() VRCallbackCaps { caps := VRCapsPos16; caps.Elect = 
 // commitments and consume a service decision. The callback fits inside elect.
 // The cold thresholds and batch minima are in deploy/testnet/measurements.
 const (
-	GovernedElectGas  = 71_000_000
+	GovernedElectGas  = 96_000_000
 	GovernedRecordGas = 8_000_000
-	GovernedSystemGas = 230_000_000
+	GovernedSystemGas = 256_000_000
 )
 
-// VRCapsPos16 raises the election stipend for the compact-custody generation.
-var VRCapsPos16 = VRCallbackCaps{Elect: 10_000_000, Output: 1_500_000, Record: 2_500_000, Resolved: 500_000, Attach: 3_000_000, Detach: 500_000, Gov: 1_000_000, Adopt: 1_000_000}
+// VRCapsPos16 raises the election stipend for the sixteen-seat fine voting policy.
+var VRCapsPos16 = VRCallbackCaps{Elect: 16_000_000, Output: 1_500_000, Record: 2_500_000, Resolved: 500_000, Attach: 3_000_000, Detach: 500_000, Gov: 1_000_000, Adopt: 1_000_000}
 
 // VRBuild binds a cap tuple to the code that enforces it: the compile-time constants of a VR build live in its core and its three facets, so a
 // tuple is only meaningful for exactly those runtimes (astra's ruling, item 3; #1217 r1 item 4). The hashes are the runtimes at the genesis
@@ -206,9 +206,9 @@ var (
 	}
 	VRBuildPos16 = VRBuild{
 		Name: "pos16", Caps: VRCapsPos16, Pos: true,
-		RegistryCodeHash: mustHash32("732779857041169e7b4a7260906d20df6b46887236db3368c766ebeeb9a1ccb0"),
-		GovernanceFacet:  mustHash32("035b1473920f8435330ce74e3aeffaa48114bf1992b814ef49acd27b3f84d101"),
-		RepairFacet:      mustHash32("465081a80a0ce7228503cd3bb91546cb838242d2ce83384fcd5787b5f4677fb9"),
+		RegistryCodeHash: mustHash32("699398e39dde8128d83c0e3e84dd31a59359e936da63f6f508ae2e4d9d07b605"),
+		GovernanceFacet:  mustHash32("867878a39aa1d72eccd2e4403d400645405c16baae57b022762677d7e15df90e"),
+		RepairFacet:      mustHash32("51d0ab7dd2b1484a5cd89df15215747ebd4a4ec7d1171f6d73a4383963cc09e0"),
 		RecordsFacet:     mustHash32("0fdfef914be4037afd44dfeb6ff36e00b4f513b72b680dffe33632c1e4d2af93"),
 		NativeVRGas:      7_500_000,
 	}
@@ -217,9 +217,9 @@ var (
 	// batch at CAP_RECORD, so its measured hook envelope is far larger than the plain build's.
 	VRBuildPos16Standing = VRBuild{
 		Name: "pos16-standing", Caps: VRCapsPos16, Pos: true,
-		RegistryCodeHash: mustHash32("ca70e6f0e45f9368754d991c44e757ecbddf5d7e025b7dd6a3dd4d1e05f87bc2"),
-		GovernanceFacet:  mustHash32("035b1473920f8435330ce74e3aeffaa48114bf1992b814ef49acd27b3f84d101"),
-		RepairFacet:      mustHash32("465081a80a0ce7228503cd3bb91546cb838242d2ce83384fcd5787b5f4677fb9"),
+		RegistryCodeHash: mustHash32("8419f90fb56f844b44a994c39c22fb2847faa9c5aa79ecab21d50abdddeba779"),
+		GovernanceFacet:  mustHash32("867878a39aa1d72eccd2e4403d400645405c16baae57b022762677d7e15df90e"),
+		RepairFacet:      mustHash32("51d0ab7dd2b1484a5cd89df15215747ebd4a4ec7d1171f6d73a4383963cc09e0"),
 		RecordsFacet:     mustHash32("0fdfef914be4037afd44dfeb6ff36e00b4f513b72b680dffe33632c1e4d2af93"),
 		StandingFacet:    mustHash32("b1202bff3fd5c9de282650ebbc991941fa71404a07caaec6d9dd3fff2611831a"),
 		NativeVRGas:      7_500_000,

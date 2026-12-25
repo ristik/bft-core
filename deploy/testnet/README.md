@@ -377,7 +377,9 @@ Use the new SHA-256 values for issuer admission. A host source change requires s
 Build ubft and b1genesis at the BFT source pin before committing the package pins.
 For the five-seat example add `--utb --vr-pos --governed-genesis --quality-profile 1 --validators 5
 --quality-genesis-units 20000,20000,20000,10001,9999` to the ceremony with the independent
-standing measurement and the pinned VR checkout. Set `FOUNDRY_BIN` to an absolute Foundry
+standing measurement and the pinned VR checkout. Each input unit funds 100 UCT, the minimum
+bond. Votes use 10 UCT increments up to 200 UCT. The initial minimum top-up is 1 UCT.
+Set `FOUNDRY_BIN` to an absolute Foundry
 bin directory if the system PATH excludes it. The default pairs are 600 rounds and 1200
 UC seconds each. Override both using `--pos-cadence-rounds` and `--pos-cadence-seconds`
 for a compressed private trial. The genesis planner reports whether each validator can be
@@ -1072,6 +1074,15 @@ waits for 600 progress rounds and 1,200 certified seconds. It checks the silent
 member's poor-service departure, the acknowledged four-seat repair and continued
 root and EVM certification. See `testnet-rehearsal-governed-evidence` for the
 assessment, service lifetimes and certificates.
+
+The same labels also run **governed stake raise**, on a runner of its own from
+the same images: five equal governed voters, stages `up,governed-raise`, with
+election clocks of 300 rounds and 600 certified seconds. One validator adds one
+vote unit with `validator top-up`. No installed weight may change before the
+epoch boundary; after the next routine election the new weight must be in the
+frozen result, the trust base, the shard configuration and `validator status`.
+Five seats are needed: with four, the quarter limit leaves every seat one equal
+share. See `testnet-rehearsal-raise-evidence`.
 
 CI runs gateway refusal/topology tests, existing faucet tests, two fresh genesis
 ceremonies with fixture image IDs, Compose validation, Prometheus rule/config

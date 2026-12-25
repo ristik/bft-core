@@ -90,14 +90,18 @@ func (p QualityPolicy) validate(pos bool) error {
 	if !pos {
 		return nil
 	}
-	if uintFits(p.MaxVotingStake, 128) && uintFits(p.BondUnit, 128) && p.MaxVotingStake.Cmp(new(big.Int).Lsh(p.BondUnit, 2)) > 0 {
-		return fmt.Errorf("%w: voting stake exceeds four bond units", ErrQualityResult)
+	if !uintFits(p.BondUnit, 128) || !uintFits(p.MinBond, 128) || !uintFits(p.MaxVotingStake, 128) {
+		return fmt.Errorf("%w: PoS amounts", ErrQualityResult)
+	}
+	if p.MaxVotingStake.Cmp(new(big.Int).Lsh(p.BondUnit, 2)) > 0 &&
+		(p.BondUnit.Cmp(fineVoteUnit()) != 0 || p.MinBond.Cmp(QualityMinBond(p.BondUnit)) != 0 || p.MaxVotingStake.Cmp(QualityMaxVotingStake()) != 0) {
+		return fmt.Errorf("%w: unsupported voting stake profile", ErrQualityResult)
 	}
 	l := uint8(8)
 	if p.Profile == 2 {
 		l = 64
 	}
-	if p.Turns != l || p.CollectorMin != l/2 || p.TurnMin == 0 || p.TurnMin > l || p.HorizonFactor != 2 || p.GapFactor != 4 || p.GapOffset != 4 || p.MaxOffers != 20 || p.MaxLots != 1 || p.BondUnit.Sign() == 0 || p.MinBond.Sign() == 0 || !uintFits(p.MaxVotingStake, 128) || p.MaxVotingStake.Cmp(p.MinBond) < 0 || p.MaxVotingStake.Cmp(p.BondUnit) < 0 ||
+	if p.Turns != l || p.CollectorMin != l/2 || p.TurnMin == 0 || p.TurnMin > l || p.HorizonFactor != 2 || p.GapFactor != 4 || p.GapOffset != 4 || p.MaxOffers != 20 || p.MaxLots != 1 || p.BondUnit.Sign() == 0 || p.MinBond.Sign() == 0 || p.MaxVotingStake.Cmp(p.MinBond) < 0 || p.MaxVotingStake.Cmp(p.BondUnit) < 0 ||
 		!reduced(p.PoorRate) || !reduced(p.HealthyRate) || uint32(p.PoorRate.Num)*uint32(p.HealthyRate.Den) >= uint32(p.HealthyRate.Num)*uint32(p.PoorRate.Den) || p.OtherPoorMax != 1 || p.FirstExclusion != 2 || p.MaxExclusion != 8 || p.NewcomerDeferral != 1 || p.Regular.Rounds == 0 || p.Regular.Rounds > p.Regular.UcSeconds/2 || p.Regular != p.EmergencyMin {
 		return fmt.Errorf("%w: PoS policy", ErrQualityResult)
 	}

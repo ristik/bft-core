@@ -13,6 +13,22 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
+// Allow five seconds per round on branches where the first child of a
+// certified change can itself be the parent of a timeout.
+func pipelineTime(round uint64) uint64 { return 1_000 + 5*round }
+
+func pipelineCert(t *testing.T, s *BlockStore, round uint64) *rctypes.QuorumCert {
+	t.Helper()
+	b := mustBlock(t, s, round)
+	qc := certOfBlock(b)
+	qc.VoteInfo.Timestamp = b.BlockData.Timestamp
+	if seal := qc.LedgerCommitInfo; seal.RootChainRoundNumber != 0 {
+		// The parent may have been pruned. Its certificate is still in b.
+		seal.Timestamp = b.BlockData.Qc.VoteInfo.Timestamp
+	}
+	return qc
+}
+
 // certOf is certOfBlock for the block of the round in the store.
 func certOf(t *testing.T, s *BlockStore, round uint64) *rctypes.QuorumCert {
 	t.Helper()
@@ -78,8 +94,8 @@ func committedRepeatUCScenario(t *testing.T, withSibling bool) {
 	verifier := &viewVerifier{t: t, history: hist}
 	add := func(round, parent uint64, reqs ...*rctypes.IRChangeReq) *ExecutedBlock {
 		t.Helper()
-		_, err := s.Add(&rctypes.BlockData{Version: 3, Round: round, Epoch: 2, Timestamp: 1_000 + round, Payload: &rctypes.Payload{Version: 3, Requests: reqs},
-			Qc: certOf(t, s, parent)}, verifier)
+		_, err := s.Add(&rctypes.BlockData{Version: 3, Round: round, Epoch: 2, Timestamp: pipelineTime(round), Payload: &rctypes.Payload{Version: 3, Requests: reqs},
+			Qc: pipelineCert(t, s, parent)}, verifier)
 		require.NoError(t, err)
 		return mustBlock(t, s, round)
 	}
@@ -111,7 +127,7 @@ func committedRepeatUCScenario(t *testing.T, withSibling bool) {
 		t.Helper()
 		id, err := tip.BlockData.Hash(crypto.SHA256)
 		require.NoError(t, err)
-		parents, err := s.RequestParents(tip.GetRound(), certOf(t, s, tip.GetRound()))
+		parents, err := s.RequestParents(tip.GetRound(), pipelineCert(t, s, tip.GetRound()))
 		require.NoError(t, err)
 		si, _ := parents.Shard(f.shard.PartitionID, types.ShardID{})
 		v, err := ResolveParentView(hist, si, id, tip.GetRound()+1, crypto.SHA256, PurposeExecute, nil)
@@ -120,7 +136,7 @@ func committedRepeatUCScenario(t *testing.T, withSibling bool) {
 	}
 	viewBefore := resolve(b10)
 
-	_, err = s.tree().Commit(certOf(t, s, start+2))
+	_, err = s.tree().Commit(pipelineCert(t, s, start+2))
 	require.NoError(t, err)
 
 	fresh := b8.ShardState.States[f.shard].LastCR

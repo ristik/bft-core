@@ -102,9 +102,10 @@ def manifest(network, contracts, pins, genesis_hash, files):
         'inputsSha256': inputs['sha256'], 'networkSha256': {p.name: digest(p.read_bytes()) for p in files},
         'genesisHash': genesis_hash, 'chainId': plan['chainId'], 'qualityProfile': plan['qualityProfile'],
         'protocol': protocol, 'leaderPolicy': utb_protocol.CODEC4_ORDER, 'contracts': stack,
-        'namespaceSourceSha256': namespaces, 'clocks': clocks, 'gas': dict(gas, adapter=10_000_000),
+        'namespaceSourceSha256': namespaces, 'clocks': clocks, 'gas': dict(gas, adapter=16_000_000),
         'assignment': pos['assignmentId'], 'committeeDigest': deployment['committeeDigest'],
-        'bondUnit': pos['bondUnit'], 'principals': [row['principal'] for row in plan['identities']],
+        'bondUnit': pos['bondUnit'], 'minBond': pos['minBond'], 'minTopUp': pos['minTopUp'],
+        'principals': [row['principal'] for row in plan['identities']],
         'nb2': {'sources': read(HERE / 'bridge/pins.json'), 'hostRelease': bridge_receipts.release_digest(pins['ureth'])},
     })
 

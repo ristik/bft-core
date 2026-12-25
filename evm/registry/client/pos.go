@@ -30,6 +30,10 @@ const delegationRequestType = `"components":[{"name":"id","type":"uint64"},{"nam
 var CustodyABI = mustABI(`[
  {"type":"function","name":"register","stateMutability":"nonpayable","inputs":[{"name":"rootKey","type":"bytes"},{"name":"pop","type":"bytes"},{"name":"withdrawal","type":"address"}],"outputs":[{"name":"id","type":"uint64"}]},
  {"type":"function","name":"bond","stateMutability":"payable","inputs":[{"name":"id","type":"uint64"}],"outputs":[{"name":"lotID","type":"uint256"}]},
+ {"type":"function","name":"topUp","stateMutability":"payable","inputs":[{"name":"id","type":"uint64"},{"name":"generation","type":"uint64"},{"name":"expectedRemainingPrincipal","type":"uint256"}],"outputs":[]},
+ {"type":"function","name":"policySource","stateMutability":"view","inputs":[],"outputs":[{"name":"","type":"address"}]},
+ {"type":"function","name":"assignmentPrincipal","stateMutability":"view","inputs":[{"name":"assignment","type":"bytes32"},{"name":"id","type":"uint64"}],"outputs":[{"name":"","type":"uint256"}]},
+ {"type":"event","name":"ToppedUp","anonymous":false,"inputs":[{"name":"id","type":"uint64","indexed":true},{"name":"generation","type":"uint64","indexed":true},{"name":"payer","type":"address","indexed":true},{"name":"amount","type":"uint256","indexed":false}]},
  {"type":"function","name":"requestRetirement","stateMutability":"nonpayable","inputs":[{"name":"id","type":"uint64"}],"outputs":[]},
  {"type":"function","name":"mature","stateMutability":"nonpayable","inputs":[{"name":"lotIDs","type":"uint256[]"}],"outputs":[]},
  {"type":"function","name":"claim","stateMutability":"nonpayable","inputs":[{"name":"amount","type":"uint256"},{"name":"to","type":"address"}],"outputs":[]},
@@ -62,6 +66,16 @@ type CustodyPosition struct {
 // PosErrorsABI are the custody and election errors a leaving validator's transactions can meet (#1316): the maturity gates of
 // StakeCustody.mature and claim, and ElectionPolicy's refusals of a proof or a finalization. DecodeRevert names them.
 var PosErrorsABI = mustABI(`[
+ {"type":"error","name":"StalePrincipal","inputs":[]},
+ {"type":"error","name":"TopUpTooSmall","inputs":[]},
+ {"type":"error","name":"StaleGeneration","inputs":[]},
+ {"type":"error","name":"NoOpenLots","inputs":[]},
+ {"type":"error","name":"IdentityExcluded","inputs":[]},
+ {"type":"error","name":"LotCapacity","inputs":[]},
+ {"type":"error","name":"AmountTooLarge","inputs":[]},
+ {"type":"error","name":"ZeroValue","inputs":[]},
+ {"type":"error","name":"NotOwner","inputs":[]},
+ {"type":"error","name":"UnknownIdentity","inputs":[]},
  {"type":"error","name":"GenerationClosing","inputs":[]},
  {"type":"error","name":"RecordsPending","inputs":[]},
  {"type":"error","name":"LotUnknown","inputs":[]},
@@ -304,6 +318,28 @@ func (c *Client) PosContracts(ctx context.Context, m ModuleView) (custody, elect
 		return custody, election, fmt.Errorf("%w: custody %s names no P85 election", ErrVR, custody.Hex())
 	}
 	return custody, election, nil
+}
+
+// MinTopUp reads the last word of the economic Policy. Older deployments
+// have only ten words and cannot accept a top-up.
+func (c *Client) MinTopUp(ctx context.Context, custody ethcommon.Address) (*big.Int, error) {
+	var source ethcommon.Address
+	if err := c.CallPos(ctx, custody, CustodyABI, "policySource", &source); err != nil {
+		return nil, err
+	}
+	sel := vrword.Keccak([]byte("policy()"))
+	raw, err := c.CallRaw(ctx, source, sel[:4])
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) != 11*32 {
+		return nil, fmt.Errorf("economic policy has no supported top-up minimum")
+	}
+	minimum := new(big.Int).SetBytes(raw[10*32:])
+	if minimum.Sign() == 0 || minimum.BitLen() > 128 {
+		return nil, fmt.Errorf("invalid policy minimum for top-up")
+	}
+	return minimum, nil
 }
 
 // CustodyRegisteredID reads the id from a custody register receipt's Registered log.

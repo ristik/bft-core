@@ -1536,7 +1536,7 @@
   },
   {
    "id": "T1",
-   "title": "T2 boundary: eligible exactly at elapsed >= uint64(T2/(BlockRate/2))+1, one round below not, per-shard independent T2 (2.5/5/7.5 s), EVM test T2 >= 5 s",
+   "title": "T2 requires both floor(T2/(BlockRate/2))+1 elapsed rounds and ceil(T2 in seconds) at the certified parent, independently per shard (2.5/5/7.5 s), EVM test T2 >= 5 s",
    "design": "Design v2 section 4, first paragraph.",
    "required": [
     "IN-PROCESS",
@@ -1555,8 +1555,8 @@
      "kind": "go-test",
      "label": "IN-PROCESS",
      "package": "./core/rootchain/consensus",
-     "test": "TestT2TimeoutsUnderViewsAreElapsedRoundsOfTheViewsReference",
-     "scope": "Q2: authenticated view, stale-target refusal, pending/pipeline/control/no-UC exclusions, weights never enter"
+     "test": "TestT2TimeoutsUnderViewsUseBothClocksOfTheViewsReference",
+     "scope": "Round and certified time thresholds under the authenticated view, stale-target refusal, pending/pipeline/control/no-UC exclusions, weights never enter"
     },
     {
      "kind": "go-test",

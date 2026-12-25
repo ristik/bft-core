@@ -437,7 +437,7 @@ func (v *RequestRoundView) PreviousStateHash() []byte { return bytes.Clone(v.pre
 // HasPendingChange reports whether a change of the shard is not covered yet by a commit the target block's chain shows.
 func (v *RequestRoundView) HasPendingChange() bool { return v.ref.Inherited }
 
-// T2Timeout is the configured timeout of the authorised configuration; only elapsed root rounds ever use it.
+// T2Timeout is the active duration for both round age and certified time.
 func (v *RequestRoundView) T2Timeout() time.Duration { return v.t2 }
 
 // CollectionOnly is true when the view was resolved before its activation round: requests may be collected under it, but
@@ -647,7 +647,7 @@ type VerifiedRequest struct {
 var _ rctypes.RequestVerifier = (*RequestRoundView)(nil)
 
 // VerifyIRChangeReq verifies a whole proof under the view: every member request independently, the weighted quorum or
-// impossibility and T2 by elapsed root rounds, against the same snapshot. A pending shard is refused before its record is read. A collection
+// impossibility and T2 by elapsed root rounds. The executor checks the parent time. A pending shard is refused before its record is read. A collection
 // view never certifies. Errors return no result.
 func (v *RequestRoundView) VerifyIRChangeReq(req *rctypes.IRChangeReq, t2Rounds uint64) (*VerifiedRequest, error) {
 	if req == nil {

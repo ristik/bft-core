@@ -212,7 +212,7 @@ func (s Sender) resolveActive(ctx context.Context, confirm *common.Hash) (string
 	}
 	if j.pending != nil && j.pending.Mined == nil {
 		if _, _, err := s.sendJournaled(ctx, txs); err != nil {
-			if j.pending.Superseded && errors.Is(err, ErrSignerSetSuperseded) {
+			if j.pending != nil && j.pending.Superseded && errors.Is(err, ErrSignerSetSuperseded) {
 				p := *j.pending
 				for _, attempt := range p.Attempts {
 					if !attempt.NeverBroadcast {
