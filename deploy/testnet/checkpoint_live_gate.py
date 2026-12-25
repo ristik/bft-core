@@ -251,6 +251,8 @@ def reference_verdict(samples):
 #   current   the epoch the chain is in, taken after a settle (run 5's behaviour: the jump is as long as the part of the epoch already
 #             spent, so whether it crosses is a matter of when the archive happened to land).
 BOUNDARY_MODES = ('fresh', 'previous', 'current')
+# the answer of the registry's qualityPolicy(), in words (evm/registry/client/quality_status.go)
+POLICY_WORDS, POLICY_BOND_UNIT, POLICY_MAX_VOTING_STAKE = 38, 18, 20
 BOUNDARY_SETTLE = 10
 # cp-returning's mode: `fresh` unless a run is reproducing run 5's timing (`current`) on purpose
 BOUNDARY = os.environ.get('CHECKPOINT_LIVE_BOUNDARY') or 'fresh'
@@ -434,17 +436,33 @@ class LiveGate:
             (self.ev / 'replacement-at-timeout.log').write_text(self.r.scrub(self.logs(self.container('replacement')), True))
             raise
 
+    def voting_limit(self, unit):
+        """The stake above which a validator gains no weight, as the registry's quality policy has it."""
+        raw = self.r.call('eth_call', [{'to': self.r.manifest['pos']['registry'], 'data': self.r.cast_run('calldata', 'qualityPolicy()')}, 'latest'])
+        words = [int(raw[i:i + 64], 16) for i in range(2, len(raw), 64)]
+        if len(words) != POLICY_WORDS or words[POLICY_BOND_UNIT] != unit:
+            raise RuntimeError(f'the registry answers no quality policy this gate can read ({len(words)} words)')
+        return words[POLICY_MAX_VOTING_STAKE]
+
     def raise_stakes(self):
         """Every genesis validator adds one vote unit to its stake, and the next election installs the new weights in a new epoch. An election
         that changes neither a member nor a weight starts no epoch, so a stage that needs one has to give it a change. All raise together:
-        with four seats a validator is at the quarter limit already, and its weight cannot rise alone."""
+        with four seats a validator is at the quarter limit already, and its weight cannot rise alone. Stake above the voting limit changes no
+        weight, so the gate stops there and says so: from the 100 UCT of the genesis to the limit of 200 UCT there are ten raises of 10 UCT,
+        and the default stages need eight."""
         unit = int(json.loads((self.gen / 'network/vr-input.json').read_text())['pos']['bondUnit'])
         seats = range(1, self.r.manifest['validators'] + 1)
         homes = {j: self.rec.home(j, 'stake-operator') for j in seats}
+        auths = {j: vr_recover.authority_dir(self.gen, self.compose, j) for j in seats}
+        limit, stakes = self.voting_limit(unit), {}
+        for j in seats:   # all of them before the first raise
+            stakes[j] = self.rec.status(j, homes[j], auths[j])['stake']['live']
+            if int(stakes[j]) + unit > limit:
+                raise RuntimeError(f'validator {j} has a stake of {stakes[j]} and the voting limit is {limit}: another raise changes no weight, so no '
+                                   'election would start a new epoch. Run the remaining stages on a new generation')
 
         def top_up(j):
-            auth = vr_recover.authority_dir(self.gen, self.compose, j)
-            live = self.rec.status(j, homes[j], auth)['stake']['live']
+            auth, live = auths[j], stakes[j]
             sent = self.rec.cli(j, homes[j], 'validator', 'top-up', '--amount', str(unit), '--expected-principal', live,
                                 mounts=[(auth, '/home/authority:ro')])
             if 'sent: 0x' not in sent.stdout:

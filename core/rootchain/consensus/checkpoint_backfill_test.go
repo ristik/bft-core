@@ -1993,6 +1993,13 @@ type committeeSource struct {
 
 func (s committeeSource) Connected() bool { return !s.gone }
 
+// notARoot is a bootstrap peer that is connected and is no root.
+type notARoot struct{ suffixAddress }
+
+func (notARoot) IsRoot() bool { return false }
+
+func (notARoot) Connected() bool { return true }
+
 func (s committeeSource) SuffixObservations(ctx context.Context, fromEpoch, fromRound, toEpoch, toRound uint64) (storage.ReplayInputs, error) {
 	if s.gone {
 		return storage.ReplayInputs{}, fmt.Errorf("%w: connection refused", ErrSuffixSourceUnreachable)
@@ -2019,7 +2026,7 @@ func TestCheckpointFollowerAsksTheRootsOfTheMoment(t *testing.T) {
 	observed := observeEVMShard(t, c, c.roots...)
 	run := openBackfillFollower(t, c, observed)
 	var roots atomic.Pointer[[]SuffixSource]
-	roots.Store(&[]SuffixSource{committeeSource{gone: true}, committeeSource{gone: true}})
+	roots.Store(&[]SuffixSource{committeeSource{gone: true}, committeeSource{gone: true}, notARoot{}})
 	run.follower.cm.SetSuffixPeers(func() []SuffixSource { return *roots.Load() })
 	run.follower.cm.SetSuffixSources(suffixAddress{}) // an address of the operator's list, no longer in use either
 

@@ -855,7 +855,9 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 		if checkpointFollower {
 			cm.SetCheckpointActivationPeers(fetcher.bootstrap)
 			// the rounds a jump passes over are reconstructed from the first root that can prove them
-			cm.SetSuffixPeers(func() []consensus.SuffixSource { return suffixfeed.Sources(host, fetcher.roots()) })
+			cm.SetSuffixPeers(func() []consensus.SuffixSource {
+				return suffixfeed.Sources(host, fetcher.roots(), fetcher.committees())
+			})
 		}
 	}
 	if err = checkVRHandoffWired(cm.VRServices(), vrHandoffOn); err != nil {
@@ -1493,6 +1495,11 @@ type rootRecordFetcher struct {
 
 // roots are the roots this one knows now: the installed committee, the newest one it has verified, and the bootstrap peers.
 func (f *rootRecordFetcher) roots() []peer.ID {
+	return recordSources(f.host.ID(), f.committees(), f.bootstrap)
+}
+
+// committees are the members of the installed committee and of the newest one this root has verified.
+func (f *rootRecordFetcher) committees() []peer.ID {
 	var newest []peer.ID
 	if f.newest != nil {
 		if tb, err := f.newest(); err == nil && tb != nil {
@@ -1503,7 +1510,7 @@ func (f *rootRecordFetcher) roots() []peer.ID {
 			}
 		}
 	}
-	return recordSources(f.host.ID(), f.cm.Validators(), newest, f.bootstrap)
+	return recordSources(f.host.ID(), f.cm.Validators(), newest)
 }
 
 func (f *rootRecordFetcher) remote() recordsfeed.P2PRemote {

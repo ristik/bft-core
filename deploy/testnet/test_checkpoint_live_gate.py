@@ -892,12 +892,15 @@ class QualificationBuild(unittest.TestCase):
 class EpochChange(unittest.TestCase):
     """An election that changes nothing starts no epoch, so the gate raises every stake before it waits for one."""
 
-    def gate(self, base, sent='sent: 0xabc'):
+    def gate(self, base, sent='sent: 0xabc', limit=500):
         g = checkpoint_live_gate.LiveGate.__new__(checkpoint_live_gate.LiveGate)
         g.gen, g.compose = pathlib.Path(base), {}
         (g.gen / 'network').mkdir()
         (g.gen / 'network/vr-input.json').write_text(json.dumps({'pos': {'bondUnit': '100'}}))
-        g.r = mock.Mock(manifest={'validators': 4}, scrub=lambda text: text)
+        g.r = mock.Mock(manifest={'validators': 4, 'pos': {'registry': '0xff'}}, scrub=lambda text: text)
+        policy = [0] * 38
+        policy[18], policy[20] = 100, limit
+        g.r.call.return_value = '0x' + ''.join(f'{word:064x}' for word in policy)
         g.r.wait = lambda what, probe, seconds, every: probe() or probe()
         g.rec = mock.Mock()
         g.rec.home = lambda j, name: f'home{j}'
@@ -912,6 +915,15 @@ class EpochChange(unittest.TestCase):
             self.assertEqual(g.wait_epoch_after(3, 60), (4, 1))
             self.assertEqual(sorted(c.args for c in g.rec.cli.call_args_list),
                              [(j, f'home{j}', 'validator', 'top-up', '--amount', '100', '--expected-principal', str(100 * j)) for j in range(1, 5)])
+
+    def test_a_raise_over_the_voting_limit_is_refused_before_any_is_sent(self):
+        with tempfile.TemporaryDirectory() as base, mock.patch.object(checkpoint_live_gate.vr_recover, 'authority_dir', return_value='auth'):
+            g = self.gate(base, limit=499)
+            g.chain_position = mock.Mock()
+            with self.assertRaisesRegex(RuntimeError, 'validator 4 has a stake of 400 and the voting limit is 499'):
+                g.wait_epoch_after(3, 60)
+            g.rec.cli.assert_not_called()
+            g.chain_position.assert_not_called()
 
     def test_a_raise_that_was_not_sent_fails(self):
         with tempfile.TemporaryDirectory() as base, mock.patch.object(checkpoint_live_gate.vr_recover, 'authority_dir', return_value='auth'):

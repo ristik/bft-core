@@ -87,13 +87,13 @@ func TestObservationsOfTheRootsOfTheMoment(t *testing.T) {
 	}, true)
 	committee := []peer.ID{old.ID()}
 	require.NoError(t, old.Close())
-	_, err := Sources(asking, committee)[0].SuffixObservations(t.Context(), 2, 10, 2, 12)
+	_, err := Sources(asking, committee, committee)[0].SuffixObservations(t.Context(), 2, 10, 2, 12)
 	require.ErrorIs(t, err, consensus.ErrSuffixSourceUnreachable)
 
 	committee = []peer.ID{old.ID(), current.ID(), silent.ID()}
 	require.NoError(t, asking.Connect(t.Context(), peer.AddrInfo{ID: current.ID()}))
 	for range 8 {
-		sources := Sources(asking, committee)
+		sources := Sources(asking, committee, committee)
 		require.Len(t, sources, 3)
 		require.Equal(t, current.ID().String(), sources[0].(source).Name(), "a connected root is asked first")
 		for range 3 { // one range after the other, as a deep gap is
@@ -249,6 +249,85 @@ func TestARequestOverTheLimitIsRefused(t *testing.T) {
 	require.ErrorContains(t, <-served, "the limit is")
 }
 
+// Through the server: an unknown peer waits, gets its answer slowly, and a request that is refused is counted under the documented name.
+func TestAnUnknownPeerOverTheServer(t *testing.T) {
+	root, guest := newHost(t), newHost(t)
+	set := observations(t, 1, 1200)
+	raw, err := set.Encode()
+	require.NoError(t, err)
+	require.Greater(t, len(raw), guestRate/2, "large enough to see the rate")
+	reader := sdkmetric.NewManualReader()
+	exporting, goOn := make(chan time.Time, 1), make(chan struct{})
+	s, err := NewServer(func(_, _, _, _ uint64) (storage.ReplayInputs, error) {
+		exporting <- time.Now()
+		<-goOn
+		return set, nil
+	}, func(peer.ID) bool { return false }, testObservability{provider: sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)), log: slog.New(slog.DiscardHandler)})
+	require.NoError(t, err)
+	root.SetStreamHandler(ProtocolID, s.Handler)
+
+	start := time.Now()
+	answered := make(chan error, 1)
+	guest.know(root)
+	go func() {
+		_, err := source{host: guest, root: root.ID()}.SuffixObservations(t.Context(), 2, 1, 2, 1200)
+		answered <- err
+	}()
+	require.GreaterOrEqual(t, (<-exporting).Sub(start), guestPause)
+	require.Error(t, ask(t, guest, root), "one request at a time")
+	count := func() (name string, n int64) {
+		var out metricdata.ResourceMetrics
+		require.NoError(t, reader.Collect(t.Context(), &out))
+		for _, scope := range out.ScopeMetrics {
+			for _, m := range scope.Metrics {
+				for _, p := range m.Data.(metricdata.Sum[int64]).DataPoints {
+					name, n = m.Name, n+p.Value
+				}
+			}
+		}
+		return name, n
+	}
+	require.Eventually(t, func() bool { _, n := count(); return n == 1 }, 10*time.Second, 10*time.Millisecond)
+	name, _ := count()
+	require.Equal(t, "rootchain.observations.refused_requests", name)
+	start = time.Now()
+	close(goOn)
+	require.NoError(t, <-answered)
+	require.GreaterOrEqual(t, time.Since(start), time.Duration(len(raw)-guestPiece)*time.Second/guestRate)
+}
+
+// A bootstrap peer counts as a root once it is seen to speak the protocol, and is asked after the connected roots until then.
+func TestABootstrapPeerMayBeNoRoot(t *testing.T) {
+	asking, member, root, other := newHost(t), newHost(t), newHost(t), newHost(t)
+	serve(t, root, nil, true)
+	peers := []peer.ID{other.ID(), root.ID(), member.ID()}
+	for _, h := range []testHost{member, root, other} {
+		asking.know(h)
+	}
+	state := func() (roots, connected int) {
+		for _, s := range Sources(asking, peers, []peer.ID{member.ID()}) {
+			if s.(source).IsRoot() {
+				roots++
+			}
+			if s.(source).Connected() {
+				connected++
+			}
+		}
+		return roots, connected
+	}
+	roots, connected := state()
+	require.Equal(t, [2]int{1, 0}, [2]int{roots, connected})
+	for _, h := range []testHost{member, root, other} {
+		require.NoError(t, asking.Connect(t.Context(), peer.AddrInfo{ID: h.ID()}))
+	}
+	require.Eventually(t, func() bool { roots, connected := state(); return roots == 2 && connected == 2 }, 10*time.Second, 10*time.Millisecond)
+	for range 20 {
+		sources := Sources(asking, peers, []peer.ID{member.ID()})
+		require.Len(t, sources, 3)
+		require.Equal(t, other.ID(), sources[2].(source).root, "asked last")
+	}
+}
+
 // What is not served is counted, and logged once in a while.
 func TestRefusedRequestsAreReported(t *testing.T) {
 	reader := sdkmetric.NewManualReader()
@@ -287,7 +366,7 @@ func TestSourcesAreAskedInRandomOrder(t *testing.T) {
 	roots := []peer.ID{"a", "b", "c", "d"}
 	first := map[string]bool{}
 	for range 200 {
-		sources := Sources(asking, roots)
+		sources := Sources(asking, roots, roots)
 		var ids []peer.ID
 		for _, s := range sources {
 			ids = append(ids, s.(source).root)

@@ -86,7 +86,7 @@ type Observability interface {
 
 // NewServer serves export. member names the roots that have a place of their own; it is asked at each request.
 func NewServer(export Export, member func(peer.ID) bool, obs Observability) (*Server, error) {
-	refused, err := obs.Meter("rootchain.observations").Int64Counter("refused.requests",
+	refused, err := obs.Meter("rootchain").Int64Counter("rootchain.observations.refused_requests",
 		metric.WithDescription("Requests of other nodes for the observations of missed rounds that were not served"))
 	if err != nil {
 		return nil, fmt.Errorf("creating the counter of refused requests: %w", err)
@@ -211,14 +211,15 @@ type Host interface {
 	Network() libp2pnetwork.Network
 }
 
-// Sources are the given roots as sources, the connected ones first, each group in random order: a root that does not answer is not the first
-// one asked every time.
-func Sources(host Host, roots []peer.ID) []consensus.SuffixSource {
-	ids := slices.Clone(roots)
+// Sources are the given peers as sources, the connected roots first, each group in random order: a root that does not answer is not the first
+// one asked every time. committee names those that are roots for certain. The others, as bootstrap peers, count as roots once they are seen
+// to speak the protocol; until then they are asked last.
+func Sources(host Host, peers, committee []peer.ID) []consensus.SuffixSource {
+	ids := slices.Clone(peers)
 	rand.Shuffle(len(ids), func(i, j int) { ids[i], ids[j] = ids[j], ids[i] })
 	var near, far []consensus.SuffixSource
 	for _, id := range ids {
-		if s := (source{host: host, root: id}); s.Connected() {
+		if s := (source{host: host, root: id, member: slices.Contains(committee, id)}); s.Connected() {
 			near = append(near, s)
 		} else {
 			far = append(far, s)
@@ -228,14 +229,25 @@ func Sources(host Host, roots []peer.ID) []consensus.SuffixSource {
 }
 
 type source struct {
-	host Host
-	root peer.ID
+	host   Host
+	root   peer.ID
+	member bool
 }
 
 func (s source) Name() string { return s.root.String() }
 
+// IsRoot reports whether the peer is a root, as far as this node knows.
+func (s source) IsRoot() bool {
+	if s.member {
+		return true
+	}
+	spoken, err := s.host.Network().Peerstore().SupportsProtocols(s.root, ProtocolID)
+	return err == nil && len(spoken) > 0
+}
+
+// Connected reports whether there is a connection to the peer and it is a root.
 func (s source) Connected() bool {
-	return s.host.Network().Connectedness(s.root) == libp2pnetwork.Connected
+	return s.host.Network().Connectedness(s.root) == libp2pnetwork.Connected && s.IsRoot()
 }
 
 // SuffixObservations implements consensus.SuffixSource.

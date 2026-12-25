@@ -88,8 +88,12 @@ func (x *ConsensusManager) suffixSourcesStatus() *SuffixSourcesStatus {
 		return nil
 	}
 	peers, configured := x.suffixSources()
-	out := &SuffixSourcesStatus{Roots: len(peers), Configured: len(configured)}
+	out := &SuffixSourcesStatus{Configured: len(configured)}
 	for _, p := range peers {
+		if r, ok := p.(interface{ IsRoot() bool }); ok && !r.IsRoot() {
+			continue // a bootstrap peer that is asked in case it is a root
+		}
+		out.Roots++
 		if c, ok := p.(interface{ Connected() bool }); ok && c.Connected() {
 			out.Connected++
 		}

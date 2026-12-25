@@ -84,7 +84,7 @@ The follower reconstructs the commitments it is carried over from the other root
 "backfillSources": {"roots": 4, "connected": 3, "configured": 0}
 ```
 
-`problem` is added when no root is connected and no address is configured.
+A bootstrap peer counts as a root only after it has been seen to serve the missed rounds. `problem` is added when no root is connected and no address is configured.
 
 The follower requests authenticated consensus state and successor activations from peers. With the local operator listener enabled, `POST /api/v1/checkpoint/status` returns the starting EntryID, verified epoch and round, highest verified peer QC, `signing` and `duties`. The peer QC can be absent while the follower holds an epoch anchor and has yet to verify a QC in that epoch.
 
