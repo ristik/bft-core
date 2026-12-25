@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/unicitynetwork/bft-core/core/logger"
@@ -20,16 +21,92 @@ type lockCertifier interface {
 	LockCertificate() (*drctypes.QuorumCert, error)
 }
 
-// missingLock is the round of this root's lock when its block tree holds no certificate for it, as after an unclean stop.
+// timeoutKeeper is a safety store that holds the last timeout itself: the signer journal.
+type timeoutKeeper interface {
+	LastTimeout() (*abdrc.TimeoutMsg, error)
+}
+
+// missingLock is the round of this root's lock, and whether its block tree lacks something the signing records or the synced head name, as after
+// an unclean stop: the certificate for the lock, the highest certificate found at the start, or the block of its own highest certificate.
 func (x *ConsensusManager) missingLock() (lock uint64, missing bool, _ error) {
 	lock, err := x.safety.storage.GetHighestQcRound()
 	if err != nil {
 		return 0, false, fmt.Errorf("reading the lock: %w", err)
 	}
+	high := x.blockStore().GetHighQc()
+	if !x.holds(high) || len(x.lockCerts) > 0 && x.lockCerts[0].GetRound() > high.GetRound() {
+		return lock, true, nil
+	}
 	if x.epochAnchor != nil && lock <= x.epochAnchor.Slot {
 		return lock, false, nil
 	}
-	return lock, lock > x.blockStore().GetHighQc().GetRound(), nil
+	return lock, lock > high.GetRound(), nil
+}
+
+// holds reports whether the block tree has this certificate, or a higher one, and its block. The synced head comes with the certificate that
+// commits it, which is for the block of the next round. That block is not synced.
+func (x *ConsensusManager) holds(qc *drctypes.QuorumCert) bool {
+	if qc == nil {
+		return true
+	}
+	if x.blockStore().GetHighQc().GetRound() < qc.GetRound() {
+		return false
+	}
+	_, err := x.blockStore().Block(qc.GetRound())
+	return err == nil
+}
+
+// lastTimeouts lists the last timeouts in this root's signing records.
+func (x *ConsensusManager) lastTimeouts(ctx context.Context) (found []*abdrc.TimeoutMsg) {
+	last, err := x.blockStore().ReadLastVote()
+	if err != nil {
+		x.log.WarnContext(ctx, "reading the last vote", logger.Error(err))
+	}
+	if m, ok := last.(*abdrc.TimeoutMsg); ok && m.Timeout != nil {
+		found = append(found, m)
+	}
+	if s, ok := x.safety.storage.(timeoutKeeper); ok {
+		m, err := s.LastTimeout()
+		if err != nil {
+			x.log.WarnContext(ctx, "reading the last timeout", logger.Error(err))
+		}
+		if m != nil && m.Timeout != nil {
+			found = append(found, m)
+		}
+	}
+	return found
+}
+
+// signedRoundTC is the timeout certificate that led into the round this root signed in last, if its signing records hold a valid one above
+// round. An invalid one is not used: the root then starts in an earlier round, where its marks keep it from signing.
+func (x *ConsensusManager) signedRoundTC(ctx context.Context, round uint64) *drctypes.TimeoutCert {
+	var found []*drctypes.TimeoutCert
+	if s, ok := x.safety.storage.(storage.RoundCertStore); ok {
+		tc, err := s.RoundTC()
+		if err != nil {
+			x.log.WarnContext(ctx, "reading the timeout certificate of the signed round", logger.Error(err))
+		}
+		found = append(found, tc)
+	}
+	for _, m := range x.lastTimeouts(ctx) {
+		found = append(found, m.LastTC)
+	}
+	epoch := x.trustBase.Load().Epoch
+	found = slices.DeleteFunc(found, func(tc *drctypes.TimeoutCert) bool {
+		return tc == nil || tc.Timeout == nil || tc.Timeout.Epoch != epoch || tc.GetRound() <= round
+	})
+	slices.SortStableFunc(found, func(a, b *drctypes.TimeoutCert) int { return cmp.Compare(b.GetRound(), a.GetRound()) })
+	for _, tc := range found {
+		err := x.validateTimeoutCert(tc)
+		if err == nil {
+			err = tc.Verify(x.trustBaseStore)
+		}
+		if err == nil {
+			return tc
+		}
+		x.log.WarnContext(ctx, "a timeout certificate in the signing records is not valid", "certificate", tc.GetRound(), logger.Error(err))
+	}
+	return nil
 }
 
 // stageVote has the store keep the block about to be voted for. The lock is read here, because the signer journal can be ahead of the store's own.
@@ -53,17 +130,16 @@ func (x *ConsensusManager) lockCertificates(ctx context.Context, lock uint64, bl
 	for _, b := range blocks {
 		add(b.Qc)
 	}
-	last, err := x.blockStore().ReadLastVote()
-	if err != nil {
+	if last, err := x.blockStore().ReadLastVote(); err != nil {
 		x.log.WarnContext(ctx, "reading the last vote for the certificate of the lock", logger.Error(err))
+	} else if vote, ok := last.(*abdrc.VoteMsg); ok {
+		add(vote.HighQc)
 	}
-	switch m := last.(type) {
-	case *abdrc.VoteMsg:
-		add(m.HighQc)
-	case *abdrc.TimeoutMsg:
-		if m.Timeout != nil {
-			add(m.Timeout.HighQc)
-		}
+	for _, m := range x.lastTimeouts(ctx) {
+		add(m.Timeout.HighQc)
+	}
+	if high := x.blockStore().GetHighQc(); !x.holds(high) {
+		add(high)
 	}
 	if s, ok := x.safety.storage.(lockCertifier); ok {
 		qc, err := s.LockCertificate()
@@ -87,13 +163,15 @@ func (x *ConsensusManager) lockCertificates(ctx context.Context, lock uint64, bl
 	return valid
 }
 
-// restoreLock brings back, before the first round starts, the certificate this root is locked on with its block, from the blocks it kept with
-// its votes. They pass everything a reply of another root passes. If they do not lead to the lock the root starts as it would without them.
-// Only a failure after the first write is returned: the store in memory may no longer be the one on disk, and the next start opens that one.
+// restoreLock brings back, before the first round starts, what an unclean stop took from the block tree: the highest certificate in the
+// signing records, which can be the one this root is locked on, the block it is for, and then the later blocks this root voted for. The blocks
+// it kept with its votes pass everything a reply of another root passes. If they do not lead to the certificate the root starts as it would
+// without them. Only a failure after the first write is returned: the store in memory may no longer be the one on disk, and the next start
+// opens that one.
 func (x *ConsensusManager) restoreLock(ctx context.Context) error {
-	lock, missing, err := x.missingLock()
-	if err != nil || !missing {
-		return err
+	lock, err := x.safety.storage.GetHighestQcRound()
+	if err != nil {
+		return fmt.Errorf("reading the lock: %w", err)
 	}
 	var blocks map[uint64]*drctypes.BlockData
 	if kept, ok := x.blockStore().GetDB().(storage.VoteBlockStore); ok {
@@ -101,12 +179,15 @@ func (x *ConsensusManager) restoreLock(ctx context.Context) error {
 			x.log.WarnContext(ctx, "reading the blocks kept with the votes", logger.Error(err))
 		}
 	}
-	x.lockCerts = x.lockCertificates(ctx, lock, blocks)
+	x.lockCerts = x.lockCertificates(ctx, max(lock, x.blockStore().GetHighQc().GetRound()), blocks)
 	for _, qc := range x.lockCerts {
+		if x.holds(qc) {
+			break
+		}
 		err := x.replayVotedBlocks(ctx, blocks, qc)
 		if err == nil {
 			x.log.InfoContext(ctx, "restored the certificate of the lock", "lock", lock, "certificate", qc.GetRound(), "committed", x.blockStore().CommittedRound())
-			return nil
+			break
 		}
 		x.recovery.Clear() // a recovery the attempt began: before the first round nothing is asked for
 		if errors.Is(err, errRecoveryWrite) {
@@ -114,7 +195,46 @@ func (x *ConsensusManager) restoreLock(ctx context.Context) error {
 		}
 		x.log.WarnContext(ctx, "the kept blocks do not restore the certificate of the lock", "lock", lock, "certificate", qc.GetRound(), logger.Error(err))
 	}
+	x.addVotedBlocks(ctx, blocks)
 	return nil
+}
+
+// addVotedBlocks puts the kept blocks above the highest certificate back into the tree, as far as they connect to it. Another root can hold the
+// certificate of such a block and lack the block itself. After a stop of all roots only those that voted for it can answer.
+func (x *ConsensusManager) addVotedBlocks(ctx context.Context, blocks map[uint64]*drctypes.BlockData) {
+	store := x.blockStore()
+	high := store.GetHighQc().GetRound()
+	if x.epochAnchor != nil {
+		high = max(high, x.epochAnchor.Slot)
+	}
+	for _, round := range slices.Sorted(maps.Keys(blocks)) {
+		block := blocks[round]
+		if _, err := store.Block(round); err == nil || round <= high || block.GetParentRound() > high {
+			continue // a block with a higher certificate belongs to the restoration above, which failed
+		}
+		if _, err := store.Block(block.GetParentRound()); err != nil {
+			continue
+		}
+		if err := x.addVotedBlock(ctx, store, block); err != nil {
+			x.log.WarnContext(ctx, "a block kept with a vote is not used", "round", round, logger.Error(err))
+		}
+	}
+}
+
+func (x *ConsensusManager) addVotedBlock(ctx context.Context, store *storage.BlockStore, block *drctypes.BlockData) error {
+	if block.Qc != nil { // the first block of an epoch has none
+		if err := block.Qc.VerifyWith(x.trustBaseStore); err != nil {
+			return err
+		}
+		if err := x.checkRecoveryNeeded(block.Qc); err != nil {
+			return err
+		}
+	}
+	if err := x.fetchWitnessesWithin(ctx, store, block, outsideRoundFetchBudget); err != nil {
+		return err
+	}
+	_, err := store.Add(block, x.irReqVerifier)
+	return err
 }
 
 func (x *ConsensusManager) replayVotedBlocks(ctx context.Context, blocks map[uint64]*drctypes.BlockData, qc *drctypes.QuorumCert) error {
@@ -134,13 +254,14 @@ func (x *ConsensusManager) replayVotedBlocks(ctx context.Context, blocks map[uin
 		}
 		return err
 	}
-	if x.blockStore().GetHighQc().GetRound() < qc.GetRound() {
+	if !x.holds(qc) {
 		return errors.New("the certificate was not accepted")
 	}
 	return nil
 }
 
-// requestLock asks the other roots for the block of the certificate this root is locked on. Without it the root cannot sign a timeout. The
+// requestLock asks the other roots for the block of the certificate this root is locked on, or of the highest one it signed with. Without it
+// the root cannot sign a timeout. The
 // certificate was made of votes for that block, so roots that are still running can hold it, whether they have seen the certificate or not.
 // Only a start can find the certificate missing, so what it found in the signing records (lockCerts) is all there is.
 func (x *ConsensusManager) requestLock(ctx context.Context) {
@@ -153,7 +274,10 @@ func (x *ConsensusManager) requestLock(ctx context.Context) {
 		return
 	}
 	// The lock's own certificate, the last one, comes first: more roots can hold its block than that of a later one. A vain pass moves on.
-	certs := slices.DeleteFunc(slices.Clone(x.lockCerts), func(qc *drctypes.QuorumCert) bool { return qc.GetRound() < lock })
+	high := x.blockStore().GetHighQc()
+	certs := slices.DeleteFunc(slices.Clone(x.lockCerts), func(qc *drctypes.QuorumCert) bool {
+		return qc.GetRound() < max(lock, high.GetRound()) || x.holds(qc)
+	})
 	n := len(certs)
 	for i := range n {
 		qc := certs[n-1-(passes+i)%n]

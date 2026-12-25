@@ -481,6 +481,9 @@ func (s *SafetyModule) vote(block *drctypes.BlockData, execStateID []byte, highQ
 	if err != nil {
 		return nil, err
 	}
+	if cast {
+		s.stageRoundTC(lastRoundTC)
+	}
 	qcRound := block.GetParentRound()
 	votingRound := block.Round
 	if cfg.Scheme == votesig.SchemeDomainBound {
@@ -538,6 +541,13 @@ func (s *SafetyModule) WouldVote(block *drctypes.BlockData, execStateID []byte, 
 	return err
 }
 
+// stageRoundTC has the store keep the certificate the round was entered by, with the signature that follows.
+func (s *SafetyModule) stageRoundTC(tc *drctypes.TimeoutCert) {
+	if store, ok := s.storage.(storage.RoundCertStore); ok {
+		store.StageRoundTC(tc)
+	}
+}
+
 func (s *SafetyModule) SignTimeout(tmoVote *abdrc.TimeoutMsg, lastRoundTC *drctypes.TimeoutCert) error {
 	if tmoVote != nil && tmoVote.Timeout != nil { // a root the epoch does not name refuses before anything else is looked at
 		if err := s.fenced(tmoVote.Timeout.Epoch); err != nil {
@@ -551,6 +561,7 @@ func (s *SafetyModule) SignTimeout(tmoVote *abdrc.TimeoutMsg, lastRoundTC *drcty
 	if err != nil {
 		return fmt.Errorf("signing configuration of epoch %d: %w", tmoVote.Timeout.Epoch, err)
 	}
+	s.stageRoundTC(lastRoundTC)
 	if cfg.Scheme == votesig.SchemeDomainBound {
 		return s.signTimeoutDomainBound(cfg, tmoVote, lastRoundTC)
 	}
