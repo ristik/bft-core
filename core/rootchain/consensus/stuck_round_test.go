@@ -99,6 +99,10 @@ func stuckRootOf(t *testing.T, itself bool) *stuckRoot {
 	return s
 }
 
+func (s *stuckRoot) certificate(t *testing.T) *drctypes.QuorumCert {
+	return clone(t, s.answer.CommittedHead.CommitQc)
+}
+
 // restart is a new process on what a hard stop leaves.
 func (s *stuckRoot) restart(t *testing.T) {
 	s.path = lockImage(t, s.path)
@@ -116,7 +120,7 @@ func (s *stuckRoot) restart(t *testing.T) {
 }
 
 func (s *stuckRoot) asked() (peers []peer.ID) {
-	for _, m := range s.transport.SentMessages(network.ProtocolRootStateReq) {
+	for _, m := range s.transport.SentMessages(network.ProtocolRootCommitCertReq) {
 		peers = append(peers, m.ID)
 	}
 	return peers
@@ -131,16 +135,15 @@ func (s *stuckRoot) files(t *testing.T) (all [][]byte) {
 	return all
 }
 
-// give hands the root an answer of the collector, as the loop does.
-func (s *stuckRoot) give(t *testing.T, rsp *abdrc.StateMsg) (bool, error) {
+// give hands the root the collector's certificate, as the loop does.
+func (s *stuckRoot) give(t *testing.T, qc *drctypes.QuorumCert) error {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() { defer close(done); _ = s.sendCertificates(ctx) }()
 	defer func() { cancel(); <-done }()
 	now := time.Now()
 	s.follow.requested, s.follow.until = s.collector, now.Add(time.Second)
-	started, _, err := s.beginPolledRecovery(ctx, rsp, messageOrigin{from: s.collector, known: true}, now)
-	return started, err
+	return s.onCommitCert(ctx, &abdrc.CommitCertMsg{CommitQc: qc}, messageOrigin{from: s.collector, known: true}, now)
 }
 
 func (s *stuckRoot) requireRecovered(t *testing.T) {
@@ -160,9 +163,9 @@ func TestStuckRoundAsksOneRootAtATime(t *testing.T) {
 	last := c.advance()
 	timeout := func(r *anchorReplica) (asked []peer.ID) {
 		r.manager.pacemaker.roundStart = r.manager.pacemaker.roundStart.Add(-r.manager.params.LocalTimeout) // one more deadline has passed
-		r.net.ResetSentMessages(network.ProtocolRootStateReq)
+		r.net.ResetSentMessages(network.ProtocolRootCommitCertReq)
 		r.manager.onLocalTimeout(t.Context())
-		for _, m := range r.net.SentMessages(network.ProtocolRootStateReq) {
+		for _, m := range r.net.SentMessages(network.ProtocolRootCommitCertReq) {
 			asked = append(asked, m.ID)
 		}
 		return asked
@@ -219,111 +222,87 @@ func TestStuckRoundIgnoresFalseAnswers(t *testing.T) {
 		{"late", messageOrigin{from: s.collector, known: true}, now},
 	} {
 		s.follow.requested, s.follow.until = s.collector, test.until
-		started, _, err := s.beginPolledRecovery(t.Context(), clone(t, s.answer), test.origin, now)
-		require.NoError(t, err, test.name)
-		require.False(t, started, test.name)
+		require.NoError(t, s.onCommitCert(t.Context(), &abdrc.CommitCertMsg{CommitQc: s.certificate(t)}, test.origin, now), test.name)
 		require.Equal(t, committed, s.blockStore().CommittedRound(), test.name)
 	}
 
 	own, err := s.blockStore().GetState()
 	require.NoError(t, err)
+	require.NoError(t, s.give(t, nil), "no certificate")
 	for _, test := range []struct {
 		name  string
-		spoil func(*abdrc.StateMsg)
-		fails string
+		spoil func(*drctypes.QuorumCert)
+		fails bool
 	}{
-		{name: "no head", spoil: func(m *abdrc.StateMsg) { m.CommittedHead = nil }},
-		{name: "no block", spoil: func(m *abdrc.StateMsg) { m.CommittedHead.Block = nil }},
-		{name: "no certificate", spoil: func(m *abdrc.StateMsg) { m.CommittedHead.CommitQc = nil }},
-		{name: "empty certificate", spoil: func(m *abdrc.StateMsg) { m.CommittedHead.CommitQc.VoteInfo = nil }},
-		{name: "old", spoil: func(m *abdrc.StateMsg) { *m = *clone(t, own) }},
-		{name: "a lower head than the certificate commits", spoil: func(m *abdrc.StateMsg) { m.CommittedHead.CommitQc.LedgerCommitInfo.RootChainRoundNumber++ }},
-		{name: "old head with the certificate", spoil: func(m *abdrc.StateMsg) { m.CommittedHead.Block.Round = committed }},
-		{name: "a certificate it has", spoil: func(m *abdrc.StateMsg) { m.CommittedHead.CommitQc = highest }},
-		{name: "head of another epoch", spoil: func(m *abdrc.StateMsg) { m.CommittedHead.Block.Epoch++ }},
-		{name: "certificate of another epoch", spoil: func(m *abdrc.StateMsg) { m.CommittedHead.CommitQc.VoteInfo.Epoch++ }},
-		{name: "another epoch", spoil: func(m *abdrc.StateMsg) {
-			m.CommittedHead.Block.Epoch++
-			m.CommittedHead.CommitQc.VoteInfo.Epoch++
-		}},
-		{name: "no quorum", fails: "verify polled peer QC", spoil: func(m *abdrc.StateMsg) {
-			for id := range m.CommittedHead.CommitQc.Signatures {
-				delete(m.CommittedHead.CommitQc.Signatures, id)
+		{name: "empty", spoil: func(qc *drctypes.QuorumCert) { qc.VoteInfo = nil }},
+		{name: "commits nothing", spoil: func(qc *drctypes.QuorumCert) { qc.LedgerCommitInfo = nil }},
+		{name: "old", spoil: func(qc *drctypes.QuorumCert) { *qc = *own.CommittedHead.CommitQc }},
+		{name: "the highest it has", spoil: func(qc *drctypes.QuorumCert) { *qc = *highest }},
+		{name: "another epoch", spoil: func(qc *drctypes.QuorumCert) { qc.VoteInfo.Epoch++ }},
+		{name: "another commit", fails: true, spoil: func(qc *drctypes.QuorumCert) { qc.LedgerCommitInfo.RootChainRoundNumber++ }},
+		{name: "no quorum", fails: true, spoil: func(qc *drctypes.QuorumCert) {
+			for id := range qc.Signatures {
+				delete(qc.Signatures, id)
 				break
 			}
 		}},
-		{name: "changed certificate", fails: "verify polled peer QC", spoil: func(m *abdrc.StateMsg) {
-			m.CommittedHead.CommitQc.VoteInfo.CurrentRootHash[0]++
-		}},
-		{name: "a signature of no one", fails: "verify polled peer QC", spoil: func(m *abdrc.StateMsg) {
-			for id, sig := range m.CommittedHead.CommitQc.Signatures {
+		{name: "changed", fails: true, spoil: func(qc *drctypes.QuorumCert) { qc.VoteInfo.CurrentRootHash[0]++ }},
+		{name: "a signature of no one", fails: true, spoil: func(qc *drctypes.QuorumCert) {
+			for id, sig := range qc.Signatures {
 				changed := slices.Clone(sig)
 				changed[0]++
-				m.CommittedHead.CommitQc.Signatures[id] = changed
+				qc.Signatures[id] = changed
 			}
 		}},
 	} {
-		spoiled := clone(t, s.answer)
+		spoiled := s.certificate(t)
 		test.spoil(spoiled)
-		started, err := s.give(t, spoiled)
-		if test.fails == "" {
-			require.NoError(t, err, test.name)
+		if err := s.give(t, spoiled); test.fails {
+			require.ErrorContains(t, err, "verify polled commit certificate", test.name)
 		} else {
-			require.ErrorContains(t, err, test.fails, test.name)
+			require.NoError(t, err, test.name)
 		}
-		require.False(t, started, test.name)
 		require.False(t, s.recovery.InRecovery(), test.name)
 		require.Equal(t, committed, s.blockStore().CommittedRound(), test.name)
 		require.Equal(t, highest, s.blockStore().GetHighQc(), test.name)
 	}
 	require.Zero(t, s.reads, "the certificate is verified before the kept blocks are read")
 	require.Equal(t, before, s.files(t), "nothing is written")
-
-	// only the certificate counts: whatever else the answer says does not reach the store
-	s.answer.Pending = append(slices.Repeat([]*drctypes.BlockData{nil}, 1000), &drctypes.BlockData{Round: 1})
-	head := clone(t, s.answer)
-	head.CommittedHead.Block.Payload, head.CommittedHead.ShardInfo = nil, nil
-	started, err := s.give(t, head)
-	require.NoError(t, err)
-	require.False(t, started)
+	require.NoError(t, s.give(t, s.certificate(t)))
 	s.requireRecovered(t)
+	require.Empty(t, s.transport.SentMessages(network.ProtocolRootStateReq))
 }
 
-// A certificate is of no use without the block, and an incumbent does not take the block from the answer.
+// A certificate is of no use without the block, and an incumbent does not ask for the state because of it.
 func TestStuckRoundWithoutTheBlock(t *testing.T) {
 	s := newStuckRoot(t)
 	s.faults.lost = s.answer.CommittedHead.CommitQc.GetRound()
 	before, committed := s.files(t), s.blockStore().CommittedRound()
-	started, err := s.give(t, s.answer)
-	require.NoError(t, err)
-	require.False(t, started)
+	require.NoError(t, s.give(t, s.certificate(t)))
 	require.False(t, s.recovery.InRecovery())
 	require.Equal(t, 1, s.reads)
+	require.Empty(t, s.transport.SentMessages(network.ProtocolRootStateReq))
 	require.Equal(t, committed, s.blockStore().CommittedRound())
 	require.Equal(t, before, s.files(t))
 }
 
-// answeringNet delivers the collector's answer to a request, as the transport does with its sender. The others stay silent.
+// answeringNet delivers the collector's certificate, as the transport does with its sender. The others stay silent.
 type answeringNet struct {
 	*testnetwork.MockNet
 	collector peer.ID
-	answer    *abdrc.StateMsg // nil: the collector is silent too
-	once      bool            // silent after one answer
+	answer    *drctypes.QuorumCert // nil: the collector is silent too
 }
 
 func (n *answeringNet) TrackOrigins()                          {}
 func (n *answeringNet) TakeOrigin(any) (peer.ID, uint64, bool) { return n.collector, 0, true }
 func (n *answeringNet) Send(ctx context.Context, msg any, to ...peer.ID) error {
-	if _, ok := msg.(*abdrc.StateRequestMsg); ok && n.answer != nil && slices.Contains(to, n.collector) {
-		n.Receive(n.answer)
-		if n.once {
-			n.answer = nil
-		}
+	if _, ok := msg.(*abdrc.CommitCertRequestMsg); ok && n.answer != nil && slices.Contains(to, n.collector) {
+		n.Receive(&abdrc.CommitCertMsg{CommitQc: n.answer})
 	}
 	return n.MockNet.Send(ctx, msg, to...)
 }
 
-func (s *stuckRoot) run(t *testing.T, answer *abdrc.StateMsg) (stop func(), ended <-chan error) {
+func (s *stuckRoot) run(t *testing.T, answer *drctypes.QuorumCert) (stop func(), ended <-chan error) {
 	s.transport.answer = answer
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
@@ -365,7 +344,7 @@ func TestStuckRoundCountsDeadlinesNotEarlyTimeouts(t *testing.T) {
 	require.Len(t, timeouts, 2)
 	untilAsked := func() time.Duration {
 		start := s.pacemaker.roundStart
-		s.transport.ResetSentMessages(network.ProtocolRootStateReq)
+		s.transport.ResetSentMessages(network.ProtocolRootCommitCertReq)
 		for len(s.asked()) == 0 {
 			s.handlePacemakerEvent(t.Context(), <-s.pacemaker.StatusEvents())
 		}
@@ -403,9 +382,7 @@ func TestStuckRoundStaysInALaterRound(t *testing.T) {
 	round, last, vote, deadline := s.pacemaker.GetCurrentRound(), s.pacemaker.LastRoundTC(), s.pacemaker.GetTimeoutVote(), s.pacemaker.roundTimeout()
 	require.NotNil(t, vote)
 	require.Greater(t, deadline, s.params.LocalTimeout)
-	started, err := s.give(t, s.answer)
-	require.NoError(t, err)
-	require.False(t, started)
+	require.NoError(t, s.give(t, s.certificate(t)))
 	s.requireRecovered(t)
 	require.Equal(t, round, s.pacemaker.GetCurrentRound())
 	require.Same(t, last, s.pacemaker.LastRoundTC())
@@ -419,17 +396,15 @@ func TestStuckRoundKeepsTheRecoveryItCauses(t *testing.T) {
 	s := newStuckRoot(t)
 	require.NoError(t, s.startContext(t.Context()))
 	s.faults.certificate = s.answer.CommittedHead.CommitQc.GetRound()
-	started, err := s.give(t, s.answer)
-	require.NoError(t, err)
-	require.False(t, started)
+	require.NoError(t, s.give(t, s.certificate(t)))
 	target := s.recovery.currentTarget()
 	require.Equal(t, s.answer.CommittedHead.CommitQc.GetRound(), target.qc.GetRound())
 	require.False(t, target.lock)
-	require.NotEmpty(t, s.asked())
+	require.NotEmpty(t, s.transport.SentMessages(network.ProtocolRootStateReq))
 }
 
-// The answer behind such a replay does not serve the recovery the replay began as well: that one waits for a fresh answer.
-func TestStuckRoundUsesAnAnswerOnce(t *testing.T) {
+// Such a recovery takes the state from an answer of its own.
+func TestStuckRoundRecoversWithTheState(t *testing.T) {
 	s := stuckRootOf(t, true)
 	certificate := s.answer.CommittedHead.CommitQc.GetRound()
 	for id := range s.replicas {
@@ -443,14 +418,15 @@ func TestStuckRoundUsesAnAnswerOnce(t *testing.T) {
 	var installs, asked atomic.Int64
 	hook := func() error {
 		installs.Add(1)
-		asked.Store(int64(len(s.asked())))
+		asked.Store(int64(len(s.transport.SentMessages(network.ProtocolRootStateReq))))
 		return nil
 	}
 	s.recoveryBeforeSwap.Store(&hook)
-	s.transport.once = true
-	stop, ended := s.run(t, s.answer)
+	stop, ended := s.run(t, s.certificate(t))
 	defer stop()
-	require.Eventually(t, func() bool { return installs.Load() > 0 && int64(len(s.asked())) > asked.Load()+recoveryBatchSize },
+	require.Eventually(t, func() bool {
+		return installs.Load() > 0 && int64(len(s.transport.SentMessages(network.ProtocolRootStateReq))) > asked.Load()+recoveryBatchSize
+	},
 		60*time.Second, 5*time.Millisecond, "the recovery asks, and asks again")
 	require.EqualValues(t, 1, installs.Load())
 	target := s.recovery.currentTarget()
@@ -498,7 +474,7 @@ func TestStuckRoundFailedReplayEndsTheProcess(t *testing.T) {
 
 func (s *stuckRoot) endsAndRestarts(t *testing.T, failure error) {
 	lock, voted := mustRound(t, s.db.GetHighestQcRound), mustRound(t, s.db.GetHighestVotedRound)
-	stop, ended := s.run(t, s.answer)
+	stop, ended := s.run(t, s.certificate(t))
 	defer stop()
 	select {
 	case err := <-ended:
@@ -514,7 +490,7 @@ func (s *stuckRoot) endsAndRestarts(t *testing.T, failure error) {
 	require.Equal(t, lock, mustRound(t, s.db.GetHighestQcRound))
 	require.Equal(t, voted, mustRound(t, s.db.GetHighestVotedRound))
 	round := s.answer.CommittedHead.CommitQc.GetRound()
-	stop, ended = s.run(t, s.answer)
+	stop, ended = s.run(t, s.certificate(t))
 	require.Eventually(t, func() bool {
 		return slices.ContainsFunc(s.transport.SentMessages(network.ProtocolRootTimeout), func(m testnetwork.PeerMessage) bool {
 			timeout := m.Message.(*abdrc.TimeoutMsg).Timeout
@@ -524,4 +500,73 @@ func (s *stuckRoot) endsAndRestarts(t *testing.T, failure error) {
 	stop()
 	<-ended
 	s.requireRecovered(t)
+}
+
+// A root can hold the only certificate for a block that the others have left behind, without having the block. While rounds end in timeouts they
+// get many more blocks, and no longer send all of them. The request says which one is needed.
+func TestRecoveryGetsTheBlockOfItsCertificate(t *testing.T) {
+	ctx := t.Context()
+	replicas, anchor, _ := newAnchorReplicasWith(t, anchorOptions{splitDB: true}, 4)
+	c := startAnchorCluster(t, replicas, anchor)
+	for range 4 {
+		c.advance()
+	}
+	u := c.proposals[len(c.proposals)-1]
+	collector := c.leader(u.Block.Round + 1)
+	three := map[peer.ID]*anchorReplica{}
+	var lag, holder *anchorReplica
+	for id, r := range replicas {
+		if id != collector {
+			three[id] = r
+			lag, holder = holder, r
+		}
+	}
+	replicas[collector].manager.pacemaker.setState(ctx, pmsRoundMatured)
+	for _, r := range replicas {
+		if r != lag {
+			r.net.ResetSentMessages(network.ProtocolRootVote)
+			require.NoError(t, r.manager.onProposalMsg(ctx, u))
+		}
+	}
+	require.NoError(t, lag.manager.processQC(ctx, u.Block.Qc))
+	quorum := &roundCollector{ConsensusManager: replicas[collector].manager}
+	for _, r := range replicas {
+		if r != lag {
+			quorum.votes = append(quorum.votes, r.net.SentMessages(network.ProtocolRootVote)[0].Message.(*abdrc.VoteMsg))
+		}
+	}
+	qc := quorum.collect(t)
+	require.Equal(t, u.Block.Round, qc.GetRound())
+
+	var newer []uint64
+	for len(newer) < 2 {
+		round := holder.manager.pacemaker.GetCurrentRound()
+		rev2Timeouts(t, three)
+		if leader := c.leader(round + 1); leader != collector {
+			p := three[leader].net.WaitRootProposal(t)
+			three[leader].net.ResetSentMessages(network.ProtocolRootProposal)
+			for _, r := range three {
+				require.NoError(t, r.manager.onProposalMsg(ctx, p))
+			}
+			newer = append(newer, p.Block.Round)
+		}
+	}
+	require.Less(t, holder.manager.blockStore().GetHighQc().GetRound(), u.Block.Round, "it does not know the certificate")
+	for _, round := range newer { // blocks with the large proofs of busy shards
+		b, err := holder.manager.blockStore().Block(round)
+		require.NoError(t, err)
+		b.BlockData.Payload.HandoffRecords = [][]byte{make([]byte, 3<<20)}
+	}
+
+	lag.net.ResetSentMessages(network.ProtocolRootStateReq)
+	require.True(t, lag.manager.recovery.setTarget(recoveryTarget{qc: qc, trigger: qc}))
+	require.NoError(t, lag.manager.sendRecoveryBatch(ctx, []peer.ID{holder.manager.id}))
+	require.NoError(t, holder.manager.onStateReq(ctx, lag.net.SentMessages(network.ProtocolRootStateReq)[0].Message.(*abdrc.StateRequestMsg)))
+	answer := clone(t, holder.net.SentMessages(network.ProtocolRootStateResp)[0].Message.(*abdrc.StateMsg))
+	for _, b := range answer.Pending {
+		require.NotContains(t, newer, b.Round)
+	}
+	require.NoError(t, lag.manager.onStateResponse(ctx, answer))
+	require.False(t, lag.manager.recovery.InRecovery())
+	require.Equal(t, qc.GetRound(), lag.manager.blockStore().GetHighQc().GetRound())
 }

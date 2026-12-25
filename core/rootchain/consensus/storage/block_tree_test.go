@@ -602,3 +602,57 @@ func Test_BlockTree_Add(t *testing.T) {
 		require.Len(t, bt.allUncommittedNodes(), 1)
 	})
 }
+
+// While rounds end in timeouts, blocks without a certificate pile up. A recovery answer holds only the newest of them, and the one it was asked for.
+func TestRecoveryAnswerLeavesOldBlocksOut(t *testing.T) {
+	const parent, first, last = 5, 8, 60
+	certificate := func(round uint64) *drctypes.QuorumCert {
+		return &drctypes.QuorumCert{VoteInfo: &drctypes.RoundInfo{RoundNumber: round}}
+	}
+	tree := func(size int) *BlockTree {
+		root := newNode(&ExecutedBlock{BlockData: &drctypes.BlockData{Round: parent}, CommitQc: &drctypes.QuorumCert{}})
+		bt := &BlockTree{root: root, roundToNode: map[uint64]*node{parent: root}}
+		add := func(round, parent uint64, qc *drctypes.QuorumCert) {
+			n := newNode(&ExecutedBlock{BlockData: &drctypes.BlockData{Round: round, Qc: certificate(parent),
+				Payload: &drctypes.Payload{HandoffRecords: [][]byte{make([]byte, size)}}}, Qc: qc})
+			bt.roundToNode[parent].addChild(n)
+			bt.roundToNode[round] = n
+		}
+		add(6, 5, certificate(6)) // two certified blocks beside each other
+		add(7, 5, certificate(7))
+		for round := uint64(first); round <= last; round++ {
+			add(round, 6+round%2, nil)
+		}
+		return bt
+	}
+	answer := func(bt *BlockTree, round uint64) (rounds []uint64) {
+		state, err := bt.recoveryAnswer(round)
+		require.NoError(t, err)
+		for _, b := range state.Pending {
+			rounds = append(rounds, b.Round)
+		}
+		return rounds
+	}
+	small := tree(4 << 10)
+	all, err := small.recoveryState()
+	require.NoError(t, err)
+	require.Len(t, all.Pending, last-parent)
+	part, err := small.recoveryAnswer(0)
+	require.NoError(t, err)
+	require.Equal(t, all, part, "nothing is left out of a small state")
+
+	for _, test := range []struct {
+		size   int
+		round  uint64
+		expect []uint64
+	}{
+		{600 << 10, 0, []uint64{6, 7, 60, 59, 58, 57}},
+		{600 << 10, 20, []uint64{6, 7, 20, 60, 59, 58}},
+		{600 << 10, 7, []uint64{6, 7, 60, 59, 58, 57}},   // certified here as well
+		{600 << 10, 100, []uint64{6, 7, 60, 59, 58, 57}}, // not here
+		{3 << 20, 0, []uint64{6, 7, 60}},
+		{3 << 20, 20, []uint64{6, 7, 20}},
+	} {
+		require.ElementsMatch(t, test.expect, answer(tree(test.size), test.round), "%d bytes each, asked for %d", test.size, test.round)
+	}
+}

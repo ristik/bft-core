@@ -43,6 +43,8 @@ func NewRootMockNetwork() *MockNet {
 		{protocolID: network.ProtocolRootTimeout, msgStruct: abdrc.TimeoutMsg{}},
 		{protocolID: network.ProtocolRootStateReq, msgStruct: abdrc.StateRequestMsg{}},
 		{protocolID: network.ProtocolRootStateResp, msgStruct: abdrc.StateMsg{}},
+		{protocolID: network.ProtocolRootCommitCertReq, msgStruct: abdrc.CommitCertRequestMsg{}},
+		{protocolID: network.ProtocolRootCommitCertResp, msgStruct: abdrc.CommitCertMsg{}},
 		{protocolID: network.ProtocolRootHandoffApproval, msgStruct: abdrc.HandoffApprovalMsg{}},
 		{protocolID: network.ProtocolRootHandoffAbort, msgStruct: abdrc.HandoffAbortApprovalMsg{}},
 		{protocolID: network.ProtocolRootPosControl, msgStruct: abdrc.PosControlSubmissionMsg{}},

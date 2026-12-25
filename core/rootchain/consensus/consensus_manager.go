@@ -116,6 +116,7 @@ type (
 		// heldBack is what this root owes the current round because its gate was closed when it was asked (loop-owned, checkpoint_duties.go)
 		heldBack *silencedRound
 		follow   checkpointFollow
+		states   stateRequests
 		// backfillMu guards the suffix sources, the outcome of the last reconstruction attempt and its retry backoff; the peers are listed
 		// anew for each attempt, the outcome is local (it is what the status endpoint reports, never a durable claim), and a failure is retried from the
 		// first round it owes on the next install, backing off so an unreachable source costs one attempt per interval.
@@ -1033,9 +1034,19 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 			handled := time.Now()
 			var polledRecovery, used bool
 			var err error
-			if rsp, ok := msg.(*abdrc.StateMsg); ok {
+			switch rsp := msg.(type) {
+			case *abdrc.StateMsg:
 				x.checkResumeState(ctx, rsp, origin) // a resume cross-check reads every peer state it is given, solicited or not (#1611)
-				if polledRecovery, used, err = x.beginPolledRecovery(ctx, rsp, origin, now); errors.Is(err, errRecoveryWrite) {
+				if x.states.answered(origin.from, now) {
+					polledRecovery, err = x.beginPolledRecovery(rsp, origin)
+				}
+			case *abdrc.StateRequestMsg:
+				err = origin.names(rsp.NodeId)
+			case *abdrc.CommitCertRequestMsg:
+				err = origin.names(rsp.NodeId)
+			case *abdrc.CommitCertMsg:
+				used = true
+				if err = x.onCommitCert(ctx, rsp, origin, now); errors.Is(err, errRecoveryWrite) {
 					return err
 				}
 			}
@@ -1082,6 +1093,10 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 		case now := <-resumeTick:
 			x.pollResumeState(ctx, now)
 		case <-recoveryTick:
+			if x.states.arriving(time.Now()) {
+				x.recovery.postpone(recoveryTick)
+				break
+			}
 			if err := x.sendRecoveryBatch(ctx, x.recovery.retry(recoveryTick)); err != nil {
 				x.log.WarnContext(ctx, "retrying recovery request", logger.Error(err))
 			}
@@ -1149,6 +1164,8 @@ func (x *ConsensusManager) handleRootNetMsg(ctx context.Context, msg any) (rErr 
 		return x.onTimeoutMsg(ctx, mt)
 	case *abdrc.StateRequestMsg:
 		return x.onStateReq(ctx, mt)
+	case *abdrc.CommitCertRequestMsg:
+		return x.onCommitCertReq(ctx, mt)
 	case *abdrc.StateMsg:
 		return x.onStateResponse(ctx, mt)
 	case *abdrc.HandoffApprovalMsg:
@@ -2601,7 +2618,7 @@ func (x *ConsensusManager) onStateReq(ctx context.Context, req *abdrc.StateReque
 	if err != nil {
 		return fmt.Errorf("invalid receiver identifier %q: %w", req.NodeId, err)
 	}
-	stateMsg, err := x.blockStore().GetState()
+	stateMsg, err := x.blockStore().RecoveryAnswer(req.Round)
 	if err != nil {
 		return fmt.Errorf("creating state message: %w", err)
 	}
@@ -3081,7 +3098,7 @@ func (x *ConsensusManager) sendRecoveryBatch(ctx context.Context, peers []peer.I
 		return nil
 	}
 	x.recoveryReq.Add(ctx, 1)
-	if err := x.net.Send(ctx, &abdrc.StateRequestMsg{NodeId: x.id.String()}, peers...); err != nil {
+	if err := x.askForState(ctx, peers); err != nil {
 		return fmt.Errorf("failed to send recovery request: %w", err)
 	}
 	return nil
