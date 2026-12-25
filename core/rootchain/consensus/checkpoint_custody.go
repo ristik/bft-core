@@ -2,6 +2,7 @@ package consensus
 
 import (
 	"bytes"
+	"cmp"
 	gocrypto "crypto"
 	"encoding/hex"
 	"errors"
@@ -425,6 +426,81 @@ type custodySafetyStore struct {
 	// mu serializes every mark and decision writer of the store, and a decision's check with its commit (decideVote, decideTimeout): no mark
 	// of either store moves between the safety module's check and the commit of a decision made through the store.
 	mu sync.Mutex
+	// roundTC is the timeout certificate the current round was entered by (storage.RoundCertStore), under mu
+	roundTC *drctypes.TimeoutCert
+}
+
+func (s *custodySafetyStore) StageRoundTC(tc *drctypes.TimeoutCert) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.roundTC = tc
+	if root, ok := s.root.(storage.RoundCertStore); ok {
+		root.StageRoundTC(tc)
+	}
+}
+
+// leadingTC is the staged certificate if it led into this round.
+func (s *custodySafetyStore) leadingTC(epoch, round uint64) *drctypes.TimeoutCert {
+	if tc := s.roundTC; tc != nil && tc.Timeout != nil && tc.Timeout.Epoch == epoch && isConsecutive(round, tc.GetRound()) {
+		return tc
+	}
+	return nil
+}
+
+func (s *custodySafetyStore) encodedLeadingTC(epoch, round uint64) ([]byte, error) {
+	tc := s.leadingTC(epoch, round)
+	if tc == nil {
+		return nil, nil
+	}
+	return types.Cbor.Marshal(tc)
+}
+
+// RoundTC is the later one of the two stores' certificates. If one of them cannot be read it returns the other one with the error.
+func (s *custodySafetyStore) RoundTC() (tc *drctypes.TimeoutCert, _ error) {
+	raw, err := s.journal.RoundTC()
+	if err == nil && raw != nil {
+		err = types.Cbor.Unmarshal(raw, &tc)
+	}
+	if err != nil {
+		tc, err = nil, fmt.Errorf("the signer journal's timeout certificate: %w", err)
+	}
+	if root, ok := s.root.(storage.RoundCertStore); ok {
+		other, rootErr := root.RoundTC()
+		err = errors.Join(err, rootErr)
+		if laterTC(other, tc) {
+			tc = other
+		}
+	}
+	return tc, err
+}
+
+func laterTC(a, b *drctypes.TimeoutCert) bool {
+	if a == nil || a.Timeout == nil || b == nil || b.Timeout == nil {
+		return a != nil && a.Timeout != nil
+	}
+	return cmp.Or(cmp.Compare(a.Timeout.Epoch, b.Timeout.Epoch), cmp.Compare(a.Timeout.Round, b.Timeout.Round)) > 0
+}
+
+// LastTimeout is the timeout the journal holds for the round of its mark, nil if there is none. The root store can lack it: the journal is
+// written first, and a home can be given a new root store.
+func (s *custodySafetyStore) LastTimeout() (*abdrc.TimeoutMsg, error) {
+	epoch, err := s.epoch()
+	if err != nil {
+		return nil, err
+	}
+	m, err := s.journal.Marks(epoch)
+	if err != nil {
+		return nil, err
+	}
+	_, raw, err := s.journal.SignedDecision(signerjournal.DecisionTimeout, epoch, m.Voted)
+	if err != nil || raw == nil {
+		return nil, err
+	}
+	var msg abdrc.TimeoutMsg
+	if err := types.Cbor.Unmarshal(raw, &msg); err != nil {
+		return nil, fmt.Errorf("decoding the journal's timeout of round %d: %w", m.Voted, err)
+	}
+	return &msg, nil
 }
 
 // epoch is the epoch of the root store's safety record, which the epoch-less SafetyStorage methods refer to.
@@ -466,7 +542,11 @@ func (s *custodySafetyStore) setHighestVotedRound(round uint64) error {
 	if err != nil {
 		return err
 	}
-	if err := s.journal.Raise(epoch, round, 0, nil); err != nil {
+	tc, err := s.encodedLeadingTC(epoch, round)
+	if err != nil {
+		return err
+	}
+	if err := s.journal.RaiseMarks(epoch, signerjournal.MarkRaise{Voted: round, TC: tc}); err != nil {
 		return err
 	}
 	return s.root.SetHighestVotedRound(round)
@@ -557,7 +637,11 @@ func (s *custodySafetyStore) setHighestQcRound(qcRound, votedRound uint64) error
 	if err != nil {
 		return err
 	}
-	if err := s.journal.Raise(epoch, votedRound, qcRound, nil); err != nil {
+	tc, err := s.encodedLeadingTC(epoch, votedRound)
+	if err != nil {
+		return err
+	}
+	if err := s.journal.RaiseMarks(epoch, signerjournal.MarkRaise{Voted: votedRound, QCRound: qcRound, TC: tc}); err != nil {
 		return err
 	}
 	return s.root.SetHighestQcRound(qcRound, votedRound)
@@ -643,7 +727,11 @@ func (s *custodySafetyStore) RecordSignedDecisionMarked(kind storage.DecisionKin
 	if current != epoch {
 		return s.recordInTurn(kind, epoch, round, statement, message, marks)
 	}
-	raises := []signerjournal.MarkRaise{{Voted: marks.Voted, QCRound: marks.QCRound}}
+	tc, err := s.encodedLeadingTC(epoch, round)
+	if err != nil {
+		return nil, err
+	}
+	raises := []signerjournal.MarkRaise{{Voted: marks.Voted, QCRound: marks.QCRound, TC: tc}}
 	if kind == storage.DecisionVote && marks.Lock != nil && marks.Lock.VoteInfo != nil {
 		raw, err := types.Cbor.Marshal(marks.Lock)
 		if err != nil {
@@ -698,6 +786,7 @@ func (s *custodySafetyStore) decideVote(check func() error, admit signerjournal.
 	defer s.mu.Unlock()
 	epoch, round := in.Vote.VoteInfo.Epoch, in.Vote.VoteInfo.RoundNumber
 	qcRound := in.Vote.VoteInfo.ParentRoundNumber
+	in.LastTC = s.leadingTC(epoch, round)
 	return s.decide(storage.DecisionVote, epoch, round, qcRound, check, func() ([]byte, []byte, error) { return s.journal.DecideVote(admit, in) })
 }
 

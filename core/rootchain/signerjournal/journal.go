@@ -747,14 +747,52 @@ func (j *Journal) Marks(epoch uint64) (Marks, error) {
 // Raise raises the epoch's marks; a mark never goes down. qc is kept with the QC round it is the certificate of. Raising a mark never signs
 // anything, so it needs no gate.
 func (j *Journal) Raise(epoch, voted, qcRound uint64, qc []byte) error {
+	return j.RaiseMarks(epoch, MarkRaise{Voted: voted, QCRound: qcRound, QC: qc})
+}
+
+// RaiseMarks is Raise with every part of a raise.
+func (j *Journal) RaiseMarks(epoch uint64, r MarkRaise) error {
 	return j.write(func(h Header) error { return h.Usable() }, func(tx *bbolt.Tx, _ *Header) error {
 		m, err := readMarks(tx, epoch)
 		if err != nil {
 			return err
 		}
-		m.raise(MarkRaise{Voted: voted, QCRound: qcRound, QC: qc})
+		if _, err := keepRoundTC(tx, r, m.Voted); err != nil {
+			return err
+		}
+		m.raise(r)
 		return writeMarks(tx, epoch, m)
 	})
+}
+
+// bucketRoundTC is made on first use: a journal without it has kept no such certificate.
+var bucketRoundTC = []byte("round-tc")
+
+// keepRoundTC keeps the certificate of r with the voted round it led to, unless the key has signed in a later round than that (voted), and
+// reports whether it wrote. There is one row: the certificate names its epoch and round itself.
+func keepRoundTC(tx *bbolt.Tx, r MarkRaise, voted uint64) (bool, error) {
+	if len(r.TC) == 0 || r.Voted < voted {
+		return false, nil
+	}
+	b, err := tx.CreateBucketIfNotExists(bucketRoundTC)
+	if err != nil {
+		return false, err
+	}
+	if bytes.Equal(b.Get(bucketRoundTC), r.TC) {
+		return false, nil
+	}
+	return true, b.Put(bucketRoundTC, r.TC)
+}
+
+// RoundTC is the last timeout certificate kept with a signature of the round it led to, nil if there is none.
+func (j *Journal) RoundTC() (tc []byte, err error) {
+	err = j.db.View(func(tx *bbolt.Tx) error {
+		if b := tx.Bucket(bucketRoundTC); b != nil {
+			tc = bytes.Clone(b.Get(bucketRoundTC))
+		}
+		return nil
+	})
+	return tc, err
 }
 
 // raise applies r to the marks and reports whether any changed.
@@ -867,10 +905,10 @@ func (j *Journal) RecordSignedDecision(kind DecisionKind, epoch, round uint64, s
 }
 
 // MarkRaise is a raise of an epoch's marks, as Raise makes it: a mark never goes down, and qc is kept with the QC round it is the
-// certificate of.
+// certificate of. tc is the timeout certificate of the round before Voted when that round was entered by one, and is kept with Voted.
 type MarkRaise struct {
 	Voted, QCRound uint64
-	QC             []byte
+	QC, TC         []byte
 }
 
 // RecordSignedDecisionRaising is RecordSignedDecision that also applies raises of the decision's epoch marks, in order, in the same
@@ -890,6 +928,7 @@ func (j *Journal) RecordSignedDecisionRaising(kind DecisionKind, epoch, round ui
 			return err
 		}
 		changed := false
+		voted := m.Voted
 		recorded = message
 		if v := b.Get(key); v != nil {
 			prior, priorMessage, err := splitDecision(v)
@@ -912,7 +951,11 @@ func (j *Journal) RecordSignedDecisionRaising(kind DecisionKind, epoch, round ui
 			changed = true
 		}
 		for _, r := range raises {
-			changed = m.raise(r) || changed
+			kept, err := keepRoundTC(tx, r, voted)
+			if err != nil {
+				return err
+			}
+			changed = m.raise(r) || kept || changed
 		}
 		if !changed {
 			return errNoChange

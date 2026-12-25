@@ -117,6 +117,18 @@ func TestQualityFineVotingProfile(t *testing.T) {
 		require.ErrorContains(t, p.validate(true), "unsupported voting stake profile")
 		amount.Sub(amount, big.NewInt(1))
 	}
+	// The contract refuses these policies too.
+	for _, change := range []func(*QualityPolicy){
+		func(q *QualityPolicy) { q.TurnMin = 3 },
+		func(q *QualityPolicy) { q.TurnMin = 5 },
+		func(q *QualityPolicy) { q.PoorRate = QualityRate{1, 3} },
+		func(q *QualityPolicy) { q.PoorRate = QualityRate{2, 4} },
+		func(q *QualityPolicy) { q.HealthyRate = QualityRate{3, 4} },
+	} {
+		q := p
+		change(&q)
+		require.ErrorContains(t, q.validate(true), "PoS policy")
+	}
 	principals := []*big.Int{uct(201), uct(119), uct(100), uct(100), uct(100), uct(100), uct(100), uct(100)}
 	raw, votes, err := QualityGenesisVotes(principals, p.BondUnit)
 	require.NoError(t, err)

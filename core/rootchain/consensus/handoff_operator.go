@@ -41,8 +41,8 @@ var (
 	// ErrPrepareLapsed refuses an endorsement for a Prepare whose freeze has lapsed: that attempt is dead, and only a plan for the
 	// NEXT attempt can still be endorsed (the operator re-plans; it waits for that Prepare like for any other).
 	ErrPrepareLapsed = errors.New("root handoff: the Prepare's freeze has lapsed")
-	// ErrEndorseAfterFreeze refuses an endorsement once the handoff is already frozen (Freeze ordered) or committed: nothing is left to
-	// endorse, and waiting for a Prepare would never end.
+	// ErrEndorseAfterFreeze refuses an endorsement once the handoff is already frozen (Freeze ordered), committed or installed: nothing is
+	// left to endorse, and waiting for a Prepare would never end.
 	ErrEndorseAfterFreeze    = errors.New("root handoff: the handoff is already frozen or committed")
 	ErrHandoffAbortTarget    = errors.New("root handoff abort: target does not match authenticated control state")
 	ErrHandoffAbortSignature = errors.New("root handoff abort: invalid old-validator signature")
@@ -302,20 +302,25 @@ type pendingHandoff struct {
 }
 
 func (x *ConsensusManager) handoffPredecessor() ([]byte, error) {
-	if x.params.NetworkProfileVersion != storage.ProfileHandoff || x.recoveryHistory == nil {
-		return nil, fmt.Errorf("%w: this root does not run the handoff profile with a trust history", ErrHandoffApproval)
-	}
 	current := x.trustBase.Load()
 	if current == nil {
 		return nil, fmt.Errorf("%w: no installed trust base", ErrHandoffApproval)
 	}
-	if x.q3 != nil && current.Epoch > 1 {
-		if entry, ok := x.q3.Activated(current.Epoch); ok { // a verified activation's identity is its V3 body's, from the Q3 history
+	return x.handoffBodyID(current.Epoch)
+}
+
+// handoffBodyID is the identity of the body of an installed epoch, as a plan for its successor names it.
+func (x *ConsensusManager) handoffBodyID(epoch uint64) ([]byte, error) {
+	if x.params.NetworkProfileVersion != storage.ProfileHandoff || x.recoveryHistory == nil {
+		return nil, fmt.Errorf("%w: this root does not run the handoff profile with a trust history", ErrHandoffApproval)
+	}
+	if x.q3 != nil && epoch > 1 {
+		if entry, ok := x.q3.Activated(epoch); ok { // a verified activation's identity is its V3 body's, from the Q3 history
 			id := entry.BodyID()
 			return bytes.Clone(id[:]), nil
 		}
 	}
-	prior, err := x.recoveryHistory.ByEpoch(current.Epoch)
+	prior, err := x.recoveryHistory.ByEpoch(epoch)
 	if err != nil {
 		return nil, err
 	}
@@ -323,7 +328,7 @@ func (x *ConsensusManager) handoffPredecessor() ([]byte, error) {
 		return bytes.Clone(prior.BodyID[:]), nil
 	}
 	if prior.V1 == nil {
-		return nil, fmt.Errorf("%w: the trust history holds neither a V1 nor a V2 body for epoch %d", ErrHandoffApproval, current.Epoch)
+		return nil, fmt.Errorf("%w: the trust history holds neither a V1 nor a V2 body for epoch %d", ErrHandoffApproval, epoch)
 	}
 	return prior.V1.Hash(crypto.SHA256)
 }
@@ -1066,6 +1071,10 @@ func (x *ConsensusManager) endorseHandoffAtState(ctx context.Context, plan abdrc
 }
 
 func (x *ConsensusManager) endorseHandoffAtStateWithReceipt(ctx context.Context, plan abdrc.HandoffApprovalMsg, state *abdrc.StateMsg, receipt *RecoveryEndorsement) error {
+	// Asked first: after the switch the committed state is the new epoch's and says nothing about the plan that led to it.
+	if epoch, installed := x.installedPlanEpoch(plan); installed {
+		return fmt.Errorf("%w: this plan's epoch %d is already installed", ErrEndorseAfterFreeze, epoch)
+	}
 	if receipt != nil {
 		old := x.trustBase.Load()
 		if _, recovery := isRecoveryPlan(plan); !recovery || x.q3 == nil || old == nil {
@@ -1188,6 +1197,29 @@ func (x *ConsensusManager) endorseHandoffAtStateWithReceipt(ctx context.Context,
 		receipt.AbortSignature = plan.AbortSignature
 	}
 	return nil
+}
+
+// installedPlanEpoch reports whether plan is the one that led to the installed epoch: its body is that epoch's body, and its attempt and
+// candidate are the ones the body's change record binds. It only explains a refusal; a plan for the installed epoch is never endorsed.
+func (x *ConsensusManager) installedPlanEpoch(plan abdrc.HandoffApprovalMsg) (uint64, bool) {
+	current := x.trustBase.Load()
+	if current == nil || current.Epoch < 2 {
+		return 0, false
+	}
+	body, err := x.decodePlanBody(plan.Body)
+	if err != nil || body.epoch != current.Epoch {
+		return 0, false
+	}
+	installed, err := x.handoffBodyID(current.Epoch)
+	if err != nil || !bytes.Equal(body.id[:], installed) {
+		return 0, false
+	}
+	predecessor, err := x.handoffBodyID(current.Epoch - 1)
+	if err != nil || !bytes.Equal(body.changeRecordHash,
+		handoffstate.D4CandidateContextHash(body.network, predecessor, plan.Attempt, plan.Candidate, body.earliest)) {
+		return 0, false
+	}
+	return current.Epoch, true
 }
 
 // verifyEndorsedAssignmentInstalled is the signer's own decision: the candidate

@@ -14,5 +14,11 @@ func TestSharedQualityVectors(t *testing.T) {
 			Round: tr.Round, Epoch: tr.Epoch, Leader: tr.Leader,
 			StatHash: tr.StatHash[:], FeeHash: tr.FeeHash[:],
 		})
+	}, func(raw []byte) ([]byte, error) {
+		var record certification.StatisticalRecord
+		if err := types.Cbor.Unmarshal(raw, &record); err != nil {
+			return nil, err
+		}
+		return types.Cbor.Marshal(record)
 	})
 }

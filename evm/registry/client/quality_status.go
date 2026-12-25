@@ -48,6 +48,7 @@ type QualityAssessmentStatus struct {
 	EvaluatedSeats   uint64       `json:"evaluatedSeats"`
 	Samples          uint64       `json:"samples"`
 	CollectorWeight  uint64       `json:"collectorWeight"`
+	CountedMembers   uint64       `json:"countedMembers"` // bit i is seat i; zero unless one collector group explains the failures
 	Historical       bool         `json:"historical"`
 	AgeProgress      uint64       `json:"ageProgress"`
 	AgeUCSeconds     uint64       `json:"ageUCSeconds"`
@@ -330,7 +331,7 @@ func readQualityAssessment(raw []byte) (*QualityAssessmentStatus, error) {
 	start, next := r.uint(1, 64), r.uint(2, 64)
 	seatsStart, queueStart := r.uint(3, 64), r.uint(4, 64)
 	if r.err != nil || start != 5*32 || next < start+21*32 || next > uint64(len(raw)) || next%32 != 0 ||
-		seatsStart < next || seatsStart-next < 14*32 || seatsStart%32 != 0 || queueStart < seatsStart || queueStart-seatsStart < 32 || queueStart%32 != 0 || queueStart > uint64(len(raw)) {
+		seatsStart < next || seatsStart-next < 15*32 || seatsStart%32 != 0 || queueStart < seatsStart || queueStart-seatsStart < 32 || queueStart%32 != 0 || queueStart > uint64(len(raw)) {
 		return nil, fmt.Errorf("lastAssessment: invalid assessment offset")
 	}
 	a := qualityWordReader{raw: raw[start:next]}
@@ -345,7 +346,7 @@ func readQualityAssessment(raw []byte) (*QualityAssessmentStatus, error) {
 	}
 	e := qualityWordReader{raw: raw[next:seatsStart]}
 	n := e.uint(9, 8)
-	if n < 4 || n > 16 || departures != n || e.uint(12, 64) != 13*32 || e.uint(13, 64) != n || uint64(len(e.raw)) != (14+10*n)*32 {
+	if n < 4 || n > 16 || departures != n || e.uint(13, 64) != 14*32 || e.uint(14, 64) != n || uint64(len(e.raw)) != (15+10*n)*32 || e.uint(12, 16)>>n != 0 {
 		return nil, fmt.Errorf("lastAssessment: invalid quality evidence rows")
 	}
 	seats := qualityWordReader{raw: raw[seatsStart:queueStart]}
@@ -353,7 +354,7 @@ func readQualityAssessment(raw []byte) (*QualityAssessmentStatus, error) {
 		return nil, fmt.Errorf("lastAssessment: invalid evaluated seats extent")
 	}
 	result := &QualityAssessmentStatus{Attempt: a.uint(0, 64), ResultID: a.hash(1), AssignmentID: a.hash(2), EvaluatedAt: a.clock(3), Mode: modes[mode], Outcome: a.uint(10, 8), Reason: a.uint(11, 8), EvidenceDigest: a.hash(7),
-		Origin: e.hash(0), AuthorizedRound: e.uint(3, 64), RootEpoch: e.uint(5, 64), ShardEpoch: e.uint(6, 64), ObservationRound: e.uint(7, 64), AssignmentDigest: e.hash(8), EvaluatedSeats: n, Samples: e.uint(10, 16), CollectorWeight: e.uint(11, 64)}
+		Origin: e.hash(0), AuthorizedRound: e.uint(3, 64), RootEpoch: e.uint(5, 64), ShardEpoch: e.uint(6, 64), ObservationRound: e.uint(7, 64), AssignmentDigest: e.hash(8), EvaluatedSeats: n, Samples: e.uint(10, 16), CollectorWeight: e.uint(11, 64), CountedMembers: e.uint(12, 16)}
 	if a.err != nil || e.err != nil || result.RootEpoch == 0 {
 		return nil, fmt.Errorf("lastAssessment: malformed evaluation or evidence header")
 	}

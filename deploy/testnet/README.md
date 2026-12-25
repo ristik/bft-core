@@ -1075,6 +1075,15 @@ member's poor-service departure, the acknowledged four-seat repair and continued
 root and EVM certification. See `testnet-rehearsal-governed-evidence` for the
 assessment, service lifetimes and certificates.
 
+The same labels also run **governed stake raise**, on a runner of its own from
+the same images: five equal governed voters, stages `up,governed-raise`, with
+election clocks of 300 rounds and 600 certified seconds. One validator adds one
+vote unit with `validator top-up`. No installed weight may change before the
+epoch boundary; after the next routine election the new weight must be in the
+frozen result, the trust base, the shard configuration and `validator status`.
+Five seats are needed: with four, the quarter limit leaves every seat one equal
+share. See `testnet-rehearsal-raise-evidence`.
+
 CI runs gateway refusal/topology tests, existing faucet tests, two fresh genesis
 ceremonies with fixture image IDs, Compose validation, Prometheus rule/config
 validation and RPC-image build. It does not run four ureths. Native previous
