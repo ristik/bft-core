@@ -90,7 +90,8 @@ roots. The digest is the SHA-256 of the `--ubft` binary, the release that
 carries the rule; `--vr-freeze-commit-release-digest DIGEST` records another
 one. A root does not check the digest: it decides by the rules its binary
 supports. A network generated without the rule keeps the signed Abort procedure
-above.
+above, and `validate-generation.py --generation` refuses such a governed
+generation.
 
 The generator refuses to generate until `deploy/testnet/pins.json` pins a ureth
 that knows `freeze-commit-expiry-v1-n24` (ristik/ureth#127, listed in

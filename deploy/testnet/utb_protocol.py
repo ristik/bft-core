@@ -141,6 +141,18 @@ def check_vr_quality(network, utb):
         raise ValueError(QUALITY_REQUIRED)
 
 
+def check_freeze_commit_expiry(network, utb):
+    """A governed generation carries the automatic end of a stuck handover: the genesis EVM shard configuration's entry that makes the
+    roots latch freeze-commit-expiry-v1-n24. Its digest is advisory and not compared."""
+    if generation_rule(utb or {}) != GOVERNED_GENESIS:
+        return
+    conf = network / 'full-shard-conf.json'
+    params = json.loads(conf.read_bytes()).get('partitionParams', {}) if conf.is_file() else {}
+    if not params.get('genesis_freeze_commit_expiry_release_digest'):
+        raise ValueError('this governed generation lacks the rule freeze-commit-expiry-v1-n24: a handover that is frozen and not '
+                         'committed would not end by itself')
+
+
 def generation_pin(network, utb, *, config_sha256=None):
     utb = utb or {}
     rule = generation_rule(utb)

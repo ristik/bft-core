@@ -91,6 +91,7 @@ if a.generation:
     manifest = json.loads((g / 'manifest.json').read_text())
     try:
         utb_protocol.check_vr_quality(g / 'network', manifest.get('utb'))
+        utb_protocol.check_freeze_commit_expiry(g / 'network', manifest.get('utb'))
     except ValueError as error:
         p.error(str(error))
     network = json.loads((g / 'network/network.json').read_text())
