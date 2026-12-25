@@ -760,6 +760,9 @@ func TestInProcessSwitchAccountsForEveryManagerField(t *testing.T) {
 		// and its poll state: the in-flight request and its deadline expire within one checkpoint-state interval, and the next poll overwrites
 		// both (as the recovery request bookkeeping is kept)
 		"follow",
+		// and the open requests for the state of another root: they expire by themselves, only let the network read an answer, and the answer is
+		// checked against the installed epoch
+		"states",
 		// the duty report's guard and the certified custody proof: per-process state, derived from the store and re-derivable after a switch.
 		// The reader itself is a binding of the process (the CLI installs it once at startup), so the successor must keep it or the custody
 		// duty would go missing on every epoch switch; its cooldown clock is per-process and is reset by nothing.

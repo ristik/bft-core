@@ -822,6 +822,7 @@ type testRootGate struct{}
 
 func (*testRootGate) KnownRoot(peer.ID) bool        { return true }
 func (*testRootGate) EligibleProposer(peer.ID) bool { return true }
+func (*testRootGate) AwaitsState(peer.ID) bool      { return true }
 
 func TestRootShimPreservesIngressGateAndMessageOrigin(t *testing.T) {
 	msg := &abdrc.VoteMsg{}

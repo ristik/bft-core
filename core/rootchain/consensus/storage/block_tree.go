@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -816,6 +817,89 @@ func (bt *BlockTree) recoveryState() (*rcnet.StateMsg, error) {
 	bt.m.RLock()
 	defer bt.m.RUnlock()
 	return bt.stateLocked()
+}
+
+// recoverySiblingRoom is what the uncertified blocks nobody asked for may take of a recovery answer.
+const recoverySiblingRoom = 2 << 20
+
+// recoveryAnswer is recoveryState without the oldest blocks nobody needs. While rounds end in timeouts the tree gets one more block per round,
+// each with the shards' requests again, and a full state would soon be over every limit. The answer always holds every certified block and the
+// block of round, for which the root that asks has a certificate, perhaps the only one. If this root has no such uncertified block, the newest
+// block takes its place. The other blocks follow, the newest first, as long as they fit into recoverySiblingRoom. Each comes with its ancestors.
+func (bt *BlockTree) recoveryAnswer(round uint64) (*rcnet.StateMsg, error) {
+	bt.m.RLock()
+	defer bt.m.RUnlock()
+	state, err := bt.stateLocked()
+	if err != nil {
+		return nil, err
+	}
+	keep := make(map[uint64]struct{}, len(state.Pending))
+	// add keeps the block of a round with its ancestors, unless they need more than room
+	add := func(round uint64, room int) (size int, ok bool) {
+		var added []uint64
+		for _, b := range bt.findPathToRoot(round) {
+			if _, found := keep[b.GetRound()]; !found {
+				added = append(added, b.GetRound())
+				size += approximateSize(b.BlockData)
+			}
+		}
+		if size > room {
+			return 0, false
+		}
+		for _, r := range added {
+			keep[r] = struct{}{}
+		}
+		return size, true
+	}
+	var open []uint64
+	for _, b := range bt.allUncommittedNodes() {
+		if b.Qc != nil {
+			add(b.GetRound(), math.MaxInt)
+		} else {
+			open = append(open, b.GetRound())
+		}
+	}
+	if len(open) > 0 {
+		if !slices.Contains(open, round) {
+			round = slices.Max(open)
+		}
+		add(round, math.MaxInt)
+	}
+	slices.Sort(open)
+	room := recoverySiblingRoom
+	for _, r := range slices.Backward(open) {
+		size, ok := add(r, room)
+		if !ok {
+			break
+		}
+		room -= size
+	}
+	state.Pending = slices.DeleteFunc(state.Pending, func(b *abdrc.BlockData) bool {
+		_, found := keep[b.GetRound()]
+		return !found
+	})
+	return state, nil
+}
+
+// approximateSize is about the encoded size of a block, without encoding it.
+func approximateSize(b *abdrc.BlockData) int {
+	const fixed, perSignature, perRequest, perControl = 2 << 10, 300, 1 << 10, 14 << 10
+	size := fixed
+	if b.Qc != nil {
+		size += perSignature * len(b.Qc.Signatures)
+	}
+	if b.Payload == nil {
+		return size
+	}
+	for _, shard := range b.Payload.Requests {
+		for _, r := range shard.Requests {
+			size += perRequest + len(r.ZkProof)
+		}
+	}
+	for _, r := range b.Payload.HandoffRecords {
+		size += len(r)
+	}
+	return size + perControl*len(b.Payload.PosControls)
 }
 
 // publishCommitted is called before the tree becomes visible or while holding bt.m, after persistence.

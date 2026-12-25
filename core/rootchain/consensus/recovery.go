@@ -1,6 +1,7 @@
 package consensus
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"sync"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 
+	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 )
@@ -36,6 +38,86 @@ type recoveryState struct {
 	lockPasses int
 	lockAgain  time.Time
 }
+
+// stateAnswerWait is how long an answer to a state request is taken: the time a root needs to begin it, and the time the largest one takes.
+const stateAnswerWait = 30*time.Second + abdrc.MaxStateFrame/network.RootStateMinRate*time.Second
+
+// stateRequests holds which roots were asked for their state and have not answered. The network reads no other state, and one for each
+// request: a request is used up when its answer begins to arrive. A root can be asked again while its answer is on the way.
+type stateRequests struct {
+	m       sync.Mutex
+	roots   map[peer.ID]stateRequest
+	arrival time.Time // when the answer now arriving was first seen
+}
+
+type stateRequest struct {
+	open     bool // no answer yet
+	arriving bool // the network reads an answer
+	until    time.Time
+}
+
+// A recovery asks again every recoveryRequestInterval. While an answer arrives it pauses for up to arrivalPause: with a large state more
+// answers would only share the same path and slow each other down. After the pause it asks for at least arrivalPause/4 before the next one,
+// so that a root that sends slowly on purpose cannot hold it up.
+const arrivalPause = 8 * time.Second
+
+func (r *stateRequests) ask(peers []peer.ID, now time.Time) {
+	r.m.Lock()
+	defer r.m.Unlock()
+	if r.roots == nil {
+		r.roots = make(map[peer.ID]stateRequest)
+	}
+	for _, p := range peers {
+		r.roots[p] = stateRequest{open: true, arriving: r.roots[p].arriving, until: now.Add(stateAnswerWait)}
+	}
+}
+
+// arrives reports whether p, which begins to send a state, was asked for one, and uses the request up.
+func (r *stateRequests) arrives(p peer.ID, now time.Time) bool {
+	r.m.Lock()
+	defer r.m.Unlock()
+	req := r.roots[p]
+	if !req.open || !now.Before(req.until) {
+		return false
+	}
+	req.open, req.arriving = false, true
+	r.roots[p] = req
+	if now.Sub(r.arrival) >= arrivalPause*5/4 {
+		r.arrival = now
+	}
+	return true
+}
+
+func (r *stateRequests) arriving(now time.Time) bool {
+	r.m.Lock()
+	defer r.m.Unlock()
+	return now.Sub(r.arrival) < arrivalPause
+}
+
+// answered takes note of a state of p and reports whether p was asked for it.
+func (r *stateRequests) answered(p peer.ID, now time.Time) bool {
+	r.m.Lock()
+	defer r.m.Unlock()
+	req := r.roots[p]
+	asked := (req.arriving || req.open) && now.Before(req.until)
+	if !req.arriving { // a network that does not ask whether it may read
+		req.open = false
+	}
+	req.arriving = false
+	if asked {
+		r.roots[p], r.arrival = req, time.Time{}
+	}
+	return asked
+}
+
+func (x *ConsensusManager) askForState(ctx context.Context, peers []peer.ID) error {
+	x.states.ask(peers, time.Now())
+	return x.net.Send(ctx, &abdrc.StateRequestMsg{NodeId: x.id.String(), Round: x.recovery.currentTarget().qc.GetRound()}, peers...)
+}
+
+// AwaitsState reports whether this root has asked id for a state that has not begun to arrive, and uses the request up. The network asks when
+// id begins to send one (network.RootConsensusGate).
+func (x *ConsensusManager) AwaitsState(id peer.ID) bool { return x.states.arrives(id, time.Now()) }
 
 func (rs *recoveryState) InRecovery() bool {
 	return rs.currentTarget().qc != nil
@@ -153,6 +235,15 @@ func (rs *recoveryState) tick() <-chan time.Time {
 		return nil
 	}
 	return rs.timer.C
+}
+
+// postpone starts the wait for the next retry again.
+func (rs *recoveryState) postpone(tick <-chan time.Time) {
+	rs.m.Lock()
+	defer rs.m.Unlock()
+	if rs.timer != nil && rs.timer.C == tick {
+		rs.timer.Reset(recoveryRequestInterval)
+	}
 }
 
 func (rs *recoveryState) retry(tick <-chan time.Time) []peer.ID {
