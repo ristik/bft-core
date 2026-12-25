@@ -427,6 +427,7 @@ func (db BoltDB) applySigningEpoch(anchor *rctypes.EpochAnchor) error {
 		return err
 	}
 	db.voteBlocks.newEpoch()
+	db.roundTC.set(nil)
 	return nil
 }
 

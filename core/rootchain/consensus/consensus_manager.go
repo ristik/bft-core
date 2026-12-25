@@ -194,7 +194,7 @@ type (
 		recoveryHistory  *trusthistorystore.Store
 		// stageRecovery, when set (tests), replaces the staged validation of a recovery state
 		stageRecovery func(*abdrc.StateMsg, *drctypes.QuorumCert) error
-		lockCerts     []*drctypes.QuorumCert // the certificates for a lock whose block the start did not find, highest first (restoreLock)
+		lockCerts     []*drctypes.QuorumCert // the certificates in the signing records at the start, highest first (restoreLock)
 		// recoveryBeforeSwap, when set (tests), runs after a recovered head is written and before its store replaces the one in memory
 		recoveryBeforeSwap atomic.Pointer[func() error]
 		// stageEvidence and retainEvidence, when set (tests), replace the fetch of a recovery head's handoff evidence and its promotion
@@ -936,6 +936,17 @@ func (x *ConsensusManager) startContext(ctx context.Context) error {
 		}
 		highRound = max(highRound, x.epochAnchor.Slot)
 	}
+	// The root starts in the round it signed in last, as far as its signing records hold the certificate that led there. In an earlier round its
+	// marks would let it sign nothing, and the others may need its signature to leave that round.
+	if len(x.lockCerts) > 0 { // the block of this one can be missing
+		highRound = max(highRound, x.lockCerts[0].GetRound())
+	}
+	if tc := x.signedRoundTC(ctx, max(highRound, lastTC.GetRound())); tc != nil {
+		if err := x.blockStore().ProcessTc(tc); err != nil {
+			return fmt.Errorf("restoring the last timeout certificate: %w", err)
+		}
+		lastTC = tc
+	}
 	logRecoveredVote(ctx, x.log, vote)
 	x.pacemaker.Reset(ctx, highRound, lastTC, vote)
 	x.resetLeaderActivity()
@@ -1247,9 +1258,7 @@ func (x *ConsensusManager) sendTimeoutVote(ctx context.Context, trigger string) 
 					return
 				}
 				x.log.WarnContext(ctx, "failed to sign timeout", logger.Error(err))
-				if errors.Is(err, ErrHighQcRoundTooLow) {
-					x.requestLock(ctx)
-				}
+				x.requestLock(ctx) // if a missing certificate is the reason
 				return
 			}
 			x.log.InfoContext(ctx, "signed timeout vote", "epoch", timeout.Epoch, "round", timeout.Round, "messageID", timeoutMessageID(timeoutVoteMsg), "trigger", trigger)

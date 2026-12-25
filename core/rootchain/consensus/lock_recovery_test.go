@@ -629,7 +629,7 @@ func TestLockCertificateStopBetweenAnyWrites(t *testing.T) {
 		c.advance()
 	}
 	require.Greater(t, len(images), 10)
-	restored := 0
+	restored, notVoted := 0, 0
 	check := func(image string, wrap func(storage.BoltDB) PersistentStore) {
 		m, db := startFrom(t, watched, image, wrap)
 		lock, voted := mustRound(t, db.GetHighestQcRound), mustRound(t, db.GetHighestVotedRound)
@@ -637,9 +637,17 @@ func TestLockCertificateStopBetweenAnyWrites(t *testing.T) {
 			restored++
 		}
 		require.NoError(t, restoreOnly(t, m))
+		require.LessOrEqual(t, lock, max(anchor.Slot, m.blockStore().GetHighQc().GetRound()))
 		_, missing, err := m.missingLock()
 		require.NoError(t, err)
-		require.False(t, missing, "lock %d, certificate %d", lock, m.blockStore().GetHighQc().GetRound())
+		if missing { // the block of a higher certificate, which came with a recovery: only the roots that voted for it keep it
+			kept, err := db.VoteBlocks(anchor.Epoch)
+			require.NoError(t, err)
+			require.NotEmpty(t, m.lockCerts)
+			require.Greater(t, m.lockCerts[0].GetRound(), lock)
+			require.NotContains(t, kept, m.lockCerts[0].GetRound())
+			notVoted++
+		}
 		require.Equal(t, lock, mustRound(t, db.GetHighestQcRound))
 		require.Equal(t, voted, mustRound(t, db.GetHighestVotedRound))
 	}
@@ -656,7 +664,8 @@ func TestLockCertificateStopBetweenAnyWrites(t *testing.T) {
 	for _, image := range again {
 		check(image, nil)
 	}
-	t.Logf("%d stops, %d needed the kept blocks, %d second stops", len(images), first, len(again))
+	require.Less(t, notVoted, len(images)/2)
+	t.Logf("%d stops, %d needed the kept blocks, %d second stops, %d lack a block the root did not vote for", len(images), first, len(again), notVoted)
 }
 
 // The recovery a root starts for its own lock ends once it has asked every other root, gives way to any recovery the network's messages ask for, and does not

@@ -76,6 +76,7 @@ var _ interface {
 	storage.FreezeEvidenceStore
 	storage.LastTCRounder
 	storage.VoteBlockStore
+	storage.RoundCertStore
 	DecisionStorage
 	RoundsDecisionStorage
 	journalMirror
@@ -142,6 +143,19 @@ func (s *frontierPersistentStore) SyncedRound() (uint64, error) {
 		return store.SyncedRound()
 	}
 	return math.MaxUint64, nil // nothing to keep
+}
+
+func (s *frontierPersistentStore) StageRoundTC(tc *drctypes.TimeoutCert) {
+	if store, ok := s.PersistentStore.(storage.RoundCertStore); ok {
+		store.StageRoundTC(tc)
+	}
+}
+
+func (s *frontierPersistentStore) RoundTC() (*drctypes.TimeoutCert, error) {
+	if store, ok := s.PersistentStore.(storage.RoundCertStore); ok {
+		return store.RoundTC()
+	}
+	return nil, nil
 }
 
 func (s *frontierPersistentStore) fault(err error) error {
