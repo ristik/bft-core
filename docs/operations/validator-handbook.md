@@ -835,6 +835,12 @@ Check with `timedatectl` (`System clock synchronized: yes`) or `chronyc tracking
 
 Each root also compares the block time of other roots' proposals with its own clock (`unicity_root_proposal_clock_offset_seconds`, alert [UnicityRootClockSkew](monitoring/runbooks.md#unicityrootclockskew)) and logs a warning when two measurements in a row agree on 2 seconds or more. If it says this root's own clock is probably wrong, fix this host. If it names another root, tell that root's operator.
 
+### Registry events that no log shows
+
+The protocol itself calls the validator registry and its custody contract at the start of EVM blocks, to apply root records and to run the election. These system calls are not transactions and have no receipt ([ADR 0004](../adr/0004-reth-system-call-fee-profile.md)). Events emitted during them appear in no transaction or block receipt, in no `eth_getLogs` answer and not in the block's logs bloom, so an explorer or indexer never sees them.
+
+This always applies to `OutputReserved`, `OutputAcknowledged`, `OutputRejected` and `ModuleStalled`. `ChangeBound`, `ModuleFaulted` and `OutputPublished` can come from either side: they are hidden when a system call emits them and visible when an ordinary transaction does, such as `publish` or a governance `execute`. Events of ordinary transactions are visible as usual. A missing log therefore does not mean that nothing happened. Read the state instead: `ubft validator status` (module health, open output, record cursor), `ubft governance list` (changes and the output each is bound to) or the registry views `health`, `openOutput`, `output`, `change` and `recordCursor`.
+
 ### Root database durability
 
 Both durability flags on `ubft root-node run` default to `true`.

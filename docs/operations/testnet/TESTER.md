@@ -86,6 +86,8 @@ transaction, `eth_call` or `eth_estimateGas` may be up to 4.5 MiB, so a bridge r
 above 10 requests per second per client IP, and the gateway also has a 100 requests per second budget for everyone together, so a busy network can answer `429` below your own 10 per second. Wait a second and retry. A receipt with status 1 means the transaction is in a block. To check that the block is certified by the network, compare a
 block's hash on your endpoint with the operator's status page for the same height.
 
+Explorers and indexers: the protocol's own calls at the start of a block have no receipt, so events emitted during them (for example `OutputReserved` or `ModuleStalled` of the validator registry) are not in `eth_getLogs`, receipts or the logs bloom. Events of ordinary transactions are. See [registry events that no log shows](../validator-handbook.md#registry-events-that-no-log-shows) for what to read instead.
+
 ## 5. What to report
 
 Report to the operator's published reporting channel (the incident owner role answers it): the chain ID and block-zero hash you used, the UTC time, the transaction hash
