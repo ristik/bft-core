@@ -149,10 +149,10 @@ type Block struct {
 	StateSize uint64 // canonical size of the resulting state, or 0 if the Executor does not track one
 }
 
-// BlockSizer is an Executor that computes the BlockSize of a block from its Raw, exactly as Seal sets it. A follower signs that size
-// instead of the one the leader sent.
+// BlockSizer is an Executor that computes the BlockSize and the StateSize of a block from its Raw, exactly as Seal sets them. A follower
+// signs these instead of the ones the leader sent.
 type BlockSizer interface {
-	BlockSize(Block) (uint64, error)
+	BlockSizes(Block) (block, state uint64, err error)
 }
 
 // Status mirrors the four outcomes the Ethereum Engine API defines for a

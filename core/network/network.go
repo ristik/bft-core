@@ -110,12 +110,14 @@ type LibP2PNetwork struct {
 	receivedMsgs  chan any // messages from LibP2PNetwork sent to this peer
 	tracer        trace.Tracer
 	log           *slog.Logger
-	refused       metric.Int64Counter // frames refused before their payload was read
+	refused       metric.Int64Counter // frames refused before their payload was read, or dropped for their size after it
 
 	// limits the log of streams rejected by a ReceiveProtocolDescription.AdmitPeer callback
 	rejectLog rateLimitedLog
 	// budgetLog limits the log of frames refused for an ingress budget
 	budgetLog rateLimitedLog
+	// sizeLog limits the log of messages dropped by their consumer for their size (RefuseSize)
+	sizeLog rateLimitedLog
 	// malformedLog limits the log lines about messages refused for their structure (StructureChecker)
 	malformedLog rateLimitedLog
 
@@ -214,7 +216,7 @@ func NewLibP2PNetwork(self *Peer, capacity uint, obs Observability) (*LibP2PNetw
 		return nil, errors.New("peer is nil")
 	}
 
-	refused, err := obs.Meter("LibP2PNetwork").Int64Counter("p2p.refused_frames", metric.WithDescription("Number of received frames refused before their payload was read"))
+	refused, err := obs.Meter("LibP2PNetwork").Int64Counter("p2p.refused_frames", metric.WithDescription("Number of received frames refused before their payload was read, or dropped for their size after it"))
 	if err != nil {
 		return nil, fmt.Errorf("creating counter for refused frames: %w", err)
 	}
@@ -777,6 +779,14 @@ func (n *LibP2PNetwork) refuseForBudget(protocolID string, from peer.ID, what st
 	n.countRefused(protocolID, "budget")
 	if ok, suppressed := n.budgetLog.allow(time.Now()); ok {
 		n.log.Warn(fmt.Sprintf("refusing a %q message from %s, its places are taken: %s (%d similar refusals not logged)", protocolID, from, what, suppressed))
+	}
+}
+
+// RefuseSize counts and logs a received message its consumer drops because a part of it is too large.
+func (n *LibP2PNetwork) RefuseSize(protocolID string, from peer.ID, what string) {
+	n.countRefused(protocolID, "size")
+	if ok, suppressed := n.sizeLog.allow(time.Now()); ok {
+		n.log.Warn(fmt.Sprintf("dropped a %q message from %s, it is too large: %s (%d similar messages not logged)", protocolID, from, what, suppressed))
 	}
 }
 
