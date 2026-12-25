@@ -77,6 +77,8 @@ type CheckpointStatus struct {
 	// BackfillAttempt is the local outcome of the latest reconstruction attempt: empty when the last attempt staged the whole range, and
 	// otherwise the reason it could not (a source that could not answer, or an observation it could not prove).
 	BackfillAttempt string `json:"backfillAttempt,omitempty"`
+	// BackfillSources are the roots that reconstruction can ask at this moment. Absent on a root that did not start from a checkpoint.
+	BackfillSources *SuffixSourcesStatus `json:"backfillSources,omitempty"`
 }
 
 // CustodyProver proves what the custody contract holds at the EVM state and block the committed head certifies: its consumed record cursor
@@ -471,5 +473,6 @@ func (x *ConsensusManager) CheckpointStatus() CheckpointStatus {
 		Boundary: hex.EncodeToString(boundary[:]), Epoch: epoch, Round: round, ContiguousEpoch: contiguousEpoch, ContiguousRound: contiguous,
 		RecoveryJumps: jumps, PeerQC: qc, Signing: signing, Duties: x.checkpointDutiesAt(store, view),
 		Replay: replayStatus(store), Backfill: store.SuffixBackfill(), BackfillAttempt: x.backfillAttempt(), Voting: voting,
+		BackfillSources: x.suffixSourcesStatus(),
 	}
 }

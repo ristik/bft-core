@@ -123,6 +123,9 @@ type RoundParams struct {
 // Build and Seal on the same Executor instance.
 type BuildID string
 
+// MaxBlockBytes is the largest Block.Raw a validator retains. Every other size limit on the way of a block is derived from it.
+const MaxBlockBytes = 8 << 20
+
 // Block is what one round produces. Raw is the Executor's own wire encoding
 // used for dissemination (leader to followers); the framework never parses
 // it, only carries it.
@@ -144,6 +147,12 @@ type Block struct {
 
 	BlockSize uint64 // canonical size of the block's own encoding — e.g. len(Raw) if Raw is already that canonical form
 	StateSize uint64 // canonical size of the resulting state, or 0 if the Executor does not track one
+}
+
+// BlockSizer is an Executor that computes the BlockSize of a block from its Raw, exactly as Seal sets it. A follower signs that size
+// instead of the one the leader sent.
+type BlockSizer interface {
+	BlockSize(Block) (uint64, error)
 }
 
 // Status mirrors the four outcomes the Ethereum Engine API defines for a

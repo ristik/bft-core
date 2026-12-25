@@ -702,8 +702,8 @@ func (c *restoreChain) certificateLedBy(round, rootRound, next uint64, leader st
 // on the certified state, as the leader of an idle round would publish.
 type leaderBlock struct{ block Block }
 
-func (d leaderBlock) Publish(context.Context, uint64, Block) error { return nil }
-func (d leaderBlock) Await(context.Context, uint64) (Block, error) { return d.block, nil }
+func (d leaderBlock) Publish(context.Context, uint64, Block) error         { return nil }
+func (d leaderBlock) Await(context.Context, uint64, string) (Block, error) { return d.block, nil }
 
 // signerFunc adapts a function to CertificationSigner, for the lost-response step only.
 type signerFunc func(ctx context.Context, uc *types.UnicityCertificate, tr *certification.TechnicalRecord, proposed *certification.BlockCertificationRequest) (*certification.BlockCertificationRequest, error)

@@ -386,6 +386,21 @@ func DecodeBlock(b shardnode.Block) (ProposalEnvelope, error) {
 	return envelope, nil
 }
 
+// BlockSize is the BlockSize EncodeBlock gives a block with this raw envelope: the length of its execution payload, which the envelope
+// holds in the same encoding. A quiet block has no envelope and size zero.
+func BlockSize(b shardnode.Block) (uint64, error) {
+	if len(b.Raw) == 0 {
+		return 0, nil
+	}
+	var envelope struct {
+		ExecutionPayload json.RawMessage `json:"executionPayload"`
+	}
+	if err := json.Unmarshal(b.Raw, &envelope); err != nil {
+		return 0, fmt.Errorf("engineapi: decoding proposal envelope for sizing: %w", err)
+	}
+	return uint64(len(envelope.ExecutionPayload)), nil
+}
+
 /*
 Why JSON size, not RLP size, for BlockSize:
 

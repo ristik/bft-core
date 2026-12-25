@@ -63,6 +63,9 @@ func (r ReplayInputs) Encode() ([]byte, error) { return basetypes.Cbor.Marshal(r
 // bound exists to refuse.
 const maxObservationBytes = 8 << 10
 
+// MaxReplayBytes bounds the encoding of a replay input set.
+const MaxReplayBytes = MaxReplayInputs * maxObservationBytes
+
 // The bound above is a set's (MaxReplayInputs observations, 32 MiB), not one observation's: an observation carries its root block's QC with
 // one signature per signer, so a large committee's observations are larger than 8 KiB. observationOverhead and signerBytes estimate one
 // observation with headroom (the shard certificate and paths, and per signer its identifier, signature and encoding), and ReplayChunkFor is
@@ -83,7 +86,7 @@ func ReplayChunkFor(signers int) int {
 // DecodeReplayInputs decodes and validates a replay input set.
 func DecodeReplayInputs(raw []byte) (ReplayInputs, error) {
 	var r ReplayInputs
-	if len(raw) > MaxReplayInputs*maxObservationBytes {
+	if len(raw) > MaxReplayBytes {
 		return r, fmt.Errorf("%w: %d bytes are more than %d observations of %d bytes", ErrReplayBounds, len(raw), MaxReplayInputs, maxObservationBytes)
 	}
 	if err := basetypes.Cbor.Unmarshal(raw, &r); err != nil {

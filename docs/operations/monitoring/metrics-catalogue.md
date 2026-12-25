@@ -171,6 +171,7 @@ The OpenTelemetry instruments are exposed with the Prometheus namespace `ab_` (c
 | `ab_shardnode_execution_recovery_pending_catch_up`, `..._age_seconds` | shard | execution catch-up in progress |
 | `ab_shardnode_uc_repeat_total`, `ab_shardnode_uc_stale_total`, `ab_shardnode_ir_divergences_total` | shard | certificate anomalies |
 | `ab_archive_pending_records`, `ab_archive_lagging_records` | shard | archive publication backlog |
+| `ab_rootchain_observations_refused_requests_total` | root | requests of other nodes for the rounds they missed that this root did not serve (`reason` is `busy` or `failed`; `known` says whether the node has a place of its own) |
 | `ab_p2p_refused_frames_total` | all | messages of other nodes that were not read (`protocol`; `reason` is `size` over the protocol's limit, `budget` no room at the moment). `size` for `/ab/root-state-resp/0.0.1` on a root that is behind means that it cannot take the others' state |
 | `libp2p_rcmgr_connections`, `go_*`, `process_*` | all | libp2p resource manager, Go runtime, process |
 
