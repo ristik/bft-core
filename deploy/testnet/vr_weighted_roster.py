@@ -1,4 +1,4 @@
-"""Private #1511 rehearsal from four unit seats to six units and one two-unit lot."""
+"""Private #1511 rehearsal from four unit seats to six units and one two-unit lot, which an eighth validator then replaces."""
 
 import json
 import subprocess
@@ -259,27 +259,37 @@ class Rehearsal:
                     'primaryAck': primary_ack, 'result': primary_ack['data'][0], 'assignment': assignment, 'members': members, 'rootTrust': trust}
         (self.ev / f'{label}.json').write_text(json.dumps(evidence, indent=2) + '\n')
 
+    def seat(self, n, bond, votes, leaver=None, departure=None):
+        """Validator n joins and is elected with `votes` votes, in the place of `leaver` if given. Returns the root epoch."""
+        r, rec = self.r, self.rec
+        member = enroll_joiner(r, rec, self.ev, f'seat-{n}', bond=bond, shard_config=self.shard_config)
+        lots = r.view_text(rec.deployment['custody'], 'generationLots(uint64,uint64)(uint256[])', str(member['ident']), '1')
+        r.expect(lots.startswith('[') and lots.endswith(']') and lots[1:-1].strip().isdigit(), 'the joiner has exactly one bond lot', lots)
+        epoch, conf = self.poll_roster(f'the standing election seats validator {n}', member, True, departure)
+        if leaver:
+            r.expect(leaver['evm'] not in {v['nodeId'] for v in conf['validators']}, 'the same election excludes the retiring validator')
+            self.joiners.remove(leaver)
+            self.seats = [m for m in self.seats if m['ident'] != leaver['ident']]
+        auth = member['auth']
+        (auth / 'activated-shard.json').write_text(json.dumps(conf))
+        vr_recover.chown(auth)
+        completed = rec.exec(f'authority{n}', 'ubft', 'signing-authority', 'complete-enrollment', *vr_recover.OPERATOR,
+                             '--shard-conf', '/authority/activated-shard.json', check=False)
+        if completed.returncode:
+            r.keep_redacted(self.ev / f'seat-{n}-enrollment.log', completed.stdout + completed.stderr)
+            r.keep_redacted(self.ev / f'authority{n}-failure.log', rec.logs(f'authority{n}'))
+            completed.check_returncode()
+        vr_late_joiner.advance_joiner(rec, n, auth, epoch, 1)
+        self.joiners.append(member)
+        self.seats.append({**member, 'weight': votes})
+        self.certified_roster(f'seated-{n}', epoch, conf)
+        return epoch
+
     def run(self):
         r, rec = self.r, self.rec
         # The first joiner enrolls in the genesis epoch: an election that changes nothing starts no new one.
         for n, weight in enumerate((1, 1, 2), 5):
-            member = enroll_joiner(r, rec, self.ev, f'seat-{n}', bond=weight * UNIT_WEI, shard_config=self.shard_config)
-            lots = r.view_text(rec.deployment['custody'], 'generationLots(uint64,uint64)(uint256[])', str(member['ident']), '1')
-            r.expect(lots.startswith('[') and lots.endswith(']') and lots[1:-1].strip().isdigit(), 'the joiner has exactly one bond lot', lots)
-            epoch, conf = self.poll_roster(f'the standing election seats validator {n}', member, True)
-            auth = member['auth']
-            (auth / 'activated-shard.json').write_text(json.dumps(conf))
-            vr_recover.chown(auth)
-            completed = rec.exec(f'authority{n}', 'ubft', 'signing-authority', 'complete-enrollment', *vr_recover.OPERATOR,
-                                 '--shard-conf', '/authority/activated-shard.json', check=False)
-            if completed.returncode:
-                r.keep_redacted(self.ev / f'seat-{n}-enrollment.log', completed.stdout + completed.stderr)
-                r.keep_redacted(self.ev / f'authority{n}-failure.log', rec.logs(f'authority{n}'))
-                completed.check_returncode()
-            vr_late_joiner.advance_joiner(rec, n, auth, epoch, 1)
-            self.joiners.append(member)
-            self.seats.append({**member, 'weight': ENTRY_VOTES[n - 5]})
-            self.certified_roster(f'seated-{n}', epoch, conf)
+            epoch = self.seat(n, weight * UNIT_WEI, ENTRY_VOTES[n - 5])
 
         heavy = self.joiners[-1]
         epoch, conf = self.poll_votes(heavy, epoch, FINAL_VOTES)
@@ -296,9 +306,9 @@ class Rehearsal:
         departure.check('after retirement request')
         r.keep_redacted(self.ev / 'retire.log', retired.stdout + retired.stderr)
         r.expect('retirement requested' in retired.stdout, 'the two-unit validator requested retirement')
-        epoch, conf = self.poll_roster('the elected successor excludes the retiring validator', heavy, False, departure)
-        self.seats.pop()
-        self.certified_roster('retired-7', epoch, conf)
+        # Six members can't follow seven: a pair of the others fits the fault allowance now (20 of 74 votes), but not then (20 of 60). The exit
+        # waits for a replacement.
+        self.seat(8, UNIT_WEI, 10, leaver=heavy, departure=departure)
 
         def can_stop():
             done = rec.cli(heavy['index'], heavy['home'], 'validator', 'exit', '--check-stop', '--root-rpc', rec.root_rpc,

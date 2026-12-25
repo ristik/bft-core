@@ -59,6 +59,10 @@ func (s *validatorStake) reason(q *vrclient.QualityOverview, pending bool) strin
 		return "handoff pending at the epoch boundary"
 	}
 	if o.ExitPending {
+		if a := q.LastAssessment; !open && s.Installed != nil && a != nil && !a.Historical && a.Reason == 3 {
+			return "exit pending, the last election could not take the validator out: an exit can wait until another validator takes the place. " +
+				"Keep the validator running, the stake stays locked until then"
+		}
 		return "exit pending"
 	}
 	if !o.EligibleAt(q.Now.Progress, q.Now.UCTime) {

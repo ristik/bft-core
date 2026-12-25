@@ -1048,7 +1048,7 @@ ubft validator exit
 ubft validator status --custody "$CUSTODY" --json --exit-code
 ```
 
-On PoS, `validator exit` calls `StakeCustody.requestRetirement`. The request excludes the identity from subsequent elections. A result already reserved can delay exclusion. Keep serving until the committee has excluded your identity through an acknowledged handoff. Wait for closure, the HolderRetirement record and custody's maturity gates. With the default withdrawal address, the operator account can then mature and claim. A different withdrawal address must claim its own credit through custody.
+On PoS, `validator exit` calls `StakeCustody.requestRetirement`. The next elections try to take the validator out. An exit can wait until another validator takes the place, because a smaller committee may tolerate fewer failures. Keep the validator running until then, and the stake stays locked. `ubft validator status` says so in the line `stake status`. A result already reserved can also delay the exit. Keep serving until the committee has excluded your identity through an acknowledged handoff. Wait for closure, the HolderRetirement record and custody's maturity gates. With the default withdrawal address, the operator account can then mature and claim. A different withdrawal address must claim its own credit through custody.
 
 Before stopping the nodes, verify that the next committee no longer needs them.
 
