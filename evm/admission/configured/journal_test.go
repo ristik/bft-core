@@ -752,6 +752,8 @@ func TestTheSmallestValidatorJournalHoldsTheLargestBodies(t *testing.T) {
 	other := limits
 	other.Bytes = 64 << 20
 	_, err = s.LoadJournal(context.Background(), ctx, other)
-	require.ErrorIs(t, err, configuredprogress.ErrContext)
-	require.ErrorContains(t, err, "the journal was created for 16 candidates, 8 observations and 50724864 bytes")
+	for name, err := range map[string]error{"start": s.EnableJournal(context.Background(), ctx, other), "read": err} {
+		require.ErrorIs(t, err, configuredprogress.ErrContext, name)
+		require.ErrorContains(t, err, "the journal was created for 16 candidates, 8 observations and 50724864 bytes", name)
+	}
 }

@@ -180,7 +180,9 @@ func TestShardNodeRun_JournalFlagsForSealOrigin(t *testing.T) {
 			require.NoError(t, err)
 			flags.JournalBytes, err = cmd.Flags().GetInt64("journal-bytes")
 			require.NoError(t, err)
-			err = validateExecutionJournalFlags(flags, origin)
+			if err = validateJournalLimits(flags); err == nil {
+				err = validateExecutionJournalFlags(flags, origin)
+			}
 			if tc.want == "" {
 				require.NoError(t, err)
 			} else {
@@ -188,6 +190,11 @@ func TestShardNodeRun_JournalFlagsForSealOrigin(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestShardNodeRun_JournalLimitsBeforeKeysAndNetwork(t *testing.T) {
+	flags := &shardNodeRunFlags{ExecutionJournal: "journal.db", JournalCandidates: 1, JournalObservations: 1, JournalBytes: 8 << 20}
+	require.ErrorContains(t, shardNodeRun(t.Context(), flags, nil), "a journal of 8388608 bytes is too small")
 }
 
 // A node started under a later root epoch's trust base validates the genesis against the epoch the genesis was generated at, which it

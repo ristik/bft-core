@@ -777,6 +777,9 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 	if flags.ExecutionJournal != "" && flags.EvidenceRecover {
 		return errors.New("--evidence-recover cannot be combined with --execution-journal: evidence recovery bypasses durable journal admission")
 	}
+	if err := validateJournalLimits(flags); err != nil {
+		return err
+	}
 	// The record gate needs the store it reads. Checked before anything is built so the refusal is the
 	// operator's configuration, not a downstream symptom of a node running without the record it was
 	// asked to consult.
@@ -2473,13 +2476,19 @@ func validateExecutionJournalFlags(flags *shardNodeRunFlags, origin registrygene
 	if flags.Executor == "engine-api" && origin.Valid() && flags.ExecutionJournal == "" {
 		return errors.New("engine-api seal deployments require --execution-journal in M1; supply a path in fresh D2 state")
 	}
-	if flags.ExecutionJournal != "" {
-		limits := configuredprogress.JournalLimits{Candidates: flags.JournalCandidates, Observations: flags.JournalObservations, Bytes: flags.JournalBytes}
-		if err := limits.CheckValidator(); err != nil {
-			return fmt.Errorf("--journal-bytes, --journal-candidates or --journal-observations: %w. The default of --journal-bytes is %d. "+
-				"A journal keeps the limits it was created with: if %s already exists with smaller ones, restore this node from the archive into a fresh data directory",
-				err, defaultJournalBytes, flags.ExecutionJournal)
-		}
+	return nil
+}
+
+// validateJournalLimits needs only the flags, so it runs before keys, signer, trust store or network are touched.
+func validateJournalLimits(flags *shardNodeRunFlags) error {
+	if flags.ExecutionJournal == "" {
+		return nil
+	}
+	limits := configuredprogress.JournalLimits{Candidates: flags.JournalCandidates, Observations: flags.JournalObservations, Bytes: flags.JournalBytes}
+	if err := limits.CheckValidator(); err != nil {
+		return fmt.Errorf("--journal-bytes, --journal-candidates or --journal-observations: %w. The default of --journal-bytes is %d. "+
+			"A journal keeps the limits it was created with: if %s already exists with smaller ones, restore this node from the archive into a fresh data directory",
+			err, defaultJournalBytes, flags.ExecutionJournal)
 	}
 	return nil
 }

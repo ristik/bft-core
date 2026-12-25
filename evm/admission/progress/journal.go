@@ -56,11 +56,13 @@ type JournalLimits struct {
 }
 
 const (
-	// pendingBodies is how many block bodies a validator's journal holds at once while it keeps up: the last archived block, which stays
-	// as the journal's base; the certified blocks that wait for the next archive pass (every 2 seconds, plus the pass itself, at one block
-	// a second); and the proposal of the current round. One more is room to spare.
+	// pendingBodies is the number of largest bodies the smallest journal has room for: the last archived block, which stays as the
+	// journal's base; three certified blocks waiting to be archived; the proposal of the current round; and one to spare. It is a minimum
+	// to run with, not what a journal holds while it keeps up: a block leaves only after the local record, the replicas and the frontier,
+	// each done by a pass every two seconds, so with one block a second about six can wait. When the journal is full, the node declines
+	// rounds until the archive has caught up.
 	pendingBodies = 1 + 3 + 1 + 1
-	// certificateBytes is the allowance for the certificates retained with one body: under 10 KiB with 16 signatures.
+	// certificateBytes is the allowance for the certificates retained with one body: about 10 KiB with 16 root signatures, 40 KiB with 100.
 	certificateBytes = 64 << 10
 	// MinValidatorJournalBytes is the smallest journal a validator may run with: bodies of the largest size in every place.
 	MinValidatorJournalBytes = pendingBodies * (MaxCandidateBytes + certificateBytes)
@@ -219,7 +221,10 @@ func (s *Store) EnableJournal(ctx context.Context, c Context, limits JournalLimi
 		old := b.Get(journalMetaKey)
 		if old != nil {
 			if !bytes.Equal(old, raw) {
-				return fmt.Errorf("%w: journal version, origin or limits changed", ErrContext)
+				if err := readJournalMeta(b, dd, limits); errors.Is(err, ErrContext) {
+					return err // another origin, or other limits: the error names both sets
+				}
+				return fmt.Errorf("%w: journal version changed or its record is damaged", ErrContext)
 			}
 			return nil
 		}
