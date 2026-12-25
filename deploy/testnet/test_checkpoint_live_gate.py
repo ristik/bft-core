@@ -910,7 +910,7 @@ class EpochChange(unittest.TestCase):
             g = self.gate(base)
             g.chain_position = mock.Mock(side_effect=[((3, 90), False), ((4, 1), False)])
             self.assertEqual(g.wait_epoch_after(3, 60), (4, 1))
-            self.assertEqual([c.args for c in g.rec.cli.call_args_list],
+            self.assertEqual(sorted(c.args for c in g.rec.cli.call_args_list),
                              [(j, f'home{j}', 'validator', 'top-up', '--amount', '100', '--expected-principal', str(100 * j)) for j in range(1, 5)])
 
     def test_a_raise_that_was_not_sent_fails(self):

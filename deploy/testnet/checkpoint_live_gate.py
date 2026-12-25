@@ -34,6 +34,7 @@ import shutil
 import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import docker_guard
@@ -438,15 +439,20 @@ class LiveGate:
         that changes neither a member nor a weight starts no epoch, so a stage that needs one has to give it a change. All raise together:
         with four seats a validator is at the quarter limit already, and its weight cannot rise alone."""
         unit = int(json.loads((self.gen / 'network/vr-input.json').read_text())['pos']['bondUnit'])
-        raised = []
-        for j in range(1, self.r.manifest['validators'] + 1):
-            home, auth = self.rec.home(j, 'stake-operator'), vr_recover.authority_dir(self.gen, self.compose, j)
-            live = self.rec.status(j, home, auth)['stake']['live']
-            sent = self.rec.cli(j, home, 'validator', 'top-up', '--amount', str(unit), '--expected-principal', live,
+        seats = range(1, self.r.manifest['validators'] + 1)
+        homes = {j: self.rec.home(j, 'stake-operator') for j in seats}
+
+        def top_up(j):
+            auth = vr_recover.authority_dir(self.gen, self.compose, j)
+            live = self.rec.status(j, homes[j], auth)['stake']['live']
+            sent = self.rec.cli(j, homes[j], 'validator', 'top-up', '--amount', str(unit), '--expected-principal', live,
                                 mounts=[(auth, '/home/authority:ro')])
             if 'sent: 0x' not in sent.stdout:
                 raise RuntimeError(f'validator {j}: the top-up was not sent: {self.r.scrub(sent.stdout[-300:])}')
-            raised.append(f'validator{j} from {live}')
+            return f'validator{j} from {live}'
+        # at the same time, so that an election hardly falls between them
+        with ThreadPoolExecutor(len(seats)) as pool:
+            raised = list(pool.map(top_up, seats))
         self.r.say(f'  every stake raised by {unit} for the next election: {", ".join(raised)}')
 
     def wait_epoch_after(self, epoch, seconds):
