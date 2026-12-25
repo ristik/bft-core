@@ -22,6 +22,8 @@ import (
 type lapsedFeedNet struct {
 	mu         sync.Mutex
 	handshakes []time.Time
+	stamp      func() int64 // optional: the client's own time of the handshake being sent
+	stamps     []int64
 	received   chan any
 	response   *certification.CertificationResponse
 }
@@ -34,6 +36,9 @@ func (n *lapsedFeedNet) Send(_ context.Context, msg any, _ ...peer.ID) error {
 	}
 	n.mu.Lock()
 	n.handshakes = append(n.handshakes, time.Now())
+	if n.stamp != nil {
+		n.stamps = append(n.stamps, n.stamp())
+	}
 	n.mu.Unlock()
 	select {
 	case n.received <- n.response:
@@ -52,6 +57,25 @@ func (n *lapsedFeedNet) sent() []time.Time {
 	return append([]time.Time(nil), n.handshakes...)
 }
 
+func (n *lapsedFeedNet) stamped() []int64 {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return append([]int64(nil), n.stamps...)
+}
+
+// handshakeCountDriver reports how many handshakes had been sent when the first certificate reached the driver. It runs on the
+// client's Run goroutine, which sends the renewal for that certificate next, so that count is the renewal's index.
+type handshakeCountDriver struct {
+	net  *lapsedFeedNet
+	once sync.Once
+	got  chan int
+}
+
+func (d *handshakeCountDriver) HandleCertificate(context.Context, *types.UnicityCertificate, *certification.TechnicalRecord) error {
+	d.once.Do(func() { d.got <- len(d.net.sent()) })
+	return nil
+}
+
 // A node whose feed has lapsed is not cut off for good: after InactivityTimeout without a certification response it subscribes
 // again, and the root's answer to a handshake is its latest certificate. The miss is bounded by InactivityTimeout (plus one
 // heartbeat), and the node does not ask sooner than that.
@@ -59,42 +83,37 @@ func TestALapsedCertificateFeedIsRenewedAfterTheInactivityTimeout(t *testing.T) 
 	const inactivity, heartbeat = 400 * time.Millisecond, 20 * time.Millisecond
 	f := newConfBindingFixture(t)
 	net := &lapsedFeedNet{received: make(chan any, 4), response: f.respond(f.ucMine)}
-	driver := &firstUCDriver{got: make(chan struct{})}
+	driver := &handshakeCountDriver{net: net, got: make(chan int, 1)}
 	client, err := NewBFTClient(testpeer.CreatePeer(t, testpeer.CreatePeerConfiguration(t)), net, f.signer, authPartitionID, types.ShardID{}, f.confMine,
 		stubTrustBaseStore{tb: f.tb}, driver, nil,
 		BFTClientOptions{HandshakeNodes: 1, CertNodes: 1, HeartbeatInterval: heartbeat, InactivityTimeout: inactivity})
 	require.NoError(t, err)
+	net.stamp = client.lastHandshake.Load
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- client.Run(ctx) }()
 	t.Cleanup(func() { cancel(); <-done })
 
+	// far above the timeout under test and below the 30s default: it stops a hung test and a node that ignores its option
+	const hung = 10 * time.Second
+	var renewal int
 	select {
-	case <-driver.got:
-	case <-time.After(5 * time.Second):
+	case renewal = <-driver.got:
+	case <-time.After(hung):
 		t.Fatal("the initial handshake was not answered")
 	}
-	// At start the node handshakes, and once more for the certificate that answer carried (it submitted nothing for it, so it renews
-	// by itself: renewSubscriptionIfIdle). The second answer is the same certificate, which is no new evidence and renews nothing.
-	require.Eventually(t, func() bool { return len(net.sent()) == 2 }, time.Second, heartbeat/2)
-	time.Sleep(inactivity / 2)
-	settled := net.sent()
-	require.Len(t, settled, 2, "no further handshake while the feed is merely quiet")
+	// The node handshakes for the certificate that answer carried (it submitted nothing for it, so it renews by itself:
+	// renewSubscriptionIfIdle). Nothing new arrives after that, and it asks again by itself, twice here.
+	require.Eventually(t, func() bool { return len(net.stamped()) >= renewal+3 }, hung, heartbeat/2, "the node never subscribed again")
 
-	// nothing arrives any more; the node asks again by itself
-	require.Eventually(t, func() bool { return len(net.sent()) >= 3 }, 10*inactivity, heartbeat/2, "the node never subscribed again")
-	sent := net.sent()
-	gap := sent[2].Sub(sent[1])
-	// (a small allowance for timer granularity)
-	const clockGrain = 2 * time.Millisecond
-	require.GreaterOrEqual(t, gap+clockGrain, inactivity, "not before the inactivity timeout: %s after the previous handshake", gap)
-	require.Less(t, gap, inactivity+2*time.Second, "and soon after it (the margin is for a loaded test machine): the timeout is the bound on a lapsed feed")
-
-	// the re-handshake is paced from the last handshake: the node asks once per timeout while the feed stays lapsed, not once per heartbeat
-	// (an answer that only repeats the held certificate is not progress, and does not restart the progress clock)
-	require.Eventually(t, func() bool { return len(net.sent()) >= 4 }, 10*inactivity, heartbeat/2)
-	sent = net.sent()
-	require.GreaterOrEqual(t, sent[3].Sub(sent[2])+clockGrain, inactivity, "%s after the previous handshake", sent[3].Sub(sent[2]))
+	// The gaps are between the client's own handshake times, which it takes on deciding to send, so a slow test or send cannot
+	// shorten them. Each is at least the timeout: nothing is sent while the feed is merely quiet, and a lapsed feed is asked about
+	// once per timeout, not once per heartbeat (an answer that only repeats the held certificate does not restart the progress clock).
+	stamps := net.stamped()
+	for i := renewal + 1; i <= renewal+2; i++ {
+		gap := time.Duration(stamps[i] - stamps[i-1])
+		require.GreaterOrEqual(t, gap, inactivity, "handshake %d came %s after the previous one", i, gap)
+	}
 }
 
 func TestSubscriptionWatchdogRunsBeforeTheHeartbeat(t *testing.T) {

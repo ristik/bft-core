@@ -1,6 +1,7 @@
 package network
 
 import (
+	"errors"
 	"math"
 	"sync"
 	"sync/atomic"
@@ -15,8 +16,6 @@ import (
 //
 // A budget with a protected share (NewProtectedIngressBudget, #1113) keeps part of the global budget for the peers its priority function
 // names at reservation time: the others together reserve at most global minus protected, so they cannot fill the budget against them.
-//
-// A budget made by newSenderBudget (the certificates a shard node receives) is released by the consumer itself, see there.
 type IngressBudget struct {
 	mu      sync.Mutex
 	global  int64
@@ -25,16 +24,21 @@ type IngressBudget struct {
 	general     int64
 	used        int64
 	usedGeneral int64
-	priority    atomic.Pointer[func(peer.ID) bool]
-	peers       map[peer.ID]int64
-	queued      map[any]ingressCharge
-	// minCharge is the least one message is charged, so that the byte limits also bound how many messages wait
+	// own is what every peer of a shared budget (NewSharedBudget) has for itself; general is what they share
+	own    int64
+	shared bool
+	shares map[peer.ID]share
+	// minCharge is the least a message received under a shared budget is charged, so that its bytes also bound how many messages wait
 	minCharge int64
-	// singleGeneral allows a peer without priority one message at a time
-	singleGeneral bool
 	// consumerReleases leaves the receive queue as it is: whoever takes a message from it calls Delivered
 	consumerReleases bool
+	priority         atomic.Pointer[func(peer.ID) bool]
+	peers            map[peer.ID]int64
+	queued           map[any]ingressCharge
 }
+
+// share is what one peer of a shared budget has for itself, and how many bytes beyond that it holds of the shared ones.
+type share struct{ own, over int64 }
 
 // ingressCharge is one reservation: its peer, its bytes and whether it was taken from the general share.
 type ingressCharge struct {
@@ -56,17 +60,30 @@ func NewProtectedIngressBudget(global, protected, perPeer int64) *IngressBudget 
 	return b
 }
 
-// newSenderBudget is a budget without a common limit for the peers known names: each may hold perPeer bytes, whatever the others hold. All
-// other peers together hold at most others bytes, one message each. A message is charged at least minCharge. The consumer sees the receive
-// queue itself, with its backlog, and calls Delivered for every message it has taken over.
-func newSenderBudget(known func(peer.ID) bool, perPeer, others, minCharge int64) *IngressBudget {
-	b := NewProtectedIngressBudget(math.MaxInt64, math.MaxInt64-others, perPeer)
-	b.minCharge, b.singleGeneral, b.consumerReleases = minCharge, true, true
+// NewSharedBudget is a budget in which every peer has own bytes for itself, which no other peer can use, and all share the shared ones. A
+// peer may hold at most as many of the shared bytes as are still free: one peer gets a half of them, two get a third each, and some are
+// always left for the next. Received frames are not charged by their declared length but in steps, as their bytes arrive.
+func NewSharedBudget(shared, own int64) *IngressBudget {
+	b := NewIngressBudget(math.MaxInt64, own+shared/2)
+	b.general, b.own, b.shared, b.shares = shared, own, true, make(map[peer.ID]share)
+	return b
+}
+
+// newSenderBudget is a shared budget in which only the peers known names have bytes of their own; all others live on the shared ones. A
+// message is charged at least minCharge. The consumer sees the receive queue itself, with its backlog, and calls Delivered for every
+// message it has taken over.
+func newSenderBudget(known func(peer.ID) bool, own, shared, minCharge int64) *IngressBudget {
+	b := NewSharedBudget(shared, own)
+	b.minCharge, b.consumerReleases = minCharge, true
 	b.SetPriority(known)
 	return b
 }
 
-// SetPriority sets the peers a protected share is kept for (nil: none). It must be cheap and safe for concurrent use: it is asked for
+// chargeStep is how many bytes of a received frame a shared budget reserves at a time, before they are read.
+const chargeStep = 1 << 20
+
+// SetPriority sets the peers a protected share is kept for (nil: none), or, for a shared budget, the only ones that have bytes of their own
+// (nil: every peer has). It must be cheap and safe for concurrent use: it is asked for
 // every frame, before its payload is read.
 func (b *IngressBudget) SetPriority(f func(peer.ID) bool) {
 	if f == nil {
@@ -83,14 +100,13 @@ func (b *IngressBudget) prioritized(p peer.ID) bool {
 
 // reserve reserves n bytes for a frame of p; ok is false (and nothing is reserved) when they do not fit.
 func (b *IngressBudget) reserve(p peer.ID, n int64) (c ingressCharge, ok bool) {
+	if b.shared {
+		return b.reserveShared(p, n)
+	}
 	general := b.general < b.global && !b.prioritized(p) // outside the lock: the priority function may take its own
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if n < 0 || (general && b.singleGeneral && b.peers[p] > 0) {
-		return ingressCharge{}, false
-	}
-	n = max(n, b.minCharge)
-	if n > b.global-b.used || n > b.perPeer-b.peers[p] || (general && n > b.general-b.usedGeneral) {
+	if n < 0 || n > b.global-b.used || n > b.perPeer-b.peers[p] || (general && n > b.general-b.usedGeneral) {
 		return ingressCharge{}, false
 	}
 	b.used += n
@@ -101,6 +117,40 @@ func (b *IngressBudget) reserve(p peer.ID, n int64) (c ingressCharge, ok bool) {
 	return ingressCharge{peer: p, n: n, general: general}, true
 }
 
+func (b *IngressBudget) reserveShared(p peer.ID, n int64) (ingressCharge, bool) {
+	own := b.own
+	if b.priority.Load() != nil && !b.prioritized(p) { // outside the lock: the priority function may take its own
+		own = 0
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	held, had := b.peers[p], b.shares[p].over
+	if n < 0 || n > b.perPeer-held {
+		return ingressCharge{}, false
+	}
+	over := max(0, held+n-own)
+	used := b.usedGeneral + over - had
+	if over > had && over > b.general-used {
+		return ingressCharge{}, false
+	}
+	b.used, b.usedGeneral, b.peers[p], b.shares[p] = b.used+n, used, held+n, share{own: own, over: over}
+	return ingressCharge{peer: p, n: n}, true
+}
+
+var errIngressBudget = errors.New("ingress budget exhausted")
+
+// grow adds n bytes to a reservation.
+func (b *IngressBudget) grow(c *ingressCharge, n int64) error {
+	if c.n == 0 {
+		n = max(n, b.minCharge)
+	}
+	if _, ok := b.reserve(c.peer, n); !ok {
+		return errIngressBudget
+	}
+	c.n += n
+	return nil
+}
+
 func (b *IngressBudget) release(c ingressCharge) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -109,11 +159,17 @@ func (b *IngressBudget) release(c ingressCharge) {
 
 func (b *IngressBudget) releaseLocked(c ingressCharge) {
 	b.used -= c.n
+	if s, ok := b.shares[c.peer]; ok {
+		over := min(s.over, max(0, b.peers[c.peer]-c.n-s.own))
+		b.usedGeneral -= s.over - over
+		b.shares[c.peer] = share{own: s.own, over: over}
+	}
 	if c.general {
 		b.usedGeneral -= c.n
 	}
 	if b.peers[c.peer] -= c.n; b.peers[c.peer] <= 0 {
 		delete(b.peers, c.peer)
+		delete(b.shares, c.peer)
 	}
 }
 

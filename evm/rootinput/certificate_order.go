@@ -13,6 +13,10 @@ func CheckEpochCertificates(previous, next *types.UnicityCertificate) error {
 	if previous == nil || next == nil || previous.UnicitySeal == nil || next.UnicitySeal == nil {
 		return fmt.Errorf("missing root certificate")
 	}
+	// the base rules read both input records and assume certificates that were validated; a caller may hold one that was not yet
+	if previous.InputRecord == nil || next.InputRecord == nil {
+		return fmt.Errorf("missing input record")
+	}
 	a, b := previous.GetRootEpoch(), next.GetRootEpoch()
 	if b < a || b > a && b != a+1 || b == a && next.GetRootRoundNumber() < previous.GetRootRoundNumber() {
 		return fmt.Errorf("non-contiguous root certificate epochs or rounds")

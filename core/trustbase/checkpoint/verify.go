@@ -10,6 +10,7 @@ import (
 	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/trustbase"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -252,6 +253,9 @@ func verifyShard(d Descriptor, e Evidence) error {
 	}
 	if ir.RoundNumber != d.ShardRound || ir.Timestamp != d.Timestamp || !bytes.Equal(ir.BlockHash, d.BlockHash[:]) || !bytes.Equal(ir.Hash, d.StateRoot[:]) {
 		return refuse("another input record")
+	}
+	if err := certification.CheckShardID(e.ShardTree.Shard); err != nil {
+		return refuse("shard tree certificate: %w", err)
 	}
 	if err := e.ShardTree.IsValid(shard); err != nil {
 		return refuse("%w", err)

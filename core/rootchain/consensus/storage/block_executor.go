@@ -166,6 +166,9 @@ func newRootBlock(block *abdrc.CommittedBlock, hash crypto.Hash, orchestration O
 			}
 		}
 		if d.UC != nil {
+			if d.TR == nil {
+				return nil, fmt.Errorf("recovered shard %s - %s: a certificate without its technical record", d.Partition, d.Shard)
+			}
 			si.LastCR = &certification.CertificationResponse{
 				Partition:   d.Partition,
 				Shard:       d.Shard,

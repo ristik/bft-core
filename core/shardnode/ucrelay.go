@@ -223,6 +223,10 @@ func FetchHeldPair(ctx context.Context, host StreamOpener, id peer.ID) (*types.U
 	if types.Cbor.Unmarshal(pair.UC, &uc) != nil || types.Cbor.Unmarshal(pair.Technical, &tr) != nil {
 		return nil, nil, ErrUCRelay
 	}
+	// the answer goes on into the client's loop like a root's response, which the network checks the same way after decoding
+	if err := certification.CheckCertificateStructure(&uc); err != nil {
+		return nil, nil, fmt.Errorf("%w: %v", ErrUCRelay, err)
+	}
 	return &uc, &tr, nil
 }
 

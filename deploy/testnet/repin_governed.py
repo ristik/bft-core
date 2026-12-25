@@ -96,7 +96,7 @@ def main():
         for path in ('Cargo.lock', 'Cargo.toml', 'crates', 'bin/unicity-reth'):
             if git(args.ureth, 'diff', '--name-only', pins['ureth'], 'HEAD', '--', path):
                 raise ValueError(f'ureth {path} changed, review host and measurements first')
-        for name in ('bridge_receipts.py', 'vr_genesis.py', 'bridge/nb2/deploy_nb2.py', *CALIBRATIONS):
+        for name in ('bridge_receipts.py', 'vr_genesis.py', *CALIBRATIONS):
             path = HERE / name
             text = path.read_text()
             if text.count(pins['ureth']) != 1:

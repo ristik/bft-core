@@ -42,10 +42,12 @@ type ShardNetwork struct {
 }
 
 const (
-	// certificateBytesPerRoot is what may wait from one root this node asked. With certificateMinCharge that is at most 256 messages.
+	// certificateBytesPerRoot is what may wait from one root this node asked, whatever others send. With certificateMinCharge that is at
+	// least 256 messages of the usual size.
 	certificateBytesPerRoot = 16 << 20
-	// certificateBytesOthers is what may wait from all other hosts together, one message each: at most 32 messages. It holds the largest one.
-	certificateBytesOthers = 2 << 20
+	// certificateBytesShared is what may wait from all other hosts together, and beyond a root's own bytes. No host takes all of it
+	// (NewSharedBudget): a root this node does not know yet is still heard.
+	certificateBytesShared = 8 << 20
 	certificateMinCharge   = 64 << 10
 	// askedFor is how long a root counts as asked after a message to it. A node that waits for a certificate asks again far sooner.
 	askedFor = 10 * time.Minute
@@ -112,7 +114,7 @@ func NewShardNetwork(self *Peer, obs Observability, opts ShardNetworkOptions) (*
 		return nil, fmt.Errorf("registering send protocols: %w", err)
 	}
 
-	budget := newSenderBudget(func(id peer.ID) bool { return n.asked.known(id, time.Now()) }, certificateBytesPerRoot, certificateBytesOthers, certificateMinCharge)
+	budget := newSenderBudget(func(id peer.ID) bool { return n.asked.known(id, time.Now()) }, certificateBytesPerRoot, certificateBytesShared, certificateMinCharge)
 	receiveProtocols := shardReceiveProtocols()
 	for i := range receiveProtocols {
 		receiveProtocols[i].Ingress = budget

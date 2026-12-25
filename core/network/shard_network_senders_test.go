@@ -2,7 +2,6 @@ package network
 
 import (
 	"context"
-	"fmt"
 	"testing"
 	"time"
 
@@ -55,31 +54,39 @@ func ask(t *testing.T, shard *ShardNetwork, roots ...peer.ID) {
 	require.NoError(t, shard.Send(context.Background(), &handshake.Handshake{PartitionID: 1, ShardID: types.ShardID{}, NodeID: shard.self.ID().String()}, roots...))
 }
 
-// A host this node never asked has one message waiting at most; a root it asked keeps its places beside it. A place is free again once the
-// message is taken over.
+// A host this node never asked cannot take the places of a root it asked, nor all the common ones: another one is still heard. A place is
+// free again once the message is taken over.
 func TestCertificatePlacesOfAskedRoots(t *testing.T) {
 	shard := senderTestShard(t)
 	root, fromRoot := certificateHost(t, shard)
 	_, fromOther := certificateHost(t, shard)
+	_, fromNext := certificateHost(t, shard)
 	ask(t, shard, root)
 
-	require.True(t, fromOther(), "a host nobody asked is still heard: it may be a root this node does not know yet")
-	require.False(t, fromOther())
+	taken := 0
+	for fromOther() {
+		taken++
+	}
+	require.Equal(t, certificateBytesShared/2/certificateMinCharge, taken)
+	require.True(t, fromNext())
 	for range 5 {
 		require.True(t, fromRoot())
 	}
-	shard.Delivered(<-shard.ReceivedChannel())
+	for range 8 {
+		shard.Delivered(<-shard.ReceivedChannel())
+	}
 	require.True(t, fromOther())
 }
 
-// When every root is new, the first request to one gives it its places; before that it is heard like any unknown host.
+// When every root is new, the certificate of one this node has not asked is heard, and the first request to it gives it its own places.
 func TestCertificatePlacesAfterASwitchOfAllRoots(t *testing.T) {
 	shard := senderTestShard(t)
 	before, _ := certificateHost(t, shard)
 	after, fromNew := certificateHost(t, shard)
 	ask(t, shard, before)
 	require.True(t, fromNew(), "the certificate from which this node learns the new roots")
-	require.False(t, fromNew())
+	for fromNew() {
+	}
 	ask(t, shard, after)
 	for range 3 {
 		require.True(t, fromNew())
@@ -87,31 +94,62 @@ func TestCertificatePlacesAfterASwitchOfAllRoots(t *testing.T) {
 }
 
 func TestSenderBudget(t *testing.T) {
-	now := time.Now()
-	var asked askedPeers
-	asked.add([]peer.ID{"root 1", "root 2"}, now)
-	b := newSenderBudget(func(id peer.ID) bool { return asked.known(id, now) }, certificateBytesPerRoot, certificateBytesOthers, certificateMinCharge)
-	places := func(id func(i int) peer.ID, size int64) (n int) {
+	known := map[peer.ID]bool{"root 1": true, "root 2": true}
+	budget := func() *IngressBudget {
+		return newSenderBudget(func(id peer.ID) bool { return known[id] }, certificateBytesPerRoot, certificateBytesShared, certificateMinCharge)
+	}
+	receive := func(b *IngressBudget, id peer.ID, size int64) (ingressCharge, bool) {
+		c := ingressCharge{peer: id}
+		for left := size; left > 0; left -= chargeStep {
+			if b.grow(&c, min(left, chargeStep)) != nil {
+				b.release(c)
+				return c, false
+			}
+		}
+		return c, true
+	}
+	places := func(b *IngressBudget, id peer.ID, size int64) (n int) {
 		for n < 1000 {
-			if _, ok := b.reserve(id(n), size); !ok {
+			if _, ok := receive(b, id, size); !ok {
 				break
 			}
 			n++
 		}
 		return n
 	}
-	one := func(id peer.ID) func(int) peer.ID { return func(int) peer.ID { return id } }
 
-	require.Equal(t, 256, places(one("root 1"), 100), "small messages count too")
-	require.Equal(t, 1, places(one("other"), 100))
-	require.Equal(t, 31, places(func(i int) peer.ID { return peer.ID(fmt.Sprint("other ", i)) }, 100), "all other hosts together")
-	require.Equal(t, 256, places(one("root 2"), 100), "whatever the others hold")
-	require.EqualValues(t, 2*certificateBytesPerRoot+certificateBytesOthers, b.Used())
+	b := budget()
+	const own, shared = certificateBytesPerRoot / certificateMinCharge, certificateBytesShared / certificateMinCharge
+	require.Equal(t, shared/2, places(b, "a", 100), "small messages count too")
+	require.Equal(t, shared/4, places(b, "b", 100))
+	require.Equal(t, shared/8, places(b, "c", 100))
+	require.GreaterOrEqual(t, places(b, "root 1", 100), own, "whatever the others hold")
+	require.GreaterOrEqual(t, places(b, "root 2", 100), own)
+	require.NotZero(t, places(b, "d", 100), "something is left for the next one")
 
-	b = newSenderBudget(func(id peer.ID) bool { return asked.known(id, now) }, certificateBytesPerRoot, certificateBytesOthers, certificateMinCharge)
+	b = budget()
 	largest := int64(certification.MaxCertificationResponseV4Frame)
-	require.Equal(t, 1, places(func(i int) peer.ID { return peer.ID(fmt.Sprint("other ", i)) }, largest), "the largest message fits an unknown host's place")
-	require.LessOrEqual(t, int64(places(one("root 1"), largest))*largest, int64(certificateBytesPerRoot))
+	require.NotZero(t, places(b, "a", largest), "the largest message of an unknown host")
+	require.NotZero(t, places(b, "b", largest))
+
+	// a root whose request is long ago, and that still has messages waiting: everything is given back in the end
+	b = budget()
+	var held []ingressCharge
+	for range own + 10 {
+		c, ok := receive(b, "root 1", 100)
+		require.True(t, ok)
+		held = append(held, c)
+	}
+	known["root 1"] = false
+	_, ok := receive(b, "root 1", 100)
+	require.False(t, ok)
+	for _, c := range held {
+		b.release(c)
+	}
+	require.Zero(t, b.Used())
+	require.Zero(t, b.usedGeneral)
+	require.Empty(t, b.shares)
+	require.Equal(t, shared/2, places(b, "root 1", 100))
 }
 
 // A root counts as asked for a while after the last message to it, and the list keeps no others.

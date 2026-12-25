@@ -789,7 +789,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 		// The duties the boundary's state proves (PR 2): reconstructed, backfilling or missing per observer, at the start position.
 		log.Info("checkpoint follower duties", "summary", cm.CheckpointDuties().Summary(), "report", cm.CheckpointDuties())
 	}
-	registerRootMonitoring(ctx, flags, log, host, cm, rootStore)
+	rootPeers := registerRootMonitoring(ctx, flags, log, host, cm, rootStore)
 	// received proposals are admitted from, and prioritized for, the roots the manager names (#1113); the manager sets this itself on an
 	// unwrapped network, a wrapped one (q4shim) is set here
 	libp2pNet.SetRootConsensusGate(cm)
@@ -1052,6 +1052,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 			mux.HandleFunc("POST "+rootUTBHistoryPath, rootUTBHistoryHandler(trustBaseServer))
 		}
 		mux.HandleFunc("GET /api/v1/roundInfo", getRoundInfoHandler(cm.GetStatusState, obs))
+		mux.HandleFunc("GET "+peersPath, peersHandler(rootPeers, host.DialDirect))
 		// The duty reconstruction's report is served by every root, not only a checkpoint-started one: an incumbent's report is what a
 		// follower's is compared with, and it is derived from the same committed state on both sides.
 		mux.HandleFunc("POST /api/v1/checkpoint/status", q3Endpoint(func(context.Context, json.RawMessage) (any, error) {

@@ -165,6 +165,7 @@ URETH_FREEZE_COMMIT_EXPIRY = frozenset({
     '4deacd8dc3fac2c89dc415ac67b32b2d83af75dc',
     '33926ff1b7fd0f67c093a94aef5bb88abbb96ab3',
     'e4ed4a2a9b7fe2a7d5c57964b1f12a7e225b4c82',
+    '9137a57125fc2982d33683fa57711be46d75df36',  # ureth #159 checks counted members in the service evidence, Freeze and Commit are unchanged
 })
 
 
@@ -172,6 +173,12 @@ def check_freeze_commit_ureth(ureth_pin):
     if ureth_pin not in URETH_FREEZE_COMMIT_EXPIRY:
         raise VRGenesisError(f'Freeze/Commit expiry needs a ureth that knows freeze-commit-expiry-v1-n24; the pinned ureth {ureth_pin} '
                              'is not one (vr_genesis.URETH_FREEZE_COMMIT_EXPIRY)')
+
+
+def freeze_commit_release_digest(ubft):
+    """The release digest a genesis records for Freeze/Commit expiry: SHA-256 of the ubft binary, the release that carries the rule. It is
+    advisory: a root decides by the rules its binary supports."""
+    return '0x' + hashlib.sha256(Path(ubft).read_bytes()).hexdigest()
 
 
 def partition_params(chain_id, measurement, freeze_commit_release_digest=None, ureth_pin=None):
@@ -481,6 +488,7 @@ def plan(a, network_id):
     if out.exists():
         raise VRGenesisError(f'{out} exists: a generation is never regenerated in place')
     ubft, contracts = str(Path(a.ubft).resolve()), Path(a.contracts).resolve()
+    release = a.freeze_commit_release_digest or freeze_commit_release_digest(ubft)
     interval_flags = certified_block_interval_flags(ubft, a.min_certified_block_interval_ms)
     pos_hash = None
     if a.ureth:
@@ -517,7 +525,7 @@ def plan(a, network_id):
         run(ubft, 'trust-base', 'sign', '--home', home / f'root{i}', '--trust-base', home / 'trust-base.json')
     run(ubft, 'shard-conf', 'generate', '--home', home, '--network-id', network_id, '--partition-id', PARTITION, '--partition-type-id', PARTITION,
         '--shard-id', '0x80', '--epoch-start', '1', '--t2-timeout', '5000', '--partition-params',
-        partition_params(a.chain_id, measurement, a.freeze_commit_release_digest),
+        partition_params(a.chain_id, measurement, release),
         *interval_flags,
         *sum((['--node-info', home / f'evm{i}/node-info.json'] for i in range(1, a.validators + 1)), []))
     trust, conf = home / 'trust-base.json', home / f'shard-conf-{PARTITION}_0.json'
@@ -619,7 +627,7 @@ def main():
     p.add_argument('--ubft', default=str(HERE.parents[1] / 'build/ubft'))
     p.add_argument('--contracts', required=True, help='a unicity-pos-contracts checkout with script/vr-genesis.sh (forge, cast and python3 on PATH)')
     p.add_argument('--measurement', help='the complete-path VR hook measurement the profile is pinned from (not with --pos: a PoS generation takes it with --ureth)')
-    p.add_argument('--freeze-commit-release-digest', help='genesis release digest for root Freeze/Commit expiry (epoch 1)')
+    p.add_argument('--freeze-commit-release-digest', help='genesis release digest for root Freeze/Commit expiry (epoch 1; default: SHA-256 of --ubft)')
     p.add_argument('--pos', action='store_true', help='the PoS-prototype generation (VT-04): the module is the PosElectionAdapter, the P85 stack its holder; default limits 4,5,5')
     p.add_argument('--ureth', help='a ureth checkout at the pin (cargo on PATH): the plan runs its complete-path measurement as the fresh one')
     p.add_argument('--fresh-measurement', help='instead of --ureth: an externally taken fresh measurement (never the recorded file)')

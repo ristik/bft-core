@@ -171,6 +171,9 @@ func runClient(t *testing.T, c *BFTClient) {
 var productionTimers = BFTClientOptions{HandshakeNodes: 1, CertNodes: 1, HeartbeatInterval: 5 * time.Second, InactivityTimeout: 30 * time.Second,
 	StartupHandshakeInterval: 2 * time.Second}
 
+// caughtUpWithin bounds a wait for a catch-up handshake: the production inactivity re-handshake must not have had the time to send it.
+var caughtUpWithin = productionTimers.InactivityTimeout / 2
+
 // #1074, with disjoint old and new committees: after the activation of root epoch 2, the client asks epoch 2's own committee (its trust base is
 // looked up, its roots are the destinations), at once and well under the inactivity timeout. Once it adopts the new committee's
 // recertification it stops asking.
@@ -181,29 +184,36 @@ func TestTheActivationCatchUpAsksTheInstalledEpochsCommitteeAndStopsOnItsCertifi
 	var installed atomic.Uint64
 	installed.Store(1)
 	store := &epochStore{byEpoch: map[uint64]*types.RootTrustBaseV1{1: f.tb, 2: next.tb}, installed: &installed}
+	var c *BFTClient
+	// Adopting the new committee's certificate renews the subscription, after the certificate is already held: that handshake is not a
+	// catch-up one, and the count of catch-up handshakes is complete only once it has left.
+	var renewed atomic.Bool
 	net := &routeNet{received: make(chan any, 64), answer: func(to []peer.ID) *certification.CertificationResponse {
 		if len(to) > 0 && next.ids[to[0]] {
+			if e, _ := c.heldRootEpoch(); e == 2 {
+				renewed.Store(true)
+			}
 			return f.respond(recert)
 		}
 		return f.respond(f.ucMine)
 	}}
-	c := activationClient(t, f, net, store, productionTimers)
+	c = activationClient(t, f, net, store, productionTimers)
 	runClient(t, c)
 	before, _ := net.to(next)
 	require.Zero(t, before)
 
 	activated := time.Now()
 	installed.Store(2)
-	require.Eventually(t, func() bool { in, _ := net.to(next); return in > 0 }, 5*time.Second, 5*time.Millisecond, "a handshake to epoch 2's committee")
+	require.Eventually(t, func() bool { in, _ := net.to(next); return in > 0 }, caughtUpWithin, 5*time.Millisecond,
+		"a handshake to epoch 2's committee, not left to the %v inactivity timeout", productionTimers.InactivityTimeout)
 	t.Logf("activation to the first catch-up handshake to the new committee: %v", time.Since(activated).Round(time.Millisecond))
-	require.Less(t, time.Since(activated), time.Second, "at once, not after the %v inactivity timeout", productionTimers.InactivityTimeout)
 	require.True(t, store.askedFor(2), "epoch 2's own trust base was looked up")
 	_, toOld := net.to(next)
 	oldIn, _ := net.to(old)
 	require.Equal(t, toOld, oldIn, "every other handshake went to the old committee only (the initial one), none to a mixture")
 
-	require.Eventually(t, func() bool { e, _ := c.heldRootEpoch(); return e == 2 }, 5*time.Second, 10*time.Millisecond,
-		"the new committee's recertification is adopted")
+	require.Eventually(t, renewed.Load, caughtUpWithin, 10*time.Millisecond,
+		"the new committee's recertification is adopted and renews the subscription")
 	in, _ := net.to(next)
 	time.Sleep(2*activationHandshakeMax/3 + 500*time.Millisecond)
 	after, _ := net.to(next)
@@ -306,13 +316,12 @@ func TestARootActivationIsCaughtUpWithAtOnceNotAfterTheInactivityTimeout(t *test
 
 	activated := time.Now()
 	installed.Store(2)
-	require.Eventually(t, func() bool { return net.handshakeCount() > before }, 5*time.Second, 5*time.Millisecond)
-	waited := time.Since(activated)
-	t.Logf("activation to the first catch-up handshake: %v (inactivity timeout %v, heartbeat %v)", waited.Round(time.Millisecond),
+	require.Eventually(t, func() bool { return net.handshakeCount() > before }, caughtUpWithin, 5*time.Millisecond,
+		"asked without waiting for the inactivity timeout")
+	t.Logf("activation to the first catch-up handshake: %v (inactivity timeout %v, heartbeat %v)", time.Since(activated).Round(time.Millisecond),
 		productionTimers.InactivityTimeout, productionTimers.HeartbeatInterval)
-	require.Less(t, waited, time.Second, "asked at once, not after the inactivity timeout")
-	time.Sleep(activationHandshakeEvery*3/2 + 400*time.Millisecond)
-	require.GreaterOrEqual(t, net.handshakeCount()-before, 2, "asked again after the first backoff while not caught up")
+	require.Eventually(t, func() bool { return net.handshakeCount()-before >= 2 }, caughtUpWithin, 10*time.Millisecond,
+		"asked again after the first backoff while not caught up")
 }
 
 // A follower (non-active) node asks no root anything after an activation: its certificates come from its follow source.

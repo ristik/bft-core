@@ -103,6 +103,8 @@ func (ch *validatorChain) domain() vrclient.Domain {
 
 // txFlags are the state-changing commands' flags.
 type txFlags struct {
+	// RootRPC is this validator's own root (apply's connection test)
+	RootRPC string
 	validatorFlags
 	DryRun bool
 	Wait   time.Duration
@@ -421,6 +423,36 @@ func rememberRegistration(ctx context.Context, v *loadedValidator, s vrclient.Se
 	return s.Confirm(ctx, tx)
 }
 
+// warnUnreachable tests the direct connections to the current committee before anything is bonded, and warns. It never stops the command.
+func warnUnreachable(ctx context.Context, w io.Writer, src linkSources, ch *validatorChain) {
+	committee, err := ch.vr.Committee(ctx)
+	if err != nil {
+		fmt.Fprintln(w, "note: the connections to the committee were not tested: the registry cannot be read")
+		return
+	}
+	r := readLinks(ctx, src, ch.vr, committee)
+	if r == nil {
+		return
+	}
+	for _, n := range r.NotChecked {
+		fmt.Fprintf(w, "note: direct connections not tested, %s\n", n)
+	}
+	warned := false
+	for _, l := range r.Missing {
+		now := time.Now()
+		if !l.warns(now) {
+			fmt.Fprintf(w, "note: %s\n", l.message(now))
+			continue
+		}
+		warned = true
+		fmt.Fprintf(w, "WARNING: %s\n", l.message(now))
+	}
+	if warned {
+		fmt.Fprintln(w, "WARNING: a validator that cannot reach a member directly slows the network down. Applying goes on; fix the connection "+
+			"(`ubft validator doctor` repeats the test)")
+	}
+}
+
 // ---- apply ---------------------------------------------------------------------------------------------------------------------------
 
 func validatorApplyCmd(base *baseFlags) *cobra.Command {
@@ -443,6 +475,7 @@ when it can.`,
 	f.addShardRPC(cmd)
 	f.addRootProofs(cmd)
 	pf.add(cmd)
+	cmd.Flags().StringVar(&f.RootRPC, "root-rpc", "", "this validator's own root RPC (or the config's rootRpc), to test the connections to the committee before applying")
 	cmd.Flags().BoolVar(&f.FollowsUntilElected, "follower-until-elected", false, "a removed validator's return only: its shard node follows now, and is restarted as a validator once "+
 		"it is elected (the validator container does that)")
 	return cmd
@@ -456,6 +489,7 @@ func validatorApply(cmd *cobra.Command, f *txFlags, pf *posFlags) error {
 		return err
 	}
 	defer ch.close()
+	warnUnreachable(ctx, w, v.linkSources(f.RootRPC, ""), ch)
 	if ch.isPoS() { // the PoS adapter: register, bond and admit the delegation (design 3.5.6)
 		return validatorApplyPoS(cmd, f, pf, v, keys, ch, s)
 	}

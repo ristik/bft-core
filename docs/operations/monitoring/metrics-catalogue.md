@@ -53,6 +53,10 @@ activation schedule at every poll. VT-07 (#1228) additionally exposes the OpenTe
 the roots (`state` is `pending`: a ScheduleActivation bound into the open VR output, or `effective`: in the committed schedule; `ab_` is the
 exporter namespace). The alert pack watches both.
 
+The roots also export the OpenTelemetry counter `ab_shard_certificate_withheld_total` (`ab_` is the exporter namespace): shard certificates a root
+did not send because their seal is at or after the start of the next root epoch. It can rise around an epoch handoff whose final record was
+committed late; the new epoch's first block certifies the shards again.
+
 ## Shard node (`component=shard`)
 
 | metric | type | labels | meaning |
@@ -165,6 +169,7 @@ The OpenTelemetry instruments are exposed with the Prometheus namespace `ab_` (c
 | `ab_shardnode_execution_recovery_pending_catch_up`, `..._age_seconds` | shard | execution catch-up in progress |
 | `ab_shardnode_uc_repeat_total`, `ab_shardnode_uc_stale_total`, `ab_shardnode_ir_divergences_total` | shard | certificate anomalies |
 | `ab_archive_pending_records`, `ab_archive_lagging_records` | shard | archive publication backlog |
+| `ab_p2p_refused_frames_total` | all | messages of other nodes that were not read (`protocol`; `reason` is `size` over the protocol's limit, `budget` no room at the moment). `size` for `/ab/root-state-resp/0.0.1` on a root that is behind means that it cannot take the others' state |
 | `libp2p_rcmgr_connections`, `go_*`, `process_*` | all | libp2p resource manager, Go runtime, process |
 
 Not covered here: the aggregator (a separate repository outside ristik/*; its `/metrics` is scraped as is) and ureth's own `reth_*` series.

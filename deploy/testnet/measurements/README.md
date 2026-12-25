@@ -35,17 +35,33 @@ The separate 16-seat governed replay used contracts
 `674d2143835ae182a70ed5e39b9ff78407bf4312`. The tag preserves the
 same production contract sources and the same ureth tree.
 
+## Counted members in service evidence
+
+The package pairs contracts `39eba7fb235c0d7fa5590c571d3aa58bf16c5f2e`
+with ureth `9137a57125fc2982d33683fa57711be46d75df36`. The service
+evidence has a new field, so the four quality facets, the selection
+engine, the reader, the election and its adapter have new code. The
+adapter is now
+`0xb71347140923caa2174ef394f62d4d2873f6728f9205105486c3767469176bf0`.
+Both PoS builds were measured twice again with that hash. Only the hash
+changed, so the table below still applies. The costliest 16-seat cold
+replay now needs 62,985,663 election gas instead of 62,990,335, so the
+budgets stay. Both issuer measurements still apply: ureth changed only
+the length checks and evidence encoding of the service history, and its
+dependencies are the same. Use a fresh genesis.
+
 ## Fine voting at 16 seats
 
-The package pairs contracts `4a2ca6c242aab3d3009a99691a78c24552eab700`
-with ureth `e4ed4a2a9b7fe2a7d5c57964b1f12a7e225b4c82`. Only ureth tests
+The fine-voting package paired contracts
+`4a2ca6c242aab3d3009a99691a78c24552eab700` with ureth
+`e4ed4a2a9b7fe2a7d5c57964b1f12a7e225b4c82`. Only ureth tests
 and test data changed from #157. Both issuer measurements
 remain applicable. The PoA hook fixture is unchanged. The governed
 allocation verifies the queue and selection separately.
 Use the vr_hook_measurement command below on each build twice. Set
-VR_HOOK_MODULE_CODE_HASH to the deployed adapter
-`0x9608bec6efa152d5db0dccc80aac2673e376c3ff75116837cbd3940454155763`
-for both PoS builds. Each pair matched byte for byte after updating
+VR_HOOK_MODULE_CODE_HASH to the deployed adapter for both PoS builds. It
+was `0x9608bec6efa152d5db0dccc80aac2673e376c3ff75116837cbd3940454155763`
+for fine voting. Each pair matched byte for byte after updating
 the first run's source description to the final contracts revision.
 The fixture hashes and measurements matched as emitted.
 
