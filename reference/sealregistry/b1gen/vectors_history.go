@@ -301,7 +301,7 @@ func BuildHistory() *HistoryManifest {
 	proof("neg.live-root", "a path of the live tree after the record", two, 3, 2, ruleLeaf(2), tree(11).siblings(2), false)
 	proof("neg.no-record", "an epoch that isn't installed", two, 4, 2, ruleLeaf(2), tree(9).siblings(2), false)
 	proof("neg.genesis-epoch", "the genesis epoch has no record", two, 0, 2, ruleLeaf(2), tree(9).siblings(2), false)
-	proof("neg.empty-tree", "no record: the zero leaf and the empty siblings, whose fold isn't zero", nil, 0, 0, [32]byte{}, tree(0).siblings(0), false)
+	proof("neg.empty-tree", "no record: the zero leaf and the empty siblings, whose fold isn't zero", []HistoryRecord{}, 0, 0, [32]byte{}, tree(0).siblings(0), false)
 	proof("neg.number-at-count", "the empty leaf at the count folds to the stored root and is refused by the count", two, 3, 9, [32]byte{}, tree(9).siblings(9), false)
 	proof("neg.empty-leaf-beyond", "an empty leaf far beyond the count also folds to the root", two, 3, 1<<31, [32]byte{}, tree(9).siblings(1<<31), false)
 	proof("neg.number-plus-2^32", "the path bits of block 2 with a number above 32 bits", two, 3, 1<<32+2, ruleLeaf(2), tree(9).siblings(2), false)
@@ -385,4 +385,15 @@ func BuildHistory() *HistoryManifest {
 	view("history-of.genesis-epoch", two, 0)
 	view("history-of.not-installed", two, 4)
 	return m
+}
+
+// HistoryTree is the block-hash tree over blocks 0 to n-1 for the bridge's corpus: its root, and the siblings of a block.
+func HistoryTree(n uint64, leaf func(uint64) [32]byte) (root [32]byte, siblings func(i uint64) [][32]byte) {
+	t := &historyTree{n: n, leaf: leaf}
+	return t.root(), t.siblings
+}
+
+// HistoryRecordWords are the storage words of one epoch record, root then count.
+func HistoryRecordWords(epoch uint64, root [32]byte, count uint64) [2]SlotWord {
+	return [2]SlotWord{{hex32(derived("history.epoch", epoch, 0)), hex32(root)}, {hex32(derived("history.epoch", epoch, 1)), hex32(w64(count))}}
 }

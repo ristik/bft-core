@@ -119,7 +119,7 @@ What guarantees it:
 
 **Client check.** After `open` the executing client reads `history.count` and requires it to equal the parent's block number plus one, next to its existing checks of the stored round, the outcome commitment and the phase. If it doesn't, the block is invalid, as when one of those checks fails. A broken invariant could not get a wrong header accepted, because every leaf is a real parent hash and the index comes from the number inside the hashed header. But it would refuse valid paths silently and for good, so the check makes it show at the first block.
 
-**Why a counter and not the parent's number as an argument.** The node always knows the parent's number. But the registry holds no word that follows the block number (`round.authorized` is the shard round and may advance by more than one), so checking "one above the last appended" needs the last index stored. Once it is stored the argument adds nothing. The counter costs one word and about 5,000 gas of system gas a block.
+**Why a counter and not the parent's number as an argument.** The node always knows the parent's number. But the registry holds no word that follows the block number (`round.authorized` is the shard round and may advance by more than one), so checking "one above the last appended" needs the last index stored. Once it is stored the argument adds nothing. The counter costs one word, written once a block.
 
 ### 3.4 Views
 
@@ -133,7 +133,18 @@ function blockInHistory(uint64 epoch, uint64 number, bytes32 blockHash, bytes32[
 
 ### 3.5 What else changes, and what doesn't
 
-The runtime, its code hash, the `open` selector and the layout list of the artifact change, and with them the registry digest in the bridge pins. The system-gas allowance is fitted again on the new runtime. The B1 entry and member words, the update bytes the paired node proves, the record log and `finalize` don't change.
+The runtime, its code hash, the `open` selector and the layout list of the artifact change, and with them the registry digest in the bridge pins. The system-gas allowance is fitted again on the new runtime (below). The B1 entry and member words, the update bytes the paired node proves, the record log and `finalize` don't change.
+
+Extra system gas of a block, measured with the new runtime (code hash `0x0907f0e1…3257`) against the old one at Cancun prices, `open` and `finalize` together:
+
+| Block | Extra gas |
+|---|---|
+| average of 4,096 blocks after 2^20 leaves | 10,464 |
+| dearest append, at 2^31 − 1 leaves | 101,612 |
+| dearest append with one epoch installed | 156,264 |
+| dearest append with two epochs installed | 202,690 |
+
+For this runtime the allowance beside the entries' own writes becomes 1,350,000 + 300,000 for each epoch an update can install (before: 1,150,000 + 250,000).
 
 ## 4. Receipt proofs
 
@@ -215,7 +226,7 @@ unicity_getBlockHistoryProofV1(blockNumber, epoch?) →
   { epoch, count, root, blockHash, siblings: [32 × DATA32] }
 ```
 
-Without `epoch` the node picks the earliest recorded epoch whose count exceeds the block number. It answers from the block hashes it holds. An unknown block or no covering record is an error. The answer is untrusted: the caller checks it against the registry.
+Without `epoch` the node picks the earliest recorded epoch whose count exceeds the block number. It answers from the block hashes it holds. An unknown block or no covering record is an error. `blockNumber` and `epoch` are JSON numbers or hex quantities; `epoch` and `count` in the answer are JSON numbers. The answer is untrusted: the caller checks it against the registry.
 
 ## 7. Wording for the yellowpaper
 
@@ -225,4 +236,4 @@ Without `epoch` the node picks the earliest recorded epoch whose count exceeds t
 
 ## 8. Vectors and reference
 
-The corpus `testvectors/nb2-fresh-history-v1` and the Go reference (`reference/sealregistry` for the flag, tree and views; `reference/nativebridge` for receipts by path, the packet version and the wallet rules) follow in the same pull request. Families: flag, tree (including the first blocks of a chain: genesis state, blocks 1 to 3 with every word, and proofs of blocks 0 to 2; the golden `open` calldata with selector, the offset of `update` and `parentHash`; two or more epochs installed in one block; the client's count check), receipt by path, recovery (opcode 4 with one opening, opcode and allocation mismatched both ways, opcode 4 outside phase 1, a wrong allocation length with its payload page missing, a mismatched opcode with a later page missing), wallet (including a tip that advances by two or more epochs).
+The corpus `testvectors/nb2-fresh-history-v1` and the Go reference (`reference/sealregistry` for the flag, tree and views; `reference/nativebridge` for receipts by path, the packet version and the wallet rules) come with this document. Families: flag, tree (including the first blocks of a chain: genesis state, blocks 1 to 3 with every word, and proofs of blocks 0 to 2; the golden `open` calldata with selector, the offset of `update` and `parentHash`; two or more epochs installed in one block; the client's count check), receipt by path, recovery (opcode 4 with one opening, opcode and allocation mismatched both ways, opcode 4 outside phase 1, a wrong allocation length with its payload page missing, a mismatched opcode with a later page missing), wallet (including a tip that advances by two or more epochs), and the v1.1 transcripts once more with version 0x0102.
