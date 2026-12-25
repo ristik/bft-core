@@ -247,7 +247,7 @@ class Rehearsal:
 
     def run(self):
         r, rec = self.r, self.rec
-        r.wait('the genesis roster completes its first certified epoch change', lambda: rec.verified_uc(1, 2), self.budget)
+        # The first joiner enrolls in the genesis epoch: an election that changes nothing starts no new one.
         for n, weight in enumerate((1, 1, 2), 5):
             member = enroll_joiner(r, rec, self.ev, f'seat-{n}', bond=weight * UNIT_WEI, shard_config=self.shard_config)
             lots = r.view_text(rec.deployment['custody'], 'generationLots(uint64,uint64)(uint256[])', str(member['ident']), '1')
