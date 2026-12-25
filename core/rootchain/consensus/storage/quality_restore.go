@@ -130,6 +130,9 @@ func validateQualityState(state ShardStates, block *rctypes.BlockData, configs m
 		return quality.ErrMismatch
 	}
 	si := state.States[key]
+	if err = si.checkEVMLeader(live); err != nil {
+		return err
+	}
 	pair, err := executingQualityPair(si)
 	if err != nil {
 		return err
@@ -331,6 +334,13 @@ func replayQualityChild(parent, child *ExecutedBlock, orch Orchestration, inputs
 			if !bytes.Equal(old.Stat.Summary, actual.Stat.Summary) {
 				return quality.ErrMismatch
 			}
+			old.TR.Round++
+			if err = old.authorizeEVMLeader(step.state); err != nil {
+				return err
+			}
+		}
+		if err = actual.checkEVMLeader(step.state); err != nil {
+			return err
 		}
 	} else if !bytes.Equal(copyShard.Stat.Summary, actual.Stat.Summary) {
 		return quality.ErrMismatch

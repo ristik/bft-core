@@ -177,6 +177,27 @@ class Trace:
         self.parent_ordinary = False
         self.root_slot, self.evm_slot = 0, 0
         self.samples, self.roots, self.evms = [], [], []
+        self.absent, self.failed = set(), dict.fromkeys(self.ids, 0)
+
+    def inherit(self, old):
+        """Members of an earlier epoch stay as they were; the bindings of a case never change."""
+        for i in set(self.ids) & set(old.ids):
+            self.failed[i] = old.failed[i]
+            self.absent |= {i} & old.absent
+
+    def observe(self, voters):
+        """A vote ends an absence. Enough certificates without one, from more than F by weight, start it."""
+        retained = self.samples[-len(self.ids)*self.p.window:]
+        for i in self.ids:
+            if i in voters:
+                if i in self.absent:
+                    self.absent.remove(i)
+                    self.failed[i] = 0
+                continue
+            since = retained[max((k + 1 for k, s in enumerate(retained) if i in s.voters), default=0):]
+            collectors = {s.collector for s in since}
+            if len(since) >= max(8, len(self.ids)) and model.weight(self.roster, collectors) > model.fault(self.roster):
+                self.absent.add(i)
 
     def ordinary(self, event):
         epoch, child = int(event["rootEpoch"]), int(event["round"])
@@ -192,6 +213,7 @@ class Trace:
             if len(voters) != len(set(voters)):
                 raise ValueError("duplicate voter in input")
             self.samples.append(model.Sample(leader, frozenset(voters)))
+            self.observe(voters)
         # The independent model scores only the last miss within the gap
         # limit. Slots use the ordinary-round distance, not absolute rounds.
         new_slot = self.root_slot + distance
@@ -202,7 +224,9 @@ class Trace:
         self.root_slot, self.parent, self.parent_ordinary = new_slot, child, True
         if event["resolution"] in ("block", "timeout", "impossible"):
             self.evm_slot += 1
-            self.evms.append(model.Turn(self.evm_slot, int(event["evmLeader"]), event["resolution"] == "block"))
+            member = int(event["evmLeader"])
+            self.evms.append(model.Turn(self.evm_slot, member, event["resolution"] == "block"))
+            self.failed[member] = 0 if event["resolution"] == "block" else min(4, self.failed[member] + 1)
             return True
         return False
 
@@ -238,7 +262,13 @@ class Trace:
             return [[t.slot, int(t.success)] for t in turns(self.evms, self.evm_slot, identity, l)]
         samples = [[self.ids.index(s.collector), bitmap(s.voters)] for s in self.samples[-n*l:]]
         return cbor([self.epoch, h(self.preimage), self.root_slot, self.evm_slot, samples,
-                     [[roots(i), evms(i)] for i in self.ids]])
+                     [[roots(i), evms(i)] for i in self.ids], self.health(), 0])
+
+    def health(self):
+        """Absence and failed EVM turns in a row of each member, three bytes each.
+
+        A trace names the EVM leaders itself, so nobody is passed over in it."""
+        return b"".join(bytes([i in self.absent, self.failed[i], 0]) for i in self.ids)
 
 
 class Failure(Exception):
@@ -399,7 +429,8 @@ def derive(case):
             changed_shard = int(event["shardEpoch"]) != t.shard
             if changed_shard:
                 previous, prior_roster, counters = current, t.seats, zero
-            t = Trace(case,old,event)
+            closing, t = t, Trace(case,old,event)
+            t.inherit(closing)
             current = t.record(counters,0)
         elif kind not in ("suffix","anchor","repeat"):
             raise ValueError(f"unsupported trace event {kind}")

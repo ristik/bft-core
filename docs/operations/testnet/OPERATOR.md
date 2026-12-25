@@ -116,6 +116,19 @@ state starts without this knowledge: its certificates show who is missing from t
 so many roots restart around an epoch change that those who remember don't exceed the fault allowance, a silent member costs full timeouts
 again until the others have learnt.
 
+**Faulty EVM leaders.** The roots pass over a validator when they name the next EVM leader. This starts after one failed EVM turn if the
+newest max(8, n) or more certificates also lack its root vote, and after two failed turns in a row if it still votes. The next
+validator in the cycle's order that isn't faulty leads instead. If the faulty ones exceed the fault allowance by weight, nobody is
+passed over and the count of failures starts again.
+
+- A validator whose root votes were missing gets its turns back with its first vote in a certificate.
+- A validator whose root voted all along gets a trial after 2, 4 and then 8 of its own turns. One successful block restores all its turns.
+- Validators without votes also get a trial after every 8 turns passed over, because a distant one may work although its votes arrive too late.
+
+All roots decide this from the same agreed record, and it carries over to the next epoch for members with the same IDs and keys. The
+root logs `EVM round N: validator X is passed over, Y leads`. In the validator summary, turns passed over count as turns without
+success until the next success, so a dead validator is replaced as soon as if it had lost them all.
+
 **Measured range.** In private four- and sixteen-root trials with 1,500 warm rounds per case, the 3 s timer
 had no false timeout at 0 or 150 ms one way, with one distant root or all links delayed, 10% normal jitter
 on delayed links and no added loss. At 300 ms on all links with 1% packet loss, timeout votes appeared in

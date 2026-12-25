@@ -212,7 +212,7 @@ func TestServiceRestoreRejectsInvalidQueues(t *testing.T) {
 	type B = canonicalcbor.Bytes
 	// Root turns: age in slots (two bytes), next collector, result.
 	fixture := func() A {
-		return A{U(epoch), B(a.digest[:]), U(4), U(1), A{A{U(1), B{0xf0}}}, A{A{B{0, 3, 1, 1, 0, 1, 1, 0}, A{A{U(1), U(0)}}}, A{B{0, 2, 0, 1, 0, 0, 2, 1}, A{}}, A{B{}, A{}}, A{B{}, A{}}, A{B{}, A{}}}}
+		return A{U(epoch), B(a.digest[:]), U(4), U(1), A{A{U(1), B{0xf0}}}, A{A{B{0, 3, 1, 1, 0, 1, 1, 0}, A{A{U(1), U(0)}}}, A{B{0, 2, 0, 1, 0, 0, 2, 1}, A{}}, A{B{}, A{}}, A{B{}, A{}}, A{B{}, A{}}}, append(B{0, 1, 0}, make(B, 12)...), U(0)}
 	}
 	root := func(a A, member int) B { return a[5].(A)[member].(A)[0].(B) }
 	valid := canonicalcbor.Marshal(fixture())
@@ -242,7 +242,23 @@ func TestServiceRestoreRejectsInvalidQueues(t *testing.T) {
 		"latest turn missed":          func(a A) { root(a, 1)[7] = 0 },
 		"collector on EVM miss":       func(a A) { a[5].(A)[0].(A)[1].(A)[0] = A{U(1), U(0), U(2)} },
 		"array of root turns":         func(a A) { a[5].(A)[0].(A)[0] = A{A{U(1), U(1)}, A{U(3), U(0), U(1)}} },
-		"empty array of root turns":   func(a A) { a[5].(A)[2].(A)[0] = A{} },
+		"EVM result out of range":     func(a A) { a[5].(A)[0].(A)[1].(A)[0] = A{U(1), U(3)} },
+		"latest EVM turn passed over": func(a A) { a[5].(A)[0].(A)[1].(A)[0] = A{U(1), U(2)} },
+		"passed over before success": func(a A) {
+			a[3] = U(3)
+			a[5].(A)[0].(A)[1] = A{A{U(2), U(2)}, A{U(3), U(1)}}
+		},
+		"two passed over in a slot": func(a A) {
+			a[5].(A)[1].(A)[1], a[5].(A)[2].(A)[1] = A{A{U(1), U(2)}}, A{A{U(1), U(2)}}
+		},
+		"short health":               func(a A) { a[6] = a[6].(B)[:14] },
+		"absence out of range":       func(a A) { a[6].(B)[0] = 2 },
+		"failures out of range":      func(a A) { a[6].(B)[1] = 5 },
+		"passed turns out of range":  func(a A) { a[6].(B)[2] = 9 },
+		"passed without failure":     func(a A) { a[6].(B)[5] = 1 },
+		"unknown member passed over": func(a A) { a[7] = U(32) },
+		"too many passed over":       func(a A) { a[7] = U(3) },
+		"empty array of root turns":  func(a A) { a[5].(A)[2].(A)[0] = A{} },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := fixture()
@@ -276,10 +292,10 @@ func TestInvalidEventsLeaveStateUntouchedAndOverflowRefused(t *testing.T) {
 		require.Equal(t, before, s.Encode())
 	}
 	for _, kind := range []Resolution{NoResolution, Cancelled, Recertified} {
-		require.NoError(t, s.ApplyEVMResolution(kind, 0))
+		require.NoError(t, s.ApplyEVMResolution(kind, 0, 0))
 		require.Equal(t, before, s.Encode())
 	}
-	require.ErrorIs(t, s.ApplyEVMResolution(Impossible, 99), ErrBounds)
+	require.ErrorIs(t, s.ApplyEVMResolution(Impossible, 99, 99), ErrBounds)
 	require.Equal(t, before, s.Encode())
 	m := uint64(math.MaxUint64)
 	// Authentic service may use the entire u64 counter range. Never wrap on
@@ -290,7 +306,7 @@ func TestInvalidEventsLeaveStateUntouchedAndOverflowRefused(t *testing.T) {
 	require.NoError(t, err)
 	before = s.Encode()
 	require.ErrorIs(t, s.ApplyOrdinary(OrdinaryChild{ParentRound: 1, ChildRound: 2, ChildEpoch: 1, Leader: 2, NextCollector: 3}), ErrBounds)
-	require.ErrorIs(t, s.ApplyEVMResolution(Block, 2), ErrBounds)
+	require.ErrorIs(t, s.ApplyEVMResolution(Block, 2, 2), ErrBounds)
 	require.Equal(t, before, s.Encode())
 }
 
@@ -312,8 +328,12 @@ func TestServiceStateSizeLimit(t *testing.T) {
 			m.evm = append(m.evm, turn{slot: s.evmSlot - age, success: age%5 == 0})
 		}
 	}
+	for i := range s.health {
+		s.health[i] = health{absent: true, failed: maxFailed, passed: maxPassed}
+	}
+	s.passedOver = 0xf800
 	raw := s.Encode()
-	require.Len(t, raw, 24_738)
+	require.Len(t, raw, 24_791)
 	require.Less(t, len(raw), MaxServiceBytes)
 	got, err := DecodeState(raw, MainProfile, math.MaxUint64, a)
 	require.NoError(t, err)
