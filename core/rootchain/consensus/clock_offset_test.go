@@ -189,6 +189,8 @@ func TestProposalClockOffsetIsMeasured(t *testing.T) {
 			require.True(t, ok)
 			require.Equal(t, -tc.skew, sample.seconds)
 			require.NotContains(t, logs.String(), "clock of another root", "one measurement is not yet a warning")
+			receiver.manager.noteClockOffset(context.Background(), proposal.Block)
+			require.Equal(t, tc.skew != 1, strings.Contains(logs.String(), "clock of another root differs"), logs.String())
 		})
 	}
 
