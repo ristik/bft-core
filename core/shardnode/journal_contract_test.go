@@ -219,6 +219,39 @@ func (e *bindingRetries) Verify(context.Context, shardnode.Block, shardnode.Roun
 	return shardnode.StatusValid, nil
 }
 
+type sizingExecutor struct{ bindingRetries }
+
+func (sizingExecutor) BlockSize(b shardnode.Block) (uint64, error) {
+	if len(b.Raw) == 1 {
+		return 0, errors.New("no block")
+	}
+	return uint64(len(b.Raw)), nil
+}
+
+// A follower signs the size it computes from the block, whatever the leader claims, and abstains if there is none.
+func TestFollowerSignsItsOwnBlockSize(t *testing.T) {
+	signer, err := abcrypto.NewInMemorySecp256K1Signer()
+	require.NoError(t, err)
+	for _, raw := range []string{"payload", "x"} {
+		exec := &sizingExecutor{bindingRetries{Executor: executortest.New()}}
+		genesis, err := exec.GenesisBlock(t.Context())
+		require.NoError(t, err)
+		proposal := followerProposal{shardnode.Block{
+			Number: 1, Hash: []byte("block hash"), ParentHash: genesis.Hash, StateRoot: []byte("state root"), Raw: []byte(raw), BlockSize: 1000,
+		}}
+		sub := &recordingSubmitter{}
+		round := shardnode.NewRound("follower", 8, types.ShardID{}, exec, proposal, signer, sub, nil)
+		err = round.HandleCertificate(t.Context(), genesisUC(1000), tr(1, 0, "leader"))
+		if raw == "x" {
+			require.ErrorIs(t, err, shardnode.ErrProposalRejected)
+			require.Empty(t, sub.got)
+			continue
+		}
+		require.NoError(t, err)
+		require.EqualValues(t, len(raw), sub.last(t).BlockSize)
+	}
+}
+
 type countingFollowerJournal struct {
 	beforeWrite func()
 	calls       int

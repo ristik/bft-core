@@ -939,6 +939,12 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 		}
 		return fmt.Errorf("producing round %d block: %w", exp.Round, err)
 	}
+	if sizer, ok := r.executor.(BlockSizer); ok && leader != r.nodeID {
+		// The size is part of what this validator signs, so it is taken from the block, not from the leader's message.
+		if block.BlockSize, err = sizer.BlockSize(block); err != nil {
+			return fmt.Errorf("%w: size of the round %d block: %w", ErrProposalRejected, exp.Round, err)
+		}
+	}
 	if leader != r.nodeID && r.journal != nil {
 		if len(block.Raw) == 0 {
 			err := fmt.Errorf("%w: round %d proposal has no raw body to retain", ErrProposalRejected, exp.Round)

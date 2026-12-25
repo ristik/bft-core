@@ -37,8 +37,8 @@ type disseminatedBlock struct {
 }
 
 const (
-	// maxShardPayloadFrame bounds one block message: the largest block an execution journal retains (8 MiB) and the fields around it.
-	maxShardPayloadFrame = 8<<20 + 4<<10
+	// maxShardPayloadFrame bounds one block message: the largest body and the fields around it.
+	maxShardPayloadFrame = MaxBlockBytes + 4<<10
 	// shardPayloadPerPeer bounds what one validator may have in transit to this node, and separately what is kept of its blocks: two of
 	// the largest. There is no common limit, so no validator can use up another's part.
 	shardPayloadPerPeer = 2 * maxShardPayloadFrame
@@ -54,7 +54,8 @@ const (
 // Blocks are accepted from the shard's validators only and kept by their
 // authenticated sender, at most one per sender and round. Await looks at the
 // leader's alone, so what another validator sends is never used and never
-// takes the place of the leader's block.
+// takes the place of the leader's block. As with every Disseminator, one round
+// is served at a time: waiting for or publishing a round ends the ones before.
 //
 // It shares an underlying network.Peer (libp2p host) with BFTClient's own
 // root-chain connection but registers its own protocol on its own
@@ -155,18 +156,15 @@ func (d *NetDisseminator) Run(ctx context.Context) error {
 	}
 }
 
-// deliver keeps the sender's block for Await, unless its round is finished or too far ahead, or the sender already has a block there: a
-// round is published once by an honest leader, and a repeat of the same message must not replace the first.
+// deliver keeps the sender's block for Await, unless it is too large or its round is finished or too far ahead. A later block of the same
+// sender for the round replaces the one before: a leader that starts the round again may have built a new one.
 func (d *NetDisseminator) deliver(from string, db *disseminatedBlock) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.closed || !d.openLocked(db.Round) {
+	if d.closed || len(db.Raw) > MaxBlockBytes || !d.openLocked(db.Round) {
 		return
 	}
 	rounds := d.kept[from]
-	if _, ok := rounds[db.Round]; ok {
-		return
-	}
 	if rounds == nil {
 		rounds = make(map[uint64]Block)
 		d.kept[from] = rounds

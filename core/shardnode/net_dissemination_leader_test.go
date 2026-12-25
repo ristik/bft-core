@@ -3,9 +3,10 @@ package shardnode
 import (
 	"bytes"
 	"context"
-	"errors"
+	"encoding/binary"
 	"log/slog"
 	"math"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -186,7 +187,7 @@ func keeping() *NetDisseminator {
 	return &NetDisseminator{peers: StaticPeers{}, kept: map[string]map[uint64]Block{}, arrived: make(chan struct{})}
 }
 
-// Only rounds from this node's own to a few ahead are kept, one block per validator and round, and finished rounds are dropped.
+// Only rounds from this node's own to a few ahead are kept, the latest block per validator and round, and finished rounds are dropped.
 func TestKeptRounds(t *testing.T) {
 	const a, b = peer.ID("a"), peer.ID("b")
 	send := func(d *NetDisseminator, from peer.ID, round uint64, tag byte) {
@@ -207,7 +208,13 @@ func TestKeptRounds(t *testing.T) {
 	require.Equal(t, 3, d.keptTotal())
 	got, err := awaitWithin(d, time.Second, 102, a)
 	require.NoError(t, err)
-	require.Equal(t, []byte{1}, got.Raw)
+	require.Equal(t, []byte{2}, got.Raw)
+
+	// the leader starts the round again
+	send(d, a, 102, 4)
+	got, err = awaitWithin(d, time.Second, 102, a)
+	require.NoError(t, err)
+	require.Equal(t, []byte{4}, got.Raw)
 
 	// the round of the block that nobody took is finished
 	_, err = awaitWithin(d, time.Millisecond, 103, a)
@@ -259,17 +266,66 @@ func TestKeptBlocksStayBounded(t *testing.T) {
 	require.LessOrEqual(t, len(loop.waiter), loopbackRounds+1)
 }
 
-// A closed disseminator returns no block.
+// A closed disseminator returns an error, not an empty block, also to a wait that is open.
 func TestAwaitAfterClose(t *testing.T) {
-	d := keeping()
-	got := make(chan error, 1)
-	go func() { _, err := awaitWithin(d, 5*time.Second, 1, "a"); got <- err }()
-	time.Sleep(20 * time.Millisecond)
-	d.Close()
-	require.True(t, errors.Is(<-got, ErrDisseminationClosed))
+	for _, d := range []interface {
+		Disseminator
+		Close()
+	}{keeping(), NewLoopbackDisseminator()} {
+		got := make(chan error, 1)
+		go func() { _, err := d.Await(context.Background(), 1, "a"); got <- err }()
+		time.Sleep(20 * time.Millisecond)
+		d.Close()
+		require.ErrorIs(t, <-got, ErrDisseminationClosed)
+		_, err := d.Await(context.Background(), 1, "a")
+		require.ErrorIs(t, err, ErrDisseminationClosed)
+	}
 }
 
-// A message over the frame limit is refused before it is read; the largest block an execution journal retains fits.
+// leavingPeers lists one validator, which leaves the set after it was asked about left times.
+type leavingPeers struct {
+	StaticPeers
+	left atomic.Int64
+}
+
+func (p *leavingPeers) Allowed(peer.ID) bool { return p.left.Add(-1) >= 0 }
+
+// A validator that leaves the set while its message is being read is not heard.
+func TestSenderIsCheckedAfterReading(t *testing.T) {
+	const leader, follower = 0, 1
+	var source leavingPeers
+	hosts, d := disseminators(t, 2, func([]*network.Peer) map[int]PeerLister { return map[int]PeerLister{follower: &source} })
+	source.left.Store(1)
+	require.NoError(t, d[leader].Publish(context.Background(), 1, testBlock(1)))
+	require.Eventually(t, func() bool { return source.left.Load() < 0 }, 5*time.Second, 5*time.Millisecond, "asked again after reading")
+	require.Never(t, func() bool { return d[follower].keptTotal() > 0 }, 300*time.Millisecond, 20*time.Millisecond)
+	source.left.Store(math.MaxInt64)
+	require.NoError(t, d[leader].Publish(context.Background(), 1, testBlock(1)))
+	_, err := awaitWithin(d[follower], 5*time.Second, 1, hosts[leader].ID())
+	require.NoError(t, err)
+}
+
+// What one validator has in transit is limited, and does not cost another one's block.
+func TestBlocksInTransitAreLimited(t *testing.T) {
+	const slow, leader, follower = 0, 1, 2
+	hosts, d := disseminators(t, 3, func([]*network.Peer) map[int]PeerLister { return nil })
+	for range 2 { // announced and never sent
+		s, err := hosts[slow].CreateStream(t.Context(), hosts[follower].ID(), ProtocolShardPayload)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = s.Reset() })
+		_, err = s.Write(binary.AppendUvarint(nil, maxShardPayloadFrame))
+		require.NoError(t, err)
+	}
+	time.Sleep(200 * time.Millisecond) // both are being read
+	require.NoError(t, d[slow].Publish(context.Background(), 1, testBlock(1)))
+	require.NoError(t, d[leader].Publish(context.Background(), 1, testBlock(2)))
+	_, err := awaitWithin(d[follower], 5*time.Second, 1, hosts[leader].ID())
+	require.NoError(t, err)
+	_, err = awaitWithin(d[follower], 300*time.Millisecond, 1, hosts[slow].ID())
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
+// A message over the frame limit is refused before it is read, a body over the block limit after it; the largest block fits.
 func TestBlockFrameLimit(t *testing.T) {
 	const leader, follower = 0, 1
 	hosts, d := disseminators(t, 2, func([]*network.Peer) map[int]PeerLister { return nil })
@@ -279,9 +335,14 @@ func TestBlockFrameLimit(t *testing.T) {
 	_, err := awaitWithin(d[follower], time.Second, 1, hosts[leader].ID())
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 
-	block.Raw = make([]byte, 8<<20)
+	block.Raw = make([]byte, MaxBlockBytes+1)
+	require.NoError(t, d[leader].Publish(context.Background(), 1, block))
+	_, err = awaitWithin(d[follower], time.Second, 1, hosts[leader].ID())
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+
+	block.Raw = make([]byte, MaxBlockBytes)
 	require.NoError(t, d[leader].Publish(context.Background(), 1, block))
 	b, err := awaitWithin(d[follower], 5*time.Second, 1, hosts[leader].ID())
 	require.NoError(t, err)
-	require.Len(t, b.Raw, 8<<20)
+	require.Len(t, b.Raw, MaxBlockBytes)
 }

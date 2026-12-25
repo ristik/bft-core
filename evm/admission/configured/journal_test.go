@@ -48,6 +48,7 @@ func TestProposalJournalDeclinesStaleSealedRoundAfterHandoff(t *testing.T) {
 	j.Context = c
 	require.ErrorContains(t, j.RetainCandidate(context.Background(), shardnode.Block{ParentHash: []byte{1}}, p, true), "candidate parent differs",
 		"a current-epoch candidate still reaches the ordinary binding check")
+	require.ErrorIs(t, j.RetainCandidate(context.Background(), shardnode.Block{ParentHash: []byte{1}}, p, false), shardnode.ErrProposalRejected)
 }
 
 func TestProposalJournalDeclinesActivationDuringRetention(t *testing.T) {
@@ -560,6 +561,35 @@ func TestCapacityRefusalIsBackPressure(t *testing.T) {
 	require.NoError(t, capacityRefusal(nil, false))
 	require.Nil(t, capacityRefusal(configuredprogress.ErrBounds, false), "an entry that can never fit is not back-pressure")
 	require.Nil(t, capacityRefusal(configuredprogress.ErrConflict, true))
+}
+
+// A candidate that does not fit is refused by a follower, which goes on; for the leader's own block it stays the terminal error.
+func TestRetainCandidateThatDoesNotFit(t *testing.T) {
+	chain, _, ctx, _ := adapterFixture(t)
+	limits := configuredprogress.JournalLimits{Candidates: 2, Observations: 8, Bytes: configuredprogress.MaxCandidateBytes}
+	s, err := configuredprogress.OpenConfiguredV2(t.TempDir()+"/journal.db", configuredprogress.Settings{Retain: 2})
+	require.NoError(t, err)
+	defer s.Close()
+	_, _, err = s.Initialize(context.Background(), ctx)
+	require.NoError(t, err)
+	require.NoError(t, s.EnableJournal(context.Background(), ctx, limits))
+	bootstrap, bootTR := journalBootstrap(t, chain)
+	b, parent := chain.Blocks[1], chain.Blocks[0]
+	params := shardnode.RoundParams{Round: b.Round, Parent: shardnode.BlockRef{Number: parent.Number, Hash: parent.Hash.Bytes(), StateRoot: parent.StateRoot.Bytes()},
+		AuthorizingCertificate: bootstrap, AuthorizingTechnicalRecord: bootTR}
+	j := ProposalJournal{Store: s, Context: ctx, Limits: limits}
+	for name, size := range map[string]int{
+		"over the limit of one candidate":            configuredprogress.MaxCandidateBytes + 1,
+		"with its certificates over the whole limit": configuredprogress.MaxCandidateBytes,
+	} {
+		block := shardnode.Block{Number: b.Number, Hash: b.Hash.Bytes(), StateRoot: b.StateRoot.Bytes(), ParentHash: parent.Hash.Bytes(), Raw: make([]byte, size)}
+		err := j.RetainCandidate(context.Background(), block, params, false)
+		require.ErrorIs(t, err, shardnode.ErrProposalRejected, name)
+		require.False(t, terminalAdmissionError(err), name)
+		require.ErrorIs(t, j.RetainCandidate(context.Background(), block, params, true), configuredprogress.ErrBounds, name)
+	}
+	fits := shardnode.Block{Number: b.Number, Hash: b.Hash.Bytes(), StateRoot: b.StateRoot.Bytes(), ParentHash: parent.Hash.Bytes(), Raw: []byte{1}}
+	require.NoError(t, j.RetainCandidate(context.Background(), fits, params, false))
 }
 
 // RetainCandidate at the candidate cap (bft-core#876): the real store refuses the insertion with ErrCapacity, and the round is refused, not the node stopped:

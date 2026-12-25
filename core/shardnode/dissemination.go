@@ -24,7 +24,8 @@ type Disseminator interface {
 	// Await blocks until the Block of round's leader (its node ID, from the
 	// verified technical record) has arrived, or ctx is done. A block from
 	// anybody else is never returned. Called by every non-leader validator,
-	// once per round.
+	// one round at a time: a wait for a round ends the rounds before it, whose
+	// blocks need not be kept. The same round may be awaited again.
 	Await(ctx context.Context, round uint64, leader string) (Block, error)
 }
 
@@ -77,7 +78,10 @@ func (d *LoopbackDisseminator) Await(ctx context.Context, round uint64, _ string
 	d.mu.Unlock()
 
 	select {
-	case b := <-ch:
+	case b, ok := <-ch:
+		if !ok {
+			return Block{}, ErrDisseminationClosed
+		}
 		return b, nil
 	case <-ctx.Done():
 		return Block{}, fmt.Errorf("awaiting round %d: %w", round, ctx.Err())
