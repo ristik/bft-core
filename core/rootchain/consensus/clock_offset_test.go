@@ -204,6 +204,8 @@ func TestProposalClockOffsetIsMeasured(t *testing.T) {
 			block := *proposal.Block
 			block.Timestamp = parent.EarliestChildTime()
 			r.manager.safety.now = func() uint64 { return block.Timestamp + 3 }
+			// the rounds so far may have been measured, when they crossed a second
+			clear(r.manager.clockOffsets.samples)
 			r.manager.noteClockOffset(context.Background(), &block)
 			require.Empty(t, r.manager.clockOffsets.samples)
 			block.Timestamp++
