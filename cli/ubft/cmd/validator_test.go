@@ -433,6 +433,42 @@ func TestValidatorRefusalsAreDecoded(t *testing.T) {
 	require.ErrorContains(t, err, "identity 2 is owned by")
 }
 
+// The data disk's speed is a doctor check (#1829): below either minimum it fails, and the measurement runs on a real file that it removes.
+func TestValidatorDoctorDiskSpeed(t *testing.T) {
+	dir := t.TempDir()
+	latency, rate, err := measureDisk(context.Background(), dir)
+	require.NoError(t, err)
+	require.Positive(t, latency)
+	require.Positive(t, rate)
+	t.Logf("flushed write %s, sequential write %.0f MB/s", latency, rate/1e6)
+	left, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Empty(t, left)
+
+	_, url := fakeNetwork(t)
+	home := initHome(t, url)
+	for _, tc := range []struct {
+		latency time.Duration
+		rate    float64
+		err     error
+		want    string
+	}{
+		{2 * time.Millisecond, 500e6, nil, "[PASS] disk speed"},
+		{30 * time.Millisecond, 500e6, nil, "[WARN] disk speed"},
+		{60 * time.Millisecond, 500e6, nil, "[FAIL] disk speed"},
+		{2 * time.Millisecond, 20e6, nil, "[FAIL] disk speed"},
+		{0, 0, context.DeadlineExceeded, "[FAIL] disk speed"},
+	} {
+		host := hostFacts{OS: "linux", FreeBytes: func(string) (uint64, error) { return 900e9, nil },
+			NTPSynced: func() (bool, string) { return true, "" }, CanListen: func(int) error { return nil }, Now: time.Now, HTTPTimeout: 2 * time.Second,
+			DiskSpeed: func(context.Context, string) (time.Duration, float64, error) { return tc.latency, tc.rate, tc.err }}
+		var out bytes.Buffer
+		f := &validatorDoctorFlags{validatorFlags: validatorFlags{baseFlags: &baseFlags{HomeDir: home}}}
+		_ = validatorDoctor(context.Background(), &out, f, host) // other checks of this bare host fail
+		require.Contains(t, out.String(), tc.want)
+	}
+}
+
 func TestValidatorDoctor(t *testing.T) {
 	chain, url := fakeNetwork(t)
 	home := initHome(t, url)

@@ -49,7 +49,7 @@ func sampleCompanion() *SealCompanion {
 
 func TestQualityProofStrictCompanion(t *testing.T) {
 	c := sampleCompanion()
-	c.QualityProof = bytes.Repeat([]byte{9}, 302)
+	c.QualityProof = bytes.Repeat([]byte{9}, 306)
 	block, err := EncodeBlockWithSealCompanion(samplePayload(), c)
 	require.NoError(t, err)
 	decoded, err := DecodeBlock(block)
@@ -57,8 +57,8 @@ func TestQualityProofStrictCompanion(t *testing.T) {
 	require.Equal(t, c, decoded.SealCompanion)
 	for _, raw := range []string{
 		`{"qualityProof":null}`, `{"qualityProof":"0x"}`,
-		`{"qualityProof":"0x` + strings.Repeat("12", 849) + `"}`,
-		`{"qualityProof":"0x` + strings.Repeat("12", 301) + `"}`,
+		`{"qualityProof":"0x` + strings.Repeat("12", 853) + `"}`,
+		`{"qualityProof":"0x` + strings.Repeat("12", 305) + `"}`,
 		`{"qualityPair":"0x"}`, `{"provenance":"build","provenance":"reexec"}`,
 	} {
 		var companion SealCompanion
