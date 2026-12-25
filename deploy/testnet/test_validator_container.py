@@ -1124,13 +1124,16 @@ class SlowFirstStart(unittest.TestCase):
                 children[args[0]] = proc
                 return proc
 
-            with patch.multiple(validator, HOME=home, CONFIG=home/'validator.json', bootstrap=Mock(), **{
-                    name: value(children) for name, value in patches.items()}), \
-                    patch.object(validator, 'rpc', return_value='0x3'), patch.object(validator, 'ureth_command', return_value=['ureth']), \
-                    patch.object(validator, 'root_command', return_value=['root']), patch.object(validator.time, 'sleep'), \
-                    patch.object(validator.subprocess, 'Popen', side_effect=process), patch.object(validator.signal, 'signal'), \
-                    patch('sys.stderr', new_callable=io.StringIO):
-                validator.node(SimpleNamespace(action='run'), {'utb_genesis_id': 'g'})
+            try:
+                with patch.multiple(validator, HOME=home, CONFIG=home/'validator.json', bootstrap=Mock(), **{
+                        name: value(children) for name, value in patches.items()}), \
+                        patch.object(validator, 'rpc', return_value='0x3'), patch.object(validator, 'ureth_command', return_value=['ureth']), \
+                        patch.object(validator, 'root_command', return_value=['root']), patch.object(validator.time, 'sleep'), \
+                        patch.object(validator.subprocess, 'Popen', side_effect=process), patch.object(validator.signal, 'signal'), \
+                        patch('sys.stderr', new_callable=io.StringIO):
+                    validator.node(SimpleNamespace(action='run'), {'utb_genesis_id': 'g'})
+            finally:
+                self.network = json.loads((home/'network.json').read_text())
 
     def test_a_service_that_exits_during_the_authority_wait_ends_it(self):
         def authority_status(children):
@@ -1144,8 +1147,18 @@ class SlowFirstStart(unittest.TestCase):
                              provision_scope=lambda _: Mock(return_value={'rootEpoch': 1, 'shardEpoch': 1}))
 
     def test_a_root_past_the_first_starts_epoch_ends_the_scope_wait(self):
-        with self.assertRaisesRegex(RuntimeError, 'past the epoch 1'):
+        with self.assertRaisesRegex(RuntimeError, 'past the epoch 1 .*--root-epoch is dropped'):
             self.first_start(root_status=lambda _: Mock(return_value={'activeEpoch': 2, 'follower': True}))
+        # the next start asks the registry instead of reading the same stale number again
+        self.assertEqual({'rpc': 'public', 'rootEpoch': None}, self.network)
+
+    def test_the_first_starts_authority_wait_says_to_start_the_container(self):
+        link = Mock(side_effect=RuntimeError('stop here'))
+        with self.assertRaisesRegex(RuntimeError, 'stop here'):
+            self.first_start(link_authority=lambda _: link,
+                             root_status=lambda _: Mock(return_value={'activeEpoch': 1, 'follower': True}),
+                             provision_scope=lambda _: Mock(return_value={'rootEpoch': 1, 'shardEpoch': 1}))
+        self.assertIn('start the authority container', link.call_args.kwargs['hint'])
 
     def test_a_missed_target_epoch_ends_the_wait_although_blocks_arrive(self):
         clock = itertools.count(step=1.0)
