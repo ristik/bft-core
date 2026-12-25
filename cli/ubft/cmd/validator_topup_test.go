@@ -251,7 +251,13 @@ func TestStakeExitWaitsForReplacement(t *testing.T) {
 	q := &vrclient.QualityOverview{LastAssessment: &vrclient.QualityAssessmentStatus{Mode: "Routine", Reason: 3}}
 	q.IdentityOffer = &vrclient.QualityOfferStatus{ID: 7, Generation: 1, ExitPending: true}
 	s := &validatorStake{Live: "100", ReservedKnown: true, Installed: &vrclient.QualityStatusSeat{ID: 7, Generation: 1, Weight: 10}}
-	require.Contains(t, s.reason(q, false), "until another validator takes the place")
+	text := s.reason(q, false)
+	require.Contains(t, text, "the last election found no feasible change") // also true of an election before the request
+	require.Contains(t, text, "may have to wait until another validator takes the place")
+	require.NotContains(t, text, "could not take the validator out")
+	q.LastAssessment.Mode = "EmergencyRepair" // no exit is tried there, a replacement would not help
+	require.Equal(t, "exit pending", s.reason(q, false))
+	q.LastAssessment.Mode = "Routine"
 	require.Contains(t, s.reason(q, true), "handoff pending")
 	q.LastAssessment.Historical = true // an election of an earlier committee, before the present one could judge the exit
 	require.Equal(t, "exit pending", s.reason(q, false))

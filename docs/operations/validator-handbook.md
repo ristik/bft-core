@@ -689,7 +689,7 @@ For a new identity, one `validator apply` run submits the following transactions
 4. The authority pins its PoS policy to that identity. `ElectionPolicy.admitDelegation` records the same binding for this custody generation.
 5. The first bond makes the identity eligible for election. The default is the custody minimum (100 test UCT on regen12). Use `--bond` in base units and `--withdrawal` on the initial application to change these defaults. Keep the same settings on retries.
 
-On a deployment that supports top-ups, every 10 UCT of stake give one vote, up to 20 votes for 200 UCT. You may start with fewer votes than your stake gives. Later elections can add votes, but how many depends on the other members, so some of your stake may stay without votes. `ubft validator status` prints the votes and the stake (`principal`, in base units) of every seat.
+On a deployment that supports top-ups, every 10 UCT of stake gives one vote, up to 20 votes for 200 UCT. You may start with fewer votes than your stake gives. Later elections can add votes, but how many depends on the other members, so some of your stake may stay without votes. `ubft validator status` prints the votes and the stake (`principal`, in base units) of every seat.
 
 To increase an existing bond on a deployment that supports top-ups, read the live principal from `validator status`. For example, to raise 100 UCT to 110 UCT, preview the payment first.
 
