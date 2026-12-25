@@ -78,7 +78,13 @@ The published home is a link to the completed directory beside it. Preserve both
 
 Start `ubft root-node run` with that home, the usual revision 4 deployment flags and the original genesis configurations. Enable profile 3, Q3, and in-process epoch switching. Give `--key-conf` a transport-only file containing its `authKey`. Provide reachable incumbent bootstrap peers. For a follower outside the committee, configure the serving roots with `--checkpoint-witness-peer` and the follower's transport PeerID so it can fetch control witnesses. Keep the peers' bounded record reads available for record-prefix catch-up.
 
-Add `--checkpoint-suffix-source` with the operator RPC URL of one or more roots of the same chain (repeatable) to reconstruct the commitments the follower is carried over rather than report them as a gap. A root answers for the rounds it observed at `POST /api/v1/checkpoint/observations`, the same bounded object an archive's `duty-input` carries and a follower's import stages; the follower asks the sources in order for exactly the range its jump left unexecuted, keeps the first set that proves round by round, and stages nothing it cannot verify. Without the flag a root that only follows still installs the heads it is carried to and reports the gap. A root that votes (`--signer-custody`) does not start without it.
+The follower reconstructs the commitments it is carried over from the other roots, over the same peer connections. For every attempt it asks the installed committee, the newest committee it has verified and the bootstrap peers, the connected ones first, for exactly the range its jump left unexecuted. It keeps the first set that proves round by round and stages nothing it cannot verify. No list of addresses is needed, and none can go out of date when the committee changes. A root serves every member of its committee, one request at a time. A follower outside the committee gets the same if the serving root names it with `--checkpoint-witness-peer`; all other nodes share two slow places, so they can be refused. `ab_rootchain_observations_refused_requests_total` counts what was not served. `--checkpoint-suffix-source` (repeatable) adds operator RPC URLs that are asked before these roots. They answer at `POST /api/v1/checkpoint/observations` with the same bounded object an archive's `duty-input` carries. The status shows what there is to ask:
+
+```json
+"backfillSources": {"roots": 4, "connected": 3, "configured": 0}
+```
+
+A bootstrap peer counts as a root only after it has been seen to serve the missed rounds. `problem` is added when no root is connected and no address is configured.
 
 The follower requests authenticated consensus state and successor activations from peers. With the local operator listener enabled, `POST /api/v1/checkpoint/status` returns the starting EntryID, verified epoch and round, highest verified peer QC, `signing` and `duties`. The peer QC can be absent while the follower holds an epoch anchor and has yet to verify a QC in that epoch.
 
@@ -201,7 +207,7 @@ full-replay reference.
   commit and no request serves a round range, so those blocks are neither fetched nor executed and the store records the gap durably, reporting
   `contiguousRound` below `round`. What is reconstructed is the observer's input for them: the observed shard's certified block at each root
   round, replayed from a source that committed them, bounded below by the follower's last executed round and above by the installed head, and
-  verified per round against its shard certificate (`--checkpoint-suffix-source`). So the duty can be accounted for while the execution gap
+  verified per round against its shard certificate. So the duty can be accounted for while the execution gap
   stays open; closing the gap itself still needs a source of committed ancestry the protocol does not have today. The gap record carries the
   epoch it starts in, which is what lets a later install name the first round it owes; a store written before that field existed has it only in
   the observer's cursor, and a gap whose start cannot be named that way is reported rather than guessed (restore such a home from an import or

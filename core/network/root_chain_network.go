@@ -55,8 +55,9 @@ func NewLibP2PRootChainNetwork(self *Peer, capacity uint, sendCertificateTimeout
 			Ingress:      NewIngressBudget(BlockCertificationIngressBytes, BlockCertificationIngressPerPeer),
 		},
 		{
-			ProtocolID: ProtocolHandshake,
-			TypeFn:     func() any { return &handshake.Handshake{} },
+			ProtocolID:   ProtocolHandshake,
+			TypeFn:       func() any { return &handshake.Handshake{} },
+			MaxFrameSize: handshake.MaxHandshakeFrame,
 		},
 	}
 	if err = n.RegisterReceiveProtocols(receiveProtocolDescriptions); err != nil {

@@ -1,5 +1,10 @@
 package quality
 
+import (
+	"fmt"
+	"math/bits"
+)
+
 // CountedMembers decides whether committee changes may go on although members
 // healthy on all duties don't hold a strict majority of the weight. A missed
 // root turn may be the fault of the next collector, so it looks for one group
@@ -10,43 +15,23 @@ package quality
 // if the healthy members suffice, if no group explains the failures and if
 // observations are missing; in the last two cases changes pause.
 //
-// sum must be this state's own summary. The service classes don't change.
+// sum holds this state's own rows. The service classes don't change.
 func (s *State) CountedMembers(sum Summary) uint16 {
 	a := s.assignment
 	n := a.Size()
 	l, q, _ := s.profile.limits()
 	fault := (a.total - 1) / 3
-	// Without a full vote window and a majority of collectors with enough
-	// samples nobody's votes are measured, so no member can count.
-	if int(sum.Samples) != n*l || 2*sum.CollectorWeight <= a.total {
-		return 0
-	}
-	var healthy, eligible uint16
-	for i, row := range sum.Rows {
-		turns, successes := int(row.RootTurns), int(row.RootSuccesses)
-		poor := turns-successes >= q && 2*successes <= turns && uint64(row.NextCollectorWeight) > fault
-		if poor || 8*uint32(row.Lower.Num) < 7*uint32(row.Lower.Den) || !goodDuty(int(row.EVMTurns), int(row.EVMSuccesses), q) {
-			continue
-		}
-		eligible |= 1 << i
-		if goodDuty(turns, successes, q) {
-			healthy |= 1 << i
-		}
-	}
+	healthy, eligible := sum.serving(a)
 	weight := a.maskWeights()
-	if 2*weight(healthy) > a.total {
+	if 2*weight(healthy) > a.total || 2*weight(eligible) <= a.total {
 		return 0
 	}
-
-	// Turns and misses of each member in the newest window, by next collector.
-	var turns, misses [MaxMembers][MaxMembers]int
+	var members [MaxMembers]pastTurns
 	for i := range n {
-		root := s.turns[i].root
-		for _, t := range root[max(0, len(root)-l):] {
-			turns[i][t.nextCollector]++
-			if !t.success {
-				misses[i][t.nextCollector]++
-			}
+		if eligible&(1<<i) != 0 {
+			root := s.turns[i].root
+			split := max(0, len(root)-l)
+			members[i] = pastTurns{newest: newTurnSet(root[split:]), older: newTurnSet(root[:split])}
 		}
 	}
 	for group := uint32(1); group < 1<<n; group++ {
@@ -56,34 +41,12 @@ func (s *State) CountedMembers(sum Summary) uint16 {
 		}
 		var counted uint16
 		var inTurns, inMisses, outTurns, outMisses int
-		for i := range n {
-			if (eligible&^b)&(1<<i) == 0 {
-				continue
-			}
-			var ti, mi, to, mo int
-			for j := range n {
-				if b&(1<<j) != 0 {
-					ti += turns[i][j]
-					mi += misses[i][j]
-				} else {
-					to += turns[i][j]
-					mo += misses[i][j]
-				}
-			}
-			if to < q {
-				older := s.turns[i].root
-				older = older[:max(0, len(older)-l)]
-				for k := len(older) - 1; k >= 0 && to < q; k-- {
-					if b&(1<<older[k].nextCollector) != 0 {
-						continue
-					}
-					to++
-					if !older[k].success {
-						mo++
-					}
-				}
-			}
+		possible := weight(eligible &^ b)
+		for rest := eligible &^ b; rest != 0 && 2*possible > a.total; rest &= rest - 1 {
+			i := bits.TrailingZeros16(rest)
+			ti, mi, to, mo := members[i].split(b, q)
 			if !goodDuty(to, to-mo, q) {
+				possible -= a.weights[i]
 				continue
 			}
 			counted |= 1 << i
@@ -93,11 +56,117 @@ func (s *State) CountedMembers(sum Summary) uint16 {
 		}
 		// The pooled failure rate inside the group must be at least three
 		// times the rate outside it. Each total is at most 1024.
-		if 2*weight(counted) > a.total && inMisses*outTurns >= 3*outMisses*inTurns {
+		if 2*possible > a.total && inMisses*outTurns >= 3*outMisses*inTurns {
 			return counted
 		}
 	}
 	return 0
+}
+
+// The search visits every group once. The mask, its two tables and the turn
+// sets are built for 16 members and windows of 64 turns; more must not compile
+// instead of taking twice as long with every member.
+var _ [16 - MaxMembers]struct{}
+
+// turnSet holds up to 64 turns as bit sets, with the newest turn in bit 0.
+// low and high give the turns before any set of collectors 0-7 and 8-15.
+type turnSet struct {
+	turns, misses uint64
+	low, high     [256]uint64
+}
+
+func newTurnSet(turns []turn) (t turnSet) {
+	for k := range turns {
+		bit := uint64(1) << (len(turns) - 1 - k)
+		t.turns |= bit
+		if !turns[k].success {
+			t.misses |= bit
+		}
+		if c := turns[k].nextCollector; c < 8 {
+			t.low[1<<c] |= bit
+		} else {
+			t.high[1<<(c-8)] |= bit
+		}
+	}
+	for m := 1; m < 256; m++ {
+		t.low[m] |= t.low[m&(m-1)] | t.low[m&-m]
+		t.high[m] |= t.high[m&(m-1)] | t.high[m&-m]
+	}
+	return t
+}
+
+func (t *turnSet) before(group uint16) uint64 { return t.low[group&0xff] | t.high[group>>8] }
+
+// pastTurns separates the turns that the summary counts from the older ones.
+type pastTurns struct{ newest, older turnSet }
+
+// split counts a member's turns and misses in the newest window before the
+// group, and its turns and misses before all others. If the latter are fewer
+// than minimum, older ones are added, newest first.
+func (p *pastTurns) split(group uint16, minimum int) (ti, mi, to, mo int) {
+	inside := p.newest.before(group)
+	outside := p.newest.turns &^ inside
+	ti, mi = bits.OnesCount64(inside), bits.OnesCount64(inside&p.newest.misses)
+	to, mo = bits.OnesCount64(outside), bits.OnesCount64(outside&p.newest.misses)
+	if to < minimum {
+		older := lowestBits(p.older.turns&^p.older.before(group), minimum-to)
+		to += bits.OnesCount64(older)
+		mo += bits.OnesCount64(older & p.older.misses)
+	}
+	return ti, mi, to, mo
+}
+
+// lowestBits keeps the k lowest set bits of x, or all of them if there are fewer.
+func lowestBits(x uint64, k int) uint64 {
+	if bits.OnesCount64(x) <= k {
+		return x
+	}
+	low, width := 0, 64 // the bits below low hold at most k of the set bits
+	for width > 1 {
+		width /= 2
+		if bits.OnesCount64(x&(1<<(low+width)-1)) <= k {
+			low += width
+		}
+	}
+	return x & (1<<low - 1)
+}
+
+// serving returns the members healthy on all three duties, and those that pass
+// the vote and EVM tests without a poor root duty. Without a full vote window
+// and a majority of collectors with enough samples nobody's votes are
+// measured, so both sets are empty.
+func (s Summary) serving(a *Assignment) (healthy, eligible uint16) {
+	l, q, _ := s.Profile.limits()
+	if int(s.Samples) != a.Size()*l || 2*s.CollectorWeight <= a.total {
+		return 0, 0
+	}
+	for i, row := range s.Rows {
+		turns, successes := int(row.RootTurns), int(row.RootSuccesses)
+		poor := turns-successes >= q && 2*successes <= turns && uint64(row.NextCollectorWeight) > (a.total-1)/3
+		if poor || 8*uint32(row.Lower.Num) < 7*uint32(row.Lower.Den) || !goodDuty(int(row.EVMTurns), int(row.EVMSuccesses), q) {
+			continue
+		}
+		eligible |= 1 << i
+		if goodDuty(turns, successes, q) {
+			healthy |= 1 << i
+		}
+	}
+	return healthy, eligible
+}
+
+// validateCounted checks what the rows show: a mask is needed only if the
+// healthy members don't suffice, and it names measured members with more than
+// half the weight. The group and the turns before it need the full history.
+func (s Summary) validateCounted(a *Assignment) error {
+	if s.Counted == 0 {
+		return nil
+	}
+	healthy, eligible := s.serving(a)
+	weight := a.maskWeights()
+	if 2*weight(healthy) > a.total || s.Counted&^eligible != 0 || 2*weight(s.Counted) <= a.total {
+		return fmt.Errorf("%w: counted members", ErrBounds)
+	}
+	return nil
 }
 
 // goodDuty requires at least minimum scored turns and success in 7/8 of them.

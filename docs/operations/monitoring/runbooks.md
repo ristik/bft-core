@@ -71,6 +71,18 @@ Severity: warning.
 
 **Escalate when.** The rate is chain-wide and growing.
 
+## UnicityRootClockSkew
+
+Severity: warning.
+
+**What it means.** The block time of another root's proposals differs from this node's clock by 2 seconds or more for over 2 minutes. Above 5 seconds ahead a root refuses to vote for the block. Message delay and whole-second times account for at most about 1 second.
+
+**Confirm.** Graph `unicity_root_proposal_clock_offset_seconds` by `instance` and `author`. Positive: the author is ahead of this node. One root reporting most authors, all with the same sign: that root's own clock is wrong. Most roots reporting one author: that author's clock is wrong. The log says which (`clock is probably wrong`, or `the clock of another root differs`), once two measurements in a row of an author agree; a single large value can be a proposal held up by an interrupted link. Check the host with `chronyc tracking` or `timedatectl`, and `ubft validator doctor`.
+
+**Fix.** Restore time synchronisation on the wrong host ([time synchronisation](../validator-handbook.md#time-synchronisation)). No restart is needed. A measurement is kept until the author's next proposal that carries its clock, at most 10 minutes.
+
+**Escalate when.** Escalate when roots with more than a third of the votes are off: commits can stop.
+
 ## UnicityRootNotMember
 
 Severity: warning.
@@ -89,7 +101,7 @@ Severity: warning.
 
 **What it means.** The node reaches fewer peers than the committee (root) or the shard's validators (shard).
 
-**Confirm.** `unicity_peers_connected` against `unicity_peers_expected` per `network`; log `event=node.peers.low` names the counts. Check firewalls, the peers' own health, and DNS.
+**Confirm.** `unicity_peers_connected` against `unicity_peers_expected` per `network`; log `event=node.peers.low` names the counts. `ubft validator status` (finding `peer_unreachable`) and `ubft validator doctor` name the committee members and say since when (a warning after a minute; after ten minutes for a member whose signature is on no recent certificate, which may be down for everybody); give them `--root-rpc` to check the root as well. Check firewalls, the peers' own health, and DNS. Two hosts of one provider subnet: [validator handbook](../validator-handbook.md#hosts-in-one-provider-subnet).
 
 **Fix.** Restore the connection to the missing peers (a restarted peer reconnects within a minute; a changed address needs the bootnode list updated). A committee change legitimately changes the expected count for a moment.
 
@@ -307,7 +319,7 @@ Severity: critical.
 
 Severity: warning.
 
-**What it means.** A governed election pauses committee changes when the validators it judges healthy hold no more than half of the votes, or when it has too few observations to judge. Each election decides afresh and there is no fixed limit on a pause. While it lasts, the committee, its weights and its quorums stay the same and blocks continue; joins, exits, scheduled removals and weight raises wait. Module health stays Healthy. The alert fires after 2 paused elections in a row on production settings (about two weeks) and 6 on testnet settings (about two hours).
+**What it means.** A governed election pauses committee changes when the validators it judges healthy hold no more than half of the votes and no single small group of vote collectors explains the failures, or when it has too few observations to judge. The vote collector of a block is the next leader: if it doesn't pass the votes on, the block is lost through no fault of its proposer. If one group of collectors explains the failures, the election counts the members that serve well apart from that and goes on. `ubft validator status` names them as counted members. That needs enough other validators in good order: in a committee of four equal members where one loses the blocks whose votes it collects, all three others must be measured as serving, so a few late votes from a single honest member already lead to a pause. Larger committees leave more room. Each election decides afresh and there is no fixed limit on a pause. While it lasts, the committee, its weights and its quorums stay the same and blocks continue; joins, exits, scheduled removals and weight raises wait. Module health stays Healthy. The alert fires after 2 paused elections in a row on production settings (about two weeks) and 6 on testnet settings (about two hours).
 
 **Confirm.** `ubft validator status` prints `committee changes PAUSED`, since when and why. `unicity_vr_elections_paused_in_a_row` counts the run and `unicity_vr_last_unpaused_election_age_seconds` the time since the last election that did not pause. The registry keeps only the latest assessment, so the earlier ones are read from the election's logs and the state at their blocks. A node that no longer has that state (a pruned node, over long election intervals) reports `history="partial"`: the count is a lower bound, the age is absent, and the status says "or earlier". The exporter searches the past once after it starts, in the background and apart from its polls; until that ends, and where it cannot reach further, the count is partial. It keeps counting from there. `validator status` searches for a few seconds at each run.
 

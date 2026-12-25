@@ -58,14 +58,16 @@ type validatorStatusReport struct {
 	ParkedUntil uint64 `json:"parkedUntilProgress,omitempty"`
 	Member      bool   `json:"member"`
 	// NextStep tells the operator of an identity whose application or consent to be elected ended how it comes back (#1741).
-	NextStep     string                    `json:"nextStep,omitempty"`
-	Pending      []string                  `json:"pendingGovernance,omitempty"`
-	Module       string                    `json:"module"`
-	ModuleTag    string                    `json:"moduleTag"`
-	Health       string                    `json:"health"`
-	Epoch        uint64                    `json:"rootEpoch"`
-	EpochStart   uint64                    `json:"epochStartProgress"`
-	Committee    []uint64                  `json:"committee"`
+	NextStep   string   `json:"nextStep,omitempty"`
+	Pending    []string `json:"pendingGovernance,omitempty"`
+	Module     string   `json:"module"`
+	ModuleTag  string   `json:"moduleTag"`
+	Health     string   `json:"health"`
+	Epoch      uint64   `json:"rootEpoch"`
+	EpochStart uint64   `json:"epochStartProgress"`
+	Committee  []uint64 `json:"committee"`
+	// Links are the direct connections to the other members, as this validator's own nodes see them; nil when no node is configured.
+	Links        *linkReport               `json:"links,omitempty"`
 	Limits       string                    `json:"limits"`
 	Quality      *vrclient.QualityOverview `json:"quality,omitempty"`
 	Stake        *validatorStake           `json:"stake,omitempty"`
@@ -200,7 +202,7 @@ func validatorStatusCmd(base *baseFlags) *cobra.Command {
 	cmd.Flags().StringVar(&f.Custody, "custody", "", "PoS generation: the custody contract (holder 0) whose recordCursor is read with the other record counters")
 	cmd.Flags().StringVar(&f.RootMetrics, "root-metrics", "", "the root's metrics URL (http://host:port/api/v1/metrics): its projected-record count joins the record counters")
 	cmd.Flags().BoolVar(&f.StopCheck, "stop-check", false, "add the leaving answer: whether this validator's nodes may be stopped, or what it is waiting for (needs --root-rpc, --execution and --trust-base, or the config's rootRpc, executionRpc and trustBase; the join record comes from this report's own VR read)")
-	cmd.Flags().StringVar(&f.Stop.RootRPC, "root-rpc", "", "with --stop-check: this validator's own root RPC (or the config's rootRpc)")
+	cmd.Flags().StringVar(&f.Stop.RootRPC, "root-rpc", "", "this validator's own root RPC (or the config's rootRpc), for the direct connection check and --stop-check")
 	cmd.Flags().StringVar(&f.Stop.ExecutionRPC, "execution", "", "with --stop-check: this validator's own execution RPC (or the config's executionRpc)")
 	cmd.Flags().StringVar(&f.Stop.TrustBase, "trust-base", "", "with --stop-check: the trust base file this validator was installed with (or the config's trustBase); the chain is verified from it")
 	cmd.Flags().StringVar(&f.Stop.ShardNode, "shard-node", "", "with --stop-check: this validator's shard node id, only to confirm the configured EVM key's node")
@@ -494,6 +496,8 @@ func validatorStatus(ctx context.Context, f *validatorStatusFlags) (*validatorSt
 		r.Stop = &v
 	}
 
+	r.Links = readLinks(ctx, v.linkSources(f.Stop.RootRPC, f.Stop.ExecutionRPC), vr, committee)
+
 	// sync: the public endpoint's head, and this validator's own ureth against it
 	n, ts, err := blockInfo(ctx, ch.rpc, hexutil.EncodeUint64(head)) // the pinned block, so the public head and VR's state are one point
 	if err != nil {
@@ -719,6 +723,9 @@ func (r *validatorStatusReport) text(w io.Writer) {
 			}
 			fmt.Fprintf(w, "  last assessment %d (%s): %s, outcome %d, reason %d, progress %d / UC time %d\n", a.Attempt, label, a.Mode, a.Outcome, a.Reason, a.EvaluatedAt.Progress, a.EvaluatedAt.UCTime)
 			fmt.Fprintf(w, "    root epoch %d, shard epoch %d, assignment %s, origin %s, observation round %d, assessment age %d progress / %d s, %d seats, %d samples, collector weight %d\n", a.RootEpoch, a.ShardEpoch, a.AssignmentDigest, a.Origin, a.ObservationRound, a.AgeProgress, a.AgeUCSeconds, a.EvaluatedSeats, a.Samples, a.CollectorWeight)
+			if line := countedLine(q); line != "" {
+				fmt.Fprintln(w, "    "+line)
+			}
 		} else {
 			fmt.Fprintln(w, "  last assessment unavailable")
 		}
@@ -753,6 +760,19 @@ func (r *validatorStatusReport) text(w io.Writer) {
 	}
 	fmt.Fprintln(w)
 	r.Sync.text(w)
+	if l := r.Links; l != nil {
+		if len(l.Checked) > 0 {
+			fmt.Fprintf(w, "direct connections (%s): %d committee members not reachable from here\n", strings.Join(l.Checked, ", "), len(l.Missing))
+		}
+		for _, m := range l.Missing {
+			if now := time.Now(); !m.warns(now) { // a warning is listed with the findings below
+				fmt.Fprintf(w, "  note: %s\n", m.message(now))
+			}
+		}
+		for _, n := range l.NotChecked {
+			fmt.Fprintf(w, "direct connections not checked, %s\n", n)
+		}
+	}
 	for _, u := range r.Unknown {
 		fmt.Fprintf(w, "UNKNOWN: %s\n", u)
 	}

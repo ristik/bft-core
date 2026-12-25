@@ -74,10 +74,20 @@ func initConsensusManager(t *testing.T, rootNet RootNet, opts ...Option) (*Conse
 // initConsensusManagerOver is initConsensusManager with the root's database wrapped by store (nil: the database itself).
 func initConsensusManagerOver(t *testing.T, rootNet RootNet, store func(storage.BoltDB) PersistentStore, opts ...Option) (*ConsensusManager, *testutils.TestNode, []*testutils.TestNode) {
 	rootNode := testutils.NewTestNode(t)
-	shardNodes, shardNodeInfos := testutils.CreateTestNodes(t, 3)
-	trustBase := trustbase.NewTrustBaseFromSigners(t, map[string]abcrypto.Signer{
+	cm, shardNodes := initConsensusManagerFor(t, rootNode, nil, rootNet, store, opts...)
+	return cm, rootNode, shardNodes
+}
+
+// initConsensusManagerFor is initConsensusManagerOver for a given root node, in a committee that also has the other roots.
+func initConsensusManagerFor(t *testing.T, rootNode *testutils.TestNode, others []*testutils.TestNode, rootNet RootNet, store func(storage.BoltDB) PersistentStore, opts ...Option) (*ConsensusManager, []*testutils.TestNode) {
+	rootSigners := map[string]abcrypto.Signer{
 		rootNode.PeerConf.ID.String(): rootNode.Signer,
-	})
+	}
+	for _, n := range others {
+		rootSigners[n.PeerConf.ID.String()] = n.Signer
+	}
+	shardNodes, shardNodeInfos := testutils.CreateTestNodes(t, 3)
+	trustBase := trustbase.NewTrustBaseFromSigners(t, rootSigners)
 	observe := testobservability.Default(t)
 
 	shardConf := &types.PartitionDescriptionRecord{
@@ -94,9 +104,6 @@ func initConsensusManagerOver(t *testing.T, rootNet RootNet, store func(storage.
 		EpochStart:      1,
 	}
 
-	rootSigners := map[string]abcrypto.Signer{
-		rootNode.PeerConf.ID.String(): rootNode.Signer,
-	}
 	rootDB, orchestration := createStorage(t, shardConf, rootSigners, observe)
 	rcDB := rootDB
 	if store != nil {
@@ -119,7 +126,7 @@ func initConsensusManagerOver(t *testing.T, rootNet RootNet, store func(storage.
 	)
 	require.NoError(t, err)
 
-	return cm, rootNode, shardNodes
+	return cm, shardNodes
 }
 
 func TestRecoveryProfile2ManagerRequiresHistoryAndRoutesVerification(t *testing.T) {

@@ -350,7 +350,7 @@ func (cc *crashCluster) discard() {
 }
 
 // freezeAtJump cuts the last root off and holds back the third proposal after that. Its leader alone has committed the block of the first one. The
-// last root gets this head when it asks the leader for its state, and freezeAtJump returns at that moment. With skipped there is a round without
+// last root gets this head when it asks the leader for its last commit, and freezeAtJump returns at that moment. With skipped there is a round without
 // a block just before that head.
 //
 // The leader must not sign a timeout before that, because it would store the certificate. So the cut comes at a moment from which the last root
@@ -388,7 +388,7 @@ func (cc *crashCluster) freezeAtJump(t *testing.T, filter netFilter, skipped boo
 			drop := filter(from, to, msg)
 			mu.Lock()
 			defer mu.Unlock()
-			if _, ok := msg.(*abdrc.StateRequestMsg); ok && from == id {
+			if _, ok := msg.(*abdrc.CommitCertRequestMsg); ok && from == id {
 				asked, askedAt = to, time.Now()
 			}
 			if p, ok := msg.(*abdrc.ProposalMsg); ok && frozen == "" {
@@ -417,7 +417,7 @@ func (cc *crashCluster) freezeAtJump(t *testing.T, filter netFilter, skipped boo
 				return true
 			case *abdrc.ProposalMsg, *abdrc.VoteMsg:
 				return true
-			case *abdrc.StateRequestMsg:
+			case *abdrc.CommitCertRequestMsg, *abdrc.StateRequestMsg:
 				return drop || from != id || to != frozen
 			}
 			return drop

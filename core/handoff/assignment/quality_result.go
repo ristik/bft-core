@@ -66,17 +66,6 @@ type QualityResult struct {
 	BaseSnapshot, BaseChanges                                                 vrword.Word
 }
 
-func reduced(r QualityRate) bool {
-	if r.Num == 0 || r.Num >= r.Den {
-		return false
-	}
-	a, b := r.Num, r.Den
-	for b != 0 {
-		a, b = b, a%b
-	}
-	return a == 1
-}
-
 func (r QualityResult) posAuthority() bool {
 	return r.Authority == uint8(continuity.ServicePoS) || (r.Authority == uint8(continuity.Native) && r.Policy.ModuleTag == domain("unicity.vr.pos-p85.v1"))
 }
@@ -97,12 +86,14 @@ func (p QualityPolicy) validate(pos bool) error {
 		(p.BondUnit.Cmp(fineVoteUnit()) != 0 || p.MinBond.Cmp(QualityMinBond(p.BondUnit)) != 0 || p.MaxVotingStake.Cmp(QualityMaxVotingStake()) != 0) {
 		return fmt.Errorf("%w: unsupported voting stake profile", ErrQualityResult)
 	}
+	// The root judges service with these thresholds and the contract accepts
+	// no others.
 	l := uint8(8)
 	if p.Profile == 2 {
 		l = 64
 	}
-	if p.Turns != l || p.CollectorMin != l/2 || p.TurnMin == 0 || p.TurnMin > l || p.HorizonFactor != 2 || p.GapFactor != 4 || p.GapOffset != 4 || p.MaxOffers != 20 || p.MaxLots != 1 || p.BondUnit.Sign() == 0 || p.MinBond.Sign() == 0 || p.MaxVotingStake.Cmp(p.MinBond) < 0 || p.MaxVotingStake.Cmp(p.BondUnit) < 0 ||
-		!reduced(p.PoorRate) || !reduced(p.HealthyRate) || uint32(p.PoorRate.Num)*uint32(p.HealthyRate.Den) >= uint32(p.HealthyRate.Num)*uint32(p.PoorRate.Den) || p.OtherPoorMax != 1 || p.FirstExclusion != 2 || p.MaxExclusion != 8 || p.NewcomerDeferral != 1 || p.Regular.Rounds == 0 || p.Regular.Rounds > p.Regular.UcSeconds/2 || p.Regular != p.EmergencyMin {
+	if p.Turns != l || p.CollectorMin != l/2 || p.TurnMin != l/2 || p.HorizonFactor != 2 || p.GapFactor != 4 || p.GapOffset != 4 || p.MaxOffers != 20 || p.MaxLots != 1 || p.BondUnit.Sign() == 0 || p.MinBond.Sign() == 0 || p.MaxVotingStake.Cmp(p.MinBond) < 0 || p.MaxVotingStake.Cmp(p.BondUnit) < 0 ||
+		p.PoorRate != (QualityRate{1, 2}) || p.HealthyRate != (QualityRate{7, 8}) || p.OtherPoorMax != 1 || p.FirstExclusion != 2 || p.MaxExclusion != 8 || p.NewcomerDeferral != 1 || p.Regular.Rounds == 0 || p.Regular.Rounds > p.Regular.UcSeconds/2 || p.Regular != p.EmergencyMin {
 		return fmt.Errorf("%w: PoS policy", ErrQualityResult)
 	}
 	return nil
@@ -110,8 +101,9 @@ func (p QualityPolicy) validate(pos bool) error {
 
 func (r QualityResult) validate() error {
 	zero := vrword.Word{}
+	// The registry counts its own results from 0. An election module counts from 1.
 	if r.Version != QualityResultVersion || r.Authority < uint8(continuity.ServicePoS) || r.Authority > uint8(continuity.Hybrid) || r.Mode > uint8(continuity.EmergencyRepair) ||
-		r.ResultId == zero || r.Predecessor == zero || r.Attempt == 0 || r.Origin == zero || r.TrHash == zero || r.AcknowledgedDigest == zero {
+		r.ResultId == zero || r.Predecessor == zero || (r.Attempt == 0 && r.Authority != uint8(continuity.Native)) || r.Origin == zero || r.TrHash == zero || r.AcknowledgedDigest == zero {
 		return ErrQualityResult
 	}
 	if len(r.Primary) < continuity.MinGovernedSeats || len(r.Recovery) < continuity.MinGovernedSeats || len(r.Primary) > continuity.MaxGovernedSeats || len(r.Recovery) > continuity.MaxGovernedSeats || len(r.Departures) != len(r.Recovery) {
