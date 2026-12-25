@@ -1288,7 +1288,11 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 		return out, err
 	}
 	for flag, value := range pinned {
-		if got, ok := args[flag]; !ok || !strings.EqualFold(got, value) {
+		got, ok := args[flag]
+		if !ok {
+			return fail("ureth %s is missing, the generation pins %q", flag, value)
+		}
+		if !strings.EqualFold(got, value) {
 			return fail("ureth %s is %q, the generation pins %q", flag, got, value)
 		}
 	}

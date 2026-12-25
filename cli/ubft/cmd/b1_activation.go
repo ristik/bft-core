@@ -931,7 +931,7 @@ func validateB1RunFlags(flags *shardNodeRunFlags) error {
 // (engineapi.DeriveBuildLimits). This is the only place a generation sets them (bft-core#1124): ureth refuses a repeated flag, so a
 // deployment must not add its own.
 func urethFlags(p b1state.Profile, hash [32]byte) (string, error) {
-	limits, err := engineapi.DeriveBuildLimits(p.CompanionBytes)
+	limits, err := engineapi.DeriveBuildLimits(p.CompanionBytes, p.OrdinaryCapacity)
 	if err != nil {
 		return "", err
 	}

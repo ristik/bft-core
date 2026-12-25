@@ -642,11 +642,15 @@ func TestTheUrethFlagsPinEveryHookTheProfileHashCommits(t *testing.T) {
 	// #1124: each limit is set once
 	require.Equal(t, 1, strings.Count(plain, "--txpool.max-tx-input-bytes="))
 	require.Equal(t, 1, strings.Count(plain, "--unicity.max-block-bytes="))
-	// a profile whose companion leaves no room for transactions prints no flags
+	// a profile whose blocks would not fit a retained body prints no flags
 	crowded := d.profile
 	crowded.CompanionBytes = 4 << 20
 	_, err = urethFlags(crowded, plainHash)
 	require.ErrorIs(t, err, engineapi.ErrBuildLimits)
+	crowded = d.profile
+	crowded.OrdinaryCapacity = 300_000_000
+	_, err = urethFlags(crowded, plainHash)
+	require.ErrorIs(t, err, engineapi.ErrBuildLimits, "more transactions than a body can frame")
 	// the records hook alone prints no election flags
 	records := p
 	records.ElectionContract, records.ElectGas = [20]byte{}, 0
