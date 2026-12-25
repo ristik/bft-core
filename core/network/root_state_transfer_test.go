@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"reflect"
 	"runtime"
 	"testing"
 	"time"
 
+	libp2pNetwork "github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/peerstore"
 	ma "github.com/multiformats/go-multiaddr"
@@ -288,22 +290,134 @@ func TestStateAnswerOfASlowSender(t *testing.T) {
 	expectNone(t, in.ReceivedChannel(), 100*time.Millisecond, "a part of a state was delivered")
 }
 
-// Large answers never take the room of the small ones.
-func TestStateAnswerBudgetKeepsRoomForSmallOnes(t *testing.T) {
+// Roots that announce large answers take room only for what they send, and cannot keep the answers of another root out.
+func TestAnnouncedStateAnswersKeepNobodyOut(t *testing.T) {
 	f := newStateIngressFixture(t)
 	received := f.in.ReceivedChannel()
-	for range 3 {
+	const roots, streams = 3, 4
+	for range roots {
 		p, _ := f.sender(t, true, false)
-		s, err := p.CreateStream(t.Context(), f.recv.ID(), ProtocolRootStateResp)
-		require.NoError(t, err)
-		t.Cleanup(func() { _ = s.Reset() })
-		_, err = s.Write(binary.AppendUvarint(nil, abdrc.MaxStateFrame))
-		require.NoError(t, err)
+		for range streams {
+			s, err := p.CreateStream(t.Context(), f.recv.ID(), ProtocolRootStateResp)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = s.Reset() })
+			_, err = s.Write(append(binary.AppendUvarint(nil, abdrc.MaxStateFrame), make([]byte, 100<<10)...))
+			require.NoError(t, err)
+		}
 	}
-	require.Eventually(t, func() bool { return f.budget().Used() == 2*abdrc.MaxStateFrame }, 4*time.Second, time.Millisecond, "two of the three fit")
+	require.Eventually(t, func() bool { return f.budget().Used() == roots*streams*chargeStep }, 4*time.Second, time.Millisecond)
 	_, out := f.sender(t, true, false)
-	require.NoError(t, out.Send(t.Context(), stateOfSize(t, RootStateSmallFrame), f.recv.ID()))
-	expectState(t, received, RootStateSmallFrame, 4*time.Second)
+	for _, size := range []int{4096, 24 << 20} {
+		require.NoError(t, out.Send(t.Context(), stateOfSize(t, size), f.recv.ID()))
+		expectState(t, received, size, 4*time.Second)
+	}
+}
+
+// Every root has its own share of a budget whatever the others hold, and never more of the shared part than is still free.
+func TestSharedBudget(t *testing.T) {
+	const shared, own = 1000, 10
+	b := NewSharedBudget(shared, own)
+	fill := func(p peer.ID) (c ingressCharge) {
+		c.peer = p
+		for b.grow(&c, 1) == nil {
+		}
+		return c
+	}
+	first := fill("a")
+	require.EqualValues(t, own+shared/2, first.n)
+	second := fill("b")
+	require.EqualValues(t, own+shared/4, second.n)
+	b.release(first)
+	first = fill("a")
+	require.EqualValues(t, own+(shared-shared/4)/2, first.n)
+	b.release(first)
+	b.release(second)
+	require.Zero(t, b.Used())
+	require.Zero(t, b.usedGeneral)
+	require.Empty(t, b.peers)
+
+	var held []ingressCharge
+	for i := range 40 {
+		c := fill(peer.ID(fmt.Sprint(i)))
+		require.GreaterOrEqual(t, c.n, int64(own))
+		held = append(held, c)
+	}
+	require.LessOrEqual(t, b.usedGeneral, int64(shared))
+	for i, c := range held { // in parts and in another order
+		half := c
+		half.n /= 2
+		b.release(half)
+		held[i].n -= half.n
+	}
+	for _, c := range held {
+		b.release(c)
+	}
+	require.Zero(t, b.Used())
+	require.Zero(t, b.usedGeneral)
+}
+
+// One message for one admission: a second frame on the same stream is not read.
+func TestOneStateAnswerPerStream(t *testing.T) {
+	f := newStateIngressFixture(t)
+	received := f.in.ReceivedChannel()
+	p, _ := f.sender(t, true, false)
+	s, err := p.CreateStream(t.Context(), f.recv.ID(), ProtocolRootStateResp)
+	require.NoError(t, err)
+	frame, err := serializeMsg(stateOfSize(t, 4096))
+	require.NoError(t, err)
+	_, _ = s.Write(append(frame, frame...))
+	expectState(t, received, 4096, 4*time.Second)
+	expectNone(t, received, 500*time.Millisecond, "a second answer was read")
+	require.Eventually(t, func() bool { return f.budget().Used() == 0 }, 4*time.Second, time.Millisecond)
+}
+
+// A peer that does not read keeps one answer in the memory of the sender, and peers that are no root keep no place of a root.
+func TestStateAnswersBeingSentAreLimited(t *testing.T) {
+	p := createPeer(t)
+	out, err := NewLibP2RootConsensusNetwork(p, 8, 300*time.Millisecond, observability.Default(t))
+	require.NoError(t, err)
+	t.Cleanup(out.Close)
+	gate := &testGate{known: map[peer.ID]bool{}}
+	out.SetRootConsensusGate(gate)
+	release := make(chan struct{})
+	receiver := func(known bool) peer.ID {
+		recv := createPeer(t)
+		recv.RegisterProtocolHandler(ProtocolRootStateResp, func(s libp2pNetwork.Stream) { <-release; _ = s.Reset() })
+		p.Network().Peerstore().AddAddrs(recv.ID(), recv.MultiAddresses(), peerstore.PermanentAddrTTL)
+		gate.mu.Lock()
+		defer gate.mu.Unlock()
+		gate.known[recv.ID()] = known
+		return recv.ID()
+	}
+	state := stateOfSize(t, 24<<20) // more than the buffers of the connection take
+	protocol := out.sendProtocols[reflect.TypeOf(state)]
+	protocol.timeout = 5 * time.Minute // none is given up during the test
+	limit := NewSendLimit(gate.KnownRoot, RootStateStrangers, NewSharedBudget(128<<20, RootStateOwnBytes))
+	protocol.limit = limit // the same with room for five of these states
+	strangers := []peer.ID{receiver(false), receiver(false), receiver(false)}
+	for i, id := range strangers {
+		err := out.Send(t.Context(), state, id)
+		if i < RootStateStrangers {
+			require.NoError(t, err)
+			require.ErrorIs(t, out.Send(t.Context(), state, id), ErrSendLimit, "one at a time")
+		} else {
+			require.ErrorIs(t, err, ErrSendLimit)
+		}
+	}
+	for range 3 {
+		root := receiver(true)
+		require.NoError(t, out.Send(t.Context(), state, root))
+		require.ErrorIs(t, out.Send(t.Context(), state, root), ErrSendLimit)
+	}
+	require.EqualValues(t, 5*(24<<20), limit.bytes.Used()/(1<<20)*(1<<20))
+	require.ErrorIs(t, out.Send(t.Context(), state, receiver(true)), ErrSendLimit, "the bytes of all are limited")
+	close(release)
+	require.Eventually(t, func() bool {
+		limit.mu.Lock()
+		defer limit.mu.Unlock()
+		return limit.bytes.Used() == 0 && len(limit.busy) == 0 && limit.strangers == RootStateStrangers
+	}, 10*time.Second, 10*time.Millisecond)
+	require.NoError(t, out.Send(t.Context(), state, strangers[2]))
 }
 
 // The certificate of the largest supported committee, both of its parts signed by all, fits its frame with a wide margin.

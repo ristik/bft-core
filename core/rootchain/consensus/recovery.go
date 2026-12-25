@@ -42,13 +42,18 @@ type recoveryState struct {
 // stateAnswerWait is how long an answer to a state request is taken: the time a root needs to begin it, and the time the largest one takes.
 const stateAnswerWait = 30*time.Second + abdrc.MaxStateFrame/network.RootStateMinRate*time.Second
 
-// stateRequests counts the requests for the state of another root that it has not answered yet. The network reads no other state. A root is
-// asked again while its answer is on the way, so one answer does not end the wait for the next.
+// stateRequests holds which roots were asked for their state and have not answered. The network reads no other state, and one for each
+// request: a request is used up when its answer begins to arrive. A root can be asked again while its answer is on the way.
 type stateRequests struct {
 	m       sync.Mutex
-	open    map[peer.ID]int
-	until   map[peer.ID]time.Time
+	roots   map[peer.ID]stateRequest
 	arrival time.Time // when the answer now arriving was first seen
+}
+
+type stateRequest struct {
+	open     bool // no answer yet
+	arriving bool // the network reads an answer
+	until    time.Time
 }
 
 // A recovery asks again every recoveryRequestInterval. While an answer arrives it pauses for up to arrivalPause: with a large state more
@@ -59,33 +64,28 @@ const arrivalPause = 8 * time.Second
 func (r *stateRequests) ask(peers []peer.ID, now time.Time) {
 	r.m.Lock()
 	defer r.m.Unlock()
-	if r.until == nil {
-		r.open, r.until = make(map[peer.ID]int), make(map[peer.ID]time.Time)
+	if r.roots == nil {
+		r.roots = make(map[peer.ID]stateRequest)
 	}
 	for _, p := range peers {
-		if !now.Before(r.until[p]) {
-			r.open[p] = 0
-		}
-		r.open[p]++
-		r.until[p] = now.Add(stateAnswerWait)
+		r.roots[p] = stateRequest{open: true, arriving: r.roots[p].arriving, until: now.Add(stateAnswerWait)}
 	}
 }
 
-func (r *stateRequests) awaits(p peer.ID, now time.Time) bool {
-	r.m.Lock()
-	defer r.m.Unlock()
-	return r.open[p] > 0 && now.Before(r.until[p])
-}
-
-// arrives is awaits for a root that begins to send.
+// arrives reports whether p, which begins to send a state, was asked for one, and uses the request up.
 func (r *stateRequests) arrives(p peer.ID, now time.Time) bool {
-	ok := r.awaits(p, now)
 	r.m.Lock()
 	defer r.m.Unlock()
-	if ok && now.Sub(r.arrival) >= arrivalPause*5/4 {
+	req := r.roots[p]
+	if !req.open || !now.Before(req.until) {
+		return false
+	}
+	req.open, req.arriving = false, true
+	r.roots[p] = req
+	if now.Sub(r.arrival) >= arrivalPause*5/4 {
 		r.arrival = now
 	}
-	return ok
+	return true
 }
 
 func (r *stateRequests) arriving(now time.Time) bool {
@@ -94,13 +94,20 @@ func (r *stateRequests) arriving(now time.Time) bool {
 	return now.Sub(r.arrival) < arrivalPause
 }
 
-func (r *stateRequests) answered(p peer.ID) {
+// answered takes note of a state of p and reports whether p was asked for it.
+func (r *stateRequests) answered(p peer.ID, now time.Time) bool {
 	r.m.Lock()
 	defer r.m.Unlock()
-	r.arrival = time.Time{}
-	if r.open[p] > 0 {
-		r.open[p]--
+	req := r.roots[p]
+	asked := (req.arriving || req.open) && now.Before(req.until)
+	if !req.arriving { // a network that does not ask whether it may read
+		req.open = false
 	}
+	req.arriving = false
+	if asked {
+		r.roots[p], r.arrival = req, time.Time{}
+	}
+	return asked
 }
 
 func (x *ConsensusManager) askForState(ctx context.Context, peers []peer.ID) error {
@@ -108,7 +115,8 @@ func (x *ConsensusManager) askForState(ctx context.Context, peers []peer.ID) err
 	return x.net.Send(ctx, &abdrc.StateRequestMsg{NodeId: x.id.String(), Round: x.recovery.currentTarget().qc.GetRound()}, peers...)
 }
 
-// AwaitsState reports whether this root has asked id for its state. The network asks when id begins to send one (network.RootConsensusGate).
+// AwaitsState reports whether this root has asked id for a state that has not begun to arrive, and uses the request up. The network asks when
+// id begins to send one (network.RootConsensusGate).
 func (x *ConsensusManager) AwaitsState(id peer.ID) bool { return x.states.arrives(id, time.Now()) }
 
 func (rs *recoveryState) InRecovery() bool {

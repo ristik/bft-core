@@ -42,22 +42,26 @@ const (
 	RootProposalIngressBytes     = RootProposalIngressProtected + abdrc.MaxProposalFrame
 )
 
-// The ingress of state answers (#1819). Only an answer of a root this node asked is read. Small answers, which is nearly all of them, have a
-// share of their own, so that a few roots sending large ones cannot keep them out. A large answer needs time: it may take RootStateGrace and
-// as long as it needs at RootStateMinRate bytes per second. A fixed deadline would keep a root out for good that is far from the others.
+// State answers (#1819). Only an answer of a root this node asked is read, one for each request. Every root has RootStateOwnBytes for its
+// answer that no other root can use, which is enough for nearly all of them. Beyond that they share RootStateSharedBytes (NewSharedBudget),
+// where one root has room for an answer of the maximum size. The same limits hold for the answers this node sends. Reading and decoding a
+// large answer can take several times its size in memory for a moment.
+//
+// A large answer needs time: it may take RootStateGrace and as long as it needs at RootStateMinRate bytes per second. A fixed deadline would
+// keep a root out for good that is far from the others.
 const (
-	RootStateIngressPerPeer = abdrc.MaxStateFrame
-	RootStateIngressSmall   = 128 << 20
-	RootStateIngressBytes   = 2*abdrc.MaxStateFrame + RootStateIngressSmall
-	RootStateSmallFrame     = 4 << 20
-	RootStateGrace          = 5 * time.Second
-	RootStateMinRate        = 1 << 20
+	RootStateOwnBytes    = 4 << 20
+	RootStateSharedBytes = 2 * abdrc.MaxStateFrame
+	RootStateGrace       = 5 * time.Second
+	RootStateMinRate     = 1 << 20
+	// RootStateStrangers is how many answers at a time go to peers that are no root of this or an adjacent epoch: followers, for instance.
+	RootStateStrangers = 2
 )
 
 // RootConsensusGate is what the root consensus network asks the consensus manager about the authenticated sender of a frame, before
 // reading it: KnownRoot, a root of the installed committee or of the staged successor; EligibleProposer, the leader of the current or the
-// next round; AwaitsState, a root this node has asked for its state. All must be cheap and safe for concurrent use. Until a gate is set, no
-// proposal and no state answer is admitted.
+// next round; AwaitsState, a root this node has asked for its state and that has not answered yet: a call that returns true uses the request
+// up. All must be cheap and safe for concurrent use. Until a gate is set, no proposal and no state answer is admitted.
 type RootConsensusGate interface {
 	KnownRoot(id peer.ID) bool
 	EligibleProposer(id peer.ID) bool
@@ -114,7 +118,7 @@ func NewLibP2RootConsensusNetwork(self *Peer, capacity uint, sendTimeout time.Du
 		{ProtocolID: ProtocolRootTimeout, Timeout: sendTimeout, MsgType: abdrc.TimeoutMsg{}, Retries: consensusSendRetries},
 		{ProtocolID: ProtocolRootStateReq, Timeout: sendTimeout, MsgType: abdrc.StateRequestMsg{}},
 		{ProtocolID: ProtocolRootStateResp, Timeout: max(sendTimeout, RootStateGrace), MinRate: RootStateMinRate, MaxFrameSize: abdrc.MaxStateFrame,
-			MsgType: abdrc.StateMsg{}},
+			Limit: NewSendLimit(n.rootGate.knownRoot, RootStateStrangers, NewSharedBudget(RootStateSharedBytes, RootStateOwnBytes)), MsgType: abdrc.StateMsg{}},
 		{ProtocolID: ProtocolRootCommitCertReq, Timeout: sendTimeout, MsgType: abdrc.CommitCertRequestMsg{}},
 		{ProtocolID: ProtocolRootCommitCertResp, Timeout: sendTimeout, MaxFrameSize: abdrc.MaxCommitCertFrame, MsgType: abdrc.CommitCertMsg{}},
 		{ProtocolID: ProtocolRootHandoffApproval, Timeout: approvalTimeout, MsgType: abdrc.HandoffApprovalMsg{}},
@@ -157,9 +161,10 @@ func NewLibP2RootConsensusNetwork(self *Peer, capacity uint, sendTimeout time.Du
 			TypeFn:       func() any { return &abdrc.StateMsg{} },
 			AdmitPeer:    n.rootGate.awaitsState,
 			MaxFrameSize: abdrc.MaxStateFrame,
-			Ingress:      NewSmallFramesIngressBudget(RootStateIngressBytes, RootStateIngressSmall, RootStateIngressPerPeer, RootStateSmallFrame),
+			Ingress:      NewSharedBudget(RootStateSharedBytes, RootStateOwnBytes),
 			Grace:        RootStateGrace,
 			MinRate:      RootStateMinRate,
+			OneFrame:     true,
 		},
 		{
 			ProtocolID:   ProtocolRootCommitCertReq,

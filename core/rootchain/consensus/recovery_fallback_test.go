@@ -529,9 +529,16 @@ func TestRecoveryPausesWhileAnAnswerArrives(t *testing.T) {
 	s.ask([]peer.ID{"a", "b"}, now)
 	require.True(t, s.arrives("a", now))
 	require.True(t, s.arriving(now))
-	s.answered("a")
-	require.False(t, s.arriving(now), "it is here")
 	require.False(t, s.arrives("a", now), "one answer for one request")
+	s.ask([]peer.ID{"a"}, now)
+	require.True(t, s.answered("a", now))
+	require.False(t, s.arriving(now), "it is here")
+	require.True(t, s.arrives("a", now), "it was asked again meanwhile")
+	require.True(t, s.answered("a", now))
+	require.False(t, s.answered("a", now))
+	require.False(t, s.answered("c", now), "not asked")
+	require.True(t, s.answered("b", now), "a network that does not ask")
+	require.False(t, s.arrives("b", now))
 
 	paused, asked := 0, 0
 	for i := range 1000 { // b opens one stream after the other
@@ -545,7 +552,8 @@ func TestRecoveryPausesWhileAnAnswerArrives(t *testing.T) {
 		}
 	}
 	require.Equal(t, 4*asked, paused)
-	require.False(t, s.awaits("b", now.Add(time.Hour)))
+	s.ask([]peer.ID{"b"}, now)
+	require.False(t, s.arrives("b", now.Add(time.Hour)))
 
 	rs := &recoveryState{}
 	rs.setTarget(recoveryTarget{qc: &rctypes.QuorumCert{}, lock: true})
@@ -559,4 +567,74 @@ func TestRecoveryPausesWhileAnAnswerArrives(t *testing.T) {
 	rs.Clear()
 	rs.postpone(tick)
 	require.Nil(t, rs.tick())
+}
+
+// The loop does not ask for more while an answer arrives, and goes on asking once it is here and did not help.
+func TestLoopPausesTheRecoveryWhileAnAnswerArrives(t *testing.T) {
+	c := newAnchorCluster(t)
+	target := c.advance().Block.Qc
+	source := firstReplica(c.replicas)
+	root := restartedRoot(t, source)
+	mock := root.net.(*testnetwork.MockNet)
+	asked := make(chan struct{}, 64)
+	root.net = &recoveryRequestNet{RootNet: mock, send: func(*abdrc.StateRequestMsg, []peer.ID) error { asked <- struct{}{}; return nil }}
+	require.NoError(t, root.sendRecoveryRequests(t.Context(), target))
+	<-asked
+	sender := source.manager.id
+	root.origins = originOf(sender)
+	root.states.ask([]peer.ID{sender}, time.Now())
+	require.True(t, root.AwaitsState(sender))
+	require.False(t, root.AwaitsState(sender))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- root.loop(ctx) }()
+	defer func() { cancel(); <-done }()
+	select {
+	case <-asked:
+		t.Fatal("asked while an answer arrives")
+	case <-time.After(3 * recoveryRequestInterval):
+	}
+	mock.Receive(&abdrc.StateMsg{}) // an answer of no use
+	select {
+	case <-asked:
+	case <-time.After(3 * recoveryRequestInterval):
+		t.Fatal("the answer is here, and nobody else is asked")
+	}
+}
+
+type originOf peer.ID
+
+func (originOf) TrackOrigins()                            {}
+func (o originOf) TakeOrigin(any) (peer.ID, uint64, bool) { return peer.ID(o), 1, true }
+
+// An answer goes only to the root that sent the request.
+func TestStateRequestInTheNameOfAnotherRoot(t *testing.T) {
+	c := newAnchorCluster(t)
+	c.advance()
+	root := firstReplica(c.replicas)
+	m := root.manager
+	var others []peer.ID
+	for id := range c.replicas {
+		if id != m.id {
+			others = append(others, id)
+		}
+	}
+	m.origins = originOf(others[0])
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- m.loop(ctx) }()
+	defer func() { cancel(); <-done }()
+	root.net.ResetSentMessages(network.ProtocolRootStateResp)
+	root.net.ResetSentMessages(network.ProtocolRootCommitCertResp)
+	for _, id := range []peer.ID{others[1], others[0]} { // the second one in its own name
+		root.net.Receive(&abdrc.StateRequestMsg{NodeId: id.String()})
+		root.net.Receive(&abdrc.CommitCertRequestMsg{NodeId: id.String()})
+	}
+	for _, protocol := range []string{network.ProtocolRootStateResp, network.ProtocolRootCommitCertResp} {
+		require.Eventually(t, func() bool { return len(root.net.SentMessages(protocol)) > 0 }, 5*time.Second, time.Millisecond)
+		sent := root.net.SentMessages(protocol)
+		require.Len(t, sent, 1)
+		require.Equal(t, others[0], sent[0].ID)
+	}
 }

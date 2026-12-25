@@ -1025,8 +1025,13 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 			switch rsp := msg.(type) {
 			case *abdrc.StateMsg:
 				x.checkResumeState(ctx, rsp, origin) // a resume cross-check reads every peer state it is given, solicited or not (#1611)
-				polledRecovery, err = x.beginPolledRecovery(rsp, origin, now)
-				x.states.answered(origin.from)
+				if x.states.answered(origin.from, now) {
+					polledRecovery, err = x.beginPolledRecovery(rsp, origin)
+				}
+			case *abdrc.StateRequestMsg:
+				err = origin.names(rsp.NodeId)
+			case *abdrc.CommitCertRequestMsg:
+				err = origin.names(rsp.NodeId)
 			case *abdrc.CommitCertMsg:
 				used = true
 				if err = x.onCommitCert(ctx, rsp, origin, now); errors.Is(err, errRecoveryWrite) {

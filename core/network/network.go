@@ -45,6 +45,8 @@ type (
 		// MaxFrameSize, when non-zero, is the receivers' limit: a message with a larger encoding is not sent, and Send returns
 		// ErrFrameTooLarge.
 		MaxFrameSize uint64
+		// Limit, when set, bounds the messages being sent. One over it is not sent, and Send returns ErrSendLimit.
+		Limit *SendLimit
 	}
 
 	ReceiveProtocolDescription struct {
@@ -70,13 +72,15 @@ type (
 		// when non-zero, frames with CBOR payload larger than this are rejected before
 		// allocation and the payload must be consumed exactly.
 		MaxFrameSize uint64
-		// Ingress, with MaxFrameSize, reserves each frame's declared bytes before its payload is read and keeps the reservation
+		// Ingress, with MaxFrameSize, reserves each frame's bytes before they are read and keeps the reservation
 		// while the message is queued, until the consumer takes it from ReceivedChannel. Register it before ReceivedChannel is called.
 		Ingress *IngressBudget
 		// Grace and MinRate, when set, replace the fixed read deadline of a stream for frames that may take long: a sender that at any time
 		// after Grace is behind MinRate bytes per second is cut off.
 		Grace   time.Duration
 		MinRate uint64
+		// OneFrame ends a stream after its first message, so that every message needs its own admission.
+		OneFrame bool
 	}
 
 	sendProtocolData struct {
@@ -85,6 +89,7 @@ type (
 		retries    int           // more attempts per receiver after an undelivered one (SendProtocolDescription.Retries)
 		minRate    uint64        // SendProtocolDescription.MinRate
 		maxFrame   uint64        // SendProtocolDescription.MaxFrameSize
+		limit      *SendLimit    // SendProtocolDescription.Limit
 	}
 
 	Observability interface {
@@ -301,8 +306,36 @@ func (n *LibP2PNetwork) SendMsgs(ctx context.Context, messages MsgQueue, receive
 }
 
 func (n *LibP2PNetwork) sendAsync(ctx context.Context, protocol *sendProtocolData, msg any, receivers []peer.ID) error {
+	if protocol.limit != nil { // before the message is encoded
+		return n.sendLimited(ctx, protocol, msg, receivers)
+	}
+	return n.sendEncoded(ctx, protocol, msg, receivers, nil)
+}
+
+// sendLimited sends to each receiver on its own, within the protocol's limit.
+func (n *LibP2PNetwork) sendLimited(ctx context.Context, protocol *sendProtocolData, msg any, receivers []peer.ID) (rErr error) {
+	for _, receiver := range receivers {
+		done, err := protocol.limit.begin(receiver)
+		if err == nil {
+			err = n.sendEncoded(ctx, protocol, msg, []peer.ID{receiver}, done)
+		}
+		if err != nil {
+			rErr = errors.Join(rErr, fmt.Errorf("%s to %s: %w", protocol.protocolID, receiver, err))
+		}
+	}
+	return rErr
+}
+
+// sendEncoded calls done, when set, once the message to the only receiver is sent or given up.
+func (n *LibP2PNetwork) sendEncoded(ctx context.Context, protocol *sendProtocolData, msg any, receivers []peer.ID, done *limitedSend) error {
 	ctx, span := n.tracer.Start(ctx, "LibP2PNetwork.sendAsync")
 	defer span.End()
+	started := false
+	defer func() {
+		if !started {
+			done.end()
+		}
+	}()
 
 	data, err := serializeMsg(msg)
 	if err != nil {
@@ -310,6 +343,10 @@ func (n *LibP2PNetwork) sendAsync(ctx context.Context, protocol *sendProtocolDat
 	}
 	if payload, _ := binary.Uvarint(data); protocol.maxFrame > 0 && payload > protocol.maxFrame {
 		return fmt.Errorf("%w: %s of %d bytes, the limit is %d", ErrFrameTooLarge, protocol.protocolID, payload, protocol.maxFrame)
+	}
+
+	if err := done.charge(int64(len(data))); err != nil {
+		return err
 	}
 
 	for _, receiver := range receivers {
@@ -322,7 +359,9 @@ func (n *LibP2PNetwork) sendAsync(ctx context.Context, protocol *sendProtocolDat
 			}
 			continue
 		}
+		started = true
 		go func(host *Peer, receiverID peer.ID) {
+			defer done.end()
 			ctx, span := n.tracer.Start(ctx, "LibP2PNetwork.sendAsync.func", trace.WithNewRoot(), trace.WithLinks(trace.LinkFromContext(ctx)), trace.WithAttributes(attribute.String("protocol", protocol.protocolID)))
 			defer span.End()
 			// network nodes
@@ -629,6 +668,13 @@ func (n *LibP2PNetwork) streamHandlerForProtocol(p ReceiveProtocolDescription) l
 				var length uint64
 				if length, err = readFrameLength(reader, maxFrame); err == nil {
 					frame = length
+					if ingress.shared {
+						charge = ingressCharge{peer: remote}
+						if err = readFrameInSteps(reader, msg, length, chargeStep, func(more int64) error { return ingress.grow(&charge, more) }); err != nil {
+							ingress.release(charge)
+						}
+						break
+					}
 					var ok bool
 					if charge, ok = ingress.reserve(remote, int64(length)); !ok { /* #nosec G115 bounded by maxFrame */
 						n.log.Warn(fmt.Sprintf("refusing a %d byte %q frame from %s: ingress budget exhausted", length, protocolID, remote))
@@ -653,6 +699,8 @@ func (n *LibP2PNetwork) streamHandlerForProtocol(p ReceiveProtocolDescription) l
 				n.log.Warn(fmt.Sprintf("reading %q message from %s", protocolID, remote), logger.Error(err))
 				if errors.Is(err, ErrFrameTooLarge) {
 					n.countRefused(protocolID, "size")
+				} else if errors.Is(err, errIngressBudget) {
+					n.countRefused(protocolID, "budget")
 				}
 				return
 			}
@@ -677,6 +725,9 @@ func (n *LibP2PNetwork) streamHandlerForProtocol(p ReceiveProtocolDescription) l
 				// log error, but also reset the stream to signal that node is not able to consume more messages
 				n.log.Warn(fmt.Sprintf("failed to process message: %v", err))
 				return
+			}
+			if p.OneFrame {
+				break
 			}
 		}
 		success = true
@@ -809,7 +860,7 @@ func (n *LibP2PNetwork) registerSendProtocol(protocol SendProtocolDescription) e
 		return fmt.Errorf("negative retry count is not allowed, got %d for %s", protocol.Retries, protocol.ProtocolID)
 	}
 	spx := &sendProtocolData{protocolID: protocol.ProtocolID, timeout: protocol.Timeout, retries: protocol.Retries,
-		minRate: protocol.MinRate, maxFrame: protocol.MaxFrameSize}
+		minRate: protocol.MinRate, maxFrame: protocol.MaxFrameSize, limit: protocol.Limit}
 	n.sendProtocols[typ] = spx
 	n.sendProtocols[reflect.PointerTo(typ)] = spx
 	return nil

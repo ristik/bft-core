@@ -588,6 +588,14 @@ type messageOrigin struct {
 	known bool
 }
 
+// names refuses a request that names another node than the one that sent it: the answer would go to a node that did not ask.
+func (o messageOrigin) names(node string) error {
+	if o.known && node != o.from.String() {
+		return fmt.Errorf("a request of %s names %q as the receiver of the answer", o.from, node)
+	}
+	return nil
+}
+
 func (x *ConsensusManager) takeOrigin(msg any) messageOrigin {
 	if x.origins == nil {
 		return messageOrigin{}

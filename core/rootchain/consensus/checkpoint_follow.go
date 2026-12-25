@@ -176,8 +176,8 @@ func (x *ConsensusManager) newerCommit(qc *drctypes.QuorumCert) bool {
 // has asked for as a recovery trigger: the normal response path verifies the
 // entire head and stages execution of its pending ancestry before it writes
 // state. It reports whether the answer began the recovery it is to complete.
-func (x *ConsensusManager) beginPolledRecovery(rsp *abdrc.StateMsg, origin messageOrigin, now time.Time) (bool, error) {
-	if !x.IsCheckpointFollower() || x.recovery.InRecovery() || !origin.known || !x.states.awaits(origin.from, now) ||
+func (x *ConsensusManager) beginPolledRecovery(rsp *abdrc.StateMsg, origin messageOrigin) (bool, error) {
+	if !x.IsCheckpointFollower() || x.recovery.InRecovery() || !origin.known ||
 		rsp == nil || rsp.CommittedHead == nil || rsp.CommittedHead.Block == nil {
 		return false, nil
 	}
