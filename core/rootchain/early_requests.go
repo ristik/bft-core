@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -67,6 +68,7 @@ type earlyEntry struct {
 // authority (epoch and body) of the view that judged it, with its first deadline. A replay admits the request only under the same
 // origin; a re-hold keeps it unchanged, so neither a later epoch nor a later deadline is ever stamped on an old request.
 type heldOrigin struct {
+	from      peer.ID // the host the request came from, empty when unknown
 	deadline  time.Time
 	epoch     uint64
 	authority []byte // nil under the legacy dispatch

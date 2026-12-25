@@ -232,6 +232,8 @@ func TestShardNetworkDeliversItsOwnMessages(t *testing.T) {
 	case msg := <-shard.ReceivedChannel():
 		require.IsType(t, handshake.Handshake{}, msg)
 		require.NotPanics(t, func() { shard.Delivered(msg) })
+		shard.TrackOrigins()
+		require.NotPanics(t, func() { _, _, ok := shard.TakeOrigin(msg); require.False(t, ok) })
 	case <-time.After(5 * time.Second):
 		t.Fatal("nothing received")
 	}

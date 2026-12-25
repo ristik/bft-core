@@ -130,7 +130,7 @@ func Test_RenewalDoesNotLoopAgainstTheRealHandshake(t *testing.T) {
 		},
 	}, testobservability.NOPObservability())
 	require.NoError(t, err)
-	net.onHandshake = func(h *handshake.Handshake) { require.NoError(t, rootNode.onHandshake(t.Context(), h)) }
+	net.onHandshake = func(h *handshake.Handshake) { require.NoError(t, handshakeOfItself(rootNode, t.Context(), h)) }
 
 	driver := &unapplicableDriver{}
 	// The configuration this shard's certificates commit to — the client enforces it (#134).

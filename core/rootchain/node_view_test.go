@@ -281,7 +281,7 @@ func (f *fixture) sentCount() int {
 }
 
 func (f *fixture) submit(req *certification.BlockCertificationRequest) error {
-	return f.node.onBlockCertificationRequest(context.Background(), req)
+	return requestOfItself(f.node, context.Background(), req)
 }
 
 // counted is how many requests the buffer holds for the shard.
