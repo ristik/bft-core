@@ -169,6 +169,7 @@ type (
 		voteBuffer map[string]*abdrc.VoteMsg
 		// the unicity_* metrics (VT-12, docs/operations/monitoring/metrics-catalogue.md); nil-safe
 		mon          *monitoring.Registry
+		clockOffsets *clockOffsets
 		votesMissed  *prometheus.CounterVec
 		proposals    prometheus.Counter
 		roundTimeout prometheus.Counter
@@ -1032,6 +1033,9 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 			// every other network a manager is given.
 			if err := network.CheckStructure(msg); err != nil {
 				x.log.WarnContext(ctx, fmt.Sprintf("dropping a malformed %T", msg), logger.Error(err))
+				if _, ok := msg.(*abdrc.StateMsg); ok {
+					x.states.answered(origin.from, now) // it was the answer: a recovery need not wait for it any longer
+				}
 				continue
 			}
 			x.log.LogAttrs(ctx, logger.LevelTrace, fmt.Sprintf("received %T", msg), logger.Data(msg))
@@ -1851,6 +1855,8 @@ func (x *ConsensusManager) onProposalMsg(ctx context.Context, proposal *abdrc.Pr
 	if err := proposal.Verify(x.trustBaseStore); err != nil {
 		return fmt.Errorf("invalid proposal: %w", err)
 	}
+	// measured before anything can refuse the proposal: a root whose clock is behind refuses them and still has to learn why
+	x.noteClockOffset(ctx, proposal.Block)
 	x.observeSignature(proposal.Block.Author, proposal.Block.Epoch, proposal.Block.Round, nil)
 	if err := x.noteOwnProposal(proposal); err != nil {
 		return err
@@ -2482,7 +2488,7 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 		x.log.WarnContext(ctx, "cannot read proposal parent timestamp", logger.Error(err))
 		return
 	}
-	timestamp := proposalTimestamp(types.NewTimestamp(), parent.EarliestChildTime())
+	timestamp := proposalTimestamp(x.safety.now(), parent.EarliestChildTime())
 	if oldSuffix && x.blockStore().DerivedRules() { // the time stands still from the final handoff record on (storage.ErrHandoffSuffixTime)
 		timestamp = parent.BlockData.Timestamp
 	}

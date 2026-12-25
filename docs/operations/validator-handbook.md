@@ -825,6 +825,14 @@ Stage a verified, compatible release before the scheduled root epoch, and coordi
 
 `validator status` reports previous and current base fee floor, change denominator and collector, and the effective EVM block. Fee changes come from certified registry state at the parent. Leave the startup collector at the release value. Watch the live fee and committee limit changes in `ubft governance list --rpc "$RPC_URL"` and verify the effective values through status.
 
+### Time synchronisation
+
+Every host that runs a root, shard node or authority must keep its clock synchronised (NTP, for example `chrony` or `systemd-timesyncd`). A block carries its proposer's clock time, and a root does not vote for a block whose time is more than 5 seconds ahead of its own clock. A root that is more than 5 seconds behind stops voting; one that is more than 5 seconds ahead has its own leader turns time out. No restart is needed after the clock is corrected.
+
+Check with `timedatectl` (`System clock synchronized: yes`) or `chronyc tracking`, and with `ubft validator doctor`, which fails above 2 seconds against the RPC server. Use several time sources and alert on a host that loses synchronisation.
+
+Each root also compares the block time of other roots' proposals with its own clock (`unicity_root_proposal_clock_offset_seconds`, alert [UnicityRootClockSkew](monitoring/runbooks.md#unicityrootclockskew)) and logs a warning when two measurements in a row agree on 2 seconds or more. If it says this root's own clock is probably wrong, fix this host. If it names another root, tell that root's operator.
+
 ### Root database durability
 
 Both durability flags on `ubft root-node run` default to `true`.

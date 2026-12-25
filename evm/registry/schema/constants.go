@@ -9,6 +9,7 @@ import (
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
 	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
+	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
 	vrregistration "github.com/unicitynetwork/bft-core/core/signingauthority/registration"
 )
@@ -112,7 +113,7 @@ const (
 
 	TargetIntervalMS    = 450
 	TargetIntervalMinMS = 100
-	MaxClockSkewSeconds = 30
+	MaxClockSkewSeconds = rctypes.MaxClockSkewSeconds
 	LocalTimeoutSeconds = 10
 	// Premises: assumptions liveness claims depend on, never validity rules.
 
@@ -233,7 +234,7 @@ func ConstantsTable() []Constant {
 		{"MAX_BASE_FEE", d(MaxBaseFee), "existing", "ureth"},
 		{"PARTITION_CEILING", d(rootregistry.PartitionCeiling), "rule", "roots"},
 		{"--target-block-interval", "default 450 ms, >= 100 ms, < LocalTimeout/2", "local, non-consensus", "roots"},
-		{"MaxClockSkew / LocalTimeout", "30 s / 10 s", "existing", "roots"},
+		{"MaxClockSkew / LocalTimeout", d(MaxClockSkewSeconds) + " s / " + d(LocalTimeoutSeconds) + " s", "existing", "roots"},
 		{"rho", "1/10000", "premise", "-"},
 		{"G_f", d(PremiseGf) + " (provisional)", "premise", "-"},
 		{"tau_tgt", "450 ms", "premise", "-"},

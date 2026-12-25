@@ -937,3 +937,38 @@ tests:
       - eval_time: 6m
         alertname: UnicityElectionsPaused
         exp_alerts: []
+  # clock skew: fires from 2 s in either direction; one second (delay, rounding) and a spike shorter than the for-duration stay quiet
+  - interval: 15s
+    input_series:
+      - series: 'unicity_root_proposal_clock_offset_seconds{author="ahead",instance="a",validator="1"}'
+        values: '2x80'
+      - series: 'unicity_root_proposal_clock_offset_seconds{author="behind",instance="a",validator="1"}'
+        values: '-2x80'
+      - series: 'unicity_root_proposal_clock_offset_seconds{author="delayed",instance="a",validator="1"}'
+        values: '-1x80'
+      - series: 'unicity_root_proposal_clock_offset_seconds{author="rounded",instance="a",validator="1"}'
+        values: '1x80'
+      - series: 'unicity_root_proposal_clock_offset_seconds{author="brief",instance="a",validator="1"}'
+        values: '0x40 3x4 0x40'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: UnicityRootClockSkew
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              author: "ahead"
+              instance: "a"
+              validator: "1"
+            exp_annotations:
+              description: "Root 1 measures the block time of root ahead at 2 s from its own clock. One root reporting most authors has a wrong clock itself; most roots reporting one author means that author is wrong."
+              runbook: "docs/operations/monitoring/runbooks.md#unicityrootclockskew"
+              summary: "The clocks of two roots differ."
+          - exp_labels:
+              severity: warning
+              author: "behind"
+              instance: "a"
+              validator: "1"
+            exp_annotations:
+              description: "Root 1 measures the block time of root behind at -2 s from its own clock. One root reporting most authors has a wrong clock itself; most roots reporting one author means that author is wrong."
+              runbook: "docs/operations/monitoring/runbooks.md#unicityrootclockskew"
+              summary: "The clocks of two roots differ."
