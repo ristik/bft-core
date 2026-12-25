@@ -96,6 +96,8 @@ type LibP2PNetwork struct {
 
 	// limits the log of streams rejected by a ReceiveProtocolDescription.AdmitPeer callback
 	rejectLog rateLimitedLog
+	// budgetLog limits the log of frames refused for an ingress budget
+	budgetLog rateLimitedLog
 
 	// rootGate, on a root consensus network, admits and prioritizes received proposals (SetRootConsensusGate, #1113)
 	rootGate *rootGate
@@ -207,13 +209,14 @@ func NewLibP2PNetwork(self *Peer, capacity uint, obs Observability) (*LibP2PNetw
 
 // ReceivedChannel is the channel of received messages. Without an ingress budget it is the buffered receive queue itself, so a consumer
 // sees the backlog (len) and can coalesce it. With an ingress budget registered, a forwarder hands each queued message over and releases
-// its reservation once the consumer takes it, whoever the consumer is; the channel is then unbuffered.
+// its reservation once the consumer takes it, whoever the consumer is; the channel is then unbuffered. With only budgets the consumer
+// releases (ShardNetwork), it is the queue itself again, and the consumer calls Delivered.
 func (n *LibP2PNetwork) ReceivedChannel() <-chan any {
 	n.outOnce.Do(func() {
 		n.ingressMu.Lock()
 		budgets := n.ingress
 		n.ingressMu.Unlock()
-		if len(budgets) == 0 {
+		if !slices.ContainsFunc(budgets, func(b *IngressBudget) bool { return !b.consumerReleases }) {
 			n.out = n.receivedMsgs
 			return
 		}
@@ -576,7 +579,9 @@ func (n *LibP2PNetwork) streamHandlerForProtocol(protocolID string, ctor func() 
 					frame = length
 					var ok bool
 					if charge, ok = ingress.reserve(remote, int64(length)); !ok { /* #nosec G115 bounded by maxFrame */
-						n.log.Warn(fmt.Sprintf("refusing a %d byte %q frame from %s: ingress budget exhausted", length, protocolID, remote))
+						if ok, suppressed := n.budgetLog.allow(time.Now()); ok {
+							n.log.Warn(fmt.Sprintf("refusing a %d byte %q frame from %s: ingress budget exhausted (%d similar refusals not logged)", length, protocolID, remote, suppressed))
+						}
 						return
 					}
 					if err = readFramePayload(reader, msg, length); err != nil {

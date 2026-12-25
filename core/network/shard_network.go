@@ -1,8 +1,12 @@
 package network
 
 import (
+	"context"
 	"fmt"
+	"sync"
 	"time"
+
+	"github.com/libp2p/go-libp2p/core/peer"
 
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/handshake"
@@ -12,7 +16,7 @@ import (
 // root nodes on a local or well-connected network. Raise the timeouts for
 // wide-area deployments.
 var DefaultShardNetworkOptions = ShardNetworkOptions{
-	ReceivedChannelCapacity:   1000,
+	ReceivedChannelCapacity:   10_000, // more than the places of a third of 100 roots (certificateBytesPerRoot): the queue itself is never the limit
 	BlockCertificationTimeout: 300 * time.Millisecond,
 	HandshakeTimeout:          300 * time.Millisecond,
 }
@@ -30,12 +34,62 @@ type ShardNetworkOptions struct {
 // Ported from aggregator-go/internal/bft/network.go — that file registered
 // the same three protocols by hand for the aggregator's own client. This
 // makes the registration reusable by any shard node.
+//
+// Whoever reads ReceivedChannel calls Delivered for each message it has taken over: until then the message counts against its sender.
 type ShardNetwork struct {
 	*LibP2PNetwork
+	asked askedPeers
 }
 
-func NewShardNetwork(peer *Peer, obs Observability, opts ShardNetworkOptions) (*ShardNetwork, error) {
-	base, err := NewLibP2PNetwork(peer, opts.ReceivedChannelCapacity, obs)
+const (
+	// certificateBytesPerRoot is what may wait from one root this node asked. With certificateMinCharge that is at most 256 messages.
+	certificateBytesPerRoot = 16 << 20
+	// certificateBytesOthers is what may wait from all other hosts together, one message each: at most 32 messages. It holds the largest one.
+	certificateBytesOthers = 2 << 20
+	certificateMinCharge   = 64 << 10
+	// askedFor is how long a root counts as asked after a message to it. A node that waits for a certificate asks again far sooner.
+	askedFor = 10 * time.Minute
+)
+
+// askedPeers are the hosts this node sent a handshake or a certification request to lately. A root sends certificates only to nodes that
+// asked it, and a node asks the roots of the trust base it is at, so these are the roots it can expect certificates from: also while it
+// catches up from an old trust base, and from the first request after a switch to entirely new roots.
+type askedPeers struct {
+	mu    sync.Mutex
+	until map[peer.ID]time.Time
+}
+
+func (a *askedPeers) add(ids []peer.ID, now time.Time) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for id, t := range a.until {
+		if now.After(t) {
+			delete(a.until, id)
+		}
+	}
+	if a.until == nil {
+		a.until = make(map[peer.ID]time.Time)
+	}
+	for _, id := range ids {
+		a.until[id] = now.Add(askedFor)
+	}
+}
+
+func (a *askedPeers) known(id peer.ID, now time.Time) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	t, ok := a.until[id]
+	return ok && !now.After(t)
+}
+
+// Send is LibP2PNetwork.Send, and gives the receivers' answers their own places in the receive queue.
+func (n *ShardNetwork) Send(ctx context.Context, msg any, receivers ...peer.ID) error {
+	n.asked.add(receivers, time.Now())
+	return n.LibP2PNetwork.Send(ctx, msg, receivers...)
+}
+
+func NewShardNetwork(self *Peer, obs Observability, opts ShardNetworkOptions) (*ShardNetwork, error) {
+	base, err := NewLibP2PNetwork(self, opts.ReceivedChannelCapacity, obs)
 	if err != nil {
 		return nil, fmt.Errorf("creating libp2p network: %w", err)
 	}
@@ -58,7 +112,11 @@ func NewShardNetwork(peer *Peer, obs Observability, opts ShardNetworkOptions) (*
 		return nil, fmt.Errorf("registering send protocols: %w", err)
 	}
 
+	budget := newSenderBudget(func(id peer.ID) bool { return n.asked.known(id, time.Now()) }, certificateBytesPerRoot, certificateBytesOthers, certificateMinCharge)
 	receiveProtocols := shardReceiveProtocols()
+	for i := range receiveProtocols {
+		receiveProtocols[i].Ingress = budget
+	}
 	if err := n.RegisterReceiveProtocols(receiveProtocols); err != nil {
 		return nil, fmt.Errorf("registering receive protocols: %w", err)
 	}

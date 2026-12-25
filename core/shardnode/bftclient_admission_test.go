@@ -115,6 +115,8 @@ func (n *admissionTestNet) Send(context.Context, any, ...peer.ID) error {
 	return nil
 }
 func (n *admissionTestNet) ReceivedChannel() <-chan any { return n.received }
+
+func (*admissionTestNet) Delivered(any) {}
 func (n *admissionTestNet) handshakes() int {
 	n.mu.Lock()
 	defer n.mu.Unlock()

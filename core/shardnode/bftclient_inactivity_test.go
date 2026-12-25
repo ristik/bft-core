@@ -44,6 +44,8 @@ func (n *lapsedFeedNet) Send(_ context.Context, msg any, _ ...peer.ID) error {
 
 func (n *lapsedFeedNet) ReceivedChannel() <-chan any { return n.received }
 
+func (*lapsedFeedNet) Delivered(any) {}
+
 func (n *lapsedFeedNet) sent() []time.Time {
 	n.mu.Lock()
 	defer n.mu.Unlock()

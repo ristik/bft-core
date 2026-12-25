@@ -1,6 +1,7 @@
 package network
 
 import (
+	"math"
 	"sync"
 	"sync/atomic"
 
@@ -14,6 +15,8 @@ import (
 //
 // A budget with a protected share (NewProtectedIngressBudget, #1113) keeps part of the global budget for the peers its priority function
 // names at reservation time: the others together reserve at most global minus protected, so they cannot fill the budget against them.
+//
+// A budget made by newSenderBudget (the certificates a shard node receives) is released by the consumer itself, see there.
 type IngressBudget struct {
 	mu      sync.Mutex
 	global  int64
@@ -25,6 +28,12 @@ type IngressBudget struct {
 	priority    atomic.Pointer[func(peer.ID) bool]
 	peers       map[peer.ID]int64
 	queued      map[any]ingressCharge
+	// minCharge is the least one message is charged, so that the byte limits also bound how many messages wait
+	minCharge int64
+	// singleGeneral allows a peer without priority one message at a time
+	singleGeneral bool
+	// consumerReleases leaves the receive queue as it is: whoever takes a message from it calls Delivered
+	consumerReleases bool
 }
 
 // ingressCharge is one reservation: its peer, its bytes and whether it was taken from the general share.
@@ -44,6 +53,16 @@ func NewIngressBudget(global, perPeer int64) *IngressBudget {
 func NewProtectedIngressBudget(global, protected, perPeer int64) *IngressBudget {
 	b := NewIngressBudget(global, perPeer)
 	b.general = global - max(0, min(protected, global))
+	return b
+}
+
+// newSenderBudget is a budget without a common limit for the peers known names: each may hold perPeer bytes, whatever the others hold. All
+// other peers together hold at most others bytes, one message each. A message is charged at least minCharge. The consumer sees the receive
+// queue itself, with its backlog, and calls Delivered for every message it has taken over.
+func newSenderBudget(known func(peer.ID) bool, perPeer, others, minCharge int64) *IngressBudget {
+	b := NewProtectedIngressBudget(math.MaxInt64, math.MaxInt64-others, perPeer)
+	b.minCharge, b.singleGeneral, b.consumerReleases = minCharge, true, true
+	b.SetPriority(known)
 	return b
 }
 
@@ -67,7 +86,11 @@ func (b *IngressBudget) reserve(p peer.ID, n int64) (c ingressCharge, ok bool) {
 	general := b.general < b.global && !b.prioritized(p) // outside the lock: the priority function may take its own
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if n < 0 || n > b.global-b.used || n > b.perPeer-b.peers[p] || (general && n > b.general-b.usedGeneral) {
+	if n < 0 || (general && b.singleGeneral && b.peers[p] > 0) {
+		return ingressCharge{}, false
+	}
+	n = max(n, b.minCharge)
+	if n > b.global-b.used || n > b.perPeer-b.peers[p] || (general && n > b.general-b.usedGeneral) {
 		return ingressCharge{}, false
 	}
 	b.used += n
