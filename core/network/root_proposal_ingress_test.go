@@ -189,10 +189,14 @@ func TestRootProposalBudgetUnderConcurrentLargeFrames(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	require.EqualValues(t, RootProposalIngressBytes-RootProposalIngressProtected, budget.Used(), "the other declarations were refused")
 
-	// another non-leader's ordinary proposal does not fit the general share
+	// another non-leader's ordinary proposal, passed on for the leader, has its own share (#1828); one that does not fit it is refused
 	_, other := f.sender(t, true, false)
-	require.NoError(t, other.Send(t.Context(), proposalOfSize(t, 4096), f.recv.ID()))
-	expectNone(t, received, 500*time.Millisecond, "a non-leader's frame was taken beyond the general share")
+	passed := proposalOfSize(t, 4096)
+	passed.Block.Round = 10
+	require.NoError(t, other.Send(t.Context(), passed, f.recv.ID()))
+	expectProposal(t, received, 10)
+	require.NoError(t, other.Send(t.Context(), proposalOfSize(t, RootProposalIngressShare+1), f.recv.ID()))
+	expectNone(t, received, time.Second, "a non-leader's frame was taken beyond its own and the general share")
 
 	// the leader of the round is served from the protected share
 	_, leader := f.sender(t, true, true)
@@ -209,6 +213,31 @@ func TestRootProposalBudgetUnderConcurrentLargeFrames(t *testing.T) {
 	require.Eventually(t, func() bool { return budget.Used() == RootProposalIngressBytes }, 5*time.Second, 10*time.Millisecond)
 	time.Sleep(200 * time.Millisecond)
 	require.EqualValues(t, RootProposalIngressBytes, budget.Used())
+}
+
+// Every peer without priority has its own share: nobody else can take it, it ends where it is full, and Used counts it.
+func TestIngressBudgetOwnShare(t *testing.T) {
+	b := NewProtectedIngressBudget(300, 200, 100)
+	b.SetOwnShare(10)
+	b.SetPriority(func(id peer.ID) bool { return id == "l" })
+	full, ok := b.reserve("a", 100)
+	require.True(t, ok)
+	require.False(t, full.own)
+	first, ok := b.reserve("b", 6)
+	require.True(t, ok)
+	_, ok = b.reserve("b", 5)
+	require.False(t, ok, "beyond its own share, and the common one is full")
+	second, ok := b.reserve("a", 10)
+	require.True(t, ok, "the one that filled the common share has its own too")
+	require.EqualValues(t, 116, b.Used())
+	l, ok := b.reserve("l", 5)
+	require.True(t, ok)
+	require.False(t, l.own, "a leader has the protected share")
+	for _, c := range []ingressCharge{full, first, second, l} {
+		b.release(c)
+	}
+	require.Zero(t, b.Used())
+	require.Empty(t, b.own)
 }
 
 // The protected share under concurrent reservations: the total never exceeds the budget, the peers without priority never exceed the

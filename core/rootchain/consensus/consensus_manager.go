@@ -150,6 +150,7 @@ type (
 		leaderCheckedRound uint64                                      // last round checked by the manager loop
 		activity           *leaderActivity
 		links              *links                                // which members hear each other, #1828; owned by the manager loop
+		unheard            prometheus.Gauge                      // how many members this root does not hear
 		trustBase          atomic.Pointer[types.RootTrustBaseV1] // valid in current round
 		trustBaseStore     *trustbase.TrustBaseStore
 		irReqBuffer        *IrReqBuffer
@@ -167,6 +168,8 @@ type (
 		// the votes. voteBuffer maps author id to vote, so we do not buffer same vote
 		// multiple times (votes are buffered for single round only)
 		voteBuffer map[string]*abdrc.VoteMsg
+		// voteVariants holds the same votes with the endorsement the buffered one lacks, or without the one it has (see authorVote)
+		voteVariants map[string]*abdrc.VoteMsg
 		// the unicity_* metrics (VT-12, docs/operations/monitoring/metrics-catalogue.md); nil-safe
 		mon          *monitoring.Registry
 		votesMissed  *prometheus.CounterVec
@@ -1585,7 +1588,7 @@ func (x *ConsensusManager) handleVote(ctx context.Context, vote *abdrc.VoteMsg, 
 		// or we have received the vote more than once.
 		x.susVotes.Add(ctx, 1, attrSetQCVoteEarly)
 		x.log.DebugContext(ctx, "received vote for future round")
-		x.voteBuffer[vote.Author] = vote
+		x.bufferVote(vote)
 		// if we have received quorum votes, but no proposal yet or otherwise behind, then try and recover.
 		// other nodes seem to think we are the next leader
 		// NB! it seems that it's quite common that votes arrive before proposal and going into recovery
@@ -1609,7 +1612,7 @@ func (x *ConsensusManager) handleVote(ctx context.Context, vote *abdrc.VoteMsg, 
 			// we need to buffer the vote(s) so that when recovery succeeds we can "replay"
 			// them - otherwise there might not be enough votes to achieve quorum and round
 			// will time out
-			x.voteBuffer[vote.Author] = vote
+			x.bufferVote(vote)
 			err = fmt.Errorf("vote triggers recovery: %w", err)
 			if e := x.sendRecoveryRequests(ctx, vote); e != nil {
 				err = errors.Join(err, fmt.Errorf("sending recovery requests failed: %w", e))
@@ -1641,6 +1644,18 @@ func (x *ConsensusManager) finishCollection(ctx context.Context, qc *drctypes.Qu
 	x.processNewRoundEvent(ctx)
 	x.updateQCMetrics(ctx, qc)
 	return nil
+}
+
+// bufferVote keeps a vote for replay. A copy of it that was passed on with another endorsement does not replace it.
+func (x *ConsensusManager) bufferVote(vote *abdrc.VoteMsg) {
+	if prev := x.voteBuffer[vote.Author]; prev != nil && prev.VoteInfo.RoundNumber == vote.VoteInfo.RoundNumber && (prev.UTB == nil) != (vote.UTB == nil) {
+		if x.voteVariants == nil {
+			x.voteVariants = make(map[string]*abdrc.VoteMsg)
+		}
+		x.voteVariants[vote.Author] = vote
+		return
+	}
+	x.voteBuffer[vote.Author] = vote
 }
 
 // bufferedVoteWeight is the weight of the authors of the buffered future-round votes, under the same weighting as QC
@@ -2184,7 +2199,11 @@ func (x *ConsensusManager) replayVoteBuffer(ctx context.Context) {
 	for _, v := range x.voteBuffer {
 		snapshot = append(snapshot, v)
 	}
+	for _, v := range x.voteVariants {
+		snapshot = append(snapshot, v)
+	}
 	clear(x.voteBuffer)
+	clear(x.voteVariants)
 
 	x.log.DebugContext(ctx, fmt.Sprintf("replaying %d buffered votes", voteCnt))
 	var errs []error
@@ -2206,6 +2225,7 @@ func (x *ConsensusManager) replayVoteBuffer(ctx context.Context) {
 	// (votes are buffered for one round only), unless the replay started a recovery which they belong to
 	if !x.recovery.InRecovery() {
 		clear(x.voteBuffer)
+		clear(x.voteVariants)
 	}
 }
 
@@ -2873,6 +2893,11 @@ func (x *ConsensusManager) dropStaleBufferedVotes() {
 	for author, v := range x.voteBuffer {
 		if v.VoteInfo == nil || v.VoteInfo.RoundNumber < current {
 			delete(x.voteBuffer, author)
+		}
+	}
+	for author, v := range x.voteVariants {
+		if v.VoteInfo.RoundNumber < current {
+			delete(x.voteVariants, author)
 		}
 	}
 }

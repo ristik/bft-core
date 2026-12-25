@@ -478,6 +478,8 @@ func (x *ConsensusManager) resetVolatile() {
 	default:
 	}
 	x.voteBuffer = make(map[string]*abdrc.VoteMsg)
+	x.voteVariants = nil
+	x.links = nil // the successor's loop starts its own
 	x.recovery.Clear()
 	x.lockCerts = nil
 	x.irReqBuffer = NewIrReqBuffer(x.log, x.params.NetworkProfileVersion)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"log/slog"
 	"slices"
 	"time"
 
@@ -45,6 +46,12 @@ type passedOn struct {
 	timeoutAt               time.Time
 }
 
+// copyOf names the proposal or the vote of a member.
+type copyOf struct {
+	author int
+	vote   bool
+}
+
 // links is owned by the manager loop.
 type links struct {
 	net     connections
@@ -55,7 +62,8 @@ type links struct {
 	heard   map[peer.ID]time.Time // the last message straight from a member
 	reports map[peer.ID]linkReport
 	passed  map[peer.ID]*passedOn
-	copies  map[string][32]byte // the last proposal and vote of an author that came over another member
+	index   map[string]int      // the members' places by node ID
+	copies  map[copyOf][32]byte // the last proposal and vote of a member that came over another one
 	sent    []byte
 	sentAt  time.Time
 }
@@ -85,16 +93,16 @@ func (l *links) refresh(tb *types.RootTrustBaseV1, self peer.ID, now time.Time) 
 		}
 	}
 	slices.Sort(nodes)
-	members := make([]peer.ID, len(nodes))
+	members, index := make([]peer.ID, len(nodes)), make(map[string]int, len(nodes))
 	for i, n := range nodes {
 		id, err := peer.Decode(n)
 		if err != nil {
 			return false
 		}
-		members[i] = id
+		members[i], index[n] = id, i
 	}
 	*l = links{net: l.net, epoch: tb.Epoch, members: members, self: slices.Index(members, self), since: now, heard: map[peer.ID]time.Time{},
-		reports: map[peer.ID]linkReport{}, passed: map[peer.ID]*passedOn{}, copies: map[string][32]byte{}}
+		reports: map[peer.ID]linkReport{}, passed: map[peer.ID]*passedOn{}, index: index, copies: map[copyOf][32]byte{}}
 	return l.self >= 0
 }
 
@@ -116,7 +124,8 @@ func (l *links) claims(a, b int, now time.Time) (hears, known bool) {
 	return r.missing[b/8]&(1<<(b%8)) == 0, true
 }
 
-// between names the members that pass a message of this round on from one member to another, the first ones that hear both.
+// between names the members that pass a message of this round on from one member to another: the first ones that hear both and that the receiver
+// hears, by its own report if there is one.
 func (l *links) between(from, to int, round uint64, now time.Time) (out []int) {
 	hears := func(m, other int) bool {
 		if m == l.self {
@@ -129,7 +138,7 @@ func (l *links) between(from, to int, round uint64, now time.Time) (out []int) {
 	first := int((round + uint64(to)) % uint64(n)) // #nosec G115 below the committee's size
 	for i := range n {
 		m := (first + i) % n
-		if m == from || m == to || !hears(m, from) || !hears(m, to) {
+		if back, known := l.claims(to, m, now); m == from || m == to || !hears(m, from) || !hears(m, to) || known && !back {
 			continue
 		}
 		if out = append(out, m); len(out) == passOnCopies {
@@ -144,6 +153,7 @@ func (l *links) between(from, to int, round uint64, now time.Time) (out []int) {
 func (x *ConsensusManager) checkLinks(ctx context.Context, now time.Time) {
 	l := x.links
 	if !l.refresh(x.trustBase.Load(), x.id, now) {
+		x.unheard.Set(0)
 		return
 	}
 	missing := make([]byte, (len(l.members)+7)/8)
@@ -159,7 +169,20 @@ func (x *ConsensusManager) checkLinks(ctx context.Context, now time.Time) {
 			missing[i/8] |= 1 << (i % 8)
 		}
 	}
-	if bytes.Equal(missing, l.sent) && now.Sub(l.sentAt) < linkReportInterval {
+	if changed := !bytes.Equal(missing, l.sent); changed {
+		var names []string
+		for i, id := range l.members {
+			if missing[i/8]&(1<<(i%8)) != 0 {
+				names = append(names, id.String())
+			}
+		}
+		x.unheard.Set(float64(len(names)))
+		level := slog.LevelInfo
+		if len(names) > 0 {
+			level = slog.LevelWarn
+		}
+		x.log.LogAttrs(ctx, level, "root members whose messages do not arrive here directly", slog.Int("count", len(names)), slog.Any("members", names))
+	} else if now.Sub(l.sentAt) < linkReportInterval {
 		return
 	}
 	l.sent, l.sentAt = missing, now
@@ -194,7 +217,8 @@ func (x *ConsensusManager) passOn(ctx context.Context, msg any, origin messageOr
 			return done
 		}
 		round, p := v.VoteInfo.RoundNumber, l.passedFor(origin.from)
-		if round > p.vote && x.passable(v.VoteInfo.Epoch, round) && slices.Contains(l.between(from, to, round, now), l.self) {
+		hears, known := l.claims(to, from, now)
+		if known && !hears && round > p.vote && x.passable(v.VoteInfo.Epoch, round) && slices.Contains(l.between(from, to, round, now), l.self) {
 			p.vote = round
 			x.sendOn(ctx, v, m.To)
 		}
@@ -203,7 +227,7 @@ func (x *ConsensusManager) passOn(ctx context.Context, msg any, origin messageOr
 			return false
 		}
 		if m.Block.Author != sender {
-			return l.repeated("proposal "+m.Block.Author, m)
+			return l.repeated(m.Block.Author, false, m)
 		}
 		// only the leader's: nobody else can have a proposal passed on
 		if p := l.passedFor(origin.from); m.Block.Round > p.proposal && x.passable(m.Block.Epoch, m.Block.Round) && x.EligibleProposer(origin.from) {
@@ -212,7 +236,7 @@ func (x *ConsensusManager) passOn(ctx context.Context, msg any, origin messageOr
 		}
 	case *abdrc.VoteMsg:
 		if m.Author != sender {
-			return l.repeated("vote "+m.Author, m)
+			return l.repeated(m.Author, true, m)
 		}
 	case *abdrc.TimeoutMsg:
 		if m.Timeout == nil || m.Author != sender || !x.passable(m.Timeout.Epoch, m.Timeout.Round) {
@@ -242,8 +266,14 @@ func (l *links) passedFor(id peer.ID) *passedOn {
 }
 
 // repeated drops a further copy of a message that already came over another member. The copies are compared whole: the one that passes a
-// message on is not trusted, and a true signature under changed content must not keep the true message out.
-func (l *links) repeated(key string, msg any) bool {
+// message on is not trusted, and a true signature under changed content must not keep the true message out. Nothing is kept for an author that
+// is no member.
+func (l *links) repeated(author string, vote bool, msg any) bool {
+	i, member := l.index[author]
+	if !member {
+		return false
+	}
+	key := copyOf{author: i, vote: vote}
 	raw, err := types.Cbor.Marshal(msg)
 	if err != nil {
 		return false
@@ -251,9 +281,6 @@ func (l *links) repeated(key string, msg any) bool {
 	digest := sha256.Sum256(raw)
 	if l.copies[key] == digest {
 		return true
-	}
-	if len(l.copies) >= 2*len(l.members) { // authors are not verified yet: made-up names must not fill it
-		clear(l.copies)
 	}
 	l.copies[key] = digest
 	return false

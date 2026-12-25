@@ -41,6 +41,9 @@ const (
 	RootProposalIngressPerPeer   = abdrc.MaxProposalFrame
 	RootProposalIngressProtected = 2 * abdrc.MaxProposalFrame
 	RootProposalIngressBytes     = RootProposalIngressProtected + abdrc.MaxProposalFrame
+	// RootProposalIngressShare is each other root's own, on top of these bytes: a proposal of ordinary size that a member passes on (#1828)
+	// arrives whatever the others hold.
+	RootProposalIngressShare = 4 << 20
 )
 
 // RootConsensusGate is what the root consensus network asks the consensus manager about the authenticated sender of a frame, before
@@ -84,6 +87,7 @@ func NewLibP2RootConsensusNetwork(self *Peer, capacity uint, sendTimeout time.Du
 	n.rootGate = &rootGate{}
 	proposalIngress := NewProtectedIngressBudget(RootProposalIngressBytes, RootProposalIngressProtected, RootProposalIngressPerPeer)
 	proposalIngress.SetPriority(n.rootGate.eligibleProposer)
+	proposalIngress.SetOwnShare(RootProposalIngressShare)
 	approvalTimeout := sendTimeout
 	if approvalTimeout < 5*time.Second {
 		approvalTimeout = 5 * time.Second
@@ -99,7 +103,7 @@ func NewLibP2RootConsensusNetwork(self *Peer, capacity uint, sendTimeout time.Du
 		{ProtocolID: ProtocolRootHandoffApproval, Timeout: approvalTimeout, MsgType: abdrc.HandoffApprovalMsg{}},
 		{ProtocolID: ProtocolRootHandoffAbort, Timeout: approvalTimeout, MsgType: abdrc.HandoffAbortApprovalMsg{}},
 		{ProtocolID: ProtocolRootPosControl, Timeout: approvalTimeout, MsgType: abdrc.PosControlSubmissionMsg{}},
-		{ProtocolID: ProtocolRootLinkReport, Timeout: sendTimeout, MsgType: abdrc.LinkReportMsg{}},
+		{ProtocolID: ProtocolRootLinkReport, Timeout: sendTimeout, MsgType: abdrc.LinkReportMsg{}, Retries: consensusSendRetries},
 		{ProtocolID: ProtocolRootPassOnVote, Timeout: sendTimeout, MsgType: abdrc.PassOnVoteMsg{}, Retries: consensusSendRetries},
 	}
 	if err = n.RegisterSendProtocols(sendProtocolDescriptions); err != nil {
