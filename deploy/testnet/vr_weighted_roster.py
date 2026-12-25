@@ -28,12 +28,10 @@ def require_private(r):
         raise RuntimeError('weighted rehearsal needs the pinned --ubft to prepare each joiner')
 
 
-def entry_votes(seated, full):
-    """The votes of a newcomer whose stake is worth `full` votes. The selection counts them as risk: when they exceed the smallest member's
-    votes, both together must stay within the fault allowance (Limits.feasible). Otherwise this roster's newcomer enters with the smallest
-    member's votes, and a later election adds the rest."""
-    smallest = min(seated)
-    return full if full <= smallest or full + smallest <= (sum(seated) + full - 1) // 3 else smallest
+# The third newcomer's stake is worth 20 votes beside six members with 10. It enters with 10: its votes count as risk, and with the smallest
+# member's they must stay within the fault allowance (20 + 10 of 80 exceed 26). A later election raises it to 14 and no further: a pair of it
+# and another member was within the allowance (20 of 70), so it must stay within (24 of 74 fits 24, 25 of 75 doesn't). See Limits.feasible.
+ENTRY_VOTES, FINAL_VOTES = (10, 10, 10), 14
 
 
 def assert_weights(r, seats, frozen, trust, conf):
@@ -154,7 +152,7 @@ class Rehearsal:
         self.joiners = []
         self.seats = []
         plan = vr_genesis.genesis_plan(r.gen)
-        weights, self.vote_unit = vr_genesis.genesis_weights(plan), int(plan['pos']['bondUnit'])
+        weights = vr_genesis.genesis_weights(plan)
         for i in r.members():
             ident, _, root, evm = vr_recover.genesis_identity(r.gen, i)
             self.seats.append({'ident': ident, 'root': root, 'evm': evm, 'weight': weights[root]})
@@ -206,7 +204,7 @@ class Rehearsal:
             now, conf = self.poll_roster('the installed roster', node, True)
             return (now, conf) if now > epoch and {v['nodeId']: v['stake'] for v in conf['validators']}[node['evm']] == votes else None
 
-        return self.r.wait(f'a later election gives validator {node["index"]} all its votes', raised, self.budget, every=5)
+        return self.r.wait(f'a later election gives validator {node["index"]} {votes} votes', raised, self.budget, every=5)
 
     def certified_roster(self, label, epoch, conf):
         r, rec = self.r, self.rec
@@ -280,15 +278,13 @@ class Rehearsal:
                 completed.check_returncode()
             vr_late_joiner.advance_joiner(rec, n, auth, epoch, 1)
             self.joiners.append(member)
-            full = weight * UNIT_WEI // self.vote_unit
-            self.seats.append({**member, 'weight': entry_votes([m['weight'] for m in self.seats], full)})
+            self.seats.append({**member, 'weight': ENTRY_VOTES[n - 5]})
             self.certified_roster(f'seated-{n}', epoch, conf)
 
         heavy = self.joiners[-1]
-        if self.seats[-1]['weight'] != full:
-            epoch, conf = self.poll_votes(heavy, epoch, full)
-            self.seats[-1]['weight'] = full
-            self.certified_roster('full-weight-7', epoch, conf)
+        epoch, conf = self.poll_votes(heavy, epoch, FINAL_VOTES)
+        self.seats[-1]['weight'] = FINAL_VOTES
+        self.certified_roster('raised-7', epoch, conf)
         signed = r.wait('the two-unit validator signs a verified certificate of its new epoch',
                         lambda: rec.verified_uc(1, epoch, signer=heavy['root']), 300, every=3)
         (self.ev / 'two-unit-signature.json').write_text(json.dumps(signed, indent=2) + '\n')
