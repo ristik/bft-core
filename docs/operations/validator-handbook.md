@@ -99,6 +99,14 @@ docker run -d --name unicity-node --restart=no --network host \
 docker logs --tail 50 unicity-node
 ```
 
+Before joining, check the host, including the [disk speed](#disk-speed):
+
+```bash
+docker exec unicity-node handoff-ubft validator doctor
+```
+
+Startup takes as long as the disk, the CPU and the size of the state need. The log says what the node is waiting for, how far it is and, where it can tell, how long is left. A step past its usual time goes on while it works (CPU, disk reads or writes, and new blocks while catching up), says that it is longer than usual, and is stopped after up to five minutes without any movement. Status queries and waits for a fixed activation keep a fixed limit. The checkpoint download and a finished execution import are kept across restarts. An import that is interrupted starts again from the beginning, so do not stop the container while it says it is importing.
+
 ### Upgrade an existing checkpoint-started validator
 
 In an empty directory, repeat [Verify the release and image](#verify-the-release-and-image) to obtain the new `IMAGE`. The f5d994028 release upgrades the root store format on first open. Older images cannot reopen the upgraded store. Keep `unicity-authority` running and retain the original `unicity-validator` volume. Replace only the node container.
@@ -259,6 +267,17 @@ When rehearsing on a remote machine, use the assigned operator account and verif
 ## 1. Install the release
 
 Use a synchronized clock and persistent SSD storage. Allow inbound root and shard libp2p TCP and the release's ureth devp2p ports. Use outbound access to the public RPC, seed and peers. Keep operator RPC, metrics, Engine API and signing sockets on loopback or a private admin network. Archive replay needs the local ureth debug API for header witnesses. The reference host has 6 CPU cores / 12 threads, 64 GB RAM and two 1 TB NVMe drives. Size for your release and retention policy, and check `validator doctor`.
+
+### Disk speed
+
+`validator doctor` writes a temporary file in the data directory and measures it (`disk speed`):
+
+| Measured | Warning | Too slow (check fails) |
+|---|---|---|
+| A flushed 4 KiB write (median) | over 20 ms | over 50 ms |
+| Sequential write | under 100 MB/s | under 40 MB/s |
+
+A local NVMe SSD stays inside the warning values, even while busy. Network volumes and spinning disks often do not. A validator on a slower disk starts slowly and can fall behind the network. These are floors for the check, not a promise that a disk just inside them keeps up.
 
 Install the matching Linux amd64 `ubft` and `unicity-reth` from the release's checksum manifest. These examples use Bash, curl, jq, GnuPG and the GNU core utilities. Run them from a fresh login shell. Keep the same values when supervising services or starting another shell.
 

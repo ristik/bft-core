@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -35,18 +37,24 @@ const (
 	refNVMeSize = 1e12
 	// minFreeBytes is the free space below which the data disk is a warning.
 	minFreeBytes = 200e9
+	// The data disk (handbook, "Disk speed"): a root vote waits for one flushed write before it is sent. Past the warning values the disk is
+	// slower than a healthy SSD (a busy consumer NVMe measures up to about 16 ms); past the failing values it is too slow for a validator.
+	warnSyncLatency, maxSyncLatency = 20 * time.Millisecond, 50 * time.Millisecond
+	warnWriteRate, minWriteRate     = 100e6, 40e6 // bytes per second
 	// maxSkew is the clock skew against the RPC server's clock that fails the check.
 	maxSkew = 2 * time.Second
 )
 
 // hostFacts is what the doctor reads about the machine; tests replace it.
 type hostFacts struct {
-	OS          string
-	Cores       int // physical cores (0: unknown)
-	Threads     int
-	MemBytes    uint64 // 0: unknown
-	NVMe        []uint64
-	FreeBytes   func(path string) (uint64, error)
+	OS        string
+	Cores     int // physical cores (0: unknown)
+	Threads   int
+	MemBytes  uint64 // 0: unknown
+	NVMe      []uint64
+	FreeBytes func(path string) (uint64, error)
+	// DiskSpeed measures the median time of a flushed 4 KiB write and the sequential write rate in dir; nil skips the check.
+	DiskSpeed   func(ctx context.Context, dir string) (time.Duration, float64, error)
 	NTPSynced   func() (bool, string)
 	CanListen   func(port int) error
 	Now         func() time.Time
@@ -67,6 +75,7 @@ func realHost() hostFacts {
 		}
 		return uint64(st.Bavail) * uint64(st.Bsize), nil // #nosec G115 -- block size is positive
 	}
+	h.DiskSpeed = measureDisk
 	h.NTPSynced = func() (bool, string) {
 		out, err := exec.Command("timedatectl", "show", "-p", "NTPSynchronized", "--value").Output() // #nosec G204 -- fixed command
 		if err != nil {
@@ -83,6 +92,48 @@ func realHost() hostFacts {
 		return l.Close()
 	}
 	return h
+}
+
+// measureDisk writes a temporary file in dir: flushed 4 KiB writes (at most 100, or 3 s of them), then 1 MiB writes and one flush (at most
+// 128 MiB, or 3 s).
+func measureDisk(ctx context.Context, dir string) (_ time.Duration, _ float64, retErr error) {
+	const span = 3 * time.Second
+	f, err := os.CreateTemp(dir, ".doctor-disk-*")
+	if err != nil {
+		return 0, 0, err
+	}
+	defer func() { retErr = errors.Join(retErr, f.Close(), os.Remove(f.Name())) }()
+	block := make([]byte, 1<<20)
+	if _, err := rand.Read(block); err != nil { // a compressing disk must not flatter the rate
+		return 0, 0, err
+	}
+	var syncs []time.Duration
+	for start := time.Now(); len(syncs) < 100 && (len(syncs) == 0 || time.Since(start) < span) && ctx.Err() == nil; {
+		began := time.Now()
+		if _, err := f.Write(block[:4096]); err != nil {
+			return 0, 0, err
+		}
+		if err := f.Sync(); err != nil {
+			return 0, 0, err
+		}
+		syncs = append(syncs, time.Since(began))
+	}
+	if len(syncs) == 0 {
+		return 0, 0, ctx.Err()
+	}
+	slices.Sort(syncs)
+	start, written := time.Now(), 0
+	for written < 128<<20 && (written == 0 || time.Since(start) < span) && ctx.Err() == nil {
+		n, err := f.Write(block)
+		if err != nil {
+			return 0, 0, err
+		}
+		written += n
+	}
+	if err := f.Sync(); err != nil {
+		return 0, 0, err
+	}
+	return syncs[len(syncs)/2], float64(written) / time.Since(start).Seconds(), ctx.Err()
 }
 
 func linuxPhysicalCores(path string) int {
@@ -160,7 +211,8 @@ func validatorDoctorCmd(base *baseFlags) *cobra.Command {
 		Long: `Checks this machine and the validator config before apply, and prints one PASS, WARN or FAIL line per check.
 The reference hardware is 6 cores / 12 threads, 64 GB RAM and 2 x 1 TB NVMe. A port is free (PASS) or already held
 (WARN: by the running service, or by something else). The clock is compared with the RPC server's (HTTP Date) and with
-the head block's timestamp. The node services' own checks are in shard-node doctor.`,
+the head block's timestamp. The disk speed check writes up to 128 MiB and flushes up to 100 times in the data directory: on a running
+validator it loads the disk for a few seconds. The node services' own checks are in shard-node doctor.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return validatorDoctor(cmd.Context(), cmd.OutOrStdout(), f, realHost())
 		},
@@ -290,6 +342,30 @@ func hardwareChecks(v *loadedValidator, h hostFacts) []doctorCheck {
 			}
 			return true, d, ""
 		}},
+	}
+	if h.DiskSpeed != nil {
+		cs = append(cs, doctorCheck{"disk speed", func(ctx context.Context) (bool, string, string) {
+			dir := v.abs(v.cfg.DataDir)
+			if dir == "" {
+				dir = v.home
+			}
+			latency, rate, err := h.DiskSpeed(ctx, dir)
+			if errors.Is(err, context.DeadlineExceeded) {
+				return false, "the disk did not finish the measurement in time: it is too slow for a validator", "use a local SSD (NVMe)"
+			}
+			if err != nil {
+				return false, "not measured: " + err.Error(), "make the data directory writable"
+			}
+			d := fmt.Sprintf("flushed write %.1f ms, sequential write %.0f MB/s", float64(latency)/float64(time.Millisecond), rate/1e6)
+			if latency > maxSyncLatency || rate < minWriteRate {
+				return false, d + fmt.Sprintf(": too slow for a validator (at most %d ms and at least %.0f MB/s)", maxSyncLatency/time.Millisecond,
+					minWriteRate/1e6), "use a local SSD (NVMe), and repeat when nothing else writes to the disk"
+			}
+			if latency > warnSyncLatency || rate < warnWriteRate {
+				return true, d, "slower than a local SSD should be: check what else uses the disk, or use NVMe"
+			}
+			return true, d, ""
+		}})
 	}
 	ports := v.cfg.Ports
 	if len(ports) == 0 {
