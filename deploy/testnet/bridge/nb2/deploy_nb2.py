@@ -236,16 +236,12 @@ def pin_proof_vault(gen, release, erc20=None):
 
 def descriptors(gen, manifest, bridge, work):
     """Bind the reviewed rules and the actual immutable node artifacts into P."""
-    corpus = REPO / 'testvectors/nb2-continuation-v1.1-supplement/descriptors'
     dest = work / 'public/descriptors'
     dest.mkdir(exist_ok=True)
     native = manifest['artifacts']
     hashes = {}
-    tip_descriptors = {'cert-batch-v2', 'primitive-vectors', 'registry-layout', 'semantic-profile'}
     for name in (*DESCRIPTORS, 'semantic-profile'):
-        if name in tip_descriptors:
-            data = (HERE / f'{name}-tip.json').read_bytes()
-        elif name == 'build-index':
+        if name == 'build-index':
             # The exact semantic-profile bytes identify the wallet's wire profile.
             # Bind the pinned source digests separately in the release's build index.
             profile_sources = json.loads((HERE / 'semantic-profile-sources-tip.json').read_bytes())
@@ -256,7 +252,7 @@ def descriptors(gen, manifest, bridge, work):
                                 'nodeImages': native['images'], 'bridgeImage': bridge,
                                 'semanticProfileSources': profile_sources}, sort_keys=True) + '\n').encode()
         else:
-            data = (corpus / f'{name}.json').read_bytes()
+            data = (HERE / f'{name}-tip.json').read_bytes()
         if name in ('cert-batch-v2', 'rsmt-member-v1', 'execution'):
             descriptor = json.loads(data)
             source = native['sources']['ureth']

@@ -327,6 +327,7 @@ func deriveB1Profile(tb *types.RootTrustBaseV1, conf *types.PartitionDescription
 			return b1state.Profile{}, b1state.ErrHookGas
 		}
 		p.RuntimeHash = common.HexToHash(b1registry.QualityCodeHashHex)
+		p.RestGas = b1registry.MinRestGasFor(p.RuntimeHash, maxEpochs)
 	}
 	for _, h := range hooks {
 		p.RecordsCustody, p.HRecords, p.HookRecordGas = h.RecordsCustody, h.HRecords, h.HookRecordGas
