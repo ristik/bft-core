@@ -53,10 +53,55 @@ func (x *ConsensusManager) setBackfillAttempt(detail string) {
 	x.backfillMu.Unlock()
 }
 
-func (x *ConsensusManager) suffixSources() []SuffixSource {
+// SetSuffixPeers installs the other roots as sources. peers is called for every attempt and for the status: the committee changes while this
+// root is away. They are asked after the sources of SetSuffixSources.
+func (x *ConsensusManager) SetSuffixPeers(peers func() []SuffixSource) {
 	x.backfillMu.Lock()
-	defer x.backfillMu.Unlock()
-	return slices.Clone(x.backfillSources)
+	x.backfillPeers = peers
+	x.backfillTries, x.backfillNext = 0, time.Time{}
+	x.backfillMu.Unlock()
+}
+
+func (x *ConsensusManager) suffixSources() (peers, configured []SuffixSource) {
+	x.backfillMu.Lock()
+	list, configured := x.backfillPeers, slices.Clone(x.backfillSources)
+	x.backfillMu.Unlock()
+	if list != nil {
+		peers = list()
+	}
+	return peers, configured
+}
+
+// SuffixSourcesStatus is where a checkpoint follower can get the rounds it missed.
+type SuffixSourcesStatus struct {
+	// Roots are the other roots this one would ask now, Connected those it has a connection to.
+	Roots     int `json:"roots"`
+	Connected int `json:"connected"`
+	// Configured are the addresses the operator gave in addition.
+	Configured int `json:"configured"`
+	// Problem says that there is nothing to ask at the moment.
+	Problem string `json:"problem,omitempty"`
+}
+
+func (x *ConsensusManager) suffixSourcesStatus() *SuffixSourcesStatus {
+	if !x.IsCheckpointFollower() {
+		return nil
+	}
+	peers, configured := x.suffixSources()
+	out := &SuffixSourcesStatus{Configured: len(configured)}
+	for _, p := range peers {
+		if r, ok := p.(interface{ IsRoot() bool }); ok && !r.IsRoot() {
+			continue // a bootstrap peer that is asked in case it is a root
+		}
+		out.Roots++
+		if c, ok := p.(interface{ Connected() bool }); ok && c.Connected() {
+			out.Connected++
+		}
+	}
+	if out.Connected == 0 && out.Configured == 0 {
+		out.Problem = "no other root is connected: rounds this root misses cannot be reconstructed"
+	}
+	return out
 }
 
 // suffixRange is the round range a jump left unexecuted: from the round after the last block this root executed to the head a peer's commit
@@ -213,8 +258,12 @@ var backfillChunk = uint64(storage.MaxReplayInputs)
 // backfillAttemptTimeout bounds one reconstruction attempt as a whole, sources and chunks together.
 const backfillAttemptTimeout = 5 * time.Minute
 
-// errNoSuffixSource is the refusal of an attempt with nothing configured to ask.
-var errNoSuffixSource = errors.New("no suffix source is configured")
+var (
+	// errNoSuffixSource is the refusal of an attempt with nothing to ask.
+	errNoSuffixSource = errors.New("there is no root to ask for the missed rounds")
+	// ErrSuffixSourceUnreachable is a source that could not be asked at all.
+	ErrSuffixSourceUnreachable = errors.New("not reachable")
+)
 
 // requestBackfill names the range this install still owes and hands it to the worker. Nothing here touches the network: the range comes from
 // the store's own positions, the head's anchor from the message being installed, and the commit path returns to the install. A voting node
@@ -469,19 +518,37 @@ func (x *ConsensusManager) backfillWait(now time.Time) time.Duration {
 // reach the head is not anchored to it (the anchor is the head's own certified shard state, and only the last chunk ends there). A range deeper
 // than one attempt's time is continued where the record ends, by this worker or the next install, whichever comes first.
 func (x *ConsensusManager) stageBackfill(ctx context.Context, item backfillItem) error {
-	sources := x.suffixSources()
+	peers, configured := x.suffixSources()
+	// the operator's addresses first: they are there for a case in which the roots do not help, and those can use up the attempt's time
+	sources := append(configured, peers...)
 	if len(sources) == 0 {
 		return errNoSuffixSource
 	}
-	var failures []string
+	var failures failureList
+	reached := false
 	for _, source := range sources {
-		if err := x.stageFromSource(ctx, source, item); err != nil {
-			failures = append(failures, fmt.Sprintf("%s: %v", sourceName(source), err))
-			continue
+		err := x.stageFromSource(ctx, source, item)
+		if err == nil {
+			return nil
 		}
-		return nil
+		reached = reached || !errors.Is(err, ErrSuffixSourceUnreachable)
+		failures = append(failures, fmt.Sprintf("%s: %v", sourceName(source), err))
+	}
+	if !reached {
+		return fmt.Errorf("no source of the missed rounds is reachable: %v", failures)
 	}
 	return fmt.Errorf("%v", failures)
+}
+
+// failureList is what the sources of one attempt answered, the first few of them in full.
+type failureList []string
+
+func (f failureList) String() string {
+	const full = 4
+	if len(f) <= full {
+		return fmt.Sprint([]string(f))
+	}
+	return fmt.Sprintf("%v and %d more", []string(f[:full]), len(f)-full)
 }
 
 // stageFromSource stages one item's chunks from one source until the range is covered. Each chunk is judged against an authenticated end

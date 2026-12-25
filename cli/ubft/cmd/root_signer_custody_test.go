@@ -835,10 +835,9 @@ func TestACustodyRootStartsOnlyOnItsOwnStore(t *testing.T) {
 		require.ErrorIs(t, start(twinDB, batched), ErrCustodyStoreBinding, "another home's store of the same checkpoint")
 	}
 
-	// a voting root without a source for the rounds of a jump is refused before its custody is opened
 	configured := sources
 	sources = nil
-	require.ErrorContains(t, start("", false), "--signer-custody needs --checkpoint-suffix-source")
+	require.ErrorIs(t, start("", false), context.Canceled, "a voting root needs no list of sources")
 	sources = configured
 
 	binding := filepath.Join(home, custodyStoreFile)

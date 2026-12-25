@@ -961,6 +961,9 @@ func (a *Adapter) Seal(ctx context.Context, id shardnode.BuildID) (shardnode.Blo
 	})
 }
 
+// BlockSize implements shardnode.BlockSizer.
+func (a *Adapter) BlockSize(b shardnode.Block) (uint64, error) { return BlockSize(b) }
+
 // CheckBlockBinding computes the Cancun header hash from the raw envelope and
 // the independently derived beacon root. It runs before a follower retains
 // a candidate, so a leader cannot consume journal capacity with arbitrary

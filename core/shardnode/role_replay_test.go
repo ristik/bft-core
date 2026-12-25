@@ -61,9 +61,9 @@ type retireDuringAwait struct {
 	role *leaseRole
 }
 
-func (d retireDuringAwait) Await(ctx context.Context, round uint64) (shardnode.Block, error) {
+func (d retireDuringAwait) Await(ctx context.Context, round uint64, leader string) (shardnode.Block, error) {
 	d.role.active.Store(false) // retired while this follower waited for the leader's block
-	return d.followerProposal.Await(ctx, round)
+	return d.followerProposal.Await(ctx, round, leader)
 }
 
 func TestRound_RetirementDuringAwaitStopsTheFollowerCandidateWrite(t *testing.T) {

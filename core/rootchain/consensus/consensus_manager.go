@@ -117,11 +117,12 @@ type (
 		heldBack *silencedRound
 		follow   checkpointFollow
 		states   stateRequests
-		// backfillMu guards the suffix sources, the outcome of the last reconstruction attempt and its retry backoff; the sources are fixed
-		// at startup, the outcome is local (it is what the status endpoint reports, never a durable claim), and a failure is retried from the
+		// backfillMu guards the suffix sources, the outcome of the last reconstruction attempt and its retry backoff; the peers are listed
+		// anew for each attempt, the outcome is local (it is what the status endpoint reports, never a durable claim), and a failure is retried from the
 		// first round it owes on the next install, backing off so an unreachable source costs one attempt per interval.
 		backfillMu      sync.Mutex
-		backfillSources []SuffixSource
+		backfillSources []SuffixSource        // configured by the operator
+		backfillPeers   func() []SuffixSource // the roots to ask at this moment
 		backfillErr     string
 		backfillTries   int
 		backfillNext    time.Time

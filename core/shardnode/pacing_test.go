@@ -105,12 +105,12 @@ type pacingWaitObserver struct {
 	roundTwoBudget chan time.Duration
 }
 
-func (d pacingWaitObserver) Await(ctx context.Context, round uint64) (shardnode.Block, error) {
+func (d pacingWaitObserver) Await(ctx context.Context, round uint64, leader string) (shardnode.Block, error) {
 	if round == 2 {
 		deadline, _ := ctx.Deadline()
 		d.roundTwoBudget <- time.Until(deadline)
 	}
-	return d.broadcastDisseminator.Await(ctx, round)
+	return d.broadcastDisseminator.Await(ctx, round, leader)
 }
 
 // The follower gives a paced leader time to produce round 2. Observe the actual

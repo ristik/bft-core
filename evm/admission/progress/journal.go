@@ -15,6 +15,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/archive/frontier"
 	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
+	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/evm/rootinput"
 	"github.com/unicitynetwork/bft-go-base/types"
 	bolt "go.etcd.io/bbolt"
@@ -33,7 +34,7 @@ const (
 	journalCandidateKind   uint64 = 3
 	journalObservationKind uint64 = 4
 	journalMetaKind        uint64 = 5
-	MaxCandidateBytes             = 8 << 20
+	MaxCandidateBytes             = shardnode.MaxBlockBytes
 	MaxJournalCandidates          = 4096
 	MaxJournalObservations        = 8192
 	MaxJournalBytes               = 128 << 20

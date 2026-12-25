@@ -15,7 +15,7 @@ type waitTraceDisseminator struct {
 	await func(context.Context) (Block, error)
 }
 
-func (d waitTraceDisseminator) Await(ctx context.Context, _ uint64) (Block, error) {
+func (d waitTraceDisseminator) Await(ctx context.Context, _ uint64, _ string) (Block, error) {
 	return d.await(ctx)
 }
 
