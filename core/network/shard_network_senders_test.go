@@ -2,6 +2,7 @@ package network
 
 import (
 	"context"
+	"math/rand"
 	"testing"
 	"time"
 
@@ -152,6 +153,49 @@ func TestSenderBudget(t *testing.T) {
 	require.Equal(t, shared/2, places(b, "root 1", 100))
 }
 
+// The books of the shared bytes stay right while hosts change between asked and not asked with messages waiting.
+func TestSenderBudgetWhileRootsChange(t *testing.T) {
+	seed := time.Now().UnixNano()
+	t.Logf("seed %d", seed)
+	rnd := rand.New(rand.NewSource(seed)) // #nosec G404 test
+	hosts := []peer.ID{"a", "b", "c", "d"}
+	known := map[peer.ID]bool{}
+	b := newSenderBudget(func(id peer.ID) bool { return known[id] }, 1000, 800, 10)
+	held := map[peer.ID][]ingressCharge{}
+	for range 20_000 {
+		id := hosts[rnd.Intn(len(hosts))]
+		switch rnd.Intn(5) {
+		case 0:
+			known[id] = !known[id]
+		case 1, 2:
+			c := ingressCharge{peer: id}
+			if b.grow(&c, 1+rnd.Int63n(300)) == nil {
+				held[id] = append(held[id], c)
+			}
+		default:
+			if n := len(held[id]); n > 0 {
+				i := rnd.Intn(n)
+				b.release(held[id][i])
+				held[id] = append(held[id][:i], held[id][i+1:]...)
+			}
+		}
+		var shared int64
+		for _, s := range b.shares {
+			shared += s.over
+		}
+		require.Equal(t, shared, b.usedGeneral)
+		require.LessOrEqual(t, b.usedGeneral, b.general)
+	}
+	for _, charges := range held {
+		for _, c := range charges {
+			b.release(c)
+		}
+	}
+	require.Zero(t, b.Used())
+	require.Zero(t, b.usedGeneral)
+	require.Empty(t, b.shares)
+}
+
 // A root counts as asked for a while after the last message to it, and the list keeps no others.
 func TestAskedPeersExpire(t *testing.T) {
 	now := time.Now()
@@ -189,6 +233,10 @@ func TestQualityPairPlacesPerHost(t *testing.T) {
 		func(QualityPairKey) ([]byte, error) { return raw, nil }).Handler)
 	for _, p := range []*Peer{busy, other} {
 		p.Network().Peerstore().AddAddrs(server.ID(), server.MultiAddresses(), peerstore.PermanentAddrTTL)
+	}
+	for range 2 * qualityPairPerPeer { // answered requests give their places back
+		_, err := NewQualityPairFetcher(other).Fetch(t.Context(), key, []peer.ID{server.ID()}, func([]byte) error { return nil })
+		require.NoError(t, err)
 	}
 	var open []libp2pnetwork.Stream
 	for range qualityPairConcurrency { // requests that are begun and not finished

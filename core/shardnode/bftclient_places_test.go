@@ -78,9 +78,32 @@ func TestClientReleasesEveryPlace(t *testing.T) {
 	for _, n := range net.delivered {
 		require.Equal(t, 1, n)
 	}
+}
 
-	q := &receiveQueue{carry: []any{valid(), valid()}, delivered: net.Delivered}
-	q.release()
-	require.Equal(t, 304, net.count())
-	require.Empty(t, q.carry)
+// A client that ends with messages read ahead gives their places back as well.
+func TestClientReleasesWhatItLeaves(t *testing.T) {
+	f := newConfBindingFixture(t)
+	net := &placesNet{admissionTestNet: admissionTestNet{received: make(chan any, 100)}, delivered: map[any]int{}}
+	client, _ := f.client(f.confMine)
+	driver := &blockingDriver{entered: make(chan struct{}), release: make(chan struct{})}
+	client.net, client.signer, client.driver = net, f.signer, driver
+	client.opts = BFTClientOptions{HandshakeNodes: 1, CertNodes: 1, HeartbeatInterval: time.Hour, InactivityTimeout: time.Hour}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- client.Run(ctx) }()
+
+	net.received <- f.respond(f.ucMine)
+	<-driver.entered
+	for range 20 {
+		r := *f.respond(f.ucMine)
+		net.received <- &r
+	}
+	require.Eventually(t, func() bool { return len(net.received) == 0 }, 5*time.Second, time.Millisecond)
+	cancel()
+	close(driver.release)
+	<-done
+	require.Equal(t, 21, net.count())
+	for _, n := range net.delivered {
+		require.Equal(t, 1, n)
+	}
 }
