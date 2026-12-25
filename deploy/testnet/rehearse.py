@@ -668,6 +668,10 @@ class Rehearsal:
         import vr_recover
         vr_recover.vr_pos_publish(self)
 
+    def governed_raise(self):
+        import governed_rehearsal
+        governed_rehearsal.raise_stake(self)
+
     def governed_removal(self):
         import governed_rehearsal
         governed_rehearsal.run(self)
@@ -1291,7 +1295,7 @@ class Rehearsal:
         try:
             with handoff_ops.logged_wrapper(self.gen, transport, output.append, intent_delay=1.5,
                                             readiness_grace=revision4,
-                                            incumbent_trust_base=self.previous_trust_base() if revision4 else None) as wrapper:
+                                            incumbent_trust_base=self.previous_trust_base(), tolerate_unavailable=revision4) as wrapper:
                 work, receipts, request, first_plan = self.pos_candidate(transport)
                 accepted = wrapper.propose(request, first_plan)
             output.append(f'submitted {accepted} root endorsements')
@@ -1342,7 +1346,7 @@ class Rehearsal:
         revision4 = utb_protocol.derived(utb_protocol.generation_rule(self.manifest.get('utb') or {}))
         try:
             with handoff_ops.logged_wrapper(self.gen, transport, readiness_grace=revision4,
-                                            incumbent_trust_base=self.previous_trust_base() if revision4 else None) as wrapper:
+                                            incumbent_trust_base=self.previous_trust_base(), tolerate_unavailable=revision4) as wrapper:
                 _, _, request, first_plan = self.pos_candidate(transport)
                 plan = wrapper.hold(request, first_plan)
                 weights, threshold = wrapper.weights, wrapper.threshold
@@ -2453,16 +2457,18 @@ def main():
         ('vr-wait-epoch', 'vr_wait_epoch'),
         ('vr-weighted-roster', 'vr_weighted_roster'),
         ('governed-removal', 'governed_removal'),
+        ('governed-raise', 'governed_raise'),
     )
     unknown = set(wanted) - {s for s, _ in ordered}
     if unknown:
         p.error(f'unknown stages {sorted(unknown)}')
-    if 'governed-removal' in wanted:
-        import governed_rehearsal
-        try:
-            governed_rehearsal.require_profile(r)
-        except (RuntimeError, ValueError) as error:
-            p.error(str(error))
+    for stage, clocks in (('governed-removal', 'CADENCE'), ('governed-raise', 'RAISE_CADENCE')):
+        if stage in wanted:
+            import governed_rehearsal
+            try:
+                governed_rehearsal.require_profile(r, getattr(governed_rehearsal, clocks))
+            except (RuntimeError, ValueError) as error:
+                p.error(str(error))
     if 'vr-weighted-roster' in wanted:
         import vr_weighted_roster
         try:

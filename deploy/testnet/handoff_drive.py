@@ -830,8 +830,8 @@ class Drive(rehearse.Rehearsal):
         if run.returncode:
             raise rehearse.Failure('handoff_ops.py propose: ' + (run.stdout + run.stderr).strip()[-600:])
         accepted = int(run.stdout.strip().splitlines()[-1].split()[1])
-        quorum = len(self.old) * 2 // 3 + 1
-        self.expect(accepted >= quorum, f'a quorum of the {len(self.old)} roots endorsed the one plan', run.stdout.strip().splitlines()[-1])
+        # handoff_ops.py exits 0 only when the endorsers' weight reaches the incumbent committee's threshold: a count of roots says nothing
+        self.say(f'  a quorum of weight endorsed the one plan: {accepted} of the {len(self.old)} roots')
         for path in sorted(self.work.glob('receipt-*.json')) + [self.work / 'candidate.cbor', self.work / 'config.json', self.work / 'v3-body-id.txt']:
             shutil.copy(path, self.evh() / path.name)
         shutil.copy(log, self.evh() / 'log.jsonl')

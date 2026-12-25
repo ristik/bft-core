@@ -49,7 +49,8 @@ ENGINE = 'http://127.0.0.1:18553'
 RPC = 'http://127.0.0.1:18485'
 CHECKPOINT_DUTY = 'http://127.0.0.1:29453'
 CHECKPOINT_HEAD_LAG = 2
-BOND_UNIT = 100  # UCT (vr_genesis.POS_BOND_UNIT)
+BOND_UNIT = 100  # UCT, the default stake of a new identity (vr_genesis.POS_BOND_UNIT)
+VOTING_CEILING = 200  # UCT, the most stake that counts for voting (vr_genesis.QUALITY_MAX_VOTING_STAKE)
 UTB = ['--utb-genesis', RELEASE/'utb-genesis.cbor']
 MAX_RELEASE_FILE = 32 << 20
 FILES = frozenset({
@@ -1755,6 +1756,19 @@ def incumbent(a, _pins):
                     root='http://127.0.0.1:8002', member=a.member_id)
 
 
+def bond_terms():
+    """(vote unit, minimum, voting ceiling) of a new stake in whole UCT, as the release's genesis plan states them; a release without one counts in
+    BOND_UNIT. The ceiling is None where the plan is not a governed one."""
+    plan = RELEASE/'vr-input.json'
+    plan = read(plan) if plan.exists() else {}
+    pos = plan.get('pos')
+    if not pos:
+        return BOND_UNIT, BOND_UNIT, None
+    # some packaged plans state no minimum: there it is one unit
+    ceiling = VOTING_CEILING if plan.get('qualityProfile') else None
+    return int(pos['bondUnit']) // 10**18, int(pos.get('minBond') or pos['bondUnit']) // 10**18, ceiling
+
+
 def join(a, pins):
     if not a.yes:
         raise ValueError('confirm the bond and gas payment with join --yes')
@@ -1775,6 +1789,12 @@ def join(a, pins):
                 wait_return(certified)
             show_status(a, pins)
             return 0
+        if given:
+            unit, minimum, ceiling = bond_terms()
+            if given < minimum or given % unit:
+                raise ValueError(f'--bond is at least {minimum} UCT in steps of {unit} UCT')
+            if ceiling and given > ceiling:
+                print(f'Note: stake above {ceiling} UCT is accepted but does not count for voting.', flush=True)
         progress = HOME/'join.json'
         if not progress.exists():
             journal(progress, 'waiting-funding')
@@ -2199,7 +2219,7 @@ def main():
     p.add_argument('--root-epoch', type=int, help='override the initial root epoch hint')
     p.add_argument('--shard-epoch', type=int, help='override the successor shard epoch hint')
     p.add_argument('--yes', action='store_true')
-    p.add_argument('--bond', type=int, metavar='UCT', help=f'with join: the stake of a new identity, a multiple of {BOND_UNIT} UCT (default {BOND_UNIT})')
+    p.add_argument('--bond', type=int, metavar='UCT', help=f'with join: the stake of a new identity, at least the minimum and in steps of the vote unit (default {BOND_UNIT})')
     p.add_argument('--resume-paused', action='store_true', help='with join: apply again although this identity was paused on purpose')
     p.add_argument('--claim', action='store_true')
     p.add_argument('--check-stop', action='store_true', help='with exit: only check that the containers can be stopped')
@@ -2216,8 +2236,8 @@ def main():
         p.error('--new-checkpoint selects a snapshot during init or follow')
     if (a.bond is not None or a.resume_paused) and a.action != 'join':
         p.error('--bond and --resume-paused go with join')
-    if a.bond is not None and (a.bond <= 0 or a.bond % BOND_UNIT):
-        p.error(f'--bond is a positive multiple of {BOND_UNIT} UCT: stake counts in whole bond units')
+    if a.bond is not None and a.bond <= 0:
+        p.error('--bond is a positive number of UCT')
     if a.max_pin_age is not None and a.max_pin_age <= 0:
         p.error('--max-pin-age requires a positive number of days')
     if a.max_snapshot_age is not None and a.max_snapshot_age <= 0:
