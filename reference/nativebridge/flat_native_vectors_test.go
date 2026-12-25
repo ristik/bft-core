@@ -54,10 +54,10 @@ func TestFlatSharedClaimsAndAuthorityVariants(t *testing.T) {
 	require.NoError(t, err)
 	mixed, complete := flatFixtureRun(t, w, v, raw, records, 3)
 	require.Equal(t, whole.ABI(), complete.Verdict.ABI())
-	first, err := DecodeFlatRun(mixed[0].Payload)
+	first, err := fixtureDecodeRun(mixed[0].Payload)
 	require.NoError(t, err)
 	require.True(t, first.Operations[1].Claims[0].Reuse)
-	second, err := DecodeFlatRun(mixed[1].Payload)
+	second, err := fixtureDecodeRun(mixed[1].Payload)
 	require.NoError(t, err)
 	require.True(t, second.Operations[0].Claims[0].Present)
 	require.False(t, second.Operations[0].Claims[0].Reuse)
@@ -123,7 +123,7 @@ func TestFlatImportedTipAndMissingAuthority(t *testing.T) {
 				words[k] = v
 			}
 			tc.edit(words)
-			check, err := NewFlatVerifier(w.Gamma, v.deployment, FlatAuthority{Registry: words, Pins: v.authority.Pins})
+			check, err := fixtureVerifier(w.Gamma, v.deployment, FlatAuthority{Registry: words, Pins: v.authority.Pins})
 			require.NoError(t, err)
 			_, err = check.VerifyFlatReturn(raw)
 			require.ErrorIs(t, err, tc.want)
