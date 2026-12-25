@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/unicitynetwork/bft-core/core/continuity/quality"
 	abhash "github.com/unicitynetwork/bft-go-base/hash"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
@@ -90,7 +91,7 @@ func (s StatisticalRecord) MarshalCBOR() ([]byte, error) {
 }
 
 func (s *StatisticalRecord) UnmarshalCBOR(raw []byte) error {
-	if len(raw) > 423 {
+	if len(raw) > quality.MaxRecordBytes {
 		return errors.New("statistical record exceeds maximum length")
 	}
 	var fields []types.RawCBOR

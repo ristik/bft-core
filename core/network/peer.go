@@ -322,6 +322,11 @@ func (p *Peer) Network() network.Network {
 	return p.host.Network()
 }
 
+// DialDirect connects to id without a relay, looking its addresses up when none are known; an open connection is kept.
+func (p *Peer) DialDirect(ctx context.Context, id peer.ID) error {
+	return p.host.Connect(network.WithForceDirectDial(ctx, "link check"), peer.AddrInfo{ID: id, Addrs: p.host.Peerstore().Addrs(id)})
+}
+
 // RegisterProtocolHandler sets the protocol stream handler for given protocol.
 func (p *Peer) RegisterProtocolHandler(protocolID string, handler network.StreamHandler) {
 	gater := p.gater()

@@ -63,9 +63,9 @@
   "elect": 25062314,
   "h": 16,
   "invariant": "vr-v1-single-live-output",
-  "moduleCodeHash": "0x9608bec6efa152d5db0dccc80aac2673e376c3ff75116837cbd3940454155763",
+  "moduleCodeHash": "0xb71347140923caa2174ef394f62d4d2873f6728f9205105486c3767469176bf0",
   "records": 43367334,
   "registry": "0xff00000000000000000000000000000000000003",
   "registryCodeHash": "0x8419f90fb56f844b44a994c39c22fb2847faa9c5aa79ecab21d50abdddeba779",
-  "source": "ureth tests/vr_hook.rs over testdata/vr-hook-pos-standing.json sha256 0xdf32503e643be591dab24c0204d3c327ca3fce06e2f9ce80a556d032806ad951 (unicity-pos-contracts 5c88f257952ba7cf3e18f5a6f0f621a378f2ba50 (fine voting, PoS standing, H = 16)); module code hash 0x9608bec6efa152d5db0dccc80aac2673e376c3ff75116837cbd3940454155763 supplied by VR_HOOK_MODULE_CODE_HASH (cap-bounded module paths)"
+  "source": "ureth tests/vr_hook.rs over testdata/vr-hook-pos-standing.json sha256 0xdf32503e643be591dab24c0204d3c327ca3fce06e2f9ce80a556d032806ad951 (unicity-pos-contracts 5c88f257952ba7cf3e18f5a6f0f621a378f2ba50 (fine voting, PoS standing, H = 16)); module code hash 0xb71347140923caa2174ef394f62d4d2873f6728f9205105486c3767469176bf0 supplied by VR_HOOK_MODULE_CODE_HASH (cap-bounded module paths)"
 }
