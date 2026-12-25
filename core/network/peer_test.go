@@ -664,3 +664,137 @@ func generateKeyPair(t *testing.T) *PeerKeyPair {
 		PrivateKey: privateKeyBytes,
 	}
 }
+
+// A bootstrap peer that accepts the TCP connection and then says nothing: a dial to it hangs until libp2p's dial timeout.
+func silentBootstrapPeer(t *testing.T) peer.AddrInfo {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	accepted := make(chan net.Conn, 100)
+	go func() {
+		defer close(accepted)
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			accepted <- conn
+		}
+	}()
+	t.Cleanup(func() {
+		_ = listener.Close()
+		for conn := range accepted {
+			_ = conn.Close()
+		}
+	})
+	addr, err := manet.FromNetAddr(listener.Addr())
+	require.NoError(t, err)
+	conf, err := NewPeerConfiguration(randomTestAddressStr, nil, generateKeyPair(t), nil, nil)
+	require.NoError(t, err)
+	return peer.AddrInfo{ID: conf.ID, Addrs: []ma.Multiaddr{addr}}
+}
+
+func dialingPeer(t *testing.T, ctx context.Context, retries int, bootstrap ...peer.AddrInfo) *Peer {
+	conf, err := NewPeerConfiguration(randomTestAddressStr, nil, generateKeyPair(t), bootstrap, &BootstrapConnectRetry{Count: retries, Delay: 1})
+	require.NoError(t, err)
+	p, err := NewPeer(ctx, conf, logger.New(t), nil)
+	require.NoError(t, err)
+	return p
+}
+
+func addrInfo(p *Peer) peer.AddrInfo {
+	return peer.AddrInfo{ID: p.ID(), Addrs: p.MultiAddresses()}
+}
+
+// requireDialsEnd fails if a bootstrap dial goroutine of p is still running after wait.
+func requireDialsEnd(t *testing.T, p *Peer, wait time.Duration) {
+	require.Positive(t, wait)
+	ended := make(chan struct{})
+	go func() {
+		p.dials.Wait()
+		close(ended)
+	}()
+	select {
+	case <-ended:
+	case <-time.After(wait):
+		t.Fatal("bootstrap dials are still running")
+	}
+}
+
+func TestBootstrapConnect_DoesNotWaitForASilentPeer(t *testing.T) {
+	ctx := context.Background()
+	live := createPeer(t)
+	// with unlimited retries the silent peer is never given up on
+	p := dialingPeer(t, ctx, -1, silentBootstrapPeer(t), addrInfo(live))
+
+	start := time.Now()
+	require.NoError(t, p.BootstrapConnect(ctx, logger.New(t)))
+	require.Less(t, time.Since(start), 10*time.Second)
+	require.Equal(t, libp2pnetwork.Connected, p.Network().Connectedness(live.ID()))
+
+	// Close ends the dial that is still under way
+	require.NoError(t, p.Close())
+	requireDialsEnd(t, p, time.Second)
+	require.ErrorContains(t, p.BootstrapConnect(ctx, logger.New(t)), "peer is closed")
+}
+
+func TestBootstrapConnect_ContextEndsTheDialing(t *testing.T) {
+	live := createPeer(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	p := dialingPeer(t, context.Background(), -1, silentBootstrapPeer(t), addrInfo(live))
+	defer func() { require.NoError(t, p.Close()) }()
+
+	require.NoError(t, p.BootstrapConnect(ctx, logger.New(t)))
+	cancel()
+	requireDialsEnd(t, p, 10*time.Second)
+}
+
+func TestBootstrapConnect_AllFailAfterTheirRetries(t *testing.T) {
+	ctx := context.Background()
+	dead := func() peer.AddrInfo {
+		conf, err := NewPeerConfiguration(randomTestAddressStr, nil, generateKeyPair(t), nil, nil)
+		require.NoError(t, err)
+		p, err := NewPeer(ctx, conf, logger.New(t), nil)
+		require.NoError(t, err)
+		info := addrInfo(p)
+		require.NoError(t, p.Close())
+		return info
+	}
+	first, second := dead(), dead()
+	p := dialingPeer(t, ctx, 2, first, second)
+	defer func() { require.NoError(t, p.Close()) }()
+
+	err := p.BootstrapConnect(ctx, logger.New(t))
+	require.ErrorContains(t, err, "failed to bootstrap")
+	require.ErrorContains(t, err, first.ID.String())
+	require.ErrorContains(t, err, second.ID.String())
+	requireDialsEnd(t, p, time.Second)
+}
+
+func TestBootstrapConnect_PeerThatComesBackGetsConnected(t *testing.T) {
+	ctx := context.Background()
+	live := createPeer(t)
+	// an identity and an address with nothing listening yet
+	keys := generateKeyPair(t)
+	lateConf, err := NewPeerConfiguration(randomTestAddressStr, nil, keys, nil, nil)
+	require.NoError(t, err)
+	reserved, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	addr, err := manet.FromNetAddr(reserved.Addr())
+	require.NoError(t, err)
+	require.NoError(t, reserved.Close())
+	p := dialingPeer(t, ctx, 60, addrInfo(live), peer.AddrInfo{ID: lateConf.ID, Addrs: []ma.Multiaddr{addr}})
+	defer func() { require.NoError(t, p.Close()) }()
+
+	require.NoError(t, p.BootstrapConnect(ctx, logger.New(t)))
+	require.NotEqual(t, libp2pnetwork.Connected, p.Network().Connectedness(lateConf.ID))
+
+	lateConf, err = NewPeerConfiguration(addr.String(), nil, keys, nil, nil)
+	require.NoError(t, err)
+	late, err := NewPeer(ctx, lateConf, logger.New(t), nil)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, late.Close()) }()
+	require.Eventually(t, func() bool { return p.Network().Connectedness(late.ID()) == libp2pnetwork.Connected },
+		30*time.Second, 100*time.Millisecond)
+	requireDialsEnd(t, p, 10*time.Second)
+}
