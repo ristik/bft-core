@@ -163,12 +163,24 @@ func TestShardNodeRun_JournalFlagsForSealOrigin(t *testing.T) {
 	}{
 		{"missing journal", []string{"--executor", "engine-api"}, "require --execution-journal"},
 		{"journal enabled", []string{"--executor", "engine-api", "--execution-journal", "journal.db"}, ""},
+		{"smallest journal", []string{"--executor", "engine-api", "--execution-journal", "journal.db", "--journal-bytes", "50724864"}, ""},
+		{"journal too small", []string{"--executor", "engine-api", "--execution-journal", "journal.db", "--journal-bytes", "50724863"},
+			"a journal of 50724863 bytes is too small: 6 blocks of the largest size (8388608 bytes) with their certificates need 50724864. The default of --journal-bytes is 67108864"},
+		{"existing journal", []string{"--executor", "engine-api", "--execution-journal", "journal.db", "--journal-bytes", "8388608"},
+			"if journal.db already exists with smaller ones, restore this node from the archive"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := shardNodeRunCmd(&baseFlags{})
 			require.NoError(t, cmd.ParseFlags(tc.args))
 			flags := &shardNodeRunFlags{Executor: cmd.Flags().Lookup("executor").Value.String(), ExecutionJournal: cmd.Flags().Lookup("execution-journal").Value.String(), EvidenceRecover: cmd.Flags().Lookup("evidence-recover").Value.String() == "true"}
-			err := validateExecutionJournalFlags(flags, origin)
+			var err error
+			flags.JournalCandidates, err = cmd.Flags().GetInt("journal-candidates")
+			require.NoError(t, err)
+			flags.JournalObservations, err = cmd.Flags().GetInt("journal-observations")
+			require.NoError(t, err)
+			flags.JournalBytes, err = cmd.Flags().GetInt64("journal-bytes")
+			require.NoError(t, err)
+			err = validateExecutionJournalFlags(flags, origin)
 			if tc.want == "" {
 				require.NoError(t, err)
 			} else {

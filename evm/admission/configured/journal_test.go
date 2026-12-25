@@ -715,3 +715,43 @@ func TestBodyUpToTheLimitIsReadAfterARestart(t *testing.T) {
 	require.Len(t, image.Candidates, 1)
 	require.True(t, bytes.Equal(raw, image.Candidates[0].Candidate.Raw))
 }
+
+// The smallest journal a validator may run with holds six bodies of the largest size with their certificates, and a journal opened with other
+// limits says which ones it was created with.
+func TestTheSmallestValidatorJournalHoldsTheLargestBodies(t *testing.T) {
+	chain, _, ctx, _ := adapterFixture(t)
+	limits := configuredprogress.JournalLimits{Candidates: 16, Observations: 8, Bytes: configuredprogress.MinValidatorJournalBytes}
+	require.NoError(t, limits.CheckValidator())
+	small := limits
+	small.Bytes--
+	require.ErrorContains(t, small.CheckValidator(), "is too small")
+	small = limits
+	small.Candidates = 0
+	require.ErrorIs(t, small.CheckValidator(), configuredprogress.ErrSettings)
+
+	s, err := configuredprogress.OpenConfiguredV2(t.TempDir()+"/journal.db", configuredprogress.Settings{Retain: 2})
+	require.NoError(t, err)
+	defer s.Close()
+	_, _, err = s.Initialize(context.Background(), ctx)
+	require.NoError(t, err)
+	require.NoError(t, s.EnableJournal(context.Background(), ctx, limits))
+	bootstrap, bootTR := journalBootstrap(t, chain)
+	b, parent := chain.Blocks[1], chain.Blocks[0]
+	params := shardnode.RoundParams{Round: b.Round, Parent: shardnode.BlockRef{Number: parent.Number, Hash: parent.Hash.Bytes(), StateRoot: parent.StateRoot.Bytes()},
+		AuthorizingCertificate: bootstrap, AuthorizingTechnicalRecord: bootTR}
+	raw := make([]byte, configuredprogress.MaxCandidateBytes)
+	retain := func(tag byte) error {
+		return ProposalJournal{Store: s, Context: ctx, Limits: limits}.RetainCandidate(context.Background(),
+			shardnode.Block{Number: b.Number, Hash: bytes.Repeat([]byte{tag}, 32), StateRoot: b.StateRoot.Bytes(), ParentHash: parent.Hash.Bytes(), Raw: raw, BlockSize: 3}, params, false)
+	}
+	for tag := byte(1); tag <= 6; tag++ {
+		require.NoError(t, retain(tag), "body %d", tag)
+	}
+	require.ErrorIs(t, retain(7), configuredprogress.ErrCapacity)
+
+	other := limits
+	other.Bytes = 64 << 20
+	_, err = s.LoadJournal(context.Background(), ctx, other)
+	require.ErrorIs(t, err, configuredprogress.ErrContext)
+	require.ErrorContains(t, err, "the journal was created for 16 candidates, 8 observations and 50724864 bytes")
+}
