@@ -224,6 +224,19 @@ func TestShardNetworkKeepsTheBacklogVisible(t *testing.T) {
 	require.Equal(t, int(DefaultShardNetworkOptions.ReceivedChannelCapacity), cap(received))
 }
 
+// A shard node that is its own root gets its messages back as they were sent, as values too, without a place in the queue.
+func TestShardNetworkDeliversItsOwnMessages(t *testing.T) {
+	shard := senderTestShard(t)
+	require.NoError(t, shard.Send(t.Context(), handshake.Handshake{ShardID: types.ShardID{}, NodeID: "node"}, shard.self.ID()))
+	select {
+	case msg := <-shard.ReceivedChannel():
+		require.IsType(t, handshake.Handshake{}, msg)
+		require.NotPanics(t, func() { shard.Delivered(msg) })
+	case <-time.After(5 * time.Second):
+		t.Fatal("nothing received")
+	}
+}
+
 // One host holds a few of the quality pair server's places; another one is still served.
 func TestQualityPairPlacesPerHost(t *testing.T) {
 	server, busy, other := createPeer(t), createPeer(t), createPeer(t)

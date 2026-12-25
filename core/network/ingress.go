@@ -3,6 +3,7 @@ package network
 import (
 	"errors"
 	"math"
+	"reflect"
 	"sync"
 	"sync/atomic"
 
@@ -182,6 +183,9 @@ func (b *IngressBudget) queue(msg any, c ingressCharge) {
 
 // delivered releases the reservation of a message the consumer took; it reports whether the message was one of the budget's.
 func (b *IngressBudget) delivered(msg any) bool {
+	if reflect.ValueOf(msg).Kind() != reflect.Pointer { // a message this node sent to itself as a value, which cannot be a key of the map
+		return false
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	c, ok := b.queued[msg]
