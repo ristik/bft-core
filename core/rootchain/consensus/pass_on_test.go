@@ -38,20 +38,25 @@ func (c *linkedConn) ConnectedTo(id peer.ID) bool { return c.up(id) }
 type linkCase struct {
 	name     string
 	members  int
-	cut      []string // "m1-m2"
-	down     string   // stopped at the cut
-	halfDead bool     // the network goes on calling the pairs connected
-	keeps    string   // passes nothing on
-	claims   string   // says falsely that it does not hear m0
-	restart  string   // restarted a minute after the cut
-	off      bool     // nobody passes anything on
-	within   time.Duration
+	cut      []string      // "m1-m2"
+	down     string        // stopped at the cut
+	halfDead bool          // the network goes on calling the pairs connected
+	keeps    string        // passes nothing on
+	claims   string        // says falsely that it does not hear m0
+	restart  string        // restarted a minute after the cut
+	off      bool          // nobody passes anything on
+	within   time.Duration // the limit for settled
 }
+
+// linksSettled is how long after the cut the members know who hears whom: links are checked once a second, and a report then takes one hop.
+// A round that needs the lost link before that fails, as every such round does without passing on.
+const linksSettled = linkCheckInterval + time.Second
 
 type linkRun struct {
 	mu      sync.Mutex
 	copies  map[string]int // "round from the author's name to the receiver" -> proposals passed on
 	longest time.Duration  // without a commit, after the cut
+	settled time.Duration  // the same, of the times that begin after linksSettled
 	recent  int            // commits in the last minute
 	last    map[string]uint64
 }
@@ -161,6 +166,9 @@ func runLinkCase(t *testing.T, k linkCase) *linkRun {
 	end, prev := time.Now(), mark.At
 	for _, at := range append(c.commitsSince(0, mark), q4Commit{At: end}) {
 		run.longest = max(run.longest, at.At.Sub(prev))
+		if prev.Sub(mark.At) >= linksSettled {
+			run.settled = max(run.settled, at.At.Sub(prev))
+		}
 		prev = at.At
 		if at.Round != 0 && end.Sub(at.At) <= time.Minute {
 			run.recent++
@@ -183,8 +191,8 @@ func TestMissingLinks(t *testing.T) {
 		{name: "one of five down", members: 5, cut: []string{"m1-m2"}, down: "m4"},
 		{name: "connected but silent", members: 4, cut: []string{"m1-m2"}, down: "m3", halfDead: true},
 		{name: "one connection left, one down", members: 5, cut: only[:2], down: "m4"},
-		{name: "one connection left", members: 5, cut: only, within: 3 * time.Second},
-		{name: "a member keeps messages to itself", members: 5, cut: []string{"m1-m2"}, keeps: "m0", within: 3 * time.Second},
+		{name: "one connection left", members: 5, cut: only, within: 2 * time.Second},
+		{name: "a member keeps messages to itself", members: 5, cut: []string{"m1-m2"}, keeps: "m0", within: 2 * time.Second},
 		{name: "a member restarts", members: 4, cut: []string{"m1-m2"}, down: "m3", restart: "m1"},
 		{name: "without passing on", members: 4, cut: []string{"m1-m2"}, down: "m3", off: true},
 	} {
@@ -193,12 +201,13 @@ func TestMissingLinks(t *testing.T) {
 			q4Slot(t)
 			synctest.Test(t, func(t *testing.T) {
 				run := runLinkCase(t, k)
-				t.Logf("longest time without a commit %s, %d commits in the last minute, %v", run.longest, run.recent, run.last)
+				t.Logf("longest time without a commit %s, once settled %s, %d commits in the last minute, %v", run.longest, run.settled, run.recent, run.last)
 				if k.off {
 					require.Greater(t, run.longest, 2*time.Minute, "the case the others pass")
 					return
 				}
-				require.Less(t, run.longest, cmp.Or(k.within, time.Minute))
+				require.Less(t, run.longest, time.Minute)
+				require.Less(t, run.settled, cmp.Or(k.within, time.Minute))
 				require.Greater(t, run.recent, 100, "a round takes about half a second")
 				require.LessOrEqual(t, slices.Max(slices.Collect(maps.Values(run.last)))-slices.Min(slices.Collect(maps.Values(run.last))), uint64(5))
 			})
