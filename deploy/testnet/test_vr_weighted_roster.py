@@ -223,6 +223,33 @@ class WeightedRosterTest(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, 'installed shard weights'):
             vr_weighted_roster.assert_weights(r, seats, election, root, shard)
 
+    def test_a_heavy_newcomer_enters_with_the_smallest_members_votes(self):
+        votes = vr_weighted_roster.entry_votes
+        self.assertEqual(votes([10] * 4, 10), 10)
+        self.assertEqual(votes([10] * 6, 20), 10)    # 20 + 10 of 80 votes exceed the allowance of 26
+        self.assertEqual(votes([10] * 7, 20), 10)    # 30 of 90 exceed 29
+        self.assertEqual(votes([10] * 8, 20), 20)    # 30 of 100 are within 33
+
+    def test_the_wait_for_all_votes_ignores_the_entry_epoch_and_a_partial_weight(self):
+        rehearsal = object.__new__(vr_weighted_roster.Rehearsal)
+        rehearsal.budget = 1
+        seen = [(4, 20), (5, 10), (6, 20)]
+
+        def poll(_label, node, want_member):
+            self.assertTrue(want_member)
+            epoch, stake = seen.pop(0)
+            return epoch, {'validators': [{'nodeId': 'evm1', 'stake': 10}, {'nodeId': node['evm'], 'stake': stake}]}
+
+        def wait(_label, probe, _seconds, **_kwargs):
+            while seen:
+                if value := probe():
+                    return value
+            self.fail('no epoch matched')
+
+        rehearsal.poll_roster, rehearsal.r = poll, SimpleNamespace(wait=wait)
+        epoch, _ = rehearsal.poll_votes({'index': 7, 'evm': 'evm7'}, 4, 20)
+        self.assertEqual((epoch, seen), (6, []))
+
     def test_leaver_stop_requires_fresh_shard_and_root_progress(self):
         with tempfile.TemporaryDirectory() as work:
             ev = Path(work)
