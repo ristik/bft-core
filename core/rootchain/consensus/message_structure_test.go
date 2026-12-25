@@ -322,12 +322,9 @@ func TestChangedMessagesNeverPanicTheHandlers(t *testing.T) {
 	if v, err := strconv.Atoi(os.Getenv("UBFT_TEST_MESSAGE_MUTANTS")); err == nil && v > 0 {
 		mutants = v
 	}
-	seed := uint64(time.Now().UnixNano())
-	if v, err := strconv.ParseUint(os.Getenv("UBFT_TEST_MESSAGE_SEED"), 10, 64); err == nil {
-		seed = v
-	}
-	t.Logf("random changes: %d messages, seed %d (UBFT_TEST_MESSAGE_SEED repeats a run)", mutants, seed)
-	rng := rand.New(rand.NewPCG(seed, 0x6d657373616765))
+	// the messages are signed with keys made for this run, so a run cannot be repeated from a seed: a failure prints the changed bytes
+	// and the place of the panic instead
+	rng := rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 0x6d657373616765)) // #nosec G115 a seed
 	before := h.decoded
 	for range mutants {
 		m := msgs[rng.IntN(len(msgs))]
@@ -336,7 +333,7 @@ func TestChangedMessagesNeverPanicTheHandlers(t *testing.T) {
 			t.Errorf("%s changed to %x panics: %s", m.name, mut, site)
 		}
 	}
-	t.Logf("random changes: %d decoded, %d handled in all", h.decoded-before, h.handled)
+	t.Logf("%d messages with random changes (UBFT_TEST_MESSAGE_MUTANTS sets the number): %d decoded, %d handled in all", mutants, h.decoded-before, h.handled)
 
 	for _, m := range msgs {
 		require.Empty(t, h.handle(m.typ, m.data), "the unchanged %s", m.name)

@@ -47,9 +47,9 @@ func (x *TimeoutCert) CheckStructure() error {
 	if err := x.Timeout.CheckStructure(); err != nil {
 		return fmt.Errorf("timeout certificate: %w", err)
 	}
-	for author, vote := range x.Signatures {
-		if vote == nil {
-			return missing(fmt.Sprintf("timeout vote of %q in a timeout certificate", author))
+	for _, vote := range x.Signatures {
+		if vote == nil { // the author's name is the sender's text: it is not repeated in the error
+			return missing("a timeout vote of a timeout certificate")
 		}
 	}
 	return nil

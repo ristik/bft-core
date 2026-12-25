@@ -5,9 +5,11 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-go-base/types"
 
 	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/internal/testutils/messagecases"
 )
@@ -69,4 +71,13 @@ func TestCheckStructureOfNilMessages(t *testing.T) {
 	}
 	require.NoError(t, network.CheckStructure("not a message"))
 	require.NoError(t, network.CheckStructure(nil))
+}
+
+// The last response of a shard in a recovered state is judged for its size before its certificate is compared with the shard it is filed under.
+func TestLastResponseWithAnOversizedShard(t *testing.T) {
+	long := messagecases.ShardOfBits(certification.MaxShardIDBits + 1)
+	si := &abdrc.ShardInfo{Partition: 1, UC: &types.UnicityCertificate{Version: 1, ShardTreeCertificate: types.ShardTreeCertificate{Version: 1, Shard: long}}}
+	require.ErrorIs(t, si.LastResponseIsValid(), rctypes.ErrStructure)
+	si = &abdrc.ShardInfo{Partition: 1, Shard: long, UC: &types.UnicityCertificate{Version: 1}}
+	require.ErrorIs(t, si.LastResponseIsValid(), rctypes.ErrStructure)
 }

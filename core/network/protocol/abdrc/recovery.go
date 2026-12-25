@@ -610,6 +610,12 @@ func (si *ShardInfo) LastResponseIsValid() error {
 		// the shard certified in it, the UC still carries the configuration hash of the epoch it was issued in, so
 		// it can not be compared with the one of the info here (the recovery binding checks it against the
 		// configurations of the shard, see storage.validateRecoveredShard).
+		if err := certification.CheckShardID(si.Shard); err != nil {
+			return err
+		}
+		if err := certification.CheckCertificateStructure(si.UC); err != nil {
+			return fmt.Errorf("invalid UC: %w", err)
+		}
 		if err := si.UC.IsValid(si.Partition, si.Shard, nil); err != nil {
 			return fmt.Errorf("invalid UC: %w", err)
 		}
