@@ -82,3 +82,40 @@ func TestLateCertificatesAreHeldBackAndTheNewEpochCertifiesTheShard(t *testing.T
 		requireHoldsBackFrom(t, r, r.cm.trustBase.Load().EpochStart)
 	}
 }
+
+// What a commit hands to the sender: a late certificate never, the others as before.
+func TestACommitHandsNoLateCertificateToTheSender(t *testing.T) {
+	c := newRulesClusterOf(t, q3format.Q3ConfigCheckpointConsent)
+	stays := c.roots[3]
+	stays.cm.switcher = nil // it keeps the committed record and does not switch
+	c.run()
+	require.NoError(t, c.handoff(func() abdrc.HandoffApprovalMsg { return c.plan(nil) }))
+	var start uint64
+	require.Eventually(t, func() bool {
+		record, _, ok := stays.cm.blockStore().CommittedHandoff()
+		start = record.ActivationRound
+		return ok
+	}, 30*time.Second, 20*time.Millisecond)
+	si, err := stays.cm.ShardInfo(8, types.ShardID{})
+	require.NoError(t, err)
+	stays.stop() // from here only the test writes to and reads the sink
+	stays.stop = nil
+	select {
+	case <-stays.cm.ucSink:
+	default:
+	}
+	onTime, late := sealedAt(si.LastCR, 1, start-1), sealedAt(si.LastCR, 1, start)
+	require.True(t, stays.cm.handOverCertificates(t.Context(), []*certification.CertificationResponse{late}))
+	select {
+	case batch := <-stays.cm.ucSink:
+		t.Fatalf("the commit handed %d certificate(s) to the sender, one of them late", len(batch))
+	default:
+	}
+	require.True(t, stays.cm.handOverCertificates(t.Context(), []*certification.CertificationResponse{onTime, late}))
+	select {
+	case batch := <-stays.cm.ucSink:
+		require.Equal(t, []*certification.CertificationResponse{onTime}, batch)
+	default:
+		t.Fatal("the certificate that is on time was not handed over")
+	}
+}

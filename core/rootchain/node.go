@@ -263,8 +263,9 @@ func (v *Node) sendResponse(ctx context.Context, nodeID string, cr *certificatio
 	if err := cr.IsValid(); err != nil {
 		return fmt.Errorf("invalid certification response: %w", err)
 	}
-	// every answer to a shard carries the last certificate; one from past the end of its root epoch stays here, and the shard, subscribed by
-	// its handshake or request, gets the next one with the commit that makes it
+	// every answer to a shard carries the last certificate; one from past the end of its root epoch stays here. A handshake has subscribed the
+	// node by now, so it gets the next certificate with the commit that makes it. A refused request subscribes nothing: that node gets it
+	// through an earlier subscription or its next handshake.
 	if late, ok := v.consensusManager.(lateCertificates); ok && late.WithholdLateCertificate(ctx, cr) {
 		return nil
 	}

@@ -50,3 +50,16 @@ func (x *ConsensusManager) WithholdLateCertificate(ctx context.Context, cr *cert
 func (x *ConsensusManager) sendableCertificates(ctx context.Context, certs []*certification.CertificationResponse) []*certification.CertificationResponse {
 	return slices.DeleteFunc(slices.Clone(certs), func(cr *certification.CertificationResponse) bool { return x.WithholdLateCertificate(ctx, cr) })
 }
+
+// handOverCertificates gives a commit's certificates to the sender, without the ones held back. It reports false when the node is exiting.
+func (x *ConsensusManager) handOverCertificates(ctx context.Context, certs []*certification.CertificationResponse) bool {
+	certs = x.sendableCertificates(ctx, certs)
+	if shouldSendCertificateBatch(x.params.NetworkProfileVersion, certs) {
+		select {
+		case <-ctx.Done():
+			return false
+		case x.ucSink <- certs: // trigger update to partition nodes
+		}
+	}
+	return true
+}

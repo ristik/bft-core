@@ -53,6 +53,10 @@ activation schedule at every poll. VT-07 (#1228) additionally exposes the OpenTe
 the roots (`state` is `pending`: a ScheduleActivation bound into the open VR output, or `effective`: in the committed schedule; `ab_` is the
 exporter namespace). The alert pack watches both.
 
+The roots also export the OpenTelemetry counter `ab_shard_certificate_withheld_total` (`ab_` is the exporter namespace): shard certificates a root
+did not send because their seal is at or after the start of the next root epoch. It can rise around an epoch handoff whose final record was
+committed late; the new epoch's first block certifies the shards again.
+
 ## Shard node (`component=shard`)
 
 | metric | type | labels | meaning |

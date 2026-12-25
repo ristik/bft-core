@@ -2004,13 +2004,8 @@ func (x *ConsensusManager) processQC(ctx context.Context, qc *drctypes.QuorumCer
 	x.observeVR() // the residence rule's clock starts when this root first holds a committed opening
 	// a checkpoint-started root that follows consensus names the rounds it owes from its own commits, not only from installs
 	x.continueBackfill(ctx)
-	certs = x.sendableCertificates(ctx, certs)
-	if shouldSendCertificateBatch(x.params.NetworkProfileVersion, certs) {
-		select {
-		case <-ctx.Done():
-			return nil // node is exiting certificates have been stored and we are done
-		case x.ucSink <- certs: // trigger update to partition nodes
-		}
+	if !x.handOverCertificates(ctx, certs) {
+		return nil // node is exiting certificates have been stored and we are done
 	}
 
 	if !x.pacemaker.AdvanceRoundQC(ctx, qc) {
