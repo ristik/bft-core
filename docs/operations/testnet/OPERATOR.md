@@ -109,7 +109,8 @@ join. A root whose last commit is more than 4n + 4 rounds old always waits for t
 A root that changes epoch in its running process keeps this knowledge for members who stay with the same node ID and signing key. The
 last certificates of the old epoch then count too, and the start of the new epoch counts as a commit. Rounds skipped between
 the epochs don't count as silence. Any verified message from the member in the new epoch, or its vote in a new certificate, ends the
-suspicion. A new member, or one with a new key, gets a full observation window.
+suspicion. A new member, or one with a new key, gets a full observation window. So does everybody at a root that only followed the old
+epoch, because a follower gets no votes. If the committee shrinks, a carried silence is judged by the old, longer window.
 
 This is local to each root. It changes neither the leader schedule nor messages, blocks or state. A root that restarted or recovered its
 state starts without this knowledge: its certificates show who is missing from them, but not whether that root is off or just far away. If

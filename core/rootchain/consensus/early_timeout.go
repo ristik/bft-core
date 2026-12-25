@@ -50,7 +50,7 @@ func (x *ConsensusManager) carryLeaderActivity(old *closedActivity) {
 	if err != nil {
 		return
 	}
-	previous := e.Previous(old.selector, b.ShardState.Leader, old.last)
+	previous := e.Previous(old.selector, b.ShardState.Leader, old.last, x.id)
 	if previous == nil {
 		return
 	}
