@@ -64,6 +64,8 @@ func (x *ConsensusManager) initUnicityMetrics() {
 		return 0, false
 	}})
 	m.Collector(&committeeMetrics{x})
+	x.clockOffsets = newClockOffsets()
+	m.Collector(x.clockOffsets)
 }
 
 // Report all membership values from one installed trust base, including during

@@ -16,6 +16,8 @@ const (
 	ProtocolRootTimeout         = "/ab/root-timeout/0.0.1"
 	ProtocolRootStateReq        = "/ab/root-state-req/0.0.1"
 	ProtocolRootStateResp       = "/ab/root-state-resp/0.0.1"
+	ProtocolRootCommitCertReq   = "/ab/root-commit-cert-req/1.0.0"
+	ProtocolRootCommitCertResp  = "/ab/root-commit-cert-resp/1.0.0"
 	ProtocolRootHandoffApproval = "/ab/root-handoff-approval/1.0.0"
 	ProtocolRootHandoffAbort    = "/ab/root-handoff-abort/1.0.0"
 	ProtocolRootPosControl      = "/ab/root-pos-control/1.0.0"
@@ -46,12 +48,30 @@ const (
 	RootProposalIngressShare = 4 << 20
 )
 
+// State answers (#1819). Only an answer of a root this node asked is read, one for each request. Every root has RootStateOwnBytes for its
+// answer that no other root can use, which is enough for nearly all of them. Beyond that they share RootStateSharedBytes (NewSharedBudget),
+// where one root has room for an answer of the maximum size. The same limits hold for the answers this node sends. Reading and decoding a
+// large answer can take several times its size in memory for a moment.
+//
+// A large answer needs time: it may take RootStateGrace and as long as it needs at RootStateMinRate bytes per second. A fixed deadline would
+// keep a root out for good that is far from the others.
+const (
+	RootStateOwnBytes    = 4 << 20
+	RootStateSharedBytes = 2 * abdrc.MaxStateFrame
+	RootStateGrace       = 5 * time.Second
+	RootStateMinRate     = 1 << 20
+	// RootStateStrangers is how many answers at a time go to peers that are no root of this or an adjacent epoch: followers, for instance.
+	RootStateStrangers = 2
+)
+
 // RootConsensusGate is what the root consensus network asks the consensus manager about the authenticated sender of a frame, before
 // reading it: KnownRoot, a root of the installed committee or of the staged successor; EligibleProposer, the leader of the current or the
-// next round. Both must be cheap and safe for concurrent use. Until a gate is set, no proposal is admitted.
+// next round; AwaitsState, a root this node has asked for its state and that has not answered yet: a call that returns true uses the request
+// up. All must be cheap and safe for concurrent use. Until a gate is set, no proposal and no state answer is admitted.
 type RootConsensusGate interface {
 	KnownRoot(id peer.ID) bool
 	EligibleProposer(id peer.ID) bool
+	AwaitsState(id peer.ID) bool
 }
 
 type rootGate struct {
@@ -66,6 +86,11 @@ func (g *rootGate) knownRoot(id peer.ID) bool {
 func (g *rootGate) eligibleProposer(id peer.ID) bool {
 	p := g.gate.Load()
 	return p != nil && (*p).EligibleProposer(id)
+}
+
+func (g *rootGate) awaitsState(id peer.ID) bool {
+	p := g.gate.Load()
+	return p != nil && (*p).AwaitsState(id)
 }
 
 // SetRootConsensusGate sets the admission and priority of received proposals of a root consensus network (NewLibP2RootConsensusNetwork);
@@ -99,7 +124,10 @@ func NewLibP2RootConsensusNetwork(self *Peer, capacity uint, sendTimeout time.Du
 		{ProtocolID: ProtocolRootVote, Timeout: sendTimeout, MsgType: abdrc.VoteMsg{}, Retries: consensusSendRetries},
 		{ProtocolID: ProtocolRootTimeout, Timeout: sendTimeout, MsgType: abdrc.TimeoutMsg{}, Retries: consensusSendRetries},
 		{ProtocolID: ProtocolRootStateReq, Timeout: sendTimeout, MsgType: abdrc.StateRequestMsg{}},
-		{ProtocolID: ProtocolRootStateResp, Timeout: sendTimeout, MsgType: abdrc.StateMsg{}},
+		{ProtocolID: ProtocolRootStateResp, Timeout: max(sendTimeout, RootStateGrace), MinRate: RootStateMinRate, MaxFrameSize: abdrc.MaxStateFrame,
+			Limit: NewSendLimit(n.rootGate.knownRoot, RootStateStrangers, NewSharedBudget(RootStateSharedBytes, RootStateOwnBytes)), MsgType: abdrc.StateMsg{}},
+		{ProtocolID: ProtocolRootCommitCertReq, Timeout: sendTimeout, MsgType: abdrc.CommitCertRequestMsg{}},
+		{ProtocolID: ProtocolRootCommitCertResp, Timeout: sendTimeout, MaxFrameSize: abdrc.MaxCommitCertFrame, MsgType: abdrc.CommitCertMsg{}},
 		{ProtocolID: ProtocolRootHandoffApproval, Timeout: approvalTimeout, MsgType: abdrc.HandoffApprovalMsg{}},
 		{ProtocolID: ProtocolRootHandoffAbort, Timeout: approvalTimeout, MsgType: abdrc.HandoffAbortApprovalMsg{}},
 		{ProtocolID: ProtocolRootPosControl, Timeout: approvalTimeout, MsgType: abdrc.PosControlSubmissionMsg{}},
@@ -133,12 +161,29 @@ func NewLibP2RootConsensusNetwork(self *Peer, capacity uint, sendTimeout time.Du
 			MaxFrameSize: MaxRootTimeoutFrame,
 		},
 		{
-			ProtocolID: ProtocolRootStateReq,
-			TypeFn:     func() any { return &abdrc.StateRequestMsg{} },
+			ProtocolID:   ProtocolRootStateReq,
+			TypeFn:       func() any { return &abdrc.StateRequestMsg{} },
+			MaxFrameSize: abdrc.MaxStateRequestFrame,
 		},
 		{
-			ProtocolID: ProtocolRootStateResp,
-			TypeFn:     func() any { return &abdrc.StateMsg{} },
+			ProtocolID:   ProtocolRootStateResp,
+			TypeFn:       func() any { return &abdrc.StateMsg{} },
+			AdmitPeer:    n.rootGate.awaitsState,
+			MaxFrameSize: abdrc.MaxStateFrame,
+			Ingress:      NewSharedBudget(RootStateSharedBytes, RootStateOwnBytes),
+			Grace:        RootStateGrace,
+			MinRate:      RootStateMinRate,
+			OneFrame:     true,
+		},
+		{
+			ProtocolID:   ProtocolRootCommitCertReq,
+			TypeFn:       func() any { return &abdrc.CommitCertRequestMsg{} },
+			MaxFrameSize: abdrc.MaxStateRequestFrame,
+		},
+		{
+			ProtocolID:   ProtocolRootCommitCertResp,
+			TypeFn:       func() any { return &abdrc.CommitCertMsg{} },
+			MaxFrameSize: abdrc.MaxCommitCertFrame,
 		},
 		{
 			ProtocolID: ProtocolRootHandoffApproval,

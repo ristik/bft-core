@@ -33,11 +33,37 @@ type HistoricalTrustBases interface {
 	ByEpoch(epoch uint64) (trusthistorystore.Record, error)
 }
 
+// The largest encodings of the recovery messages. Every root refuses a larger frame before it reads the payload.
+//
+// A state answer always holds the committed head, the certified blocks above it and the block it was asked for. In a running chain these are
+// three blocks, each at most MaxProposalFrame. MaxStateFrame has room for a fourth. Other blocks without a certificate take a small, fixed
+// part of it (storage.BlockStore.RecoveryAnswer).
+const (
+	MaxStateRequestFrame = 1 << 10
+	MaxStateFrame        = 4 * MaxProposalFrame
+	MaxCommitCertFrame   = 256 << 10
+)
+
+// CommitCertRequestMsg asks a root for the certificate that commits its last committed block.
+type CommitCertRequestMsg struct {
+	_      struct{} `cbor:",toarray"`
+	NodeId string   // the node that asks: the answer is sent to it
+}
+
+// CommitCertMsg answers a CommitCertRequestMsg.
+type CommitCertMsg struct {
+	_        struct{} `cbor:",toarray"`
+	CommitQc *rctypes.QuorumCert
+}
+
 type StateRequestMsg struct {
 	_ struct{} `cbor:",toarray"`
 	// ID of the node which requested the state, ie response should
 	// be sent to that node
 	NodeId string
+	// Round of the certificate it recovers to, zero without one. The block of this round is part of the answer even if the
+	// root that answers does not know the certificate.
+	Round uint64
 }
 
 type CommittedBlock struct {
@@ -610,6 +636,12 @@ func (si *ShardInfo) LastResponseIsValid() error {
 		// the shard certified in it, the UC still carries the configuration hash of the epoch it was issued in, so
 		// it can not be compared with the one of the info here (the recovery binding checks it against the
 		// configurations of the shard, see storage.validateRecoveredShard).
+		if err := certification.CheckShardID(si.Shard); err != nil {
+			return err
+		}
+		if err := certification.CheckCertificateStructure(si.UC); err != nil {
+			return fmt.Errorf("invalid UC: %w", err)
+		}
 		if err := si.UC.IsValid(si.Partition, si.Shard, nil); err != nil {
 			return fmt.Errorf("invalid UC: %w", err)
 		}

@@ -26,6 +26,7 @@ const (
 var (
 	errVoteInfoIsNil         = errors.New("vote info is nil")
 	errLedgerCommitInfoIsNil = errors.New("ledger commit info is nil")
+	errQuorumCertIsNil       = errors.New("quorum certificate is nil")
 	errInvalidRoundInfoHash  = errors.New("round info hash is missing")
 )
 
@@ -257,6 +258,9 @@ func (x *QuorumCert) GetCommitRound() uint64 {
 }
 
 func (x *QuorumCert) IsValid() error {
+	if x == nil {
+		return errQuorumCertIsNil
+	}
 	if x.VoteInfo == nil {
 		return errVoteInfoIsNil
 	}

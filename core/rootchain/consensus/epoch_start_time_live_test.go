@@ -22,7 +22,7 @@ import (
 // the chain goes on without waiting for the clocks. The request the shard signed on its certificate of the old epoch is certified nowhere;
 // one on the new certificate is.
 func TestLiveTheFirstBlockOfAnEpochIsLaterThanTheEpochBefore(t *testing.T) {
-	const ahead = 25
+	const ahead = rctypes.MaxClockSkewSeconds - 1
 	c := newRulesClusterOf(t, q3format.Q3ConfigDerived)
 	var mu sync.Mutex
 	var end, refused uint64 // the last time of epoch 1, and the round of the first block that kept it

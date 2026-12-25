@@ -1,6 +1,8 @@
 package network
 
 import (
+	"errors"
+	"math"
 	"sync"
 	"sync/atomic"
 
@@ -24,7 +26,10 @@ type IngressBudget struct {
 	usedGeneral int64
 	// ownShare is what every peer without priority may hold in frames of its own, outside the global budget (SetOwnShare)
 	ownShare int64
-	own      map[peer.ID]int64
+	ownHeld  map[peer.ID]int64
+	// own is what every peer of a shared budget (NewSharedBudget) has for itself; general is what they share
+	own      int64
+	shared   bool
 	priority atomic.Pointer[func(peer.ID) bool]
 	peers    map[peer.ID]int64
 	queued   map[any]ingressCharge
@@ -40,7 +45,7 @@ type ingressCharge struct {
 
 // NewIngressBudget is a budget of global bytes in flight and queued, of which one peer may hold at most perPeer.
 func NewIngressBudget(global, perPeer int64) *IngressBudget {
-	return &IngressBudget{global: global, perPeer: perPeer, general: global, peers: make(map[peer.ID]int64), own: make(map[peer.ID]int64), queued: make(map[any]ingressCharge)}
+	return &IngressBudget{global: global, perPeer: perPeer, general: global, peers: make(map[peer.ID]int64), ownHeld: make(map[peer.ID]int64), queued: make(map[any]ingressCharge)}
 }
 
 // NewProtectedIngressBudget is NewIngressBudget with protected of the global bytes kept for the peers SetPriority names: the other peers
@@ -50,6 +55,18 @@ func NewProtectedIngressBudget(global, protected, perPeer int64) *IngressBudget 
 	b.general = global - max(0, min(protected, global))
 	return b
 }
+
+// NewSharedBudget is a budget in which every peer has own bytes for itself, which no other peer can use, and all share the shared ones. A
+// peer may hold at most as many of the shared bytes as are still free: one peer gets a half of them, two get a third each, and some are
+// always left for the next. Received frames are not charged by their declared length but in steps, as their bytes arrive.
+func NewSharedBudget(shared, own int64) *IngressBudget {
+	b := NewIngressBudget(math.MaxInt64, own+shared/2)
+	b.general, b.own, b.shared = shared, own, true
+	return b
+}
+
+// chargeStep is how many bytes of a received frame a shared budget reserves at a time, before they are read.
+const chargeStep = 1 << 20
 
 // SetPriority sets the peers a protected share is kept for (nil: none). It must be cheap and safe for concurrent use: it is asked for
 // every frame, before its payload is read.
@@ -72,11 +89,14 @@ func (b *IngressBudget) prioritized(p peer.ID) bool {
 
 // reserve reserves n bytes for a frame of p; ok is false (and nothing is reserved) when they do not fit.
 func (b *IngressBudget) reserve(p peer.ID, n int64) (c ingressCharge, ok bool) {
+	if b.shared {
+		return b.reserveShared(p, n)
+	}
 	general := b.general < b.global && !b.prioritized(p) // outside the lock: the priority function may take its own
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if general && n >= 0 && n <= b.ownShare-b.own[p] {
-		b.own[p] += n
+	if general && n >= 0 && n <= b.ownShare-b.ownHeld[p] {
+		b.ownHeld[p] += n
 		return ingressCharge{peer: p, n: n, own: true}, true
 	}
 	if n < 0 || n > b.global-b.used || n > b.perPeer-b.peers[p] || (general && n > b.general-b.usedGeneral) {
@@ -90,6 +110,33 @@ func (b *IngressBudget) reserve(p peer.ID, n int64) (c ingressCharge, ok bool) {
 	return ingressCharge{peer: p, n: n, general: general}, true
 }
 
+func (b *IngressBudget) reserveShared(p peer.ID, n int64) (ingressCharge, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	held := b.peers[p]
+	if n < 0 || n > b.perPeer-held {
+		return ingressCharge{}, false
+	}
+	over := max(0, held+n-b.own)
+	used := b.usedGeneral + over - max(0, held-b.own)
+	if over > max(0, held-b.own) && over > b.general-used {
+		return ingressCharge{}, false
+	}
+	b.used, b.usedGeneral, b.peers[p] = b.used+n, used, held+n
+	return ingressCharge{peer: p, n: n}, true
+}
+
+var errIngressBudget = errors.New("ingress budget exhausted")
+
+// grow adds n bytes to a reservation.
+func (b *IngressBudget) grow(c *ingressCharge, n int64) error {
+	if _, ok := b.reserve(c.peer, n); !ok {
+		return errIngressBudget
+	}
+	c.n += n
+	return nil
+}
+
 func (b *IngressBudget) release(c ingressCharge) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -98,12 +145,15 @@ func (b *IngressBudget) release(c ingressCharge) {
 
 func (b *IngressBudget) releaseLocked(c ingressCharge) {
 	if c.own {
-		if b.own[c.peer] -= c.n; b.own[c.peer] <= 0 {
-			delete(b.own, c.peer)
+		if b.ownHeld[c.peer] -= c.n; b.ownHeld[c.peer] <= 0 {
+			delete(b.ownHeld, c.peer)
 		}
 		return
 	}
 	b.used -= c.n
+	if held := b.peers[c.peer]; b.shared {
+		b.usedGeneral -= max(0, held-b.own) - max(0, held-c.n-b.own)
+	}
 	if c.general {
 		b.usedGeneral -= c.n
 	}
@@ -136,7 +186,7 @@ func (b *IngressBudget) Used() int64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	used := b.used
-	for _, n := range b.own {
+	for _, n := range b.ownHeld {
 		used += n
 	}
 	return used

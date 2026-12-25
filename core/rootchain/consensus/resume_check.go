@@ -135,7 +135,7 @@ func (x *ConsensusManager) pollResumeState(ctx context.Context, now time.Time) {
 		rc.asked[p] = true
 	}
 	rc.mu.Unlock()
-	if err := x.net.Send(ctx, &abdrc.StateRequestMsg{NodeId: x.id.String()}, peers...); err != nil {
+	if err := x.askForState(ctx, peers); err != nil {
 		x.log.DebugContext(ctx, "resume cross-check: asking the peers for their committed state", logger.Error(err))
 	}
 }

@@ -209,6 +209,12 @@ func (v *Node) partitionMsgLoop(ctx context.Context) error {
 			if !ok {
 				return fmt.Errorf("partition channel closed")
 			}
+			// the network refuses a message that lacks a part or carries an oversized identifier right after decoding; this is the same
+			// check for every other network a node is given, before anything reads the message
+			if err := network.CheckStructure(msg); err != nil {
+				v.log.WarnContext(ctx, fmt.Sprintf("dropping a malformed %T", msg), logger.Error(err))
+				continue
+			}
 			v.log.LogAttrs(ctx, logger.LevelTrace, fmt.Sprintf("received %T", msg), logger.Data(msg))
 			if err := v.handlePartitionMsg(ctx, msg); err != nil {
 				v.log.WarnContext(ctx, fmt.Sprintf("processing %T", msg), logger.Error(err))
@@ -244,6 +250,13 @@ func (v *Node) handlePartitionMsg(ctx context.Context, msg any) (rErr error) {
 	}
 }
 
+// lateCertificates is the consensus manager's say on whether a shard certificate may leave the root.
+type lateCertificates interface {
+	WithholdLateCertificate(context.Context, *certification.CertificationResponse) bool
+}
+
+var _ lateCertificates = (*consensus.ConsensusManager)(nil)
+
 func (v *Node) sendResponse(ctx context.Context, nodeID string, cr *certification.CertificationResponse) error {
 	ctx, span := v.tracer.Start(ctx, "node.sendResponse")
 	defer span.End()
@@ -255,6 +268,12 @@ func (v *Node) sendResponse(ctx context.Context, nodeID string, cr *certificatio
 
 	if err := cr.IsValid(); err != nil {
 		return fmt.Errorf("invalid certification response: %w", err)
+	}
+	// every answer to a shard carries the last certificate; one from past the end of its root epoch stays here. A handshake has subscribed the
+	// node by now, so it gets the next certificate with the commit that makes it. A refused request subscribes nothing: that node gets it
+	// through an earlier subscription or its next handshake.
+	if late, ok := v.consensusManager.(lateCertificates); ok && late.WithholdLateCertificate(ctx, cr) {
+		return nil
 	}
 	governed := v.qualityScope != nil && v.qualityScope(cr.Partition, cr.Shard)
 	cr, err = prepareResponseQuality(cr, governed, v.qualityLookup)

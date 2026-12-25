@@ -1042,6 +1042,11 @@ func (x *BlockStore) GetState() (*abdrc.StateMsg, error) {
 	return x.tree().recoveryState()
 }
 
+// RecoveryAnswer is the state for a root that asks for it and has a certificate for the block of round.
+func (x *BlockStore) RecoveryAnswer(round uint64) (*abdrc.StateMsg, error) {
+	return x.tree().recoveryAnswer(round)
+}
+
 // GetStatusState reads the published state for operator status endpoints.
 func (x *BlockStore) GetStatusState() (*abdrc.StateMsg, error) {
 	return x.tree().CurrentState()
