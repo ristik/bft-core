@@ -155,7 +155,7 @@ func VerifySigning(bundle Bundle, old *types.RootTrustBaseV1, cfg votesig.Config
 // control state the record committed, and the complete shard tree under the committed root, with the local shard's own
 // configuration hash. It is the part of Verify that does not depend on the successor body's version, so the V2 and V3 bundles share it.
 func VerifySnapshot(proof handoff.OldCommitProof, v handoff.VerifiedRecord, s *abdrc.CommittedBlock, partition types.PartitionID, shard types.ShardID, shardConfHash []byte) (abdrc.ShardInfo, error) {
-	if s == nil || s.Block == nil || s.Control == nil || s.CommitQc == nil || s.CommitQc.LedgerCommitInfo == nil ||
+	if s.CheckStructure() != nil || s.Control == nil || s.CommitQc == nil || s.CommitQc.LedgerCommitInfo == nil ||
 		s.Block.Epoch != v.SignerEpoch || s.Block.Round != v.CommitSealRound || !s.Control.Matches(proof.Record) ||
 		!bytes.Equal(s.Control.Digest(), v.ControlDigest[:]) || !bytes.Equal(s.CommitQc.LedgerCommitInfo.Hash, v.StateRoot[:]) {
 		return abdrc.ShardInfo{}, ErrBundle

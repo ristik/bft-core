@@ -899,7 +899,8 @@ def provision_scope(network, epoch):
     certified = json.loads(result.stdout)
     if not certified or certified['rootEpoch'] != epoch:
         return None
-    return {'rootEpoch': epoch, 'shardEpoch': network['shardEpoch'] or certified['shardEpoch'] + 1}
+    # a stored --shard-epoch the chain has passed can never be elected; the authority has one lifetime
+    return {'rootEpoch': epoch, 'shardEpoch': max(network['shardEpoch'] or 0, certified['shardEpoch'] + 1)}
 
 
 def recovery_scope():
@@ -960,7 +961,7 @@ def configure_authority(k):
          '--evm-authority-node-info', f'{d.name}/node-info.json')
 
 
-def link_authority(*, limit=60, refresh_offer=None, progress=None, usual=None):
+def link_authority(*, limit=60, refresh_offer=None, progress=None, usual=None, hint=''):
     d = auth_dir()
 
     def linked():
@@ -971,7 +972,7 @@ def link_authority(*, limit=60, refresh_offer=None, progress=None, usual=None):
                 refresh_offer()
             return None
 
-    wait_for('the long-lived authority container', linked, limit=limit, progress=progress, usual=usual)
+    wait_for('the long-lived authority container' + hint, linked, limit=limit, progress=progress, usual=usual)
     stamp_authority(d)
     if not read(CONFIG).get('evmAuthority'):
         configure_authority(slot())
@@ -1548,8 +1549,13 @@ def node(a, pins):
                 view = root_status()
                 if view and view['activeEpoch'] > epoch:
                     # the scope is read at `epoch` only, so it can no longer come; the next start reads the current epoch
+                    stored = ''
+                    if n['rootEpoch'] is not None:
+                        # a stored --root-epoch would be read again by every later start
+                        write(HOME/'network.json', json.dumps({**n, 'rootEpoch': None}).encode())
+                        stored = ' (the stored --root-epoch is dropped)'
                     raise RuntimeError(f'the local root is at epoch {view["activeEpoch"]}, past the epoch {epoch} this first start '
-                                       'began with; starting over')
+                                       f'began with{stored}; starting over')
                 return provision_scope(n, epoch)
 
             scope = waiting('the locally verified initial root and shard scope', initial_scope, 3600 if checkpoint_voter else 300)
@@ -1566,10 +1572,13 @@ def node(a, pins):
                 write(HOME/'checkpoint-root-signing-id', signing_id.encode())
                 root_args += ['--retained-signing-store', signing_id]
             write(HOME/'authority-scope.json', json.dumps(scope).encode())
+            # once the authority's lifetime has started, a lost one must not be started again
+            hint = '' if (d/'lifetime').exists() else ' (start the authority container if it is not running)'
             if checkpoint_voter:
-                link_authority(limit=None, refresh_offer=lambda: refresh_checkpoint_offer(n), progress=Progress(procs), usual=3600)
+                link_authority(limit=None, refresh_offer=lambda: refresh_checkpoint_offer(n), progress=Progress(procs), usual=3600,
+                               hint=hint)
             else:
-                link_authority(limit=None, progress=Progress(procs), usual=60)
+                link_authority(limit=None, progress=Progress(procs), usual=60, hint=hint)
             stop('root')
         else:
             if checkpoint_voter:

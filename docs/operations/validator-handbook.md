@@ -689,6 +689,8 @@ For a new identity, one `validator apply` run submits the following transactions
 4. The authority pins its PoS policy to that identity. `ElectionPolicy.admitDelegation` records the same binding for this custody generation.
 5. The first bond makes the identity eligible for election. The default is the custody minimum (100 test UCT on regen12). Use `--bond` in base units and `--withdrawal` on the initial application to change these defaults. Keep the same settings on retries.
 
+On a deployment that supports top-ups, every 10 UCT of stake gives one vote, up to 20 votes for 200 UCT. You may start with fewer votes than your stake gives. Later elections can add votes, but how many depends on the other members, so some of your stake may stay without votes. `ubft validator status` prints the votes and the stake (`principal`, in base units) of every seat.
+
 To increase an existing bond on a deployment that supports top-ups, read the live principal from `validator status`. For example, to raise 100 UCT to 110 UCT, preview the payment first.
 
 ```bash
@@ -824,6 +826,20 @@ ubft validator upgrade --rpc "$RPC_URL" --json --exit-code
 Stage a verified, compatible release before the scheduled root epoch, and coordinate the restart of the affected services and authorities with the Foundation. An unsupported rule fences the component at activation. Follow the release instructions for the authority process and its in-memory key.
 
 `validator status` reports previous and current base fee floor, change denominator and collector, and the effective EVM block. Fee changes come from certified registry state at the parent. Leave the startup collector at the release value. Watch the live fee and committee limit changes in `ubft governance list --rpc "$RPC_URL"` and verify the effective values through status.
+
+### Time synchronisation
+
+Every host that runs a root, shard node or authority must keep its clock synchronised (NTP, for example `chrony` or `systemd-timesyncd`). A block carries its proposer's clock time, and a root does not vote for a block whose time is more than 5 seconds ahead of its own clock. A root that is more than 5 seconds behind stops voting; one that is more than 5 seconds ahead has its own leader turns time out. No restart is needed after the clock is corrected.
+
+Check with `timedatectl` (`System clock synchronized: yes`) or `chronyc tracking`, and with `ubft validator doctor`, which fails above 2 seconds against the RPC server. Use several time sources and alert on a host that loses synchronisation.
+
+Each root also compares the block time of other roots' proposals with its own clock (`unicity_root_proposal_clock_offset_seconds`, alert [UnicityRootClockSkew](monitoring/runbooks.md#unicityrootclockskew)) and logs a warning when two measurements in a row agree on 2 seconds or more. If it says this root's own clock is probably wrong, fix this host. If it names another root, tell that root's operator.
+
+### Registry events that no log shows
+
+The protocol itself calls the validator registry and its custody contract at the start of EVM blocks, to apply root records and to run the election. These system calls are not transactions and have no receipt ([ADR 0004](../adr/0004-reth-system-call-fee-profile.md)). Events emitted during them appear in no transaction or block receipt, in no `eth_getLogs` answer and not in the block's logs bloom, so an explorer or indexer never sees them.
+
+This always applies to `OutputReserved`, `OutputAcknowledged`, `OutputRejected` and `ModuleStalled`. `ChangeBound`, `ModuleFaulted` and `OutputPublished` can come from either side: they are hidden when a system call emits them and visible when an ordinary transaction does, such as `publish` or a governance `execute`. Events of ordinary transactions are visible as usual. A missing log therefore does not mean that nothing happened. Read the state instead: `ubft validator status` (module health, open output, record cursor), `ubft governance list` (changes and the output each is bound to) or the registry views `health`, `openOutput`, `output`, `change` and `recordCursor`.
 
 ### Root database durability
 
@@ -1046,7 +1062,7 @@ ubft validator exit
 ubft validator status --custody "$CUSTODY" --json --exit-code
 ```
 
-On PoS, `validator exit` calls `StakeCustody.requestRetirement`. The request excludes the identity from subsequent elections. A result already reserved can delay exclusion. Keep serving until the committee has excluded your identity through an acknowledged handoff. Wait for closure, the HolderRetirement record and custody's maturity gates. With the default withdrawal address, the operator account can then mature and claim. A different withdrawal address must claim its own credit through custody.
+On PoS, `validator exit` calls `StakeCustody.requestRetirement`. The next elections try to take the validator out. An exit can wait until another validator takes the place, because a smaller committee may tolerate fewer failures. Keep the validator running until then, and the stake stays locked. `ubft validator status` says so in the line `stake status`. A result already reserved can also delay the exit. Keep serving until the committee has excluded your identity through an acknowledged handoff. Wait for closure, the HolderRetirement record and custody's maturity gates. With the default withdrawal address, the operator account can then mature and claim. A different withdrawal address must claim its own credit through custody.
 
 Before stopping the nodes, verify that the next committee no longer needs them.
 

@@ -340,7 +340,7 @@ func TestUngatedRoundNeverTakesTheFinalityGate(t *testing.T) {
 	require.NoError(t, err)
 
 	disseminator := newBroadcastDisseminator()
-	require.NoError(t, disseminator.Publish(ctx, 1, block))
+	require.NoError(t, publishedBy{disseminator, leader}.Publish(ctx, 1, block))
 	signer, err := abcrypto.NewInMemorySecp256K1Signer()
 	require.NoError(t, err)
 	sub := &recordingSubmitter{}

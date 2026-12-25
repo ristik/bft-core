@@ -98,10 +98,18 @@ func (x *ConsensusManager) serveCut(ctx context.Context, request frontiertranspo
 		return nil, err
 	}
 	var committed uint64
+	withheld := false
 	for {
 		cut, readErr := x.blockStore().ReadFrontierCutSnapshot(request.Context.PartitionID, shard)
 		if readErr == nil {
 			committed = cut.RootRound
+			// a certificate from past the end of its root epoch is not served; logged and counted once a request
+			if x.sealedPastEpochEnd(cut.LastCR) {
+				if !withheld {
+					withheld = x.WithholdLateCertificate(ctx, cut.LastCR)
+				}
+				readErr = fmt.Errorf("%w: LastCR is sealed past its root epoch", ErrFrontierUnavailable)
+			}
 		}
 		if readErr == nil && cut.RootRound >= request.Floor {
 			var binding [32]byte

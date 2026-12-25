@@ -48,9 +48,9 @@ func TestBlockDisseminationFollowsTheInstalledAssignment(t *testing.T) {
 
 	leaderDiss, err := shardnode.NewNetDisseminatorFrom(leader, obsv, active)
 	require.NoError(t, err)
-	retainedDiss, err := shardnode.NewNetDisseminator(retained, obsv, nil)
+	retainedDiss, err := shardnode.NewNetDisseminator(retained, obsv, []peer.ID{leader.ID()})
 	require.NoError(t, err)
-	successorDiss, err := shardnode.NewNetDisseminator(successor, obsv, nil)
+	successorDiss, err := shardnode.NewNetDisseminator(successor, obsv, []peer.ID{leader.ID()})
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -64,7 +64,7 @@ func TestBlockDisseminationFollowsTheInstalledAssignment(t *testing.T) {
 	await := func(d *shardnode.NetDisseminator, round uint64, within time.Duration) error {
 		c, cancel := context.WithTimeout(ctx, within)
 		defer cancel()
-		_, err := d.Await(c, round)
+		_, err := d.Await(c, round, leader.ID().String())
 		return err
 	}
 	require.NoError(t, leaderDiss.Publish(ctx, 1, block))

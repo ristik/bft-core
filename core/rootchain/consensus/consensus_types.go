@@ -13,6 +13,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
+	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootevidence"
 	"github.com/unicitynetwork/bft-core/core/trustbase/history"
 	"github.com/unicitynetwork/bft-core/core/trustbase/store"
@@ -23,8 +24,8 @@ const (
 	// LocalTimeout is the initial pacemaker deadline in milliseconds for every root profile.
 	LocalTimeout  = 3000
 	HashAlgorithm = crypto.SHA256
-	// MaxClockSkew is the DEV live-voting tolerance for UC seal time.
-	MaxClockSkew = 30 * time.Second
+	// MaxClockSkew is the live-voting tolerance for UC seal time.
+	MaxClockSkew = drctypes.MaxClockSkewSeconds * time.Second
 )
 
 type (
