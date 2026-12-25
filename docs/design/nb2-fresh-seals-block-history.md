@@ -11,6 +11,8 @@ Whoever later holds a quorum of the keys of a retired root committee can sign a 
 
 **Assumptions.** The current root committee and the previous one have an honest quorum. The previous epoch counts without a time limit. **Aggregator data availability is assumed: every shard keeps every leaf and serves a proof for it.** Certified EVM execution, single spending and the wallet's secret are as in v1.1 §1.
 
+The genesis allocation is trusted, and for the registry that includes that it holds no block-history word (§3.1).
+
 **Unchanged.** Root consensus, the trust-base entries, the SDK token and proof formats, the signed mint, transfer and burn bytes, the redemption ID, segments and gap proofs, fees.
 
 ## 2. The fresh flag of `CERT_BATCH_V2`
@@ -37,7 +39,7 @@ Fixed words are `F(name) = keccak256(UTF8("unicity.seal-registry/" || name))`. T
 | epoch record `(e, 0)` | `keccak256(abi.encode(F("history.epoch"), uint256(e), uint256(0)))` | root stored when epoch `e` was installed |
 | epoch record `(e, 1)` | `keccak256(abi.encode(F("history.epoch"), uint256(e), uint256(1)))` | count stored with it; zero means no record |
 
-All are absent at genesis.
+All are absent at genesis. This matters most for the epoch records: `blockInHistory` believes a record that is there, so one that came with the genesis allocation would prove blocks that never existed, until its epoch is installed or for good. Whoever trusts the genesis trusts that there is none. The check is exact and already in place: a bft-core node, and the genesis tool's verification, build the registry's account again from the root genesis and the profile and refuse an allocation whose code or storage differs in any word.
 
 ### 3.2 The tree
 
@@ -226,7 +228,11 @@ unicity_getBlockHistoryProofV1(blockNumber, epoch?) →
   { epoch, count, root, blockHash, siblings: [32 × DATA32] }
 ```
 
-Without `epoch` the node picks the earliest recorded epoch whose count exceeds the block number. It answers from the block hashes it holds. An unknown block or no covering record is an error. `blockNumber` and `epoch` are JSON numbers or hex quantities; `epoch` and `count` in the answer are JSON numbers. The answer is untrusted: the caller checks it against the registry.
+Without `epoch` the node picks the earliest recorded epoch whose count exceeds the block number. An unknown block or no covering record is an error. `blockNumber` and `epoch` are JSON numbers or hex quantities; `epoch` and `count` in the answer are JSON numbers. The answer is untrusted: the caller checks it against the registry.
+
+A path is made from the hashes of all blocks the record covers, back to block 0, and not only from those around the requested block. So a node that started from a checkpoint and lacks the earlier blocks can't answer, and says so with an error; asking it again doesn't help. The wallet needs a node or an archive with the full history. The registry doesn't depend on this: its frontier words are part of the checkpoint's state, so such a node executes and checks every `open` like any other.
+
+The first query after a node starts hashes the whole chain, which can take a while. The node does this in the background and meanwhile answers at once with an error of its own that means "not ready yet, retry". It is a temporary state, so the caller must be able to tell it from the lasting errors above; the wallet waits and asks again, or asks another node.
 
 ## 7. Wording for the yellowpaper
 
