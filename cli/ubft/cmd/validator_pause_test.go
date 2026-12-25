@@ -77,7 +77,10 @@ func TestPauseLine(t *testing.T) {
 	assessment.Samples = 32
 	require.Contains(t, r.pauseLine(), "not enough observations (vote collectors with enough samples hold 4 of 8 votes)")
 	assessment.CollectorWeight = 5
-	require.Contains(t, r.pauseLine(), "the validators judged healthy hold no more than half of the votes, and no single group of vote collectors explains the failures")
+	require.Contains(t, r.pauseLine(), "the validators judged healthy hold no more than half of the votes, and no single small group of vote collectors explains it")
+	assessment.Historical = true // the votes of that committee aren't known, so a lack of collector samples can't be ruled out
+	require.Contains(t, r.pauseLine(), "hold no more than half of the votes. Joins")
+	assessment.Historical = false
 
 	r.ElectionsPaused.Complete = false
 	require.Contains(t, r.pauseLine(), "progress 700 or earlier (older elections unknown), at least 2 election(s) in a row")

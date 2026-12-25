@@ -287,7 +287,7 @@ class Rehearsal:
 
     def run(self):
         r, rec = self.r, self.rec
-        # The first joiner enrolls in the genesis epoch: an election that changes nothing starts no new one.
+        # The first joiner enrolls in the genesis epoch: an election that changes nothing starts no new epoch.
         for n, weight in enumerate((1, 1, 2), 5):
             epoch = self.seat(n, weight * UNIT_WEI, ENTRY_VOTES[n - 5])
 

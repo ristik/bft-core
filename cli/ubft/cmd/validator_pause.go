@@ -107,7 +107,11 @@ func pauseReason(q *vrclient.QualityOverview) string {
 	if !a.Historical && total != 0 && a.CollectorWeight <= total/2 {
 		return fmt.Sprintf("not enough observations (vote collectors with enough samples hold %d of %d votes)", a.CollectorWeight, total)
 	}
-	return "the validators judged healthy hold no more than half of the votes, and no single group of vote collectors explains the failures"
+	const few = "the validators judged healthy hold no more than half of the votes"
+	if a.Historical {
+		return few // the votes of that committee are unknown here, so its collectors may have had too few samples
+	}
+	return few + ", and no single small group of vote collectors explains it"
 }
 
 // countedLine names the members the last election counted without one group of vote collectors, or is empty if it needed none.
@@ -129,5 +133,5 @@ func countedLine(q *vrclient.QualityOverview) string {
 	if a.Historical {
 		where = "counted members at seats " + strings.Join(names, ", ") + " of that committee"
 	}
-	return where + ": healthy without the turns that one group of vote collectors explains, so the election did not pause"
+	return where + ": they serve well apart from root turns lost at one small group of vote collectors, so the election did not pause"
 }
