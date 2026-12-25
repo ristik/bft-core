@@ -377,7 +377,10 @@ func (s *Store) putJournalCandidate(ctx context.Context, c Context, limits Journ
 	if err != nil {
 		return err
 	}
-	if len(v.Hash) != sha256.Size || len(v.StateRoot) != sha256.Size || len(v.ParentHash) != sha256.Size || len(v.ParentState) != sha256.Size || len(v.Raw) == 0 || len(v.Raw) > MaxCandidateBytes || v.Number == 0 || v.Round == 0 || v.Number != v.ParentNumber+1 {
+	if len(v.Raw) > MaxCandidateBytes {
+		return fmt.Errorf("%w: %d bytes, limit %d", ErrCandidateTooLarge, len(v.Raw), MaxCandidateBytes)
+	}
+	if len(v.Hash) != sha256.Size || len(v.StateRoot) != sha256.Size || len(v.ParentHash) != sha256.Size || len(v.ParentState) != sha256.Size || len(v.Raw) == 0 || v.Number == 0 || v.Round == 0 || v.Number != v.ParentNumber+1 {
 		return ErrBounds
 	}
 	if v.AuthorizingUC == nil || v.AuthorizingTR == nil {
@@ -629,6 +632,9 @@ func (s *Store) putJournalCandidate(ctx context.Context, c Context, limits Journ
 					return err
 				}
 			}
+		}
+		if int64(len(key)+len(raw)) > limits.Bytes {
+			return fmt.Errorf("%w: the entry has %d bytes, the whole journal %d", ErrCandidateTooLarge, len(key)+len(raw), limits.Bytes)
 		}
 		if count >= limits.Candidates || observed > limits.Observations || n+int64(len(key)+len(raw)) > limits.Bytes {
 			return journalFull(limits, int64(len(key)+len(raw)))

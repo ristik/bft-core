@@ -799,6 +799,7 @@ func (a *Adapter) buildDerived(ctx context.Context, p shardnode.RoundParams, der
 	sealAttrs := UnicityPayloadAttributes{
 		PayloadAttributesV3: attrs,
 		Commitment:          data32(derived.Commitment),
+		WithoutTransactions: p.WithoutTransactions,
 	}
 
 	state := ForkchoiceStateV1{HeadBlockHash: parentHash32, SafeBlockHash: parentHash32, FinalizedBlockHash: parentHash32}

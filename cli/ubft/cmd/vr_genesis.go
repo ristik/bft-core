@@ -825,7 +825,7 @@ var vrGenesisCommitmentSlot = vrschema.Keccak([]byte("unicity.seal-registry/gene
 type urethArgs map[string]string
 
 // urethUnicityFlags are the flags of the vector verify certifies: ureth's --unicity.* options (bin/unicity-reth/src/main.rs UnicityArgs),
-// the two pool bounds the profile sets, and the two runtime flags every validator of a generation runs with (#1321): the block builder's
+// the pool and block bounds the profile sets, and the two runtime flags every validator of a generation runs with (#1321): the block builder's
 // gas limit, which must be the profile's maxGas (ureth refuses to build any other next-block gas limit), and the persistence threshold.
 // true marks a value-less switch. Any other argument is not part of the certified vector.
 var urethUnicityFlags = map[string]bool{
@@ -835,7 +835,7 @@ var urethUnicityFlags = map[string]bool{
 	"--unicity.records-custody": false, "--unicity.h-records": false, "--unicity.hook-record-gas": false, "--unicity.election": false,
 	"--unicity.elect-gas": false, "--unicity.max-gas": false, "--unicity.system-gas": false, "--unicity.base-fee-floor": false,
 	"--unicity.elasticity": false, "--unicity.base-fee-change-denominator": false, "--unicity.companion-retention-depth": false,
-	"--unicity.no-proof-source": true, "--unicity.accounting-repair-limit": false, "--txpool.max-tx-gas": false, "--txpool.max-tx-input-bytes": false,
+	"--unicity.no-proof-source": true, "--unicity.accounting-repair-limit": false, "--txpool.max-tx-gas": false, "--txpool.max-tx-input-bytes": false, "--unicity.max-block-bytes": false,
 	"--unicity.bridge-receipt-release": false, "--unicity.bridge-receipt-not-before": false, "--unicity.bridge-emitter-digest": false,
 }
 
@@ -1278,7 +1278,11 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 	if bridge != nil {
 		bridgeFlags = " " + strings.Join(bridge.UrethFlags(), " ")
 	}
-	pinned, err := parseUrethArgs(urethFlags(v.profile, hash) + " --unicity.genesis-commitment=" + lowerHex(commitment[:]) +
+	profileFlags, err := urethFlags(v.profile, hash)
+	if err != nil {
+		return out, errors.Join(ErrVRGenesis, err)
+	}
+	pinned, err := parseUrethArgs(profileFlags + " --unicity.genesis-commitment=" + lowerHex(commitment[:]) +
 		" --unicity.fee-collector=" + in.Fees.FeeCollector + bridgeFlags)
 	if err != nil {
 		return out, err

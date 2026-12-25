@@ -563,7 +563,7 @@ func TestCapacityRefusalIsBackPressure(t *testing.T) {
 	require.Nil(t, capacityRefusal(configuredprogress.ErrConflict, true))
 }
 
-// A candidate that does not fit is refused by a follower, which goes on; for the leader's own block it stays the terminal error.
+// A candidate that does not fit is refused by a follower, which goes on, and by the leader, which leaves out the round (TestLeaderBodyTooLargeToRetainLeavesTheJournalUsable).
 func TestRetainCandidateThatDoesNotFit(t *testing.T) {
 	chain, _, ctx, _ := adapterFixture(t)
 	limits := configuredprogress.JournalLimits{Candidates: 2, Observations: 8, Bytes: configuredprogress.MaxCandidateBytes}
@@ -586,7 +586,9 @@ func TestRetainCandidateThatDoesNotFit(t *testing.T) {
 		err := j.RetainCandidate(context.Background(), block, params, false)
 		require.ErrorIs(t, err, shardnode.ErrProposalRejected, name)
 		require.False(t, terminalAdmissionError(err), name)
-		require.ErrorIs(t, j.RetainCandidate(context.Background(), block, params, true), configuredprogress.ErrBounds, name)
+		err = j.RetainCandidate(context.Background(), block, params, true)
+		require.ErrorIs(t, err, shardnode.ErrBlockTooLarge, name)
+		require.False(t, terminalAdmissionError(err), name)
 	}
 	fits := shardnode.Block{Number: b.Number, Hash: b.Hash.Bytes(), StateRoot: b.StateRoot.Bytes(), ParentHash: parent.Hash.Bytes(), Raw: []byte{1}}
 	require.NoError(t, j.RetainCandidate(context.Background(), fits, params, false))
@@ -634,4 +636,82 @@ func TestRetainCandidateAtTheCandidateCapRefusesTheRound(t *testing.T) {
 	require.ErrorIs(t, leader, configuredprogress.ErrCapacity)
 	require.NotErrorIs(t, leader, configuredprogress.ErrBounds)
 	require.False(t, terminalAdmissionError(leader))
+}
+
+// A leader's own body over the size the journal retains is refused for that attempt only: the refusal is not terminal, the journal is
+// unchanged, and the same round can be retained afterwards, also by a node that restarted in between.
+func TestLeaderBodyTooLargeToRetainLeavesTheJournalUsable(t *testing.T) {
+	chain, _, ctx, _ := adapterFixture(t)
+	bootstrap, bootTR := journalBootstrap(t, chain)
+	b, parent := chain.Blocks[1], chain.Blocks[0]
+	params := shardnode.RoundParams{Round: b.Round, Parent: shardnode.BlockRef{Number: parent.Number, Hash: parent.Hash.Bytes(), StateRoot: parent.StateRoot.Bytes()},
+		AuthorizingCertificate: bootstrap, AuthorizingTechnicalRecord: bootTR}
+	block := func(tag byte, size int) shardnode.Block {
+		return shardnode.Block{Number: b.Number, Hash: bytes.Repeat([]byte{tag}, 32), StateRoot: b.StateRoot.Bytes(), ParentHash: parent.Hash.Bytes(), Raw: make([]byte, size), BlockSize: 3}
+	}
+	for _, tc := range []struct {
+		name         string
+		journalBytes int64
+		tooLarge     int
+	}{
+		{"over the body limit", 64 << 20, shardnode.MaxBlockBytes + 1},
+		{"over the whole of the smallest journal", shardnode.MaxBlockBytes, shardnode.MaxBlockBytes - 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			limits := configuredprogress.JournalLimits{Candidates: 4, Observations: 8, Bytes: tc.journalBytes}
+			path := t.TempDir() + "/journal.db"
+			open := func() *configuredprogress.Store {
+				s, err := configuredprogress.OpenConfiguredV2(path, configuredprogress.Settings{Retain: 2})
+				require.NoError(t, err)
+				_, _, err = s.Initialize(context.Background(), ctx)
+				require.NoError(t, err)
+				require.NoError(t, s.EnableJournal(context.Background(), ctx, limits))
+				return s
+			}
+			s := open()
+			err := ProposalJournal{Store: s, Context: ctx, Limits: limits}.RetainCandidate(context.Background(), block(0xc0, tc.tooLarge), params, true)
+			require.ErrorIs(t, err, shardnode.ErrBlockTooLarge)
+			require.False(t, terminalAdmissionError(err), "%v", err)
+			candidates, _, _, err := s.JournalUsage()
+			require.NoError(t, err)
+			require.Zero(t, candidates)
+			require.NoError(t, s.Close())
+
+			s = open()
+			defer s.Close()
+			_, err = s.LoadJournal(context.Background(), ctx, limits)
+			require.NoError(t, err)
+			require.NoError(t, ProposalJournal{Store: s, Context: ctx, Limits: limits}.RetainCandidate(context.Background(), block(0xc1, 1000), params, true))
+		})
+	}
+}
+
+// Bodies retained before the build limits existed may be larger than a block built today, up to the body limit. They are still read after a
+// restart.
+func TestBodyUpToTheLimitIsReadAfterARestart(t *testing.T) {
+	chain, _, ctx, _ := adapterFixture(t)
+	limits := configuredprogress.JournalLimits{Candidates: 4, Observations: 8, Bytes: 64 << 20}
+	bootstrap, bootTR := journalBootstrap(t, chain)
+	b, parent := chain.Blocks[1], chain.Blocks[0]
+	raw := bytes.Repeat([]byte{7}, shardnode.MaxBlockBytes)
+	path := t.TempDir() + "/journal.db"
+	s, err := configuredprogress.OpenConfiguredV2(path, configuredprogress.Settings{Retain: 2})
+	require.NoError(t, err)
+	_, _, err = s.Initialize(context.Background(), ctx)
+	require.NoError(t, err)
+	require.NoError(t, s.EnableJournal(context.Background(), ctx, limits))
+	admitPeerObservation(t, s, ctx, bootstrap, bootTR)
+	require.NoError(t, ProposalJournal{Store: s, Context: ctx, Limits: limits}.RetainCandidate(context.Background(),
+		shardnode.Block{Number: b.Number, Hash: b.Hash.Bytes(), StateRoot: b.StateRoot.Bytes(), ParentHash: parent.Hash.Bytes(), Raw: raw, BlockSize: 3},
+		shardnode.RoundParams{Round: b.Round, Parent: shardnode.BlockRef{Number: parent.Number, Hash: parent.Hash.Bytes(), StateRoot: parent.StateRoot.Bytes()},
+			AuthorizingCertificate: bootstrap, AuthorizingTechnicalRecord: bootTR}, true))
+	require.NoError(t, s.Close())
+	s, err = configuredprogress.OpenConfiguredV2(path, configuredprogress.Settings{Retain: 2})
+	require.NoError(t, err)
+	defer s.Close()
+	require.NoError(t, s.EnableJournal(context.Background(), ctx, limits))
+	image, err := s.LoadJournal(context.Background(), ctx, limits)
+	require.NoError(t, err)
+	require.Len(t, image.Candidates, 1)
+	require.True(t, bytes.Equal(raw, image.Candidates[0].Candidate.Raw))
 }

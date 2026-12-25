@@ -54,6 +54,10 @@ var ErrCertifiedChainForksAnchor = errors.New("shardnode: certified chain does n
 // journaled for this authorization. The round must abstain without stopping.
 var ErrLeaderProposalConflict = errors.New("shardnode: leader proposal already retained")
 
+// ErrBlockTooLarge means the leader's own block has a larger body than the journal retains. Nothing was retained, published or signed.
+// The round abstains without stopping, and the leader builds its next block without pool transactions.
+var ErrBlockTooLarge = errors.New("shardnode: block body too large to retain")
+
 // BlockRef identifies one committed block without carrying its contents.
 type BlockRef struct {
 	Number    uint64
@@ -117,6 +121,10 @@ type RoundParams struct {
 	// reconstructing the record is not possible from it. Like the certificate,
 	// it is a pinned input a consumer must authenticate, never a value to trust.
 	AuthorizingTechnicalRecord *certification.TechnicalRecord
+
+	// WithoutTransactions asks the executor for a block without pool transactions. It is a local build option of the leader (see
+	// ErrBlockTooLarge) and not part of what a follower checks.
+	WithoutTransactions bool
 }
 
 // BuildID identifies an in-progress block construction, valid only between
