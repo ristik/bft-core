@@ -28,6 +28,7 @@ func TestPlanRequestIsExactlyWhatProposeSends(t *testing.T) {
 		plan(w, r)
 	})
 	mux.HandleFunc("POST /api/v1/handoff/intent", rootHandoffIntentHandler(stub))
+	serveCommittee(mux, map[string]uint64{"root": 1})
 	mux.HandleFunc("POST /api/v1/handoff/endorse", rootHandoffEndorseHandler(stub))
 	server := httptest.NewServer(mux)
 	defer server.Close()

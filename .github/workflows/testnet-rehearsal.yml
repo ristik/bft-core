@@ -296,12 +296,12 @@ jobs:
           path: ${{ runner.temp }}/evidence
 
   rehearse-pos:
-    name: ${{ matrix.profile == 'governed' && 'Rehearse governed PoS' || 'Rehearse PoS' }}
+    name: ${{ matrix.profile == 'pos' && 'Rehearse PoS' || matrix.profile == 'raise' && 'Rehearse governed stake raise' || 'Rehearse governed PoS' }}
     strategy:
       fail-fast: false
       matrix:
-        # Keep manual dispatch on its original profiles. Only labelled PRs run the full governed clocks.
-        profile: ${{ fromJSON(github.event_name == 'pull_request' && '["pos","governed"]' || '["pos"]') }}
+        # Keep manual dispatch on its original profiles. Only labelled PRs run the governed ones.
+        profile: ${{ fromJSON(github.event_name == 'pull_request' && '["pos","governed","raise"]' || '["pos"]') }}
     needs: images
     if: ${{ github.event_name != 'push' && inputs.stages == '' && inputs.join_stages == '' }}
     # ubuntu-22.04 as the build job: the same runtime as before the split (one profile per runner, after the same image build).
@@ -333,7 +333,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: ristik/unicity-pos-contracts
-          ref: ${{ steps.pins.outputs[matrix.profile == 'governed' && 'vr_contracts' || 'contracts'] }}
+          ref: ${{ steps.pins.outputs[matrix.profile != 'pos' && 'vr_contracts' || 'contracts'] }}
           path: pinned-contracts
           submodules: recursive   # the PoS profile's genesis is built from a clean checkout at the pin (generate.py refuses any other)
       - uses: ./.github/actions/foundry   # Foundry v1.8.1 (digest-pinned archive): cast, offline signing of the rehearsal's transactions
@@ -352,20 +352,29 @@ jobs:
           umask 077
           echo rehearsal-not-a-real-secret > /tmp/captcha-secret
       - name: Governed PoS genesis with the test election clocks
-        if: matrix.profile == 'governed'
+        if: matrix.profile != 'pos'
+        env:
+          # the raise needs one routine election and takes the bridge profile's shorter clocks
+          ROUNDS: ${{ matrix.profile == 'raise' && '300' || '600' }}
+          SECONDS_UC: ${{ matrix.profile == 'raise' && '600' || '1200' }}
         run: |
           sudo install -o 10001 -m 0400 /tmp/captcha-secret /tmp/governed-captcha
           sudo -E env "PATH=$PATH" python3 deploy/testnet/generate.py --first-generation --out /srv/tn-rehearsal-pos --validators 5 --chain-id 31337 \
             --ubft pinned-bft/build/ubft --b1genesis /tmp/tn-b1genesis --keygen /tmp/tn-keygen --port-offset 1000 \
             --captcha-sitekey rehearsal-sitekey --captcha-secret-file /tmp/governed-captcha \
             --vr-pos --utb --governed-genesis --quality-profile 1 --quality-genesis-units 1,1,1,1,1 \
-            --pos-cadence-rounds 600 --pos-cadence-seconds 1200 --pos-contracts pinned-contracts \
+            --pos-cadence-rounds "$ROUNDS" --pos-cadence-seconds "$SECONDS_UC" --pos-contracts pinned-contracts \
             --vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json
       - name: Governed PoS, remove a silent voter and verify continued certification
         if: matrix.profile == 'governed'
         run: |
           sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-rehearsal-pos --evidence "$RUNNER_TEMP/evidence-pos" \
             --ubft pinned-bft/build/ubft --stages up,identity,first-tx,governed-removal
+      - name: Governed PoS, one validator raises its stake and the next election gives it the weight
+        if: matrix.profile == 'raise'
+        run: |
+          sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-rehearsal-pos --evidence "$RUNNER_TEMP/evidence-pos" \
+            --ubft pinned-bft/build/ubft --stages up,governed-raise
       - name: PoS profile, generation
         if: matrix.profile == 'pos'
         run: |
@@ -398,7 +407,7 @@ jobs:
             sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/evidence-pos" || true
           fi
       - name: Preserve governed root and shard logs across the outage
-        if: always() && matrix.profile == 'governed'
+        if: always() && matrix.profile != 'pos'
         run: |
           # Keep raw output outside the artifact. Only the redacted consensus logs may enter it.
           gen=/srv/tn-rehearsal-pos

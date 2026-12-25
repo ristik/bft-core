@@ -202,10 +202,19 @@ func TestProposeCarriesTheEVMAssignmentToTheOperator(t *testing.T) {
 	assignment := writeJSON(t, dir, "assignment.json", handoffassign.Proposal{Validators: succ.Validators, PoPs: proofs, Bindings: bindings,
 		Kind: handoffassign.KindPrimary, Identities: propIDs, Authorization: &authorization})
 	rootA, rootB := newSuccessorKey(t, "r-a"), newSuccessorKey(t, "r-b")
-	nextFile := writeJSON(t, dir, "next.json", types.RootTrustBaseV1{RootNodes: []*types.NodeInfo{rootA.info, rootB.info}})
+	nextFile := writeJSON(t, dir, "next.json", types.RootTrustBaseV1{Epoch: 2, RootNodes: []*types.NodeInfo{rootA.info, rootB.info}})
 
 	operator := &handoffOperatorStub{}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { rootHandoffPlanHandler(operator)(w, r) }))
+	mux := http.NewServeMux()
+	serveCommittee(mux, map[string]uint64{"root": 1})
+	mux.HandleFunc("POST /", func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/endorse") {
+			rootHandoffEndorseHandler(operator)(w, r)
+			return
+		}
+		rootHandoffPlanHandler(operator)(w, r)
+	})
+	server := httptest.NewServer(mux)
 	defer server.Close()
 
 	cmd := newRootCmd()
