@@ -77,13 +77,32 @@ func TestPauseLine(t *testing.T) {
 	assessment.Samples = 32
 	require.Contains(t, r.pauseLine(), "not enough observations (vote collectors with enough samples hold 4 of 8 votes)")
 	assessment.CollectorWeight = 5
-	require.Contains(t, r.pauseLine(), "the validators judged healthy hold no more than half of the votes")
+	require.Contains(t, r.pauseLine(), "the validators judged healthy hold no more than half of the votes, and no single small group of vote collectors explains it")
+	assessment.Historical = true // the votes of that committee aren't known, so a lack of collector samples can't be ruled out
+	require.Contains(t, r.pauseLine(), "hold no more than half of the votes. Joins")
+	assessment.Historical = false
 
 	r.ElectionsPaused.Complete = false
 	require.Contains(t, r.pauseLine(), "progress 700 or earlier (older elections unknown), at least 2 election(s) in a row")
 
 	r.ElectionsPaused = &vrclient.PauseRun{Complete: true}
 	require.Empty(t, r.pauseLine())
+}
+
+// The status names the members an election counted although they missed votes. The mask counts seats, the text gives identities.
+func TestStatusShowsCountedMembers(t *testing.T) {
+	a := &vrclient.QualityAssessmentStatus{Mode: "Routine", CountedMembers: 0b1011}
+	r := &validatorStatusReport{Quality: &vrclient.QualityOverview{LastAssessment: a, Seats: []vrclient.QualityStatusSeat{{ID: 2}, {ID: 3}, {ID: 7}, {ID: 9}}}}
+	text := func() string {
+		var out strings.Builder
+		r.text(&out)
+		return out.String()
+	}
+	require.Contains(t, text(), "counted members 2, 3, 9: ")
+	a.Historical = true // assessed for an earlier committee, whose identities the status doesn't read
+	require.Contains(t, text(), "counted members at seats 0, 1, 3 of that committee: ")
+	a.CountedMembers = 0
+	require.NotContains(t, text(), "counted members")
 }
 
 var pauseElectionAddress = ethcommon.HexToAddress("0xe1ec")

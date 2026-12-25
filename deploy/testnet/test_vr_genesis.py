@@ -145,6 +145,37 @@ class PinnedFixtureTable(unittest.TestCase):
         self.assertEqual(self.current.read_text(), current)
         self.assertIn('copy', json.loads(self.manifest.read_text())['sha256'])
 
+    def test_new_ureth_commit_with_the_same_tree(self):
+        host = Path(self.argv[-1])
+        package = self.manifest.parent
+        old = json.loads((package/'pins.json').read_text())['ureth']
+        admitted = [package/name for name in ('bridge_receipts.py', 'vr_genesis.py')]
+        for path in admitted:
+            path.write_text(f"URETH = '{old}'\n")
+        (host/'notes').write_text('not part of the host')
+        new = self.commit(host)
+        self.assertNotEqual(new, old)
+        self.assertNotEqual(subprocess.run(self.argv + ['--check'], capture_output=True).returncode, 0)
+        subprocess.run(self.argv, check=True)
+        subprocess.run(self.argv + ['--check'], check=True)
+        self.assertEqual(json.loads((package/'pins.json').read_text())['ureth'], new)
+        for path in admitted:
+            self.assertEqual(path.read_text(), f"URETH = '{new}'\n")
+
+        # a file that no longer names the old commit, then a changed host: refuse and write nothing
+        (host/'notes').write_text('again')
+        self.commit(host)
+        admitted[0].write_text('')
+        result = subprocess.run(self.argv, text=True, capture_output=True)
+        self.assertIn('check host admission in', result.stderr)
+        admitted[0].write_text(f"URETH = '{new}'\n")
+        (host/'Cargo.lock').write_text('another host')
+        self.commit(host)
+        result = subprocess.run(self.argv, text=True, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('ureth Cargo.lock changed', result.stderr)
+        self.assertEqual(json.loads((package/'pins.json').read_text())['ureth'], new)
+
     def test_wrong_contract_in_pinned_table(self):
         table = json.loads(self.table.read_text())
         table['contracts']['commit'] = 'b'*40
