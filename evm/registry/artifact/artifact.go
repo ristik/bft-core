@@ -37,7 +37,7 @@ var qualityArtifact []byte
 // QualityCodeHashHex identifies the governed SealRegistry with a mandatory gate receipt and the block-hash history.
 const QualityCodeHashHex = "0x0907f0e1f8657d243b055053d2200fd3703cb450900f9cbffe15ab32b3653257"
 
-const QualitySource = "ristik/unicity-pos-contracts@f317e84083acf996c609a096740cddacbf79b0bb:artifacts/seal-registry.json"
+const QualitySource = "ristik/unicity-pos-contracts@a74b54d68d3d119fc5a9aaa9414fb0714c620900:artifacts/seal-registry.json"
 
 // SourceFor identifies the immutable compiler artifact selected by the profile.
 func SourceFor(hash [32]byte) (string, error) {
