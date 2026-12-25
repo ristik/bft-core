@@ -51,7 +51,7 @@ func (e emptyRawSealExecutor) Seal(ctx context.Context, id shardnode.BuildID) (s
 }
 
 func (d followerProposal) Publish(context.Context, uint64, shardnode.Block) error { return nil }
-func (d followerProposal) Await(context.Context, uint64) (shardnode.Block, error) {
+func (d followerProposal) Await(context.Context, uint64, string) (shardnode.Block, error) {
 	return d.block, nil
 }
 
@@ -140,7 +140,7 @@ func (d *journalDisseminator) Publish(context.Context, uint64, shardnode.Block) 
 	d.published++
 	return nil
 }
-func (d *journalDisseminator) Await(context.Context, uint64) (shardnode.Block, error) {
+func (d *journalDisseminator) Await(context.Context, uint64, string) (shardnode.Block, error) {
 	return shardnode.Block{}, errors.New("unexpected Await")
 }
 

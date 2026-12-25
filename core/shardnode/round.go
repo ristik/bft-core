@@ -1938,7 +1938,7 @@ func (r *Round) produceBlock(ctx context.Context, head BlockRef, exp Expectation
 		defer watch(held, func() { cut(errAwaitSuperseded) })()
 	}
 	waitStart := time.Now()
-	block, err := r.disseminator.Await(waitCtx, exp.Round)
+	block, err := r.disseminator.Await(waitCtx, exp.Round, leader)
 	if traceWait {
 		waited := time.Since(waitStart)
 		outcome := "block"
@@ -1961,7 +1961,7 @@ func (r *Round) produceBlock(ctx context.Context, head BlockRef, exp Expectation
 	}
 	if err != nil && errors.Is(context.Cause(waitCtx), errAwaitSuperseded) {
 		pollCtx, pollCancel := context.WithTimeout(ctx, redeliveryPoll)
-		lateBlock, lateErr := r.disseminator.Await(pollCtx, exp.Round) // a block that landed in the same instant is still taken
+		lateBlock, lateErr := r.disseminator.Await(pollCtx, exp.Round, leader) // a block that landed in the same instant is still taken
 		pollCancel()
 		if lateErr == nil {
 			r.pacer.mark(time.Now())

@@ -1,0 +1,287 @@
+package shardnode
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"log/slog"
+	"math"
+	"testing"
+	"time"
+
+	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/libp2p/go-libp2p/core/peerstore"
+	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-go-base/types"
+
+	"github.com/unicitynetwork/bft-core/core/network"
+	"github.com/unicitynetwork/bft-core/core/observability"
+	testobs "github.com/unicitynetwork/bft-core/internal/testutils/observability"
+	testpeer "github.com/unicitynetwork/bft-core/internal/testutils/peer"
+)
+
+type leaderTestObs struct {
+	observability.MeterAndTracer
+	log *slog.Logger
+}
+
+func (o leaderTestObs) Logger() *slog.Logger { return o.log }
+
+// disseminators starts a NetDisseminator on each of n connected hosts. lists gives the peer source of a host; a host it leaves out lists
+// all others.
+func disseminators(t *testing.T, n int, lists func(hosts []*network.Peer) map[int]PeerLister) ([]*network.Peer, []*NetDisseminator) {
+	t.Helper()
+	factory := testobs.NewFactory(t)
+	mt, err := factory.Observability("", "")
+	require.NoError(t, err)
+	obs := leaderTestObs{MeterAndTracer: mt, log: factory.DefaultLogger()}
+	hosts := make([]*network.Peer, n)
+	for i := range hosts {
+		hosts[i] = testpeer.CreatePeer(t, testpeer.CreatePeerConfiguration(t))
+	}
+	for _, a := range hosts {
+		for _, b := range hosts {
+			a.Network().Peerstore().AddAddrs(b.ID(), b.MultiAddresses(), peerstore.PermanentAddrTTL)
+		}
+	}
+	for i, a := range hosts { // connected before the first message: hosts that dial each other at the same time may refuse both dials
+		for _, b := range hosts[i+1:] {
+			require.Eventually(t, func() bool {
+				_, err := a.Network().DialPeer(context.Background(), b.ID())
+				return err == nil
+			}, 20*time.Second, 50*time.Millisecond)
+		}
+	}
+	sources := lists(hosts)
+	ctx, cancel := context.WithCancel(context.Background())
+	out := make([]*NetDisseminator, n)
+	done := make(chan struct{}, n)
+	for i, host := range hosts {
+		source := sources[i]
+		if source == nil {
+			var others StaticPeers
+			for j, other := range hosts {
+				if j != i {
+					others = append(others, other.ID())
+				}
+			}
+			source = others
+		}
+		d, err := NewNetDisseminatorFrom(host, obs, source)
+		require.NoError(t, err)
+		out[i] = d
+		go func() { _ = d.Run(ctx); done <- struct{}{} }()
+	}
+	t.Cleanup(func() {
+		cancel()
+		for range n {
+			<-done
+		}
+	})
+	return hosts, out
+}
+
+func testBlock(tag byte) Block {
+	return Block{Number: 1, Hash: Hash{tag}, StateRoot: Hash{tag}, ParentHash: Hash{tag}, Raw: []byte{tag}}
+}
+
+func awaitWithin(d *NetDisseminator, within time.Duration, round uint64, leader peer.ID) (Block, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), within)
+	defer cancel()
+	return d.Await(ctx, round, leader.String())
+}
+
+func (d *NetDisseminator) keptFor(from peer.ID) (rounds, size int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.kept[from.String()]), keptBytes(d.kept[from.String()])
+}
+
+func (d *NetDisseminator) keptTotal() (n int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, rounds := range d.kept {
+		n += len(rounds)
+	}
+	return n
+}
+
+// The block of the round's leader is the one used, whether it arrives before or after another validator's block for the round.
+func TestAwaitTakesTheLeadersBlock(t *testing.T) {
+	const leader, other, follower = 0, 1, 2
+	hosts, d := disseminators(t, 3, func([]*network.Peer) map[int]PeerLister { return nil })
+	arrived := func(from int, round uint64) func() bool {
+		return func() bool {
+			d[follower].mu.Lock()
+			defer d[follower].mu.Unlock()
+			_, ok := d[follower].kept[hosts[from].ID().String()][round]
+			return ok
+		}
+	}
+	for round, order := range [][]int{{other, leader}, {leader, other}} {
+		round := uint64(round + 1)
+		for _, from := range order {
+			require.NoError(t, d[from].Publish(context.Background(), round, testBlock(byte(from+1))))
+			require.Eventually(t, arrived(from, round), 5*time.Second, 5*time.Millisecond)
+		}
+		b, err := awaitWithin(d[follower], 5*time.Second, round, hosts[leader].ID())
+		require.NoError(t, err)
+		require.Equal(t, testBlock(leader+1), b)
+	}
+
+	// another validator's block alone ends no wait, and the leader's is taken when it comes
+	require.NoError(t, d[other].Publish(context.Background(), 3, testBlock(other+1)))
+	require.Eventually(t, arrived(other, 3), 5*time.Second, 5*time.Millisecond)
+	_, err := awaitWithin(d[follower], 200*time.Millisecond, 3, hosts[leader].ID())
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.NoError(t, d[leader].Publish(context.Background(), 3, testBlock(leader+1)))
+	b, err := awaitWithin(d[follower], 5*time.Second, 3, hosts[leader].ID())
+	require.NoError(t, err)
+	require.Equal(t, testBlock(leader+1), b)
+}
+
+// A host that is not a validator of the shard delivers nothing.
+func TestBlocksComeFromValidatorsOnly(t *testing.T) {
+	const leader, outsider, follower = 0, 1, 2
+	hosts, d := disseminators(t, 3, func(h []*network.Peer) map[int]PeerLister {
+		return map[int]PeerLister{follower: StaticPeers{h[leader].ID()}}
+	})
+	require.NoError(t, d[outsider].Publish(context.Background(), 1, testBlock(9)))
+	require.Never(t, func() bool { return d[follower].keptTotal() > 0 }, 500*time.Millisecond, 20*time.Millisecond)
+	require.NoError(t, d[leader].Publish(context.Background(), 1, testBlock(1)))
+	_, err := awaitWithin(d[follower], 5*time.Second, 1, hosts[leader].ID())
+	require.NoError(t, err)
+}
+
+// A joiner that leads the first round of its assignment is heard by a validator that still has the assignment before it, once that names
+// the joiner as staged; a validator the new assignment leaves out is not heard any more once it is installed.
+func TestJoinerLeadsBeforeTheInstall(t *testing.T) {
+	const joiner, retired, follower = 0, 1, 2
+	var active *ActivePeers
+	conf := func(ids ...peer.ID) (out []*types.NodeInfo) {
+		for i, id := range ids {
+			out = append(out, &types.NodeInfo{NodeID: id.String(), SigKey: bytes.Repeat([]byte{byte(i + 2)}, 33), Stake: 1})
+		}
+		return out
+	}
+	hosts, d := disseminators(t, 3, func(h []*network.Peer) map[int]PeerLister {
+		var err error
+		active, err = NewActivePeers(h[follower].ID(), conf(h[follower].ID(), h[retired].ID()))
+		require.NoError(t, err)
+		return map[int]PeerLister{follower: active}
+	})
+	require.NoError(t, active.StageGeneration(1, 1, []string{hosts[follower].ID().String(), hosts[joiner].ID().String()}))
+	require.NoError(t, d[joiner].Publish(context.Background(), 7, testBlock(1)))
+	require.Eventually(t, func() bool { return d[follower].keptTotal() == 1 }, 5*time.Second, 5*time.Millisecond, "received before the install")
+	require.NoError(t, active.Install(1, conf(hosts[follower].ID(), hosts[joiner].ID())))
+	b, err := awaitWithin(d[follower], 5*time.Second, 7, hosts[joiner].ID())
+	require.NoError(t, err)
+	require.Equal(t, testBlock(1), b)
+
+	require.NoError(t, d[retired].Publish(context.Background(), 8, testBlock(2)))
+	require.Never(t, func() bool { return d[follower].keptTotal() > 0 }, 500*time.Millisecond, 20*time.Millisecond)
+}
+
+func keeping() *NetDisseminator {
+	return &NetDisseminator{peers: StaticPeers{}, kept: map[string]map[uint64]Block{}, arrived: make(chan struct{})}
+}
+
+// Only rounds from this node's own to a few ahead are kept, one block per validator and round, and finished rounds are dropped.
+func TestKeptRounds(t *testing.T) {
+	const a, b = peer.ID("a"), peer.ID("b")
+	send := func(d *NetDisseminator, from peer.ID, round uint64, tag byte) {
+		d.deliver(from.String(), &disseminatedBlock{Round: round, Raw: []byte{tag}})
+	}
+	d := keeping()
+	require.NoError(t, d.Publish(context.Background(), 100, Block{}))
+	for _, round := range []uint64{1, 99, 100 + shardPayloadRoundsAhead + 1, math.MaxUint64} {
+		send(d, a, round, 1)
+	}
+	require.Zero(t, d.keptTotal())
+
+	// a leader ahead of this node, and a second block of a round
+	send(d, a, 100+shardPayloadRoundsAhead, 1)
+	send(d, a, 102, 1)
+	send(d, a, 102, 2)
+	send(d, b, 102, 3)
+	require.Equal(t, 3, d.keptTotal())
+	got, err := awaitWithin(d, time.Second, 102, a)
+	require.NoError(t, err)
+	require.Equal(t, []byte{1}, got.Raw)
+
+	// the round of the block that nobody took is finished
+	_, err = awaitWithin(d, time.Millisecond, 103, a)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	n, _ := d.keptFor(b)
+	require.Zero(t, n)
+	require.Equal(t, 1, d.keptTotal())
+}
+
+// What is kept stays bounded over many rounds, whether this node takes part in them or not, and one validator's blocks never cost
+// another's.
+func TestKeptBlocksStayBounded(t *testing.T) {
+	const a, b, c = peer.ID("a"), peer.ID("b"), peer.ID("c")
+	d := keeping()
+	d.deliver(b.String(), &disseminatedBlock{Round: 5, Raw: []byte{5}})
+	for round := uint64(1); round <= 5000; round++ { // no round of its own yet
+		d.deliver(a.String(), &disseminatedBlock{Round: round, Raw: []byte{1}})
+	}
+	n, _ := d.keptFor(a)
+	require.Equal(t, shardPayloadRoundsAhead, n)
+	_, err := awaitWithin(d, time.Second, 5, b)
+	require.NoError(t, err)
+
+	d = keeping()
+	d.deliver(b.String(), &disseminatedBlock{Round: 5, Raw: []byte{5}})
+	large := make([]byte, 6<<20)
+	for round := uint64(1); round <= 10; round++ {
+		d.deliver(a.String(), &disseminatedBlock{Round: round, Raw: large})
+	}
+	_, size := d.keptFor(a)
+	require.LessOrEqual(t, size, shardPayloadPerPeer)
+	_, err = awaitWithin(d, time.Second, 10, a)
+	require.NoError(t, err, "the latest ones are kept")
+
+	d = keeping()
+	for round := uint64(1); round <= 5000; round++ {
+		for _, from := range []peer.ID{a, b, c} {
+			d.deliver(from.String(), &disseminatedBlock{Round: round, Raw: []byte{1}})
+		}
+		_, err := awaitWithin(d, time.Second, round, a)
+		require.NoError(t, err)
+		require.LessOrEqual(t, d.keptTotal(), 2)
+	}
+
+	loop := NewLoopbackDisseminator()
+	for round := uint64(1); round <= 5000; round++ {
+		require.NoError(t, loop.Publish(context.Background(), round, Block{}))
+	}
+	require.LessOrEqual(t, len(loop.waiter), loopbackRounds+1)
+}
+
+// A closed disseminator returns no block.
+func TestAwaitAfterClose(t *testing.T) {
+	d := keeping()
+	got := make(chan error, 1)
+	go func() { _, err := awaitWithin(d, 5*time.Second, 1, "a"); got <- err }()
+	time.Sleep(20 * time.Millisecond)
+	d.Close()
+	require.True(t, errors.Is(<-got, ErrDisseminationClosed))
+}
+
+// A message over the frame limit is refused before it is read; the largest block an execution journal retains fits.
+func TestBlockFrameLimit(t *testing.T) {
+	const leader, follower = 0, 1
+	hosts, d := disseminators(t, 2, func([]*network.Peer) map[int]PeerLister { return nil })
+	block := testBlock(1)
+	block.Raw = make([]byte, maxShardPayloadFrame)
+	require.NoError(t, d[leader].Publish(context.Background(), 1, block))
+	_, err := awaitWithin(d[follower], time.Second, 1, hosts[leader].ID())
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+
+	block.Raw = make([]byte, 8<<20)
+	require.NoError(t, d[leader].Publish(context.Background(), 1, block))
+	b, err := awaitWithin(d[follower], 5*time.Second, 1, hosts[leader].ID())
+	require.NoError(t, err)
+	require.Len(t, b.Raw, 8<<20)
+}

@@ -61,7 +61,7 @@ func (d *broadcastDisseminator) Publish(_ context.Context, round uint64, b shard
 	return nil
 }
 
-func (d *broadcastDisseminator) Await(ctx context.Context, round uint64) (shardnode.Block, error) {
+func (d *broadcastDisseminator) Await(ctx context.Context, round uint64, _ string) (shardnode.Block, error) {
 	e := d.entryFor(round)
 	select {
 	case <-e.ready:
