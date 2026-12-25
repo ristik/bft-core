@@ -2,8 +2,10 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"math"
+	"net/http"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -26,7 +28,7 @@ const (
 // registerRootMonitoring registers the root node's node-level unicity_* metrics and starts the peers watcher. The consensus manager
 // registered its own (round, epoch, lag, votes, proposals). Without --metrics prometheus the registry is empty and nothing is read.
 func registerRootMonitoring(ctx context.Context, flags *rootNodeRunFlags, log *slog.Logger, host *network.Peer,
-	cm interface{ Validators() peer.IDSlice }, store storage.BoltDB) {
+	cm interface{ Validators() peer.IDSlice }, store storage.BoltDB) *monitoring.Peers {
 	mon := monitoring.New(flags.observe.PrometheusRegisterer())
 	monitoring.RegisterBuildInfo(mon, "root")
 	if flags.baseFlags != nil {
@@ -44,6 +46,22 @@ func registerRootMonitoring(ctx context.Context, flags *rootNodeRunFlags, log *s
 	}
 	peers := monitoring.RegisterPeers(mon, log, host.Network(), host.ID(), monitoring.PeerSet{Network: "root", Expected: func() []peer.ID { return cm.Validators() }})
 	go peers.Watch(ctx, peersWatchEvery, peersWatchGrace)
+	return peers
+}
+
+// peersPath serves the node's missing direct connections to the validator commands on its loopback RPC.
+const peersPath = "/api/v1/peers"
+
+// peersHandler answers with the peers the node has no connection to; ?dial=1 tries to connect to them first.
+func peersHandler(peers *monitoring.Peers, dial func(context.Context, peer.ID) error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		d := dial
+		if r.URL.Query().Get("dial") != "1" {
+			d = nil
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(peers.Report(r.Context(), d))
+	}
 }
 
 func registerJournalMonitoring(mon *monitoring.Registry, candidateLimit, observationLimit int, byteLimit int64, read func() (int, int, int64, error)) {
@@ -109,7 +127,7 @@ func registerRootEvidenceMonitoring(mon *monitoring.Registry, journal *rootevide
 // registerShardMonitoring registers the shard node's unicity_* metrics: its health snapshot, the execution client's head, the disk of its
 // home, and the peers of its shard and of the root network.
 func registerShardMonitoring(ctx context.Context, flags *shardNodeRunFlags, log *slog.Logger, host *network.Peer, node *shardnode.Node,
-	exec shardnode.Executor, shardPeers, rootPeers func() []peer.ID) {
+	exec shardnode.Executor, shardPeers, rootPeers func() []peer.ID) *monitoring.Peers {
 	mon := monitoring.New(flags.observe.PrometheusRegisterer())
 	monitoring.RegisterBuildInfo(mon, "shard")
 	shardnode.RegisterUnicityMetrics(mon, node.Health(), exec)
@@ -132,4 +150,5 @@ func registerShardMonitoring(ctx context.Context, flags *shardNodeRunFlags, log 
 	}
 	peers := monitoring.RegisterPeers(mon, log, host.Network(), host.ID(), sets...)
 	go peers.Watch(ctx, peersWatchEvery, peersWatchGrace)
+	return peers
 }

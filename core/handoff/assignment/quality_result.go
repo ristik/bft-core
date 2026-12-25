@@ -101,8 +101,9 @@ func (p QualityPolicy) validate(pos bool) error {
 
 func (r QualityResult) validate() error {
 	zero := vrword.Word{}
+	// The registry counts its own results from 0. An election module counts from 1.
 	if r.Version != QualityResultVersion || r.Authority < uint8(continuity.ServicePoS) || r.Authority > uint8(continuity.Hybrid) || r.Mode > uint8(continuity.EmergencyRepair) ||
-		r.ResultId == zero || r.Predecessor == zero || r.Attempt == 0 || r.Origin == zero || r.TrHash == zero || r.AcknowledgedDigest == zero {
+		r.ResultId == zero || r.Predecessor == zero || (r.Attempt == 0 && r.Authority != uint8(continuity.Native)) || r.Origin == zero || r.TrHash == zero || r.AcknowledgedDigest == zero {
 		return ErrQualityResult
 	}
 	if len(r.Primary) < continuity.MinGovernedSeats || len(r.Recovery) < continuity.MinGovernedSeats || len(r.Primary) > continuity.MaxGovernedSeats || len(r.Recovery) > continuity.MaxGovernedSeats || len(r.Departures) != len(r.Recovery) {
