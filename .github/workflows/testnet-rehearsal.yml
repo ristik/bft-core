@@ -7,7 +7,7 @@ on:
     # Opt in with rehearse (package pins) or rehearse-head (PR node and its paired VR fixtures).
     # If both labels are present, rehearse-head wins. Later pushes rerun the selected mode.
     # Use it when a PR changes what it runs: generate.py, compose/images, pins.json, rehearse.py, or the node code it boots (no paths filter, so any PR can
-    # opt in). Tooling with unit tests (handoff_drive, remote_joiner, ...) is covered by testnet-package. Removing the label does not stop a run in progress:
+    # opt in). Tooling with unit tests is covered by testnet-package. Removing the label does not stop a run in progress:
     # cancel it by hand. Adding an unrelated label neither starts nor cancels a run (a run that does not rehearse takes a concurrency group of its own).
     types: [opened, labeled, synchronize, reopened]
   push:
