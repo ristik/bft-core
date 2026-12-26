@@ -569,7 +569,8 @@ class GenerationGateway(unittest.TestCase):
     def compose(self, directory, ports, number=0):
         gen = pathlib.Path(directory) / f'tn-cp-live-{number}'
         gen.mkdir()
-        (gen / 'compose.yaml').write_text('services:\n  rpc:\n    ports:\n' + ''.join(f'    - 127.0.0.1:{p}:8545\n' for p in ports))
+        (gen / 'compose.yaml').write_text(json.dumps({'name': gen.name, 'services': {
+            'rpc': {'ports': [f'127.0.0.1:{p}:8545' for p in ports]}}}))
         return gen
 
     def test_the_gateway_is_read_from_the_generation(self):
@@ -716,6 +717,64 @@ class PublishedEndpoints(unittest.TestCase):
             missing.mkdir()
             with self.assertRaisesRegex(RuntimeError, 'cannot be derived'):
                 generation_ports.resolve_port(missing, 'rpc')
+
+    def test_only_the_named_service_mapping_is_read(self):
+        import generation_ports
+        import public_routes
+        import rehearse
+        with tempfile.TemporaryDirectory() as d:
+            gen = self.generation(d)
+            def write(services):
+                (gen / 'compose.yaml').write_text(json.dumps({'name': gen.name, 'services': services}))
+            write({'rpc': {'ports': []}, 'other': {'environment': {'URL': 'http://127.0.0.1:8545:8545'}}})
+            with mock.patch.dict('os.environ', {}, clear=True):
+                with self.assertRaisesRegex(RuntimeError, 'refusing a run whose gateway is unknown'):
+                    generation_ports.resolve_port(gen, 'rpc')
+                with self.assertRaisesRegex(RuntimeError, 'refusing a run whose gateway is unknown'):
+                    rehearse.Rehearsal(gen, pathlib.Path(d) / 'ev', 'cast')
+            with self.assertRaises(SystemExit):
+                public_routes.upstreams(gen)
+            write({'faucet': {'ports': ['127.0.0.1:9088:8080']}})
+            with self.assertRaisesRegex(RuntimeError, 'refusing a run whose gateway is unknown'):
+                generation_ports.resolve_port(gen, 'rpc')
+            write({'rpc': {'ports': ['127.0.0.1:9545:8545']}, 'faucet': {'ports': []},
+                   'other': {'environment': {'URL': 'http://127.0.0.1:8088:8080'}}})
+            with self.assertRaisesRegex(RuntimeError, 'refusing a run whose faucet is unknown'):
+                generation_ports.resolve_port(gen, 'faucet')
+            write({'rpc': {'ports': ['127.0.0.1:9545:8545']}})
+            with self.assertRaisesRegex(RuntimeError, 'refusing a run whose faucet is unknown'):
+                generation_ports.resolve_port(gen, 'faucet')
+
+    def test_service_ports_need_one_complete_loopback_tcp_mapping(self):
+        import generation_ports
+        with tempfile.TemporaryDirectory() as d:
+            gen = self.generation(d)
+            for ports in (['127.0.0.1:0:8545'], ['127.0.0.1:65536:8545'], ['127.0.0.1:9545:8545/udp'],
+                          ['127.0.0.1:9545:8545', '127.0.0.1:9545:8545'], ['127.0.0.1:9545:8545', '127.0.0.1:9546:8545'],
+                          ['127.0.0.1:9545:8545', '[::1]:9545:8545'], ['127.0.0.1:9545:8546'],
+                          [{'target': 8545, 'published': 9545, 'host_ip': '127.0.0.1', 'protocol': 'tcp'}]):
+                with self.subTest(ports=ports):
+                    (gen / 'compose.yaml').write_text(json.dumps({'name': gen.name, 'services': {
+                        'rpc': {'ports': ports},
+                        'faucet': {'ports': ['127.0.0.1:9088:8080']},
+                        'prometheus': {'ports': ['127.0.0.1:10090:9090']},
+                    }}))
+                    with self.assertRaisesRegex(RuntimeError, 'refusing a run whose gateway is unknown'):
+                        generation_ports.resolve_port(gen, 'rpc')
+
+    def test_faucet_stage_resolves_its_address_before_starting_the_faucet(self):
+        import rehearse
+        with tempfile.TemporaryDirectory() as d:
+            gen = self.generation(d)
+            r = rehearse.Rehearsal(gen, pathlib.Path(d) / 'ev', 'cast')
+            self.addCleanup(r.log.close)
+            r.compose = mock.Mock()
+            r.wait = mock.Mock(side_effect=lambda what, probe, seconds: probe())
+            with mock.patch.dict('os.environ', {'TN_FAUCET': '127.0.0.1:8088'}, clear=True):
+                with self.assertRaisesRegex(RuntimeError, 'own faucet'):
+                    r.faucet_guard()
+            r.compose.assert_not_called()
+            r.wait.assert_not_called()
 
 
 class TheDispatchPreflight(unittest.TestCase):

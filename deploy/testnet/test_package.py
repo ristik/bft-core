@@ -1183,6 +1183,19 @@ class Aggregator(unittest.TestCase):
             with self.subTest(result=result), self.assertRaisesRegex(ValueError, 'get_block_height'):
                 probe.check_height({'result': result})
 
+    def test_live_validation_refuses_another_generation_before_a_request(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('validate_aggregator', generate.HERE/'validate-aggregator.py')
+        probe = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(probe)
+        with tempfile.TemporaryDirectory() as d:
+            gen = Path(d) / 'tn-x'
+            gen.mkdir()
+            (gen / 'compose.yaml').write_text(json.dumps({'name': 'tn-x', 'services': {'rpc': {'ports': ['127.0.0.1:9545:8545']}}}))
+            with patch.dict('os.environ', {}, clear=True), patch('urllib.request.urlopen', side_effect=AssertionError('a request was sent')):
+                with self.assertRaisesRegex(RuntimeError, 'own gateway'):
+                    probe.validate_live(gen, Path('/nonexistent/ubft'), 'http://127.0.0.1:8545', Path(d) / 'evidence')
+
     def test_the_workflows_build_the_pinned_aggregator_go(self):
         for name in ('testnet-package.yml','testnet-rehearsal.yml','testnet-bridge.yml'):
             workflow=(generate.REPO/'.github/workflows'/name).read_text()

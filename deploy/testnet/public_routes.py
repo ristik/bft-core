@@ -58,13 +58,12 @@ WEB_ROOT = re.compile(r'/[A-Za-z0-9._/-]+')
 
 def loopback_port(compose, service, container_port):
     """The host port SERVICE publishes for CONTAINER_PORT, which must be bound to 127.0.0.1 (the package never publishes anything else)."""
-    for spec in compose['services'][service].get('ports', []):
-        parts = str(spec).split(':')
-        if len(parts) == 3 and parts[2] == str(container_port):
-            if parts[0] != '127.0.0.1':
-                raise SystemExit(f'{service} publishes {container_port} on {parts[0]}, not on the host loopback')
-            return int(parts[1])
-    raise SystemExit(f'{service} publishes no port {container_port}')
+    if generation_ports.SERVICES.get(service, {}).get('container') != container_port:
+        raise SystemExit(f'{service} publishes no port {container_port}')
+    try:
+        return int(generation_ports.published_port_in(compose, service, service).rsplit(':', 1)[1])
+    except RuntimeError as error:
+        raise SystemExit(str(error))
 
 
 def upstreams(gen):

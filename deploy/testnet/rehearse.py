@@ -556,15 +556,16 @@ class Rehearsal:
         self.expect(s == 200, 'the limited client is served again after the window')
 
     def faucet_guard(self):
+        faucet = self.faucet
         self.compose('up', '-d', '--no-deps', 'faucet')
         ip = {'X-Forwarded-For': PROXY_IPS[0] + '40', 'Content-Type': 'application/json'}
-        self.wait('the faucet guard answers', lambda: self.http(self.faucet, 'GET', '/api/network')[0] == 200, 120)
-        s, text = self.http(self.faucet, 'GET', '/api/network')
+        self.wait('the faucet guard answers', lambda: self.http(faucet, 'GET', '/api/network')[0] == 200, 120)
+        s, text = self.http(faucet, 'GET', '/api/network')
         pin = json.loads(text)
         self.expect(pin['chain_id'] == self.chain_id and pin['genesis_hash'].lower() == self.genesis, 'the faucet publishes the manifest network pin')
 
         def claim(body, headers=ip):
-            return self.http(self.faucet, 'POST', '/api/claim', body if isinstance(body, bytes) else json.dumps(body).encode(), headers)
+            return self.http(faucet, 'POST', '/api/claim', body if isinstance(body, bytes) else json.dumps(body).encode(), headers)
         good = {'address': '0x' + '11' * 20, 'chain_id': self.chain_id, 'genesis_hash': self.genesis}
         for what, body in (('an address that is not hex', dict(good, address='0xnot-an-address')), ('a short address', dict(good, address='0x1234')),
                            ('the zero address', dict(good, address='0x' + '00' * 20)), ('a missing address', {'chain_id': self.chain_id})):

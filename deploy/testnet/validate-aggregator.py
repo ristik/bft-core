@@ -19,6 +19,7 @@ import urllib.request
 
 import docker_guard
 import generate
+import generation_ports
 import operator_rpc
 from ci_images import pull_pinned_image
 
@@ -169,6 +170,9 @@ def validate(generation, ubft, aggregator):
 
 def validate_live(generation, ubft, rpc_url, evidence):
     """Validate the running gateway's aggregator and authenticate the served UTB from the generation pin."""
+    gateway = generation_ports.resolve_port(generation, 'rpc')
+    if not generation_ports.same_address(rpc_url, gateway):
+        raise RuntimeError(f'--rpc {rpc_url!r} is not the generation\'s own gateway {gateway!r}: refusing a live check against another network')
     manifest = json.loads((generation / 'manifest.json').read_text())
     headers = {'Content-Type': 'application/json', 'X-Forwarded-For': '198.51.100.45'}
     body = json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'get_block_height', 'params': {}}).encode()
@@ -194,4 +198,7 @@ if __name__ == '__main__':
     cli.add_argument('--rpc', required=True, help='gateway origin on loopback')
     cli.add_argument('--evidence', type=Path, required=True)
     args = cli.parse_args()
-    validate_live(args.generation, args.ubft.resolve(), args.rpc, args.evidence)
+    try:
+        validate_live(args.generation, args.ubft.resolve(), args.rpc, args.evidence)
+    except RuntimeError as error:
+        cli.error(str(error))
