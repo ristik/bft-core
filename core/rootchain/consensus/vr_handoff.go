@@ -165,10 +165,29 @@ func (x *ConsensusManager) VRServices() *storage.VRServices {
 // block is certified and nothing helps that root to catch up. So the view is ordered only when the certificate of the block's parent commits
 // this root's own committed head, which gives every voter the same opening, and never right after a round that timed out.
 func (x *ConsensusManager) orderHandoffView(ctx context.Context, block *rctypes.BlockData) {
-	if qc := block.Qc; qc == nil || block.Round != qc.GetRound()+1 || qc.GetCommitRound() != x.blockStore().CommittedRound() {
+	if qc := block.Qc; qc == nil || block.Round != qc.GetRound()+1 || qc.GetCommitRound() != x.blockStore().CommittedRound() || !x.vrIntentAtHand(qc.GetRound()) {
 		return
 	}
 	x.orderHandoffViewWith(ctx, block, func(b *rctypes.BlockData) error { return x.blockStore().TrialExecute(b, x.irReqVerifier) })
+}
+
+// vrIntentAtHand reports whether the trial of a view or request over the parent finds the intent in memory. Otherwise the trial would read it
+// from the execution client and hold up the leader's proposal; the output is read in the background, so a later round can order it.
+func (x *ConsensusManager) vrIntentAtHand(parentRound uint64) bool {
+	svc := x.VRServices()
+	if x.vr == nil || svc == nil || svc.Intents == nil {
+		return false
+	}
+	parent, err := x.blockStore().Block(parentRound)
+	if err != nil {
+		return false
+	}
+	q, on, err := x.blockStore().VRQueryAt(parent)
+	if err != nil || !on {
+		return false
+	}
+	_, _, err = svc.Intents.IntentCached(q)
+	return err == nil
 }
 
 func (x *ConsensusManager) orderHandoffViewWith(ctx context.Context, block *rctypes.BlockData, trialExecute func(*rctypes.BlockData) error) {
@@ -222,6 +241,9 @@ func (x *ConsensusManager) orderHandoffViewWith(ctx context.Context, block *rcty
 // intent: when the committed state holds no request of that intent and the trial execution over the parent admits it. The executor sets the
 // request's cutoff from the block's root progress.
 func (x *ConsensusManager) orderPoPRequest(ctx context.Context, block *rctypes.BlockData) {
+	if block == nil || block.Qc == nil || !x.vrIntentAtHand(block.Qc.GetRound()) {
+		return
+	}
 	x.orderPoPRequestWith(ctx, block, func(b *rctypes.BlockData) error { return x.blockStore().TrialExecute(b, x.irReqVerifier) })
 }
 
@@ -270,8 +292,8 @@ func (x *ConsensusManager) vrMissCertificates(resultID [32]byte, attempt uint64)
 	if svc := x.VRServices(); svc != nil && svc.Deployment.StandingConsent {
 		return nil
 	}
-	o, on, err := x.vrOpening()
-	if err != nil || !on {
+	o, on, _ := x.vrOpening() // an intent that isn't known here yet doesn't matter: the request is in the committed state
+	if !on {
 		return nil
 	}
 	r := o.State.Request

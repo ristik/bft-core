@@ -2131,7 +2131,9 @@ func (x *ConsensusManager) processQC(ctx context.Context, qc *drctypes.QuorumCer
 	}
 	x.forgetOrderedRetirements()
 	x.forgetResolvedRejections()
+	endOpening := x.step.Phase("committedOpening")
 	x.observeVR() // the residence rule's clock starts when this root first holds a committed opening
+	endOpening()
 	x.noteHandoffFinal()
 	// a checkpoint-started root that follows consensus names the rounds it owes from its own commits, not only from installs
 	x.continueBackfill(ctx)

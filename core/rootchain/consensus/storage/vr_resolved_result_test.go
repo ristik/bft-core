@@ -58,6 +58,10 @@ func (r *ruledIntents) Intent(q storage.VRIntentQuery) (storage.VRIntent, bool, 
 	return in, true, nil
 }
 
+func (r *ruledIntents) IntentCached(q storage.VRIntentQuery) (storage.VRIntent, bool, error) {
+	return r.Intent(q)
+}
+
 // rule puts the fixture's derivation under the rule, deriving R's intent until switched.
 func rule(f *vxFixture) *ruledIntents {
 	f.intents.in.Result = [32]byte(f.r)

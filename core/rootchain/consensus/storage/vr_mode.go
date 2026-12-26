@@ -224,6 +224,8 @@ type VRIntent struct {
 // latest certified EVM block. An error is unavailable, never false.
 type VRIntents interface {
 	Intent(q VRIntentQuery) (VRIntent, bool, error)
+	// IntentCached is Intent from what this node already holds: it never waits for the execution client. What is missing is unavailable.
+	IntentCached(q VRIntentQuery) (VRIntent, bool, error)
 }
 
 // VRIntentAbsence reports whether the committed query determines that no intent is derivable without the observer's source history: the
@@ -823,7 +825,8 @@ type VROpening struct {
 	IntentOK       bool
 }
 
-// CommittedVROpening is the VROpening of the committed root block; ok is false on a chain that is not in VR mode.
+// CommittedVROpening is the VROpening of the committed root block; ok is false on a chain that is not in VR mode. The consensus loop calls
+// it at every commit and proposal, so it doesn't wait for the execution client: with ok and an error, the intent isn't known here yet.
 func (x *BlockStore) CommittedVROpening() (VROpening, bool, error) {
 	return x.committedVR(true)
 }
@@ -838,7 +841,7 @@ func (x *BlockStore) committedVR(derive bool) (VROpening, bool, error) {
 	if !derive || s.Backoff.LastView != 0 || svc == nil || svc.Registry == nil || svc.Registry.Intents == nil {
 		return o, true, nil
 	}
-	o.Intent, o.IntentOK, err = svc.Registry.Intents.Intent(q)
+	o.Intent, o.IntentOK, err = svc.Registry.Intents.IntentCached(q)
 	return o, true, err
 }
 
