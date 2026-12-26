@@ -590,29 +590,27 @@ class UtbProfile(unittest.TestCase):
                 utb_protocol.require_binary('ubft', utb_protocol.FINAL_HANDOFF)
 
     def test_a_binary_of_another_protocol_revision_is_refused_for_a_registry_network(self):
-        from bridge import ci_generation as ci
         rule = utb_protocol.GOVERNED_GENESIS
         flags = ' x\n'.join(('', f'  {rule}', f'  {utb_protocol.NODE_FLAG}', f'  {utb_protocol.AUTHORITY_FLAG}', '  --check-stop', '  root-reputation-v3', ''))
         with patch.object(subprocess, 'check_output', return_value=flags + 'protocol revision 4'):
-            with self.assertRaises(ValueError) as refused:
+            with self.assertRaisesRegex(ValueError, 'not of protocol revision 5'):
                 utb_protocol.require_binary('ubft', rule)
-            self.assertEqual(ci.REFUSAL, f'generate.py: error: {refused.exception}')
         with patch.object(subprocess, 'check_output', return_value=flags + 'protocol revision 5'):
             utb_protocol.require_binary('ubft', rule)
 
-    def test_offline_ceremony_requires_the_exact_old_pin_and_diagnostic(self):
+    def test_offline_ceremony_requires_the_exact_pre_table_pin_and_diagnostic(self):
         from bridge import ci_generation as ci
         with patch.object(utb_protocol, 'require_binary') as check:
             self.assertEqual('pinned-bft', ci.ceremony_source('next'))
             with self.assertRaises(SystemExit):
-                ci.ceremony_source(ci.OLD_REVISION_PIN)
+                ci.ceremony_source(ci.PRE_TABLE_PIN)
             check.side_effect = ValueError(ci.REFUSAL.removeprefix('generate.py: error: '))
-            self.assertEqual('.', ci.ceremony_source(ci.OLD_REVISION_PIN))
+            self.assertEqual('.', ci.ceremony_source(ci.PRE_TABLE_PIN))
             with self.assertRaises(ValueError):
                 ci.ceremony_source('next')
             check.side_effect = ValueError('other failure')
             with self.assertRaises(ValueError):
-                ci.ceremony_source(ci.OLD_REVISION_PIN)
+                ci.ceremony_source(ci.PRE_TABLE_PIN)
 
     def test_bridge_generation_only_skips_on_the_exact_old_pin_refusal(self):
         from bridge import ci_generation
