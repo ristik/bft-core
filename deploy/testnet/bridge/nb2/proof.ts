@@ -9,7 +9,7 @@ import { addressWord, decodePaid, decodeStateReturn, SELECTOR } from '../../../p
 import { TOPIC } from '../../../packages/native-bridge-plugin/src/nb2/deposit.js';
 import { PayerCertificationPendingError } from '../../../packages/native-bridge-plugin/src/nb2/errors.js';
 import { bytesOf, qty, type EvmReader } from '../../../packages/native-bridge-plugin/src/nb2/rpc.js';
-import { burn, hx, resumePayout, split, unhex, type GatewayAggregator, type Wallet } from '../../../wallet/core.js';
+import { burn, hx, resumePayout, retry, split, unhex, type GatewayAggregator, type Wallet } from '../../../wallet/core.js';
 import { hasPeerComplete, publishReturnBackup, restoreReturn, type PayerPolicy } from '../../../wallet/recovery.js';
 import { chainTransfers } from './lineage.js';
 import { prepareLoad } from './pressure.js';
@@ -65,7 +65,7 @@ export async function relay(w: Wallet, reader: EvmReader, work: string, policy: 
   const { vault } = w.bridge.cfg;
   const start = await reader.vaultState(vault);
   if (peak) assert(start.segment > BigInt(burn.signedStart), 'offline seal missing');
-  const rec = await restoreReturn(w, file, policy);
+  const rec = await retry(() => restoreReturn(w, file, policy), undefined, 30, 1000, ['CompanionUnknown', 'Unconfirmed'], false);
   assert.equal(rec.eta, burn.eta);
   assert.equal(rec.recipient, burn.recipient);
   assert.equal(rec.amount, burn.amount);
@@ -77,7 +77,10 @@ export async function relay(w: Wallet, reader: EvmReader, work: string, policy: 
   }
   const deadline = Date.now() + 12 * 60_000;
   while (Date.now() < deadline) {
-    const result = await resumePayout(w, rec, policy, false, true).catch(error => {
+    // A visible seal may still be waiting for its child certificate. Reconcile
+    // the same wallet journal again, leaving the decision to send to the wallet.
+    const result = await retry(() => resumePayout(w, rec, policy, false, true), undefined,
+      30, 1000, ['CompanionUnknown', 'Unconfirmed'], false).catch(error => {
       if (!(error instanceof PayerCertificationPendingError)) throw error;
       return { state: 'pending' } as const;
     });
