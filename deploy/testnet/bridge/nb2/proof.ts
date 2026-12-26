@@ -26,7 +26,7 @@ const save = (file: string, value: unknown) => writeFileSync(file, JSON.stringif
   (_, v) => typeof v === 'bigint' ? String(v) : v), { mode: 0o600, flag: 'wx' });
 
 export async function prepare(w: Wallet, agg: GatewayAggregator, reader: EvmReader, work: string, policy: PayerPolicy,
-  peak: boolean, token?: string) {
+  peak: boolean, transfers: number, splits: number, waitSeals: number, token?: string) {
   const { vault, K } = w.bridge.cfg;
   const amount = BigInt(w.entry('coin').amount);
   const recipient = randomBytes(20);
@@ -37,34 +37,42 @@ export async function prepare(w: Wallet, agg: GatewayAggregator, reader: EvmRead
   assert(state.outstanding >= amount);
   assert.equal(await balance(reader, vault, start, token), state.outstanding);
   assert.equal(K, 64n);
-  const load = peak ? K * 6n : 0n;
+  const load = peak ? K * BigInt(waitSeals === 1 ? 6 : waitSeals + 12) : 0n;
   if (peak) {
     await split(w, 'coin', 0, [{ label: 'main', amount: amount - load }, { label: 'load', amount: load }]);
     await prepareLoad(w, agg, work, Number(load));
   }
-  const transfers = 48;
-  await chainTransfers(w, agg, peak ? 'main' : 'coin', 'long', transfers);
+  let held = peak ? 'main' : 'coin';
+  if (transfers) {
+    await chainTransfers(w, agg, held, 'long', transfers);
+    held = 'long';
+  }
+  for (let i = 0; i < splits; i++) {
+    const child = 'child-' + i;
+    await split(w, held, 0, [{ label: child, amount: BigInt(w.entry(held).amount) - 1n }, { label: 'sibling-' + i, amount: 1n }]);
+    held = child;
+  }
   const backup = join(work, 'return.private.json');
-  const signed = await burn(w, 'long', recipient, undefined, policy, backup, price => console.error(price.marketFeeDisclosure));
-  const rec = await w.returnRecord('long');
+  const signed = await burn(w, held, recipient, undefined, policy, backup, price => console.error(price.marketFeeDisclosure));
+  const rec = await w.returnRecord(held);
   assert(rec.recovery && !rec.recovery.ordinary && rec.recovery.runCuts.length > 1, 'long return must require multiple Runs');
-  assert.equal(BigInt(rec.amount), amount - load);
+  assert.equal(BigInt(rec.amount), amount - load - BigInt(splits));
   assert.equal(rec.eta, hx(signed.eta));
   const result = { token, vault: hx(vault), start, amount: rec.amount, load, recipient: hx(recipient), before,
-    eta: rec.eta, transfers, evidenceBytes: signed.evidenceBytes, signedStart: rec.a, runCuts: rec.recovery.runCuts,
+    eta: rec.eta, transfers, splits, waitSeals, evidenceBytes: signed.evidenceBytes, signedStart: rec.a, runCuts: rec.recovery.runCuts,
     quotedFee: rec.recovery.totalFee, outstanding: state.outstanding, segment: state.segment, population: state.population };
   save(join(work, 'burn.json'), result);
   return result;
 }
 
 export async function relay(w: Wallet, reader: EvmReader, work: string, policy: PayerPolicy, meter: Meter,
-  peak: boolean, checkpoint: boolean) {
+  peak: boolean, checkpoint: boolean, execution: EvmReader) {
   const burn = read(join(work, 'burn.json'));
   const handoff = join(work, 'complete.private.json');
   const file = peak && !checkpoint ? handoff : join(work, 'return.private.json');
   const { vault } = w.bridge.cfg;
   const start = await reader.vaultState(vault);
-  if (peak) assert(start.segment > BigInt(burn.signedStart), 'offline seal missing');
+  if (peak) assert(start.segment >= BigInt(burn.signedStart) + BigInt(burn.waitSeals), 'offline seals missing');
   const rec = await retry(() => restoreReturn(w, file, policy), undefined, 30, 1000, ['CompanionUnknown', 'Unconfirmed'], false);
   assert.equal(rec.eta, burn.eta);
   assert.equal(rec.recipient, burn.recipient);
@@ -75,7 +83,7 @@ export async function relay(w: Wallet, reader: EvmReader, work: string, policy: 
     policy.renewal = { returnId: rec.returnId, maxReplacementsPerNonce: rec.recovery!.admission!.maxReplacementsPerNonce,
       restored: { journal: consent.journal, earlierFees: consent.originalFees } };
   }
-  const deadline = Date.now() + 12 * 60_000;
+  const deadline = Date.now() + (burn.transfers > 48 ? 38 : 12) * 60_000;
   while (Date.now() < deadline) {
     // A visible seal may still be waiting for its child certificate. Reconcile
     // the same wallet journal again, leaving the decision to send to the wallet.
@@ -90,6 +98,7 @@ export async function relay(w: Wallet, reader: EvmReader, work: string, policy: 
     }
     if (result.state === 'retry') continue;
     if (result.state === 'checkpoint') {
+      await meter.confirm(result.txHash, execution, vault, BigInt(burn.signedStart));
       if (checkpoint && (await reader.receipt(result.txHash))?.logs.some(l => l.topics[0] === completeTopic)) {
         await publishReturnBackup(w, (await w.bridge.journal.ret(rec.returnId))!, handoff);
         const rows = await meter.receipts(reader);
@@ -101,6 +110,7 @@ export async function relay(w: Wallet, reader: EvmReader, work: string, policy: 
     assert.equal(result.state, 'paid');
     assert(!checkpoint, 'expected a portable Complete before payment');
     const { blockNumber: block, txHash } = result;
+    await meter.confirm(txHash, execution, vault, BigInt(burn.signedStart));
     const rows = await meter.receipts(reader);
     assert.equal(rows.at(-1)?.tx, hx(txHash));
     assert.equal(rows.at(-1)?.method, selector('redeemRecovered'));
