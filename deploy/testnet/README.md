@@ -1102,9 +1102,9 @@ copies a readable script and invokes it through `/bin/sh`), the aggregator-go an
 MongoDB service settings, and rejection of an otherwise valid allowed JSON-RPC request larger
 than 16 KiB before any relay call (`eth_sendRawTransaction`, `eth_call` and `eth_estimateGas` up to 4.5 MiB pass, within two
 large-request slots), the native bridge v2 wallet evidence reads (`eth_getBlockByHash`, `eth_getBlockReceipts`, `eth_getLogs`, `eth_getProof`,
-`unicity_getSealCompanionV1`, `unicity_sealCompanionHorizonV1`) with their exact parameters, the `eth_getLogs` bound (one address,
+`unicity_getSealCompanionV1`, `unicity_sealCompanionHorizonV1`, `unicity_getBlockHistoryProofV1`) with their exact parameters, the `eth_getLogs` bound (one address,
 a `blockHash` or a numeric window of at most 10,000 blocks, at most 4 topic positions of hashes), the separate rate limit of
-`eth_getLogs`, `eth_getBlockReceipts` and `eth_getProof`, the 8 MiB cap on a relayed answer (413), and the aggregator route's allow-list, bound and
+`eth_getLogs`, `eth_getBlockReceipts`, `eth_getProof` and `unicity_getBlockHistoryProofV1`, the 8 MiB cap on a relayed answer (413), and the aggregator route's allow-list, bound and
 separate rate limit.
 
 The gateway and the validator execution guard admit NB2 `eth_getProof` with a
@@ -1116,6 +1116,12 @@ vault and accept three shapes in order as 32-byte hex keys.
 - `[0, 1, 2, 5]` also opens the last seal height.
 - A contiguous prefix of 1 to 63 live ID slots starts at `16` or `80`, the two
   segment buffers for the production vault's `K = 64`.
+
+The registry at `0xff00000000000000000000000000000000000002` accepts proofs of
+exactly two storage words, the block history record of one epoch. A wallet opens
+it for a deposit or seal whose certificate is more than one epoch old, together
+with `unicity_getBlockHistoryProofV1`. The gateway tries the other validators if
+one can't answer, and passes on the answer "not ready yet" before a lasting error.
 
 The deployer writes `network/nb2-proof-vaults.json` after finalized graph
 readback. Both listeners read it from their read-only network mount and require

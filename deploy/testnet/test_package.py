@@ -2871,6 +2871,25 @@ class PublicRPC(unittest.TestCase):
             (method, [registry, slot, {**block, 'blockHash': '0x0'}]),
         ])
 
+    def test_block_history_reads_are_public_and_exact(self):
+        self.server.rpc_limit = self.server.heavy_limit = gateway.Limiter(1000, 1000, 1000)
+        path, proof = 'unicity_getBlockHistoryProofV1', 'eth_getProof'
+        block = {'blockHash': '0x' + 'ab' * 32, 'requireCanonical': True}
+        words = ['0x' + '11' * 32, '0x' + '22' * 32]
+        for case in [(path, ['0x0']), (path, ['0x1f']), (path, ['0x1f', '0x2']), (proof, [gateway.B1_REGISTRY, words, block])]:
+            self.assertEqual(self.call(*case)[0], 200, case)
+            self.assertEqual(self.relay.calls[-1], case)
+        self.refused([(path, []), (path, [31]), (path, ['latest']), (path, ['0x01']), (path, ['0x1', None]), (path, ['0x1', 2]),
+                      (path, ['0x1', '0x2', '0x3']), (path, [block['blockHash']]),
+                      (proof, [gateway.B1_REGISTRY, words[:1], block]), (proof, [gateway.B1_REGISTRY, [words[0]] * 2, block]),
+                      (proof, [gateway.B1_REGISTRY, [*words, '0x' + '33' * 32], block]), (proof, [gateway.B1_REGISTRY, ['0x1', '0x2'], block]),
+                      (proof, [gateway.B1_REGISTRY, words, 'latest']), (proof, [gateway.B1_REGISTRY, words, block, words]),
+                      (proof, ['0x' + '44' * 20, words, block])])
+        self.assertEqual(self.call(path, ['0x1f', 'latest'])[1]['error'],
+                         f'{path}: params must be exactly [hex block number] or [hex block number, hex root epoch]')
+        self.server.heavy_limit = gateway.Limiter(0, 1, 0, 1)
+        self.assertEqual([self.call(path, ['0x1f'])[0] for _ in range(2)], [200, 429])
+
     def test_log_filter_edges_are_refused_before_any_upstream_call(self):
         self.server.rpc_limit=self.server.heavy_limit=gateway.Limiter(1000,1000,1000)
         vault='0x'+'cd'*20; h='0x'+'11'*32
