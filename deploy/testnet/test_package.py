@@ -4017,6 +4017,8 @@ class NB2DriverKeys(unittest.TestCase):
                 smoke = checkout / 'smoke.ts'
                 smoke.write_bytes(b'// Native wallet smoke fixture\n')
                 smoke.chmod(0o600)
+                for module in ('lineage.ts', 'meter.ts', 'proof.ts', 'pressure.ts'):
+                    (checkout / module).write_bytes(b'// Private checkout module\n')
                 evidence = Path(tmp) / 'evidence'
                 argv = ['smoke_nb2.py', str(gen), '--evidence', str(evidence)]
                 network = 'container:' + pod if vr_pos else 'generation_validators'
@@ -4026,16 +4028,17 @@ class NB2DriverKeys(unittest.TestCase):
                 phases = iter(['0x1234', '{"stage":"mint"}', '{"stage":"return"}'])
                 staged = []
 
-                def check_output(command, *, text):
+                def check_output(command, *, text, timeout=None):
                     # Apply subprocess's path-like argument contract to the generated argv.
                     for arg in command:
                         os.fsencode(arg)
                     if command[:2] != ['docker', 'run']:
                         return next(inspect)
-                    suffix = f':{smoke_nb2.NBP}/tests/live/nb2lane/smoke.ts:ro'
+                    suffix = f':{smoke_nb2.NBP}/tests/live/nb2lane:ro'
                     mounts = [arg.removesuffix(suffix) for arg in command if arg.endswith(suffix)]
                     self.assertEqual(len(mounts), 1)
-                    copy = Path(mounts[0])
+                    copy = Path(mounts[0]) / 'smoke.ts'
+                    self.assertEqual({p.name for p in copy.parent.iterdir()}, {p.name for p in checkout.iterdir()})
                     self.assertNotEqual(copy, smoke)
                     self.assertEqual(copy.read_bytes(), smoke.read_bytes())
                     self.assertEqual(copy.stat().st_mode & 0o777, 0o644)
