@@ -64,12 +64,12 @@ func (q *followQuality) attach(t *testing.T, tr *certification.TechnicalRecord, 
 		q.current.Summary = q.state.Summary(tr.Epoch, 0)
 		q.prev = q.current
 	case q.current.Summary.RootEpoch != epoch:
-		q.state, err = q.state.Reset(quality.TestProfile, epoch, q.assignments[epoch])
+		q.state, err = q.state.Reset(quality.TestProfile, epoch, q.assignments[epoch], false)
 		require.NoError(t, err)
 		q.prev = q.current
 		q.current = quality.Record{Summary: q.state.Summary(tr.Epoch, 0)}
 	default:
-		require.NoError(t, q.state.ApplyEVMResolution(quality.Block, 1))
+		require.NoError(t, q.state.ApplyEVMResolution(quality.Block, 1, 1))
 		q.current.Counters[0]++
 		q.current.Summary = q.state.Summary(tr.Epoch, round)
 	}

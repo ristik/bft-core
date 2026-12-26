@@ -42,9 +42,9 @@ type ShardNetwork struct {
 }
 
 const (
-	// certificateBytesPerRoot is what may wait from one root this node asked, whatever others send. With certificateMinCharge that is at
-	// least 256 messages of the usual size.
-	certificateBytesPerRoot = 16 << 20
+	// certificateBytesPerRoot is what may wait from one root this node asked, whatever others send: three of the largest messages, or 64
+	// of the usual size. A root sends two for each request.
+	certificateBytesPerRoot = 4 << 20
 	// certificateBytesShared is what may wait from all other hosts together, and beyond a root's own bytes. No host takes all of it
 	// (NewSharedBudget): a root this node does not know yet is still heard.
 	certificateBytesShared = 8 << 20

@@ -54,7 +54,7 @@ func TestAnswersToAShardHoldBackALateCertificate(t *testing.T) {
 			if late {
 				answers = 0
 			}
-			require.NoError(t, node.onHandshake(t.Context(), &handshake.Handshake{PartitionID: certResp.Partition, ShardID: certResp.Shard, NodeID: nodeID.String()}))
+			require.NoError(t, handshakeOfItself(node, t.Context(), &handshake.Handshake{PartitionID: certResp.Partition, ShardID: certResp.Shard, NodeID: nodeID.String()}))
 			require.NoError(t, node.sendRejection(t.Context(), nodeID.String(), &certResp, certification.CertStatusRequestInvalid, errors.New("stale")))
 			require.Equal(t, answers, sends)
 

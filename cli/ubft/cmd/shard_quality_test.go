@@ -59,7 +59,7 @@ func TestShardQualityFirstTimeoutKeepsGenesisInputRecord(t *testing.T) {
 	require.NoError(t, state.ApplyOrdinary(quality.OrdinaryChild{ParentRound: 1, ChildRound: 2, ParentEpoch: h.genesisRoot, ChildEpoch: h.genesisRoot, Leader: 1, NextCollector: 2}))
 	require.NoError(t, state.ApplyOrdinary(quality.OrdinaryChild{ParentRound: 2, ChildRound: 3, ParentEpoch: h.genesisRoot, ChildEpoch: h.genesisRoot,
 		ParentOrdinary: true, Leader: 2, NextCollector: 3, ParentVoters: []uint64{1, 2, 3}}))
-	require.NoError(t, state.ApplyEVMResolution(quality.Timeout, 1))
+	require.NoError(t, state.ApplyEVMResolution(quality.Timeout, 1, 1))
 	repeated := quality.Record{Summary: state.Summary(f.ShardConf.Epoch, 3)}
 	require.EqualValues(t, 1, repeated.Summary.Samples)
 	require.NoError(t, verify(2, 3, repeated), "the first timeout still certifies IR 0 but authorizes TR 2")

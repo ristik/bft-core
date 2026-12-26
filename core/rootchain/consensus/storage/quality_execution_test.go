@@ -42,6 +42,8 @@ type qualityFixture struct {
 	ids  []assignment.Identity
 	// order names the leading root member for a round's offset in the epoch; nil is a plain rotation
 	order func(offset uint64) int
+	// dead members' root votes are missing from every certificate
+	dead map[string]bool
 }
 
 func (f qualityFixture) leader(offset uint64) string {
@@ -131,7 +133,9 @@ func (f qualityFixture) childResolution(t testing.TB, parent *ExecutedBlock, rou
 	qc := &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: parent.GetRound(), Epoch: parent.BlockData.Epoch, CurrentRootHash: parent.RootHash}, Signatures: map[string]hex.Bytes{}}
 	qc.LedgerCommitInfo = certOfBlock(parent).LedgerCommitInfo
 	for _, m := range f.root.Members {
-		qc.Signatures[m.NodeID] = []byte{1}
+		if !f.dead[m.NodeID] {
+			qc.Signatures[m.NodeID] = []byte{1}
+		}
 	}
 	block := &rctypes.BlockData{Version: rctypes.VersionHandoff, Round: round, Epoch: parent.BlockData.Epoch, Timestamp: parent.BlockData.Timestamp + 1, Qc: qc, Payload: &rctypes.Payload{Version: rctypes.VersionHandoff}}
 	start := parent.GetRound() + 1
@@ -397,8 +401,13 @@ func TestQualityRootExecutionForkAndRestart(t *testing.T) {
 
 func TestQualityRootOnlyAndShardRotation(t *testing.T) {
 	f := newQualityFixture(t, 5, "1")
-	first := f.first(t)
-	closing := f.child(t, first, 4, true)
+	// The third member dies early on, so the epoch closes with it passed over.
+	dead := f.ids[2]
+	f.dead = map[string]bool{dead.RootNodeID: true}
+	closing := f.first(t)
+	for !closing.ShardState.qualityLive.PassedOver(3) || closing.GetRound() < 30 {
+		closing = f.turn(t, closing, dead.EVMNodeID)
+	}
 	f.commit(t, closing)
 	old := closing.ShardState.States[f.key]
 	oldStat, err := types.Cbor.Marshal(old.Stat)
@@ -407,7 +416,7 @@ func TestQualityRootOnlyAndShardRotation(t *testing.T) {
 	closed := *closing.ShardState.Control
 	closed.Phase, closed.OrderedRound = "committed", closing.GetRound()
 	frozen.ShardState.Control = &closed
-	suffix := f.child(t, &frozen, 5, false)
+	suffix := f.child(t, &frozen, closing.GetRound()+1, false)
 	require.Equal(t, closing.RootHash, suffix.RootHash)
 	require.Equal(t, closing.ShardState.Leader, suffix.ShardState.Leader)
 	require.Equal(t, old.LastCR.QualityPair, suffix.ShardState.States[f.key].LastCR.QualityPair)
@@ -420,6 +429,12 @@ func TestQualityRootOnlyAndShardRotation(t *testing.T) {
 			if rotate {
 				nextFixture = newQualityFixture(t, 4, "1")
 				nextFixture.conf.Epoch = 2
+				nextFixture.orch.past = func(epoch uint64) (*types.PartitionDescriptionRecord, []assignment.Identity) {
+					if epoch == f.conf.Epoch {
+						return f.conf, f.ids
+					}
+					return nil, nil
+				}
 				rotated, _, err := advanceShardConfigurationWith(old, nextFixture.conf, crypto.SHA256, (*ShardInfo).resetTrustBase, nextFixture.ids)
 				require.NoError(t, err)
 				target = *rotated
@@ -428,13 +443,13 @@ func TestQualityRootOnlyAndShardRotation(t *testing.T) {
 				hash, err = tr.Hash()
 				require.NoError(t, err)
 			}
-			record := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, Attempt: 1, OrderedRound: 4, ActivationRound: 51, Kind: "commit", PredecessorBodyID: make([]byte, 32), FrozenID: make([]byte, 32), NextBodyID: bytes.Repeat([]byte{1}, 32), SuccessorTRHash: hash}
+			record := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, Attempt: 1, OrderedRound: closing.GetRound(), ActivationRound: 51, Kind: "commit", PredecessorBodyID: make([]byte, 32), FrozenID: make([]byte, 32), NextBodyID: bytes.Repeat([]byte{1}, 32), SuccessorTRHash: hash}
 			anchor := &rctypes.EpochAnchor{GenesisID: bytes.Repeat([]byte{2}, 32), Epoch: 2, Slot: 50, StateRoot: closing.RootHash}
 			parent := *closing
 			parent.BlockData = &rctypes.BlockData{Epoch: 2, Round: 50, Anchor: anchor}
 			control := *closing.ShardState.Control
 			control.Phase = "committed"
-			control.OrderedRound = 4
+			control.OrderedRound = closing.GetRound()
 			control.RecordBytes = record.Bytes()
 			parent.ShardState.Control = &control
 			nextControl := control
@@ -463,7 +478,9 @@ func TestQualityRootOnlyAndShardRotation(t *testing.T) {
 				seat, err := current.evmOrder.AtRound(current.AssignmentStart, current.TR.Round)
 				require.NoError(t, err)
 				require.Equal(t, seat.NodeID, current.TR.Leader)
+				require.False(t, step.state.PassedOver(3), "the first turn goes by the plain order")
 			} else {
+				require.True(t, step.state.PassedOver(3), "the authorized turn goes on")
 				require.Equal(t, old.PrevEpochStat, current.PrevEpochStat)
 				require.Equal(t, old.TR.Round, current.TR.Round)
 				require.Equal(t, old.AssignmentStart, current.AssignmentStart)
@@ -471,6 +488,22 @@ func TestQualityRootOnlyAndShardRotation(t *testing.T) {
 				require.Equal(t, old.TR.FeeHash, current.TR.FeeHash)
 			}
 			require.NotEqual(t, old.TR.StatHash, current.TR.StatHash)
+			trials := 0
+			for turn := range 8 {
+				// The new epoch doesn't have to learn again that the member is dead.
+				kind := rctypes.Quorum
+				if current.TR.Leader == dead.EVMNodeID {
+					kind = rctypes.T2Timeout
+					if turn > 0 {
+						trials++
+					}
+				}
+				require.NoError(t, step.resolve(current, kind, 52))
+				current.TR.Round++
+				require.NoError(t, current.authorizeEVMLeader(step.state))
+				require.Equal(t, current.TR.Leader != dead.EVMNodeID, step.state.PassedOver(3), "passed over except in a trial, turn %d", turn)
+			}
+			require.LessOrEqual(t, trials, 1)
 			if !rotate {
 				stale, err := old.TR.Hash()
 				require.NoError(t, err)
@@ -737,7 +770,6 @@ func TestEVMOrderLiveReplayAndCheckpoint(t *testing.T) {
 	require.EqualValues(t, 1, parent.ShardState.States[f.key].AssignmentStart)
 	turns, good := map[string]int{}, map[string]int{}
 	tampered := false
-	kinds := []rctypes.IRChangeReason{rctypes.Quorum, rctypes.T2Timeout, rctypes.QuorumNotPossible}
 	for slot := uint64(0); slot < 15; slot++ {
 		old := parent.ShardState.States[f.key]
 		want := order.Leader(slot)
@@ -749,7 +781,11 @@ func TestEVMOrderLiveReplayAndCheckpoint(t *testing.T) {
 			require.Equal(t, old.TR, waiting.ShardState.States[f.key].TR)
 			parent = waiting
 		}
-		kind := kinds[slot%3]
+		// Everybody fails in the first and the third cycle, so nobody fails twice in a row.
+		kind := rctypes.Quorum
+		if slot/5 != 1 {
+			kind = []rctypes.IRChangeReason{rctypes.T2Timeout, rctypes.QuorumNotPossible}[slot%2]
+		}
 		next := f.childResolution(t, parent, parent.GetRound()+1, kind, true)
 		require.NoError(t, replayQualityChild(parent, next, f.orch, f))
 		turns[want.NodeID]++
@@ -816,13 +852,124 @@ func TestReplayRejectsChangedEVMOrderStart(t *testing.T) {
 
 func TestRestoreRejectsWrongEVMSlotLeader(t *testing.T) {
 	f := newQualityFixture(t, 5, "1")
-	shard := f.child(t, f.genesis(t), 2, false).ShardState.States[f.key]
-	require.NoError(t, shard.restoreEVMOrder(f.conf, f.orch))
+	head := f.child(t, f.genesis(t), 2, false)
+	require.NoError(t, initBlock(head, f.orch))
+	shard := head.ShardState.States[f.key]
 	leader, err := shard.selectLeader(shard.TR.Round + 1)
 	require.NoError(t, err)
 	require.NotEqual(t, shard.TR.Leader, leader)
 	shard.TR.Leader = leader
+	require.ErrorIs(t, initBlock(head, f.orch), evmorder.ErrOrder)
+	shard.TR.Leader = "nobody"
 	require.ErrorIs(t, shard.restoreEVMOrder(f.conf, f.orch), evmorder.ErrOrder)
+}
+
+// turn resolves the shard's round: a timeout if the given node leads it, else a
+// block. Every step is replayed like after a restart.
+func (f qualityFixture) turn(t testing.TB, parent *ExecutedBlock, failing string) *ExecutedBlock {
+	parent = f.untilResolvable(t, parent)
+	kind := rctypes.Quorum
+	if parent.ShardState.States[f.key].TR.Leader == failing {
+		kind = rctypes.T2Timeout
+	}
+	next := f.childResolution(t, parent, parent.GetRound()+1, kind, true)
+	require.NoError(t, replayQualityChild(parent, next, f.orch, f))
+	return next
+}
+
+func (f qualityFixture) untilResolvable(t testing.TB, parent *ExecutedBlock) *ExecutedBlock {
+	for !f.resolvable(parent) {
+		next := f.child(t, parent, parent.GetRound()+1, false)
+		require.NoError(t, replayQualityChild(parent, next, f.orch, f))
+		parent = next
+	}
+	return parent
+}
+
+// TestDeadMemberGetsNoEVMTurns stops one of five members. It loses one turn,
+// then the others lead. Live roots, replay, a disk restart and a checkpoint
+// start name the same leaders and refuse any other.
+func TestDeadMemberGetsNoEVMTurns(t *testing.T) {
+	f := newQualityFixture(t, 5, "1")
+	dead := f.ids[1]
+	parent := f.first(t)
+	f.dead = map[string]bool{dead.RootNodeID: true}
+	turns, lost, refused := map[string]int{}, 0, 0
+	for resolved := 0; resolved < 60; resolved++ {
+		leader := parent.ShardState.States[f.key].TR.Leader
+		turns[leader]++
+		if leader == dead.EVMNodeID {
+			lost++
+		}
+		before := f.untilResolvable(t, parent)
+		parent = f.turn(t, before, dead.EVMNodeID)
+		f.commit(t, parent)
+		info := parent.ShardState.States[f.key]
+		owner, err := info.selectLeader(info.TR.Round)
+		require.NoError(t, err)
+
+		raw, err := types.Cbor.Marshal(parent)
+		require.NoError(t, err)
+		var restarted ExecutedBlock
+		require.NoError(t, types.Cbor.Unmarshal(raw, &restarted))
+		require.NoError(t, initBlock(&restarted, f.orch))
+		head := leaderCheckpoint(t, parent)
+		head.Qc, head.CommitQc = parent.Qc, parent.CommitQc
+		raw, err = types.Cbor.Marshal(head)
+		require.NoError(t, err)
+		var checkpoint abdrc.CommittedBlock
+		require.NoError(t, types.Cbor.Unmarshal(raw, &checkpoint))
+		restored, err := NewRootBlock(&checkpoint, crypto.SHA256, f.orch, ProfileHandoff)
+		require.NoError(t, err)
+		require.Equal(t, info.TR.Leader, restored.ShardState.States[f.key].TR.Leader)
+
+		if owner != info.TR.Leader {
+			refused++
+			restarted.ShardState.States[f.key].TR.Leader = owner
+			require.ErrorIs(t, initBlock(&restarted, f.orch), evmorder.ErrOrder)
+			checkpoint.ShardInfo[0].IRTR.Leader = owner
+			_, err = NewRootBlock(&checkpoint, crypto.SHA256, f.orch, ProfileHandoff)
+			require.ErrorIs(t, err, evmorder.ErrOrder)
+			bad := *parent
+			shard := *info
+			shard.TR.Leader = owner
+			bad.ShardState.States = map[types.PartitionShardID]*ShardInfo{f.key: &shard}
+			require.ErrorIs(t, replayQualityChild(before, &bad, f.orch, f), evmorder.ErrOrder)
+		}
+		parent = restored
+	}
+	require.Equal(t, 4, lost, "the first of twelve own turns and every third one after it")
+	require.Equal(t, 8, refused)
+	for _, id := range f.ids {
+		if id.EVMNodeID != dead.EVMNodeID {
+			require.GreaterOrEqual(t, turns[id.EVMNodeID], 12)
+		}
+	}
+	summary, err := quality.DecodeSummary(parent.ShardState.States[f.key].Stat.Summary)
+	require.NoError(t, err)
+	require.EqualValues(t, 8, summary.Rows[1].EVMTurns, "a full window without success")
+	require.Zero(t, summary.Rows[1].EVMSuccesses)
+
+	// It returns after more than three failures, so its trial comes after eight
+	// own turns passed over at most. The success gives it all turns back.
+	f.dead = nil
+	own, led := 0, 0
+	for own < 12 {
+		info := parent.ShardState.States[f.key]
+		owner, err := info.selectLeader(info.TR.Round)
+		require.NoError(t, err)
+		if owner == dead.EVMNodeID {
+			own++
+			if info.TR.Leader == owner {
+				led++
+			} else {
+				require.Zero(t, led, "no turn is lost after the trial")
+				require.LessOrEqual(t, own, 8)
+			}
+		}
+		parent = f.turn(t, parent, "")
+	}
+	require.GreaterOrEqual(t, led, 4)
 }
 
 func TestScoringRejectsWrongEVMSlotLeader(t *testing.T) {
@@ -935,6 +1082,8 @@ func rootTurnsKept(t *testing.T, b *ExecutedBlock) []int {
 			Root []byte
 			EVM  []cbor.RawMessage
 		}
+		Health     []byte
+		PassedOver uint64
 	}
 	require.NoError(t, cbor.Unmarshal(b.ShardState.Leader.Service, &service))
 	kept := make([]int, len(service.Members))

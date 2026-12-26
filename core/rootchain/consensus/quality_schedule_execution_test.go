@@ -306,6 +306,8 @@ func TestQualityScoringNamesNextCollector(t *testing.T) {
 				Root []byte
 				EVM  []cbor.RawMessage
 			}
+			Health     []byte
+			PassedOver uint64
 		}
 		require.NoError(t, cbor.Unmarshal(child.ShardState.Leader.Service, &service))
 		newest := func(node string, age uint64) []byte {

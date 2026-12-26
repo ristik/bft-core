@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/unicitynetwork/bft-core/core/continuity/evmorder"
+	"github.com/unicitynetwork/bft-core/core/continuity/quality"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -86,6 +87,12 @@ func (si *ShardInfo) bindEVMOrder(conf *types.PartitionDescriptionRecord, ids []
 	}
 	if initial {
 		si.TR.Leader = leader
+	} else if si.Stat.Summary != nil {
+		// Faulty members are passed over here. The quality state names them,
+		// so its restore and replay compare the leader (checkEVMLeader).
+		if !si.evmOrder.Has(si.TR.Leader) {
+			return fmt.Errorf("%w: restored leader has no seat", evmorder.ErrOrder)
+		}
 	} else if si.TR.Leader != leader {
 		return fmt.Errorf("%w: restored leader differs from assignment slot", evmorder.ErrOrder)
 	}
@@ -125,6 +132,9 @@ func checkEVMOrderStep(prior, next *ShardInfo, conf *types.PartitionDescriptionR
 	if next.evmOrder == nil {
 		return next.restoreEVMOrder(conf, history)
 	}
+	if next.Stat.Summary != nil {
+		return nil // the caller compares the leader with the quality state
+	}
 	leader, err := next.selectLeader(next.TR.Round)
 	if err != nil {
 		return err
@@ -133,4 +143,40 @@ func checkEVMOrderStep(prior, next *ShardInfo, conf *types.PartitionDescriptionR
 		return evmorder.ErrOrder
 	}
 	return nil
+}
+
+// evmLeader is the leader of the authorized round: the seat of the fixed order,
+// or the next one after it that the quality state doesn't pass over.
+func (si *ShardInfo) evmLeader(state *quality.State) (leader, owner evmorder.Seat, err error) {
+	if owner, err = si.evmOrder.AtRound(si.AssignmentStart, si.TR.Round); err != nil {
+		return leader, owner, err
+	}
+	leader, err = si.evmOrder.AtRoundWithout(si.AssignmentStart, si.TR.Round, state.PassedOver)
+	return leader, owner, err
+}
+
+func (si *ShardInfo) checkEVMLeader(state *quality.State) error {
+	leader, _, err := si.evmLeader(state)
+	if err != nil {
+		return err
+	}
+	if leader.NodeID != si.TR.Leader {
+		return fmt.Errorf("%w: leader %q, the order and the members passed over give %q", evmorder.ErrOrder, si.TR.Leader, leader.NodeID)
+	}
+	return nil
+}
+
+// authorizeEVMLeader decides who is passed over in the round just authorized
+// and names its leader. The state must already contain the last result.
+func (si *ShardInfo) authorizeEVMLeader(state *quality.State) error {
+	owner, err := si.evmOrder.AtRound(si.AssignmentStart, si.TR.Round)
+	if err != nil {
+		return err
+	}
+	if err = state.PassOver(owner.ID); err != nil {
+		return err
+	}
+	leader, _, err := si.evmLeader(state)
+	si.TR.Leader = leader.NodeID
+	return err
 }
