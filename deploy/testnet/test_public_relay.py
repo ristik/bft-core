@@ -929,6 +929,19 @@ class PublicRelayTest(unittest.TestCase):
         self.gateway(unknown, pruned, good)
         self.assert_result('unicity_getSealCompanionV1', [BLOCK], found)
 
+    def test_block_history_asks_every_backend_and_prefers_not_ready_to_a_lasting_error(self):
+        method = 'unicity_getBlockHistoryProofV1'
+        lasting = {'error': {'code': -32603, 'message': 'block 0 is not on this node'}}
+        soon = {'error': {'code': -32002, 'message': 'the block history is still being computed'}}
+        found = {'epoch': 2, 'count': 40, 'siblings': []}
+        self.gateway(Node(answers={method: lasting}), Node(answers={method: soon}), Node(answers={method: {'result': found}}))
+        self.assert_result(method, ['0x7'], found)
+        for answers in ([lasting, soon, lasting], [soon, lasting, lasting]):
+            self.gateway(*(Node(answers={method: answer}) for answer in answers))
+            self.assertEqual(self.rpc(method, ['0x7'])[1]['error']['code'], -32002)
+        self.gateway(*(Node(answers={method: lasting}) for _ in range(3)))
+        self.assertEqual(self.rpc(method, ['0x7'])[1]['error']['code'], -32603)
+
     def test_hash_logs_skip_backend_missing_the_block(self):
         block = {'hash': BLOCK, 'number': '0x7'}
         missing = Node(answers={'eth_getLogs': {'result': []}})

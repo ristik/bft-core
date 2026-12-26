@@ -28,10 +28,8 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	vradmit "github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/schedule"
-	"github.com/unicitynetwork/bft-core/evm/registry/state"
 	"github.com/unicitynetwork/bft-core/monitoring"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -41,14 +39,14 @@ import (
 // VR's outputs at the EVM blocks their committed chain certifies (stage 0) and derive the intent the executor judges against
 // (vrschedule.Intents). Every root runs the staged protocol over the committed state (vrschedule.Service behind its verification queue
 // and the /unicity/vr-handoff/1.0.0 peer protocol): it keeps the successors' sticky possession proofs, assembles as its committed view's
-// assembler, verifies the successors' readiness and retains the first complete certificate (I-RET). A leader then orders, in this order of
-// priority, the Prepare of a complete verified certificate whose gates hold, the Freeze v5 and H; and otherwise, once the view's replay
-// floor and its own residence wait are met, the next HandoffView.
+// assembler, verifies the successors' readiness and retains the first complete certificate (I-RET). A leader then orders the handoff of a
+// complete verified certificate whose gates hold, in one block; and otherwise, once the view's replay floor and its own residence wait are
+// met, the next HandoffView.
 
 // consensus.ErrVRHandoff reports a VR handoff operation this root refuses.
 
 // VRHandoffConfig wires the VR handoff root side: the intent provider (with its sources and output cache), the VR reader the observer
-// fetches through, the designated EVM shard, the Freeze v5 witness builder at the frozen parent, this root's root key (its assemblies),
+// fetches through, the designated EVM shard, the witness builder at a certified EVM block, this root's root key (its assemblies),
 // the peer protocol's opener, and the verification cap.
 type VRHandoffConfig struct {
 	Intents *vrschedule.Intents
@@ -56,7 +54,7 @@ type VRHandoffConfig struct {
 	// ObservationReader is the background reader for the durable observation queue. Nil uses Reader.
 	ObservationReader vrschedule.Reader
 	EVM               types.PartitionShardID
-	// Witness builds the Freeze v5 witness over VR at a certified EVM block (the frozen parent P) for result.
+	// Witness builds the Freeze v5 witness over VR at a certified EVM block for result.
 	Witness         func(ctx context.Context, blockHash, stateRoot [32]byte, result vrword.Word) ([]byte, error)
 	StandingWitness func(ctx context.Context, blockHash, stateRoot [32]byte, result vrword.Word, ids []assignment.Identity) ([]byte, error)
 	Signer          abcrypto.Signer
@@ -72,8 +70,8 @@ type VRHandoffConfig struct {
 	// Member, when set, makes this node do every successor-member step itself (VT-09, design 5.3.3): its sticky possession proof, its
 	// readiness over a verified assembly with the support commitments, the staging and the pre-connection; no host-side drive.
 	Member *VRMemberConfig
-	// HoldFreeze is a development rehearsal hook that suppresses only local Freeze proposals.
-	HoldFreeze func() bool
+	// HoldHandoff is a hook for rehearsals on development builds: while it says true this root, as the leader, orders no handoff.
+	HoldHandoff func() bool
 }
 
 // VRMemberConfig is this node's member participation: its EVM key (the possession proof), the file its signed state persists in and the
@@ -148,23 +146,22 @@ type Coordinator struct {
 	// the stage pull (GetStage): a (re)started root rebuilds its view state from its peers until one answers; while the current intent
 	// holds no complete certificate it pulls again from one peer at a time every PullInterval, the re-send path for messages its queue or
 	// buffer dropped
-	pmu         sync.Mutex
-	restored    bool
-	pulling     bool
-	lastPull    time.Time
-	pullNext    int
-	now         func() time.Time
-	preparePull preparePullState // guarded by pmu, independent retry clock for a committed Prepare
+	pmu      sync.Mutex
+	restored bool
+	pulling  bool
+	lastPull time.Time
+	pullNext int
+	now      func() time.Time
 
 	// the committed state and leader inputs the manager's VR paths read (the block store's, the executor's intents; replaced in tests)
 	opening func() (storage.VROpening, bool, error)
 	queryAt func(*storage.ExecutedBlock) (storage.VRIntentQuery, bool, error)
 	derive  func(storage.VRIntentQuery) (vrschedule.Derived, bool, error)
-	leader  func(vrschedule.PreparePlan, *storage.ExecutedBlock, uint64, types.PartitionShardID, func(p, root [32]byte) ([]byte, error), func(*storage.ExecutedBlock) (uint64, error), crypto.Hash) (vrschedule.LeaderStep, error)
+	leader  func(vrschedule.PreparePlan, *storage.ExecutedBlock, *rctypes.QuorumCert, uint64, types.PartitionShardID, func(p, root [32]byte) ([]byte, error), crypto.Hash) (vrschedule.LeaderStep, error)
 	reject  func(ctx context.Context, parentRound, round uint64, qc *rctypes.QuorumCert) bool
 	// resolved says whether the branch ending at the round has resolved (closed or acknowledged) the result (the block store's when nil; replaced in tests)
 	resolved func(parentRound uint64, result [32]byte) bool
-	// candidateCheck is registry-mode admission item (5) of a plan's candidate over the parent a Prepare at round would extend (the block
+	// candidateCheck is registry-mode admission item (5) of a plan's candidate over the parent a handoff at round would extend (the block
 	// store's VRCandidateCheck when nil; replaced in tests)
 	candidateCheck func(parentRound, round uint64, plan vrschedule.PreparePlan) error
 }
@@ -219,25 +216,6 @@ func New(ctx context.Context, x *consensus.ConsensusManager, cfg VRHandoffConfig
 	}
 	v.svc = vrschedule.NewService(vrschedule.ServiceConfig{Self: x.VRNodeID().String(), Signer: cfg.Signer, OwnReadiness: ownReadiness, Log: cfg.Log, Send: func(m vrschedule.Message) { v.send(ctx, m) },
 		SendMiss: func(ms []vrschedule.MissMessage) { v.sendMisses(ctx, ms) }, LeaderState: leaderState,
-		VerifyPrepareWitness: func(raw []byte, root [32]byte, result vrword.Word) error {
-			_, err := vrstate.VerifyOutput(raw, root, cfg.Intents.Pins, result)
-			return err
-		},
-		VerifyStandingPrepareWitness: func(raw []byte, root [32]byte, result vrword.Word, candidate []byte) error {
-			c, err := assignment.DecodeStandingCandidate(candidate)
-			if err != nil {
-				return err
-			}
-			members, err := vradmit.MembersOf(c.Candidate.Identities)
-			if err != nil {
-				return err
-			}
-			state, err := vrstate.VerifyStandingOutput(raw, root, cfg.Intents.Pins, result, members)
-			if err == nil && !slices.Equal(state.Standing, c.References) {
-				return vradmit.ErrCommit
-			}
-			return err
-		},
 		ProjectReadiness: project, ReadinessGrace: x.ReadinessGraceDuration()})
 	v.queue = vrschedule.NewQueue(v.svc, cfg.PiMax)
 	v.kick = make(chan struct{}, 1)
@@ -370,14 +348,6 @@ func (v *Coordinator) memberRun(ctx context.Context) {
 	}
 }
 
-// prepared is the service's prepared plan; a coordinator that has not started has none.
-func (v *Coordinator) prepared() (vrschedule.PreparePlan, bool) {
-	if v.svc == nil {
-		return vrschedule.PreparePlan{}, false
-	}
-	return v.svc.Prepared()
-}
-
 // onExecuted queues VR's output at an executed block's certified EVM state for prefetching (never blocking consensus).
 func (v *Coordinator) onExecuted(b *storage.ExecutedBlock) {
 	if b == nil || b.BlockData == nil {
@@ -387,9 +357,11 @@ func (v *Coordinator) onExecuted(b *storage.ExecutedBlock) {
 	if si == nil || si.IR == nil || len(si.IR.BlockHash) != 32 || len(si.IR.Hash) != 32 {
 		return
 	}
-	if p, ok := v.prepared(); ok && p.Body.Config.Derived() {
-		// a leader orders the Prepare with the witness at its parent's certified EVM state, so the witness is fetched as soon as that state is known
-		v.wantWitness([32]byte(si.IR.BlockHash), [32]byte(si.IR.Hash), p)
+	if v.svc != nil {
+		if p, ok := v.svc.Certified(); ok {
+			// a leader orders the handoff with the proof at its parent's certified EVM state, so it is fetched as soon as that state is known
+			v.wantWitness([32]byte(si.IR.BlockHash), [32]byte(si.IR.Hash), p)
+		}
 	}
 	if _, ok := v.cfg.Intents.Outputs.At([32]byte(si.IR.Hash)); ok {
 		return
@@ -581,12 +553,6 @@ func (v *Coordinator) refresh(ctx context.Context) {
 	v.svc.Update(c)
 	v.stagedMembers(c)
 	v.wake()
-	if c.Prepared && c.FrozenParent != ([32]byte{}) {
-		if p, ok := v.svc.Prepared(); ok && p.PreparedWitnessAt(c.FrozenParent, c.FrozenRoot) == nil {
-			// in the background: the commit worker never waits on the execution client (review #1188 B8)
-			v.wantWitness(c.FrozenParent, c.FrozenRoot, p)
-		}
-	}
 	v.pull(ctx)
 }
 
@@ -594,7 +560,7 @@ func (v *Coordinator) refresh(ctx context.Context) {
 // until one answers, then while the current intent holds no complete certificate from one peer at a time every PullInterval.
 func (v *Coordinator) pull(ctx context.Context) {
 	intent, view, complete, ok := v.svc.Current()
-	complete = !v.svc.ExchangeOpen() // open while no certificate is held, or while the plan still waits for K support; a prepared root pulls only to recover the certificate
+	complete = !v.svc.ExchangeOpen() // open while no certificate is held, or while the plan still waits for K support; once the handoff is ordered, only to recover the certificate
 	if !ok || v.cfg.Opener == nil {
 		return
 	}
@@ -670,7 +636,7 @@ func (v *Coordinator) pullFrom(ctx context.Context, peers []peer.ID, intent [32]
 	return answered.Load()
 }
 
-// vrCommitted is what the protocol learns from the committed root block: the derived intent, its committed view, a committed Prepare of its
+// vrCommitted is what the protocol learns from the committed root block: the derived intent, its committed view, the ordered handoff of its
 // attempt, the incumbents, K, the committed support table and schedule.
 func (v *Coordinator) vrCommitted(ctx context.Context) (vrschedule.Committed, error) {
 	var c vrschedule.Committed
@@ -699,38 +665,15 @@ func (v *Coordinator) vrCommitted(ctx context.Context) (vrschedule.Committed, er
 	c.Table = s.Support
 	c.Request = s.Request
 	c.Progress, c.ProgressOK = blocks.CommittedRootProgress()
-	c.Prepared = s.Backoff.Prepared
-	if c.Prepared && len(q.Control.FrozenParent) == 32 && q.LatestEVMOK && bytes.Equal(q.LatestEVMBlock, q.Control.FrozenParent) {
-		c.FrozenParent, c.FrozenRoot = [32]byte(q.Control.FrozenParent), q.LatestEVMRoot
-	}
-	var pullPrepare bool
-	if c.Prepared && blocks.DerivedRules() {
+	c.Ordered = s.Backoff.Prepared
+	if c.Ordered && blocks.DerivedRules() {
 		r, err := storage.DecodeOrderedHandoffRecord(q.Control.RecordBytes)
-		if err != nil || len(r.NextBodyID) != len(c.PreparedBody) {
-			return c, fmt.Errorf("%w: no body for the committed Prepare", consensus.ErrVRHandoff)
+		if err != nil || len(r.NextBodyID) != len(c.OrderedBody) {
+			return c, fmt.Errorf("%w: no body for the ordered handoff", consensus.ErrVRHandoff)
 		}
-		c.PreparedBody = [32]byte(r.NextBodyID)
-		if q.Control.Phase == "prepared" && !storage.PrepareLapsed(q.Control, q.Round) {
-			raw, err := blocks.CommittedPrepareCompanion(q.Control.RecordBytes)
-			if err != nil {
-				return c, err
-			}
-			c.PreparedStage = vrschedule.RegistryPrepareStage(raw)
-			if len(raw) == 0 && c.FrozenParent != ([32]byte{}) && c.FrozenRoot != ([32]byte{}) {
-				c.PreparedStage = v.recoveredPrepare(q, c)
-				pullPrepare = c.PreparedStage == nil
-			}
-			if c.PreparedStage != nil && c.FrozenParent != ([32]byte{}) {
-				// Use the same proof-based derivation as Freeze replay. On restart
-				// the observer may have no output cached and the RPC may be down.
-				q.Candidate, q.Witness = c.PreparedStage.Certificate.Assembly.Candidate, c.PreparedStage.Witness
-			}
-		}
+		c.OrderedBody = [32]byte(r.NextBodyID)
 	}
 	d, ok, err := v.cfg.Intents.Derive(q)
-	if pullPrepare && (!ok && err == nil || errors.Is(err, vrschedule.ErrUnavailable)) {
-		v.pullPreparedCompanion(ctx, q, c)
-	}
 	v.noteDerive(err)
 	if err != nil {
 		return c, err
@@ -897,64 +840,62 @@ func (v *Coordinator) SubmitVRCertificate(c handoffview.ViewCertificate) error {
 
 // PlanVRRecordsForRound supplies the current root view and proposal checks to the registry planner.
 func (v *Coordinator) PlanVRRecordsForRound(round uint64, parent *storage.ExecutedBlock, parentQC *rctypes.QuorumCert) ([][]byte, error) {
-	build := func(plan vrschedule.PreparePlan) (vrschedule.LeaderStep, error) {
-		return v.leader(plan, parent, round, v.cfg.EVM, func(p, root [32]byte) ([]byte, error) { return v.witnessAt(p, root, plan) },
-			v.root.VRStore().PrepareFreezeWindow, v.hashAlgorithm)
+	if v.cfg.HoldHandoff != nil && v.cfg.HoldHandoff() {
+		return nil, nil
 	}
-	return v.svc.ProposeRecords(round, parent, v.cfg.Log, build, func(step vrschedule.LeaderStep, plan vrschedule.PreparePlan) bool {
-		return v.allowVRProposal(round, parent, parentQC, step, plan)
+	if round != parentQC.GetRound()+1 {
+		// The round before timed out, perhaps because of a handoff that was hard to deliver or to check: an ordinary block comes first.
+		return nil, nil
+	}
+	build := func(plan vrschedule.PreparePlan) (vrschedule.LeaderStep, error) {
+		return v.leader(plan, parent, parentQC, round, v.cfg.EVM, func(p, root [32]byte) ([]byte, error) { return v.witnessAt(p, root, plan) }, v.hashAlgorithm)
+	}
+	return v.svc.ProposeRecords(round, parent, v.cfg.Log, build, func(plan vrschedule.PreparePlan) bool {
+		return v.allowVRProposal(round, parent, parentQC, plan)
 	})
 }
 
-func (v *Coordinator) allowVRProposal(round uint64, parent *storage.ExecutedBlock, parentQC *rctypes.QuorumCert, step vrschedule.LeaderStep, plan vrschedule.PreparePlan) bool {
-	if step.Kind == "freeze" && v.cfg.HoldFreeze != nil && v.cfg.HoldFreeze() {
+// allowVRProposal holds the leader's checks before it orders the handoff of a plan. A refusal costs one proposal, never a vote.
+func (v *Coordinator) allowVRProposal(round uint64, parent *storage.ExecutedBlock, parentQC *rctypes.QuorumCert, plan vrschedule.PreparePlan) bool {
+	control := parent.ShardState.Control
+	// the planned certificate's intent must still be the one derivable at this parent (it may have died for a reason the epoch and
+	// attempt do not show: R no longer open, another fold or schedule); judged from the cache only (a miss: not this round)
+	q, on, qerr := v.queryAt(parent)
+	if qerr != nil || !on {
 		return false
 	}
-	control := parent.ShardState.Control
-	if step.Kind == "prepare" {
-		// the planned certificate's intent must still be the one derivable at this parent (it may have died for a reason the epoch and
-		// attempt do not show: R no longer open, another fold or schedule); judged from the cache only (a miss: not this round)
-		q, on, qerr := v.queryAt(parent)
-		if qerr != nil || !on {
-			return false
-		}
-		d, derivable, derr := v.derive(q)
-		if derr != nil || !derivable || d.Digest != plan.Intent {
-			v.cfg.Log.Debug("VR handoff: the planned intent is not the one derivable at this parent", "round", round, "error", derr)
-			return false
-		}
-		// A result the branch already resolved (a recovery superseded it, or it was acknowledged) is never prepared again, though VR's output on the
-		// EVM may still read Published until the EVM imports the record that resolved it: a Prepare freezes that very EVM, so it would keep the
-		// record from ever arriving, and its Freeze is refused (#1221 live run).
-		if rid := d.Intent.Source.ResultID; len(rid) == 32 {
-			resolved := func(r uint64, id [32]byte) bool { return v.root.VRStore().RejectionResolved(r, id) }
-			if v.resolved != nil {
-				resolved = v.resolved
-			}
-			if resolved(parentQC.GetRound(), [32]byte(rid)) {
-				v.cfg.Log.Info("VR handoff: the planned result is already resolved at this parent; no Prepare", "round", round, "attempt", plan.Attempt)
-				return false
-			}
-		}
-		// the activation time gate (design 7.1): the Prepare's UC time is at least T of every effective schedule with E <= e_J + 1
-		if q.Root != nil {
-			if facts, ferr := q.Root(); ferr == nil &&
-				rules.PrepareTimeGate(control.Epoch+1, uint64(types.NewTimestamp()), rules.Effective(facts.Fold.Schedule)) != nil {
-				return false
-			}
-		}
-		if v.reject(context.Background(), parentQC.GetRound(), round, parentQC) {
-			return false
-		}
-		// a candidate that item (5) of admission refuses would have every root refuse its Freeze, with the EVM frozen from the Prepare on
-		// and every attempt re-assembling the same candidate (#1306): no Prepare is ordered, and R expires through the RejectResult due
-		// table while the EVM keeps certifying. Judged once per intent identity: a remembered refusal is not checked again.
-		return v.root.VRPrepareAllowed(control, plan.Predecessor, plan.Attempt, plan.Body, round, func() error {
-			return v.vrCandidateCheck(parentQC.GetRound(), round, plan)
-		})
+	d, derivable, derr := v.derive(q)
+	if derr != nil || !derivable || d.Digest != plan.Intent {
+		v.cfg.Log.Debug("VR handoff: the planned intent is not the one derivable at this parent", "round", round, "error", derr)
+		return false
 	}
-	return len(step.Records) == 0 || v.root.VRRecordAllowed(step.Records[0], round)
-
+	// A result the branch already resolved (a recovery superseded it, or it was acknowledged) is never ordered again, though VR's output on the
+	// EVM may still read Published until the EVM imports the record that resolved it: every root refuses that handoff (#1221 live run).
+	if rid := d.Intent.Source.ResultID; len(rid) == 32 {
+		resolved := func(r uint64, id [32]byte) bool { return v.root.VRStore().RejectionResolved(r, id) }
+		if v.resolved != nil {
+			resolved = v.resolved
+		}
+		if resolved(parentQC.GetRound(), [32]byte(rid)) {
+			v.cfg.Log.Info("VR handoff: the planned result is already resolved at this parent; no handoff", "round", round, "attempt", plan.Attempt)
+			return false
+		}
+	}
+	// the activation time gate (design 7.1): the block's UC time is at least T of every effective schedule with E <= e_J + 1
+	if q.Root != nil {
+		if facts, ferr := q.Root(); ferr == nil &&
+			rules.PrepareTimeGate(control.Epoch+1, uint64(types.NewTimestamp()), rules.Effective(facts.Fold.Schedule)) != nil {
+			return false
+		}
+	}
+	if v.reject(context.Background(), parentQC.GetRound(), round, parentQC) {
+		return false
+	}
+	// a candidate that item (5) of admission refuses is refused by every root at every parent of the attempt (#1306): no handoff is ordered,
+	// and R expires through the RejectResult due table. Judged once per intent identity: a remembered refusal is not checked again.
+	return v.root.VRHandoffAllowed(control, plan.Predecessor, plan.Attempt, plan.Body, round, func() error {
+		return v.vrCandidateCheck(parentQC.GetRound(), round, plan)
+	})
 }
 
 // vrCandidateCheck is registry-mode admission item (5) of the plan's certified candidate over the parent block (#1306).
@@ -969,14 +910,14 @@ func (v *Coordinator) vrCandidateCheck(parentRound, round uint64, plan vrschedul
 	return store.VRCandidateCheck(parentRound, round, plan.Certificate.Assembly.Candidate, plan.Body, plan.Attempt, plan.Predecessor)
 }
 
-// witnessAt is the witness of a Freeze at the frozen parent, or of a Prepare (revision 4) at the state it binds, from the cache only: the proposal path never waits on the execution client. A miss
-// starts the fetch in the background (normally it is already done: refresh fetches it once the Prepare commits).
+// witnessAt is the registry's proof at the EVM state the handoff takes effect over, from the cache only: the proposal path never waits on the
+// execution client. A miss starts the fetch in the background (normally it is already done: onExecuted wants it at every new EVM state).
 func (v *Coordinator) witnessAt(p, root [32]byte, h vrschedule.PreparePlan) ([]byte, error) {
 	if w := v.proofs.get(witnessKey{at: p, root: root, intent: h.Intent}); w != nil {
 		return w, nil
 	}
 	v.wantWitness(p, root, h)
-	return nil, errors.New("the Freeze witness is being fetched")
+	return nil, errors.New("the registry's proof is being fetched")
 }
 
 // wantWitness has the registry's proof at a certified EVM state fetched in the background, unless it is held already. One fetch runs at a

@@ -161,7 +161,7 @@ def next_slot(gen, i):
 
 
 def standing_pin(gen):
-    """The standing deployment the genesis authorities pinned (validator1's --registration-policy), or None outside revision 4."""
+    """The standing deployment the genesis authorities pinned (validator1's --registration-policy), or None outside revision 5."""
     path = gen / 'validator1' / 'auth' / 'registration-policy.json'
     if not path.is_file():
         return None
@@ -443,7 +443,7 @@ class Recovery:
                                   'rootKey': root_info['sigKey']}]}
         standing = standing_pin(gen)
         if standing is not None:
-            # revision 4: proposeBinding is refused; recover stages the binding by a standing REPLACE offer, which it authorizes in the fresh
+            # revision 5: proposeBinding is refused; recover stages the binding by a standing REPLACE offer, which it authorizes in the fresh
             # authority itself (an exact per-offer reload within this pinned deployment, the genesis authorities' own)
             policy = {**policy, 'authorized': [], 'standing': {**standing, 'authorized': []}}
         (auth / 'registration.json').write_text(json.dumps(policy) + '\n')

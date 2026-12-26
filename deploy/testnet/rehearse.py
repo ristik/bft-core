@@ -28,6 +28,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import generation_ports
 import handoff
 import docker_guard
 import handoff_ops
@@ -42,8 +43,6 @@ import pos_owner
 import pos_reject
 import pos_sample
 import utb_protocol
-
-PUBLIC_RPC = os.environ.get('TN_PUBLIC_RPC', '127.0.0.1:8545')   # a generation co-hosted beside another publishes its gateway elsewhere (its compose.yaml ports)
 
 # How long the survivors may take to mine a transaction while one validator is down (pod_restart). 240 s is what the PoA package (root epoch 1) needs many times over.
 # Rotated epochs (pos-restart, pos-restart-2) wait the design's one-stage ceiling for a fault transition (bft-core #886, briefs: 360 s), so a red there means that ceiling was
@@ -151,7 +150,6 @@ def next_open_result(open_result, done):
     return open_result if open_result != '0x' + '00' * 32 and open_result != done else None
 
 
-FAUCET = os.environ.get('TN_FAUCET', '127.0.0.1:8088')   # with TN_PUBLIC_RPC: a co-hosted generation's faucet port
 PROXY_IPS = ('203.0.113.', '198.51.100.')   # documentation ranges: the client addresses the nginx in front would have set in X-Forwarded-For
 
 
@@ -183,17 +181,12 @@ def repeated_certificates(log):
 
 
 class Rehearsal:
-    rpc_host = PUBLIC_RPC   # the gateway this instance reads and funds through: bound in __init__ from the generation, and a class default for a
-                            # subclass that replaces __init__ (the fake rehearsals in the tests)
+    rpc_host = None   # the gateway this instance reads and funds through, derived in __init__ from the generation
 
     def __init__(self, generation, evidence, cast):
         self.gen, self.evidence, self.cast = Path(generation).resolve(), Path(evidence), cast
-        # The gateway this rehearsal reads and funds through. It is the generation's own (the host port its compose file publishes for container
-        # 8545), and an instance attribute so the CLI — which runs this module as __main__, a different module object from an `import rehearse`
-        # — binds the gateway it checked to the instance it dispatches to, instead of to an imported copy that nothing reads.
-        self.rpc_host = PUBLIC_RPC
         self.adopt(self.gen)
-        self.rpc_host = self.published_gateway() or PUBLIC_RPC
+        self.bind_endpoints()
         self.evidence.mkdir(parents=True, exist_ok=True)
         self.log = (self.evidence / 'rehearsal.log').open('a')
         self.results = []
@@ -211,14 +204,21 @@ class Rehearsal:
         self.checkpoint_archive = None   # cp-returning: the checkpoint-archive helper binary
         self.recover_index = None   # vr-pos-recover: the validator whose authority is lost (default: the last)
 
+    def bind_endpoints(self):
+        """Bind this rehearsal to the gateway its generation publishes; refuse a missing port or an environment naming another network."""
+        self.rpc_host = generation_ports.resolve_port(self.gen, 'rpc')
+        self._faucet = None
+
+    @property
+    def faucet(self):
+        """The faucet guard this generation publishes, derived on first use and refused when its port or environment is wrong."""
+        if self._faucet is None:
+            self._faucet = generation_ports.resolve_port(self.gen, 'faucet')
+        return self._faucet
+
     def published_gateway(self):
-        """The host address this generation publishes its JSON-RPC gateway on, from its own compose file (None when it publishes none: an
-        offline-validation generation, or a rehearsal against an already-shared gateway)."""
-        compose = self.gen / 'compose.yaml'
-        if not compose.is_file():
-            return None
-        ports = sorted({int(m.group(1)) for m in re.finditer(r'127\.0\.0\.1:(\d+):8545(?![0-9])', compose.read_text())})
-        return f'127.0.0.1:{ports[0]}' if len(ports) == 1 else None
+        """The host address this generation publishes its JSON-RPC gateway on."""
+        return generation_ports.resolve_port(self.gen, 'rpc')
 
     def members(self):
         """The entities of the committee that certifies now: every entity but the joiners."""
@@ -371,7 +371,7 @@ class Rehearsal:
         utb_protocol.check_compose(compose, pin, self.n)
         if utb_protocol.derived(utb_protocol.generation_rule(utb)):
             if self.ubft is None:
-                raise ValueError('revision 4 rehearsal startup needs --ubft to verify the UTB manifest')
+                raise ValueError('revision 5 rehearsal startup needs --ubft to verify the UTB manifest')
             utb_protocol.check_manifest(self.ubft, network)
 
     def compose(self, *args, check=True, timeout=COMPOSE_TIMEOUT):
@@ -475,6 +475,16 @@ class Rehearsal:
         head = self.wait('a pinned validator serves a public gateway head',
                          lambda: self.http(self.rpc_host, 'GET', '/healthz')[0] == 200, 600)
         self.expect(head, 'the public gateway is healthy')
+        if self.manifest.get('utb') and not self.manifest.get('pos'):
+            self.poa_history()
+
+    def poa_history(self):
+        """Check the history of this PoA generation, including a replacement after reset."""
+        self.expect(bool(self.ubft), 'PoA history verification needs --ubft')
+        pin = self.manifest['utb']['genesis_id']
+        epoch = self.utb_genesis_epoch()
+        tip, entry, _ = self.utb_history(f'poa-{self.gen.name}', pin, wait=True)
+        self.expect((tip, entry) == (epoch, pin), 'PoA serves exactly the pinned genesis entry', f'epoch {tip}, tip {entry}')
 
     def identity(self):
         for i in range(1, self.n + 1):
@@ -556,15 +566,16 @@ class Rehearsal:
         self.expect(s == 200, 'the limited client is served again after the window')
 
     def faucet_guard(self):
+        faucet = self.faucet
         self.compose('up', '-d', '--no-deps', 'faucet')
         ip = {'X-Forwarded-For': PROXY_IPS[0] + '40', 'Content-Type': 'application/json'}
-        self.wait('the faucet guard answers', lambda: self.http(FAUCET, 'GET', '/api/network')[0] == 200, 120)
-        s, text = self.http(FAUCET, 'GET', '/api/network')
+        self.wait('the faucet guard answers', lambda: self.http(faucet, 'GET', '/api/network')[0] == 200, 120)
+        s, text = self.http(faucet, 'GET', '/api/network')
         pin = json.loads(text)
         self.expect(pin['chain_id'] == self.chain_id and pin['genesis_hash'].lower() == self.genesis, 'the faucet publishes the manifest network pin')
 
         def claim(body, headers=ip):
-            return self.http(FAUCET, 'POST', '/api/claim', body if isinstance(body, bytes) else json.dumps(body).encode(), headers)
+            return self.http(faucet, 'POST', '/api/claim', body if isinstance(body, bytes) else json.dumps(body).encode(), headers)
         good = {'address': '0x' + '11' * 20, 'chain_id': self.chain_id, 'genesis_hash': self.genesis}
         for what, body in (('an address that is not hex', dict(good, address='0xnot-an-address')), ('a short address', dict(good, address='0x1234')),
                            ('the zero address', dict(good, address='0x' + '00' * 20)), ('a missing address', {'chain_id': self.chain_id})):
@@ -668,6 +679,10 @@ class Rehearsal:
         import vr_recover
         vr_recover.vr_pos_publish(self)
 
+    def governed_join(self):
+        import governed_join
+        governed_join.run(self)
+
     def governed_raise(self):
         import governed_rehearsal
         governed_rehearsal.raise_stake(self)
@@ -680,12 +695,8 @@ class Rehearsal:
         import vr_standing_rehearsal
         vr_standing_rehearsal.run(self)
 
-    def vr_post_abort(self):
-        import vr_standing_rehearsal
-        vr_standing_rehearsal.run(self, abort=True)
-
     def vr_exactk_recover(self):
-        """Exact-K recovery of a committed, unacknowledged assignment on the amended revision-4 profile (vr_exactk.py; vrdev build, manual)."""
+        """Exact-K recovery of a committed, unacknowledged assignment (vr_exactk.py; vrdev build, manual)."""
         import vr_exactk
         # the stage asks for the recovery itself after its stall window: an automatic one would spend the one recovery first (#1576 review)
         self.expect(self.manifest.get('vr_recovery_after') == 0,
@@ -1268,12 +1279,12 @@ class Rehearsal:
                     return work, files, request, plan
                 refusal = plan.decode(errors='replace').strip()
                 if status != 422 or 'q3format: readiness quorum not reached' not in refusal:
-                    raise Failure(f'root refused the revision 4 handoff plan: {status} {refusal}')
+                    raise Failure(f'root refused the handoff plan: {status} {refusal}')
         finally:
             # Late probes write only to their own stdout, and each command has a deadline.
             pending.shutdown(wait=False, cancel_futures=True)
         missing = ', '.join(f'root{i}' for i in entities if i not in receipts)
-        raise Failure(f'revision 4 readiness quorum not reached. Missing: {missing or "none"}')
+        raise Failure(f'the readiness quorum not reached. Missing: {missing or "none"}')
 
     def pos_propose(self):
         """5b steps 5-7 on the files pos-proposal wrote: the roots' candidate for the epoch-2 trust base and the published assignment (one root derives it), the
@@ -1290,12 +1301,12 @@ class Rehearsal:
         except handoff_ops.HandoffError as error:
             context = None
             self.say(f'  no evm-assignment context before the proposal: {error}')
-        revision4 = utb_protocol.derived(utb_protocol.generation_rule(self.manifest.get('utb') or {}))
+        with_registry = utb_protocol.derived(utb_protocol.generation_rule(self.manifest.get('utb') or {}))
         output = []
         try:
             with handoff_ops.logged_wrapper(self.gen, transport, output.append, intent_delay=1.5,
-                                            readiness_grace=revision4,
-                                            incumbent_trust_base=self.previous_trust_base(), tolerate_unavailable=revision4) as wrapper:
+                                            readiness_grace=with_registry,
+                                            incumbent_trust_base=self.previous_trust_base(), tolerate_unavailable=with_registry) as wrapper:
                 work, receipts, request, first_plan = self.pos_candidate(transport)
                 accepted = wrapper.propose(request, first_plan)
             output.append(f'submitted {accepted} root endorsements')
@@ -1343,10 +1354,10 @@ class Rehearsal:
         epoch must still certify, and the EVM must mine the held transaction. Then prepare the next attempt and derive its candidate."""
         transport = handoff_ops.proposal_transport(self.gen, self.members() if self.joiners else None)
         context = handoff_ops.abort_context(transport, transport.entities[0])
-        revision4 = utb_protocol.derived(utb_protocol.generation_rule(self.manifest.get('utb') or {}))
+        with_registry = utb_protocol.derived(utb_protocol.generation_rule(self.manifest.get('utb') or {}))
         try:
-            with handoff_ops.logged_wrapper(self.gen, transport, readiness_grace=revision4,
-                                            incumbent_trust_base=self.previous_trust_base(), tolerate_unavailable=revision4) as wrapper:
+            with handoff_ops.logged_wrapper(self.gen, transport, readiness_grace=with_registry,
+                                            incumbent_trust_base=self.previous_trust_base(), tolerate_unavailable=with_registry) as wrapper:
                 _, _, request, first_plan = self.pos_candidate(transport)
                 plan = wrapper.hold(request, first_plan)
                 weights, threshold = wrapper.weights, wrapper.threshold
@@ -1913,12 +1924,16 @@ class Rehearsal:
         except (OSError, ValueError, AttributeError):
             return 1
 
-    def utb_history(self, label, pin, snapshot=None):
+    def utb_history(self, label, pin, snapshot=None, *, wait=False):
         """The aggregator's served history as ONE complete page from the genesis (a bundle: status OK, no cursor), verified offline by `ubft trust-base utb-verify` against the
         pinned genesis EntryID. `snapshot` = (tip epoch, tip EntryID) asks the server to answer for exactly that history (snapshotEnd / snapshotEntryId): an answer that is not
         the held history is refused, so a replay of the same history is idempotent and a conflicting replacement cannot pass. Returns (tip epoch, tip EntryID, file)."""
         query = f'from={self.utb_genesis_epoch()}&maxEntries=64' + (f'&snapshotEnd={snapshot[0]}&snapshotEntryId={snapshot[1]}' if snapshot else '')
-        status, body = self.utb_page(query)
+        def served():
+            status, body = self.utb_page(query)
+            return (status, body) if status == 200 and body else None
+        # The gateway can be healthy before the aggregator has opened its store.
+        status, body = self.wait('the aggregator serves its trust-base history', served, 180) if wait else self.utb_page(query)
         self.expect(status == 200 and len(body) > 0, f'the aggregator serves its history ({label})', f'HTTP {status}, {len(body)} bytes')
         path = self.evh() / f'utb-history-{label}.cbor'
         path.write_bytes(body)
@@ -2318,7 +2333,7 @@ class Rehearsal:
             r = self.wait(f'validator {i} has the pre-backup receipt', lambda i=i: self.ureth(i, 'eth_getTransactionReceipt', [marker['transactionHash']]), 120)
             self.expect(r['blockHash'] == marker['blockHash'], f'validator {i} has it in the same block after the restore')
         self.expect(int(self.call('eth_getTransactionCount', [sender, 'latest']), 16) == nonce_before, 'the funded account nonce is what it was at the backup')
-        s, text = self.http(FAUCET, 'GET', '/api/network')
+        s, text = self.http(self.faucet, 'GET', '/api/network')
         pin = json.loads(text) if s == 200 else {}
         self.expect(pin.get('genesis_hash', '').lower() == self.genesis, 'the faucet guard publishes the same network pin after the restore')
         after = json.loads(self.send_via_gateway('0x' + '55' * 20))
@@ -2355,6 +2370,7 @@ class Rehearsal:
         retired = old.with_suffix('.retired-manifest.json')
         self.expect(retired.is_file() and json.loads(retired.read_text())['genesis_hash'].lower() == old_genesis, 'the old public manifest was kept beside it')
         self.adopt(new)
+        self.bind_endpoints()
         self.lifecycle.check('new generation after reset')
         self.expect(self.genesis != old_genesis, 'the block-zero hash changed', f'{old_genesis[:12]}.. -> {self.genesis[:12]}..')
         self.expect(self.manifest['faucet_address'] != old_faucet and self.funder_address() != old_funder, 'the faucet and funder accounts are new ones')
@@ -2365,12 +2381,12 @@ class Rehearsal:
                 self.expect(self.ureth(i, 'eth_getTransactionReceipt', [old_tx['transactionHash']]) is None, f'validator {i} does not have the old network\'s transaction')
         ip = {'X-Forwarded-For': PROXY_IPS[0] + '50', 'Content-Type': 'application/json'}
         self.compose('up', '-d', '--no-deps', 'faucet')
-        self.wait('the faucet guard answers', lambda: self.http(FAUCET, 'GET', '/api/network')[0] == 200, 120)
-        s, text = self.http(FAUCET, 'POST', '/api/claim', json.dumps({'address': '0x' + '11' * 20, 'chain_id': self.chain_id, 'genesis_hash': old_genesis}).encode(), ip)
+        self.wait('the faucet guard answers', lambda: self.http(self.faucet, 'GET', '/api/network')[0] == 200, 120)
+        s, text = self.http(self.faucet, 'POST', '/api/claim', json.dumps({'address': '0x' + '11' * 20, 'chain_id': self.chain_id, 'genesis_hash': old_genesis}).encode(), ip)
         self.expect(s == 409, 'a wallet pinned to the old genesis gets the wrong-network answer', f'status {s}')
-        s, text = self.http(FAUCET, 'POST', '/api/claim', json.dumps({'address': '0x' + '11' * 20, 'chain_id': self.chain_id, 'genesis_hash': self.genesis}).encode(), ip)
+        s, text = self.http(self.faucet, 'POST', '/api/claim', json.dumps({'address': '0x' + '11' * 20, 'chain_id': self.chain_id, 'genesis_hash': self.genesis}).encode(), ip)
         self.expect(s == 400 and 'hCaptcha' in text, 'a wallet on the new pin passes the network check and stops at the captcha (the signer is not started)', f'status {s}')
-        pin = json.loads(self.http(FAUCET, 'GET', '/api/network')[1])
+        pin = json.loads(self.http(self.faucet, 'GET', '/api/network')[1])
         self.expect(pin['genesis_hash'].lower() == self.genesis, 'the faucet guard publishes the new pin')
         receipt = json.loads(self.send_via_gateway('0x' + '66' * 20))
         self.expect(receipt['status'] == '0x1', 'a paid transfer on the new network succeeds', receipt['transactionHash'])
@@ -2403,9 +2419,9 @@ def trust_base_weight_mismatch(frozen, named, node_ids):
 
 POS_STAGES = (('pos-smoke', 'pos_smoke'), ('pos-observe', 'pos_observe'), ('pos-rewards', 'pos_rewards'), ('pos-joiner', 'pos_joiner'), ('pos-election', 'pos_election'), ('pos-stake-change', 'pos_stake_change'), ('pos-reject', 'pos_reject'), ('pos-proposal', 'pos_proposal'), ('pos-abort', 'pos_abort'), ('pos-propose', 'pos_propose'), ('pos-too-late', 'pos_too_late'), ('pos-install', 'pos_install'), ('pos-advance', 'pos_advance'), ('pos-join-heavy', 'pos_join_heavy'), ('pos-restore-repeat', 'pos_restore_repeat'), ('pos-join-signs', 'pos_join_signs'), ('pos-restart', 'pos_restart'), ('pos-stale', 'pos_stale'), ('pos-weighted-election', 'pos_weighted_election'), ('pos-handoff-2', 'pos_handoff_2'), ('pos-restart-2', 'pos_restart_2'), ('pos-recreate', 'pos_recreate'), *pos_crash.STAGES, ('pos-resources', 'pos_resources'), ('pos-weight-quorum', 'pos_weight_quorum'), ('pos-owner', 'pos_owner'))
 POS_STAGE_NAMES = frozenset(n for n, _ in POS_STAGES)
-# Stages of the package built with --utb (the signed trust-base history, either aggregator): not in the hosted-runner rehearsal, whose package is the one without it. They run after the PoS stages.
-VR_STANDING_STAGES = (('vr-silent-successor', 'vr_silent_successor'), ('vr-post-abort', 'vr_post_abort'))
-# Manual and opt-in: needs a vrdev ubft (the Freeze hold marker) and the checkpoint evidence helper, on its own fresh standing generation; see docs/ci-lanes.md.
+# The hosted PoA run verifies the genesis history at startup. The opt-in UTB stage checks history after handoffs.
+VR_STANDING_STAGES = (('vr-silent-successor', 'vr_silent_successor'),)
+# Manual and opt-in: needs a vrdev ubft (the handoff hold marker) and the checkpoint evidence helper, on its own fresh standing generation; see docs/ci-lanes.md.
 VR_EXACTK_STAGES = (('vr-exactk-recover', 'vr_exactk_recover'), ('vr-exactk-member', 'vr_exactk_member'),
                     ('vr-exactk-auto', 'vr_exactk_auto'), ('vr-ack-progress', 'vr_ack_progress'))
 UTB_STAGES = (('utb-live', 'utb_live'),)
@@ -2417,7 +2433,8 @@ CHECKPOINT_LIVE_STAGES = (('cp-returning', 'cp_returning'), ('cp-returning-cross
                           ('cp-activation-crash', 'cp_activation_crash'), ('cp-twin', 'cp_twin'), ('cp-timing', 'cp_timing'),
                           ('cp-fresh-identity', 'cp_fresh_identity'), ('cp-gate-off', 'cp_gate_off'))
 # Run vr-reject alone on a running VR/P85 generation dedicated to that stage. It creates its own joiner and waits out the output lifetime.
-VR_STAGES = (('vr-pos-publish', 'vr_pos_publish'), ('vr-pos-advance', 'vr_pos_advance'), ('vr-pos-recover', 'vr_pos_recover'), ('vr-late-joiner', 'vr_late_joiner'), ('vr-joiner-exit', 'vr_joiner_exit'), ('vr-finalizer', 'vr_finalizer'), ('vr-reject', 'vr_reject'), ('vr-pop-miss', 'vr_pop_miss'))
+VR_STAGES = (('vr-pos-publish', 'vr_pos_publish'), ('vr-pos-advance', 'vr_pos_advance'), ('vr-pos-recover', 'vr_pos_recover'), ('vr-late-joiner', 'vr_late_joiner'), ('vr-joiner-exit', 'vr_joiner_exit'), ('vr-finalizer', 'vr_finalizer'), ('vr-reject', 'vr_reject'), ('vr-pop-miss', 'vr_pop_miss'),
+             ('governed-join', 'governed_join'))
 
 
 def main():
@@ -2439,7 +2456,10 @@ def main():
     p.add_argument('--stages', default=','.join(s for s, _ in STAGES),
                    help='comma-separated stage names in catalogue order (defaults to the PoA stages). Run vr-reject alone on a clean VR/P85 generation and allow several hours.')
     a = p.parse_args()
-    r = Rehearsal(a.generation, a.evidence, a.cast)
+    try:
+        r = Rehearsal(a.generation, a.evidence, a.cast)
+    except RuntimeError as error:
+        p.error(str(error))
     r.ubft = a.ubft.resolve() if a.ubft else None
     r.restore_pin = a.restore_pin.resolve() if a.restore_pin else None
     r.restore_repeat_count = a.restore_repeat
@@ -2451,7 +2471,7 @@ def main():
     r.reset_args = {k[len('reset_'):]: v for k, v in vars(a).items() if k.startswith('reset_')}
     wanted = a.stages.split(',')
     # These stages either drive publication themselves or exercise the standing-consent hook alone.
-    r.manual_vr_publication = bool(set(wanted) & {name for name, _ in VR_STAGES + VR_STANDING_STAGES + VR_EXACTK_STAGES})
+    r.manual_vr_publication = bool(set(wanted) & {name for name, _ in VR_STAGES + VR_STANDING_STAGES})
     ordered = STAGES + POS_STAGES + VR_STAGES + VR_STANDING_STAGES + VR_EXACTK_STAGES + UTB_STAGES + CHECKPOINT_LIVE_STAGES + (
         ('vr-bridge-rotate', 'vr_bridge_rotate'),
         ('vr-wait-epoch', 'vr_wait_epoch'),

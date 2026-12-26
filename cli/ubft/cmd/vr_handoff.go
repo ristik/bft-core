@@ -115,7 +115,7 @@ func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep ro
 		Signer:         signer,
 		Opener:         opener,
 		Member:         member,
-		HoldFreeze:     devFreezeHold(home),
+		HoldHandoff:    devHandoffHold(home),
 		ShardStaged:    shard,
 		ShardStampPath: filepath.Join(home, "vr-shard-stamp"),
 		BoundaryWrites: writes,
@@ -167,9 +167,7 @@ func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep ro
 		// the peer protocol: the installed root committee always, besides the current intent's members the service names
 		svc, queue := coordinator.VRService()
 		server := vrschedule.NewServer(svc, queue, func(id peer.ID) bool { return slices.Contains(cm.Validators(), id) }).
-			WithSources(sources).WithPrepare(func(record []byte) ([]byte, error) {
-			return cm.VRStore().CommittedPrepareCompanion(record)
-		})
+			WithSources(sources)
 		host.RegisterProtocolHandler(vrschedule.ProtocolID, server.Handler)
 		coordinator.RunWorker(func(ctx context.Context) { <-ctx.Done(); host.RemoveProtocolHandler(vrschedule.ProtocolID) })
 	}

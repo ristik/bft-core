@@ -116,7 +116,7 @@ class CheckpointContainer(unittest.TestCase):
     def test_governed_generation_status_reports_release_digests_and_pair_health(self):
         with tempfile.TemporaryDirectory() as d:
             release = Path(d)
-            manifest = {'generation':'tn-private', 'utb': {'protocol_revision':4,
+            manifest = {'generation':'tn-private', 'utb': {'protocol_revision': 5,
                 'protocol_config_id':'0x'+'ab'*32, 'genesis_id':'0x'+'ef'*32,
                 'quorum_profile':utb_protocol.PROFILES[utb_protocol.GOVERNED_GENESIS]},
                 'genesis_hash':'0x'+'cd'*32, 'config_sha256':{'full-shard-conf.json':'0'*64},
@@ -1322,16 +1322,16 @@ class ValidatorContainer(unittest.TestCase):
                 validator.bootstrap(settings, {'sha256sums':hashlib.sha256(b'expected').hexdigest()})
             tool.assert_not_called()
 
-    def test_revision4_release_must_match_the_validator_image_lock(self):
+    def test_revision5_release_must_match_the_validator_image_lock(self):
         genesis, root = '0x' + 'ab'*32, '0x' + '12'*32
-        config = utb_protocol.config_id(4, 3, root, 2, 4, 'D3-checkpoint-consent-v2')
+        config = utb_protocol.config_id(5, 3, root, 2, 4, 'D3-checkpoint-consent-v2')
         with tempfile.TemporaryDirectory() as tmp:
             release = Path(tmp)
             (release/'utb-genesis.id').write_text(genesis + '\n')
             (release/'manifest.json').write_text(json.dumps({'utb': {'genesis_id': genesis, 'protocol_config_id': config,
-                'protocol_revision': 4}}))
+                'protocol_revision': 5}}))
             manifest = release/utb_protocol.MANIFEST
-            derived = {'protocolRevision': 4, 'voteCodec': 4, 'signingScheme': 2, 'quorumProfile': 'D3-checkpoint-consent-v2',
+            derived = {'protocolRevision': 5, 'voteCodec': 4, 'signingScheme': 2, 'quorumProfile': 'D3-checkpoint-consent-v2',
                        'protocolConfigId': config, 'utbGenesisEntryId': genesis, 'rootGenesisId': root}
             manifest.write_text(json.dumps({'inputs': {'networkId': 3}, 'derived': derived}))
             pins = {'utb_genesis_id': genesis, 'utb_protocol_config_id': config}

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strconv"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	libp2pnetwork "github.com/libp2p/go-libp2p/core/network"
@@ -244,6 +245,7 @@ func TestUncommittedActivationPollIsDebugOnly(t *testing.T) {
 		_, err := serveOnce(t, s, 2)
 		require.ErrorIs(t, err, ErrBundle)
 		require.Contains(t, err.Error(), "activation unavailable")
+		require.NotErrorIs(t, err, ErrNotRetained)
 		if level == slog.LevelInfo {
 			require.Empty(t, buf.String())
 		}
@@ -251,4 +253,44 @@ func TestUncommittedActivationPollIsDebugOnly(t *testing.T) {
 	require.Contains(t, buf.String(), `"level":"DEBUG"`)
 	require.Contains(t, buf.String(), `"epoch":2`)
 	require.Contains(t, buf.String(), "no handoff")
+}
+
+func TestMissingActivationSlowsOnlyThatPeersRequests(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		missing, err := NewServer(&fakeProvider{err: errors.Join(ErrNotRetained, errors.New("private detail"))})
+		require.NoError(t, err)
+		pending, err := NewServer(&fakeProvider{err: ErrNotYetCommitted})
+		require.NoError(t, err)
+		var log bytes.Buffer
+		calls := map[peer.ID]int{}
+		fetch := retryMissing(slog.New(slog.NewTextHandler(&log, nil)), nil, func(_ context.Context, _ Host, id peer.ID, epoch uint64) (q3active.Bundle, error) {
+			calls[id]++
+			if id == "pending" {
+				return serveOnce(t, pending, epoch)
+			}
+			return serveOnce(t, missing, epoch)
+		})
+		for i, delay := range []int{2, 4, 8, 16, 32, 60, 60} {
+			for second := range delay {
+				_, err := fetch(t.Context(), "missing", 2)
+				require.ErrorIs(t, err, ErrNotRetained)
+				require.NotContains(t, err.Error(), "private detail")
+				require.Equal(t, i+1, calls["missing"])
+				if second == 0 {
+					require.ErrorIs(t, err, ErrBundle)
+				}
+				_, err = fetch(t.Context(), "pending", 2)
+				require.NotErrorIs(t, err, ErrNotRetained)
+				time.Sleep(time.Second)
+			}
+		}
+		require.Equal(t, 182, calls["pending"])
+		require.Equal(t, 1, bytes.Count(log.Bytes(), []byte("level=WARN")))
+		_, err = fetch(t.Context(), "missing", 2)
+		require.ErrorIs(t, err, ErrNotRetained)
+		require.Equal(t, 8, calls["missing"])
+		_, err = fetch(t.Context(), "missing", 3)
+		require.ErrorIs(t, err, ErrNotRetained)
+		require.Equal(t, 9, calls["missing"], "a new epoch is due immediately")
+	})
 }
