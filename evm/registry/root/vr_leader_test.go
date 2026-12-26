@@ -206,6 +206,95 @@ func TestVRRecordsForRoundReadsTheWitnessFromTheCache(t *testing.T) {
 	mu.Unlock()
 }
 
+// Every EVM state certified while a proof is being fetched used to be dropped, so the leaders after it had no proof. Now the newest of them
+// is fetched next, and the last two proofs are kept.
+func TestTheProofOfTheNewestEVMStateIsFetchedNext(t *testing.T) {
+	w := newVRWorld(t)
+	evm := types.PartitionShardID{PartitionID: 8, ShardID: types.ShardID{}.Key()}
+	plan, _ := w.planned().Plan()
+	started, release := make(chan [32]byte, 8), make(chan error)
+	v := &Coordinator{cfg: VRHandoffConfig{EVM: evm, Witness: func(_ context.Context, at, _ [32]byte, _ vrword.Word) ([]byte, error) {
+		started <- at
+		if err := <-release; err != nil {
+			return nil, err
+		}
+		return at[:1], nil
+	}}}
+	prepareCoordinator(v)
+	want := func(n byte) { v.wantWitness([32]byte{n}, [32]byte{n, n}, plan) }
+	held := func(n byte) bool {
+		return v.proofs.get(witnessKey{at: [32]byte{n}, root: [32]byte{n, n}, intent: plan.Intent}) != nil
+	}
+	idle := func() bool { v.proofs.mu.Lock(); defer v.proofs.mu.Unlock(); return !v.proofs.running }
+
+	want(1)
+	require.Equal(t, [32]byte{1}, <-started)
+	want(1) // being fetched
+	want(2)
+	want(3) // newer than 2, which no fetch has taken
+	release <- nil
+	require.Equal(t, [32]byte{3}, <-started, "the newest state asked for during the fetch")
+	require.True(t, held(1))
+	release <- nil
+	require.Eventually(t, idle, 5*time.Second, time.Millisecond)
+	require.True(t, held(1) && held(3), "the last two proofs")
+	require.False(t, held(2))
+
+	want(3)
+	require.Empty(t, started, "a held proof is not fetched again")
+	want(4)
+	require.Equal(t, [32]byte{4}, <-started)
+	release <- nil
+	require.Eventually(t, idle, 5*time.Second, time.Millisecond)
+	require.True(t, held(3) && held(4) && !held(1))
+
+	want(5)
+	require.Equal(t, [32]byte{5}, <-started)
+	release <- errors.New("no answer")
+	require.Eventually(t, idle, 5*time.Second, time.Millisecond)
+	require.True(t, held(3) && held(4) && !held(5), "a failed fetch replaces nothing")
+	want(5)
+	require.Equal(t, [32]byte{5}, <-started, "and is asked for again")
+	release <- nil
+	require.Eventually(t, func() bool { return held(5) }, 5*time.Second, time.Millisecond)
+}
+
+// Two blocks executed in a row: the leader of the next round finds the proof at the state of its parent, whichever of them that is.
+func TestTheLeaderFindsTheProofAfterTwoStatesInARow(t *testing.T) {
+	w := newVRWorld(t)
+	w.BC.Config = q3format.Q3ConfigDerived(vrhandofffix.Network, w.RC.Genesis)
+	evm := types.PartitionShardID{PartitionID: 8, ShardID: types.ShardID{}.Key()}
+	started, first := make(chan struct{}), make(chan struct{})
+	v := &Coordinator{svc: w.planned(), cfg: VRHandoffConfig{EVM: evm, Witness: func(_ context.Context, at, _ [32]byte, _ vrword.Word) ([]byte, error) {
+		if at == [32]byte{1} {
+			close(started)
+			<-first
+		}
+		return at[:1], nil
+	}}, prefetch: make(chan vrschedule.CertifiedEVM, 4)}
+	prepareCoordinator(v)
+	v.cfg.Intents.Outputs = vrschedule.NewOutputs()
+	for n := byte(1); n <= 2; n++ {
+		at, root := [32]byte{n}, [32]byte{n, n}
+		v.onExecuted(&storage.ExecutedBlock{BlockData: &rctypes.BlockData{Round: uint64(n)}, ShardState: storage.ShardStates{States: map[types.PartitionShardID]*storage.ShardInfo{
+			evm: {IR: &types.InputRecord{BlockHash: at[:], Hash: root[:]}}}}})
+		if n == 1 {
+			<-started // the second state arrives while the first proof is being fetched
+		}
+	}
+	close(first)
+	plan, ok := v.svc.Prepared()
+	require.True(t, ok)
+	for n := byte(1); n <= 2; n++ {
+		require.Eventually(t, func() bool {
+			return v.proofs.get(witnessKey{at: [32]byte{n}, root: [32]byte{n, n}, intent: plan.Intent}) != nil
+		}, 5*time.Second, time.Millisecond)
+	}
+	raw, err := v.witnessAt([32]byte{2}, [32]byte{2, 2}, plan)
+	require.NoError(t, err)
+	require.Equal(t, []byte{2}, raw)
+}
+
 // An executed block's certified EVM state is prefetched into the output cache, once.
 func TestVROutputsArePrefetchedAtExecution(t *testing.T) {
 	evm := types.PartitionShardID{PartitionID: 8, ShardID: types.ShardID{}.Key()}
