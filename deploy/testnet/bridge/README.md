@@ -147,7 +147,11 @@ burn and redeem through the package gateway. It pays both split outputs to a
 separate recipient, one by ordinary redemption and one by recovery. It checks two distinct certified payments and verifies zero
 remaining custody liability. For the PoS handoff workflow, use `--phase mint`
 before handoff and `--phase return` after handoff against the same wallet.
-Keep the wallet's private journal under the disposable generation.
+After the native return, `--phase issuer` publishes the batch profile and uses
+the funded account to issue, deposit and immediately return a fixed-supply ERC20.
+It checks the payer nonce, the ordinary call, the exact recipient balance and
+gas below the wallet quote at the certified payout block. The public result is
+`issuer.json`. Keep the wallet's private journal under the disposable generation.
 
 The hosted rehearsal first runs `wallet/deployment.test.ts` offline in the
 pinned image. It exercises two genuine vaults under one trust pin, a false
