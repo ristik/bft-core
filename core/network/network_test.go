@@ -50,7 +50,7 @@ func TestNewRootNodeLibP2PNetwork_Ok(t *testing.T) {
 	net, err := NewLibP2PRootChainNetwork(peer, 1000, time.Second, observability.Default(t))
 	require.NoError(t, err)
 	require.NotNil(t, net)
-	require.Equal(t, cap(net.receivedMsgs), 1000, "the receive queue; ReceivedChannel hands it over through the ingress forwarder")
+	require.Equal(t, cap(net.receivedMsgs), rootReceiveQueue, "the receive queue; ReceivedChannel hands it over through the ingress forwarder")
 	require.Len(t, net.sendProtocols, 6, "legacy, UTB and governed certificate protocols, two entries each")
 	for _, tc := range []struct {
 		message  any

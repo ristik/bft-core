@@ -1414,6 +1414,17 @@ func Test_ConsensusManager_IsShardValidator(t *testing.T) {
 	for _, n := range shardNodes {
 		require.True(t, cm.IsShardValidator(partitionID, shardID, n.PeerConf.ID.String()), "a member of the installed configuration")
 	}
+	all, err := cm.ShardValidators()
+	require.NoError(t, err)
+	require.Len(t, all, len(shardNodes))
+	for _, n := range shardNodes {
+		require.Contains(t, all, n.PeerConf.ID.String())
+	}
+	cm.q3StagedEVM.Store(&stagedEVMMembers{epoch: cm.trustBase.Load().Epoch + 1, ids: map[string]struct{}{"next": {}}})
+	all, err = cm.ShardValidators()
+	require.NoError(t, err)
+	require.Contains(t, all, "next", "of the staged assignment")
+	require.Len(t, all, len(shardNodes)+1)
 	require.False(t, cm.IsShardValidator(partitionID, shardID, rootNode.PeerConf.ID.String()), "a root is not a member of the shard")
 	require.False(t, cm.IsShardValidator(partitionID, shardID, testutils.NewTestNode(t).PeerConf.ID.String()), "a stranger")
 	require.False(t, cm.IsShardValidator(partitionID+1, shardID, shardNodes[0].PeerConf.ID.String()), "an unknown shard has no members")

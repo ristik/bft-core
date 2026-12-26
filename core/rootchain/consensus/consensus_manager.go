@@ -3163,6 +3163,26 @@ func (x *ConsensusManager) IsShardValidator(partition types.PartitionID, shard t
 	return si.IsMember(nodeID)
 }
 
+// ShardValidators lists the validators of all shards: the members of the installed configurations, which IsShardValidator answers for one
+// shard, and the validators of the candidate staged on this root (IsStagedValidator).
+func (x *ConsensusManager) ShardValidators() (nodeIDs []string, err error) {
+	if err := x.shardFacing(context.Background(), func() error {
+		if x.recovery.InRecovery() {
+			return fmt.Errorf("node is in recovery: %s", x.recovery)
+		}
+		nodeIDs = x.blockStore().ShardMembers()
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	if staged := x.pendingStaged(); staged != nil {
+		for id := range staged.ids {
+			nodeIDs = append(nodeIDs, id)
+		}
+	}
+	return nodeIDs, nil
+}
+
 // IsStagedValidator reports whether nodeID is an EVM validator of the successor assignment of the candidate staged on this root, while that
 // candidate is still the next epoch (once the epoch is installed the installed configuration answers instead). A joiner that is behind
 // needs the root's records to catch up before it can give readiness, which is before its assignment is installed.
