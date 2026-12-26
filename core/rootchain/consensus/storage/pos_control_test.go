@@ -65,7 +65,7 @@ func word(v uint64) []byte {
 	return w
 }
 
-func newCloseFx(t *testing.T) *closeFx {
+func newCloseFx(t testing.TB) *closeFx {
 	t.Helper()
 	dep := PosDeployment{RootNetwork: 7, Deployment: handoffassign.Deployment{NetworkWord: [32]byte{1}, ChainID: [32]byte{31: 9}, Custody: [20]byte{19: 5}}}
 	ids := []handoffassign.Identity{fid(1, 6), fid(2, 1)}
@@ -223,7 +223,7 @@ var (
 	pRoot  = [32]byte{0xe2}
 )
 
-func newEVMFx(t *testing.T, op uint64) *evmFx {
+func newEVMFx(t testing.TB, op uint64) *evmFx {
 	t.Helper()
 	witness := []byte("accounts")
 	evm := &fakeEVM{}

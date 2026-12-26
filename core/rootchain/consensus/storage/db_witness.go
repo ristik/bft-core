@@ -76,11 +76,23 @@ func (db BoltDB) HasWitness(hash [32]byte) (has bool, err error) {
 		has = b.Get(witnessKey(hash)) != nil
 		return nil
 	})
+	if err == nil && !has && db.boundary != nil {
+		raw, err := db.voteWitness(hash)
+		return raw != nil, err
+	}
 	return has, err
 }
 
 // Witness returns the retained witness, or nil.
-func (db BoltDB) Witness(hash [32]byte) (out []byte, err error) {
+func (db BoltDB) Witness(hash [32]byte) ([]byte, error) {
+	out, err := db.replicaWitness(hash)
+	if err == nil && out == nil && db.boundary != nil {
+		return db.voteWitness(hash)
+	}
+	return out, err
+}
+
+func (db BoltDB) replicaWitness(hash [32]byte) (out []byte, err error) {
 	err = db.db.View(func(tx *bbolt.Tx) error {
 		b := tx.Bucket(bucketMetadata)
 		if b == nil {

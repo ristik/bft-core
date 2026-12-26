@@ -1013,9 +1013,11 @@ func installEpochAnchorSafetyTx(tx *bbolt.Tx, a *rctypes.EpochAnchor) error {
 	if err := tx.Bucket(bucketVotes).Delete(keyVote); err != nil {
 		return err
 	}
-	if tx.Bucket(bucketVoteBlocks) != nil {
-		if err := tx.DeleteBucket(bucketVoteBlocks); err != nil {
-			return err
+	for _, name := range [][]byte{bucketVoteBlocks, bucketVoteWitnesses} {
+		if tx.Bucket(name) != nil {
+			if err := tx.DeleteBucket(name); err != nil {
+				return err
+			}
 		}
 	}
 	if certs := tx.Bucket(bucketCertificates); certs != nil {
