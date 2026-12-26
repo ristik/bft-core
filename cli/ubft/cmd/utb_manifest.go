@@ -234,7 +234,7 @@ func checkUTBManifest(manifestPath string) error {
 	return nil
 }
 
-// Fresh deployments always endorse after finality, including revision 4.
+// Fresh deployments always endorse after finality.
 func manifestTuple(derived, governed bool) func(uint64, [32]byte) q3format.ProtocolConfig {
 	if governed {
 		return q3format.Q3ConfigGovernedGenesis
@@ -297,8 +297,8 @@ func trustBaseUTBManifestCmd() *cobra.Command {
 	cmd.Flags().StringArrayVar(&components, "component", nil, "a pinned build or checkout of the deployment, name=digest-or-commit (repeatable)")
 	cmd.Flags().BoolVar(&relative, "relative-paths", false, "name the trust base and the genesis entry relative to the manifest (a self-contained evidence pack)")
 	cmd.Flags().Bool("final-handoff-endorsement", true, "endorse after finality (mandatory, vote codec 4). Pin protocolConfigId with --utb-protocol-config-id on nodes and --lineage-protocol-config-id on signing authorities")
-	cmd.Flags().BoolVar(&derived, "successor-derivation", false, "the deployment runs protocol revision 4 (#1511): it includes --final-handoff-endorsement, and every validator derives what the next epoch is installed with before the handoff is committed. The nodes take the protocolConfigId the same way")
-	cmd.Flags().BoolVar(&governed, "governed-genesis", false, "fresh governed deployment: weighted, domain-bound signing and root-reputation-v3 from genesis, including revision-4 successor rules")
+	cmd.Flags().BoolVar(&derived, "successor-derivation", false, "the deployment runs protocol revision 5 (#1511): it includes --final-handoff-endorsement, and every validator derives what the next epoch is installed with before the handoff is committed. The nodes take the protocolConfigId the same way")
+	cmd.Flags().BoolVar(&governed, "governed-genesis", false, "fresh governed deployment: weighted, domain-bound signing and root-reputation-v3 from genesis, including the successor rules of revision 5")
 	cmd.MarkFlagsMutuallyExclusive("governed-genesis", "successor-derivation")
 	cmd.Flags().StringVar(&check, "check", "", "recompute and compare a manifest instead of generating one")
 	return cmd

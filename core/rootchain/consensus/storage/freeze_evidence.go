@@ -44,11 +44,15 @@ func freezeEvidenceRef(block *ExecutedBlock) (FreezeEvidenceRef, bool, error) {
 	}
 	payload := block.BlockData.Payload.HandoffRecords
 	r, err := decodeOrderedRecord(payload[0])
-	if err != nil || r.Kind != "freeze" {
+	if err != nil || r.Kind != "freeze" && r.Kind != "commit" {
 		return FreezeEvidenceRef{}, false, err
 	}
+	phase := "endorsed"
+	if r.Kind == "commit" { // the handoff of a registry result, whose one block carries the companion
+		phase = "committed"
+	}
 	control := block.ShardState.Control
-	if control == nil || control.Phase != "endorsed" || len(r.NextBodyID) != 32 || !validFreezeCompanionSize(len(payload[1])) {
+	if control == nil || control.Phase != phase || len(r.NextBodyID) != 32 || !validFreezeCompanionSize(len(payload[1])) {
 		return FreezeEvidenceRef{}, false, ErrHandoffRecord
 	}
 	id, err := block.BlockData.Hash(crypto.SHA256)

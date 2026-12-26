@@ -255,23 +255,35 @@ func applyHandoffRecordStep(previous *handoffstate.ControlState, data []byte, ne
 	if (previous.Phase == "idle" || previous.Phase == "aborted") && r.Kind == "freeze" {
 		return nil, errors.Join(ErrHandoffRecord, ErrFreezeBeforePrepare)
 	}
-	if previous.Phase == "idle" || previous.Phase == "aborted" || (lapsed && r.Kind == "prepare") {
-		if r.Kind != "prepare" {
+	// on a registry chain a Commit with its companion opens the attempt and ends it in one block
+	registry := r.Kind == "commit" && len(companion) != 0
+	if registry && lapsed && !PrepareMayFollowLapse(previous, round) {
+		return nil, fmt.Errorf("%w: %s", ErrHandoffRecord, "a handoff may not follow a lapsed Prepare before the cooldown has passed")
+	}
+	if previous.Phase == "idle" || previous.Phase == "aborted" || (lapsed && (r.Kind == "prepare" || registry)) {
+		if r.Kind != "prepare" && !registry {
 			return nil, fmt.Errorf("%w: %s", ErrHandoffRecord, "only a Prepare may open an attempt (got "+r.Kind+")")
 		}
 		if previous.ProtectedBlocks != 0 {
 			return nil, errors.Join(ErrHandoffRecord, ErrHandoffProtected)
 		}
 		derived := derivedRules(authority)
-		if !derived && len(companion) != 0 {
+		if !derived && !registry && len(companion) != 0 {
 			return nil, fmt.Errorf("%w: %w: %s", ErrHandoffRecord, ErrPrepareCompanion, "a Prepare carries no companion")
 		}
 		if (previous.Phase == "idle" && r.Attempt != 0) ||
 			(previous.Phase != "idle" && (previous.Attempt == ^uint64(0) || r.Attempt != previous.Attempt+1)) {
-			return nil, fmt.Errorf("%w: %s", ErrHandoffRecord, fmt.Sprintf("the Prepare's attempt %d does not follow the previous attempt %d from phase %s", r.Attempt, previous.Attempt, previous.Phase))
+			return nil, fmt.Errorf("%w: %s", ErrHandoffRecord, fmt.Sprintf("the record's attempt %d does not follow the previous attempt %d from phase %s", r.Attempt, previous.Attempt, previous.Phase))
 		}
 		if bytes.Equal(r.NextBodyID, make([]byte, 32)) {
-			return nil, fmt.Errorf("%w: %s", ErrHandoffRecord, "the Prepare names no next body")
+			return nil, fmt.Errorf("%w: %s", ErrHandoffRecord, "the record names no next body")
+		}
+		if registry {
+			next, err := applyRegistryHandoff(previous, r, data, round, authority, companion, derived, prepareWindow)
+			if err != nil {
+				return nil, errors.Join(ErrRegistryHandoff, err)
+			}
+			return next, nil
 		}
 		var scaledWindow uint64
 		if derived {

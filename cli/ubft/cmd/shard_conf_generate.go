@@ -63,7 +63,7 @@ func shardConfGenerateCmd(baseFlags *baseFlags) *cobra.Command {
 	cmd.Flags().StringToStringVar(&flags.PartitionParams, "partition-params", nil, "partition parameters as key=value pairs")
 	cmd.Flags().DurationVar(&flags.MinCertifiedBlockInterval, "min-certified-block-interval", 0, "minimum certified block interval enforced by shard signers (zero disables the wait)")
 
-	cmd.Flags().BoolVar(&flags.SuccessorDerivation, "successor-derivation", false, "validate the EVM cadence for revision-4 handoffs")
+	cmd.Flags().BoolVar(&flags.SuccessorDerivation, "successor-derivation", false, "validate the EVM cadence for handoffs with successor derivation")
 
 	cmd.Flags().BoolVar(&flags.GovernedGenesis, "governed-genesis", false, "generate an explicitly governed weighted EVM genesis")
 	cmd.Flags().StringSliceVar(&flags.ValidatorWeights, "validator-weights", nil, "exact voting weights, in node-info order, for a governed genesis")

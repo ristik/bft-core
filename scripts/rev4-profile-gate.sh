@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# The revision-4 profile gate (#1566, docs/design/utb-checkpoint.md section 4): a binary of the intermediate revision 4, which gave
-# "D3-checkpoint-consent-v1" to standing consent without checkpoint commitments, must refuse the amended tuple at startup rather than run a
-# regenerated chain under other rules; the amended binary must refuse that tuple and the pre-amendment "D3" tuple and start on its own.
+# The protocol revision gate (#1566): a binary of revision 4, whose registry handoffs take three root blocks, must refuse the pin of revision 5
+# (one root block) at startup rather than run a chain under other rules; a binary of revision 5 must refuse the pin of revision 4 and the older
+# "D3" pin and start on its own.
 #
 #   rev4-profile-gate.sh OLD_UBFT NEW_UBFT [WORKDIR]
 #
-# OLD_UBFT is a build of the intermediate state (e28bf3eaf, the last merge before #1551), NEW_UBFT a build of this tree. One fresh one-root
-# genesis trust base (throw-away keys) is generated with the new binary; each binary writes its own revision-4 manifest for it, and each pin is
+# OLD_UBFT is a build of the last commit of revision 4, NEW_UBFT a build of this tree. One fresh one-root
+# genesis trust base (throw-away keys) is generated with the new binary; each binary writes its own manifest for it, and each pin is
 # offered to `root-node run` of both binaries on loopback. A refusal is an exit within the window with the "no tuple this binary knows" error. A
 # start is a node that got past the pin and runs consensus: its log has the consensus manager's start line and at least READY_VOTES signed votes
 # (the one-root committee signs every round) while the process is still alive. A node that does neither within the window fails the case. The
@@ -36,16 +36,16 @@ done
 "$old" trust-base utb-manifest --trust-base "$work/trust-base.json" --out-dir "$work/old" --successor-derivation >>"$work/setup.log" 2>&1
 
 field() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["derived"].get(sys.argv[2], ""))' "$1" "$2"; }
-amended=$(field "$work/new/utb-manifest.json" protocolConfigId)
+current=$(field "$work/new/utb-manifest.json" protocolConfigId)
 legacy=$(field "$work/new/utb-manifest.json" legacyProtocolConfigId)
-intermediate=$(field "$work/old/utb-manifest.json" protocolConfigId)
+previous=$(field "$work/old/utb-manifest.json" protocolConfigId)
 gid=$(field "$work/new/utb-manifest.json" utbGenesisEntryId)
-log "amended pin $amended ($(field "$work/new/utb-manifest.json" quorumProfile))"
-log "intermediate pin $intermediate ($(field "$work/old/utb-manifest.json" quorumProfile))"
-log "pre-amendment pin $legacy (D3)"
+log "current pin $current ($(field "$work/new/utb-manifest.json" quorumProfile))"
+log "revision-4 pin $previous ($(field "$work/old/utb-manifest.json" quorumProfile))"
+log "oldest pin $legacy (D3)"
 [ "$gid" = "$(field "$work/old/utb-manifest.json" utbGenesisEntryId)" ] || { log "the two binaries derive different genesis entries"; exit 1; }
 cmp -s "$work/new/utb-genesis.cbor" "$work/old/utb-genesis.cbor" || { log "the two binaries write different genesis entry files"; exit 1; }
-[ "$amended" != "$intermediate" ] || { log "the amended tuple has the intermediate tuple's identity"; exit 1; }
+[ "$current" != "$previous" ] || { log "the two revisions have the same tuple identity"; exit 1; }
 
 failures=0
 child=
@@ -87,11 +87,11 @@ run() {
   if [ "$got" = "$expect" ]; then log "PASS $name: $got"; else log "FAIL $name: expected $expect, got $got (log $out)"; failures=$((failures + 1)); fi
 }
 
-run old-binary-amended-pin       "$old" "$amended"      refuse
-run old-binary-intermediate-pin  "$old" "$intermediate" start
-run new-binary-amended-pin       "$new" "$amended"      start
-run new-binary-intermediate-pin  "$new" "$intermediate" refuse
-run new-binary-pre-amendment-pin "$new" "$legacy"       refuse
+run old-binary-revision-5-pin "$old" "$current" refuse
+run old-binary-revision-4-pin "$old" "$previous" start
+run new-binary-revision-5-pin "$new" "$current" start
+run new-binary-revision-4-pin "$new" "$previous" refuse
+run new-binary-oldest-pin     "$new" "$legacy" refuse
 
 [ "$failures" -eq 0 ] || { log "$failures case(s) failed; work directory $work"; exit 1; }
 log "all cases as expected; work directory $work"

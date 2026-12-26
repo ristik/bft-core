@@ -132,26 +132,18 @@ func (f *vxPartitions) realOrchestration(t *testing.T) *partitions.Orchestration
 	return o
 }
 
-// committed runs Prepare, Freeze v5, Commit and the committed suffix through the executor, and returns the suffix (the old epoch's
-// checkpoint), the committed H and what the Freeze retained.
+// committed runs the block that orders the handoff and the committed suffix through the executor, and returns the suffix (the old epoch's
+// checkpoint), the committed H and what its block retained.
 func (f *vxPartitions) committed(t *testing.T) (*storage.ExecutedBlock, handoffstate.OrderedHandoffRecord, vxRetained) {
 	g := f.genesis()
-	prep := f.must(g, f.block(g, 11, 1_010, [][]byte{f.record("prepare", 0, 11).Bytes()}))
-	fz := f.must(prep, f.block(prep, 12, 1_020, [][]byte{f.record("freeze", 0, 12).Bytes(), f.freezeV5(0)}))
-	body, _, v5, v6, ok := storage.VRRetainedForTest(fz)
+	commit := f.final(g, 11)
+	h := f.must(g, f.handoff(g, 11, 1_010, f.freezeV5(0)))
+	require.Equal(t, "committed", h.ShardState.Control.Phase)
+	body, _, v5, v6, ok := storage.VRRetainedForTest(h)
 	require.True(t, ok)
 	id := f.q3.Identity()
 	retained := vxRetained{body: map[string][]byte{string(id[:]): body}, v5: map[string][]byte{string(id[:]): v5}, v6: map[string][]byte{string(id[:]): v6}}
-	f.candidates.retainFrozen(t, id[:], fz)
-
-	commit := f.record("freeze", 0, 13)
-	commit.Kind = "commit"
-	tr, err := storage.ExpectedCommitTRForTest(f.candidates, fz.ShardState.Control, commit, fz.ShardState.States[vxShard])
-	require.NoError(t, err)
-	commit.SuccessorTRHash = tr
-	h := f.must(fz, f.block(fz, 13, 1_030, [][]byte{commit.Bytes()}))
-	require.Equal(t, "committed", h.ShardState.Control.Phase)
-	suffix := f.must(h, f.block(h, 14, 1_040, nil))
+	suffix := f.must(h, f.block(h, 12, 1_010, nil))
 	return suffix, commit, retained
 }
 
@@ -324,7 +316,7 @@ func TestVRUpdatePartitionWithAStaleExpectedHashIsRejected(t *testing.T) {
 	require.EqualValues(t, 0, first.ShardState.States[vxAgg].TR.Epoch)
 	require.Equal(t, 2500*time.Millisecond, first.ShardState.States[vxAgg].T2Timeout)
 
-	// a candidate that claims Accepted for it is not what the fold gives: the Freeze is refused
+	// a candidate that claims Accepted for it is not what the fold gives: the handoff is refused
 	g := newVXPartitions(t, nil, true)
 	expected := g.verdicts
 	g.extraChanges[1].Verdict = uint64(rootregistry.VerdictAccepted)
@@ -332,18 +324,16 @@ func TestVRUpdatePartitionWithAStaleExpectedHashIsRejected(t *testing.T) {
 	g.verdicts = expected
 	g.orch = g.realOrchestration(t)
 	gen := g.genesis()
-	prep := g.must(gen, g.block(gen, 11, 1_010, [][]byte{g.record("prepare", 0, 11).Bytes()}))
-	_, err = g.exec(prep, g.block(prep, 12, 1_020, [][]byte{g.record("freeze", 0, 12).Bytes(), g.freezeV5(0)}))
+	_, err = g.exec(gen, g.handoff(gen, 11, 1_010, g.freezeV5(0)))
 	require.ErrorIs(t, err, errTestRegistryVerdict)
 }
 
-// The acknowledgement gate covers an UpdatePartition: a target shard whose last configuration is not acknowledged refuses the Freeze.
+// The acknowledgement gate covers an UpdatePartition: a target shard whose last configuration is not acknowledged refuses the handoff.
 func TestVRUpdatePartitionWaitsForTheShardsAcknowledgement(t *testing.T) {
 	f := newVXPartitions(t, nil, false)
 	g := f.genesis()
 	g.ShardState.States[vxAgg].TR.Epoch++ // a configuration certified, its input record not yet at that epoch
-	prep := f.must(g, f.block(g, 11, 1_010, [][]byte{f.record("prepare", 0, 11).Bytes()}))
-	_, err := f.exec(prep, f.block(prep, 12, 1_020, [][]byte{f.record("freeze", 0, 12).Bytes(), f.freezeV5(0)}))
+	_, err := f.exec(g, f.handoff(g, 11, 1_010, f.freezeV5(0)))
 	require.ErrorIs(t, err, rootregistry.ErrAckGate)
 }
 
@@ -405,15 +395,14 @@ func TestVRAChangeOfAPartitionAddedInTheSameOutputIsRejectedInvalid(t *testing.T
 	require.NoError(t, err)
 	require.EqualValues(t, 0, first.ShardState.States[vxAdded].TR.Epoch)
 
-	// a candidate that claims Accepted for it is not what the fold gives: the Freeze is refused
+	// a candidate that claims Accepted for it is not what the fold gives: the handoff is refused
 	g := newVXPartitions(t, nil, false)
 	g.extraChanges[1] = rootregistry.RegistryChange{ID: 6, Kind: uint64(rootregistry.KindUpdatePartition), Payload: update}
 	g.build()
 	g.verdicts[6] = uint64(rootregistry.VerdictInvalid)
 	g.orch = g.realOrchestration(t)
 	gen := g.genesis()
-	prep := g.must(gen, g.block(gen, 11, 1_010, [][]byte{g.record("prepare", 0, 11).Bytes()}))
-	_, err = g.exec(prep, g.block(prep, 12, 1_020, [][]byte{g.record("freeze", 0, 12).Bytes(), g.freezeV5(0)}))
+	_, err = g.exec(gen, g.handoff(gen, 11, 1_010, g.freezeV5(0)))
 	require.ErrorIs(t, err, errTestRegistryVerdict)
 }
 
@@ -519,8 +508,7 @@ func TestVRAnAdditionOfASplitShardIsRejectedInvalid(t *testing.T) {
 
 	g := split(rootregistry.VerdictAccepted)
 	gen := g.genesis()
-	prep := g.must(gen, g.block(gen, 11, 1_010, [][]byte{g.record("prepare", 0, 11).Bytes()}))
-	_, err = g.exec(prep, g.block(prep, 12, 1_020, [][]byte{g.record("freeze", 0, 12).Bytes(), g.freezeV5(0)}))
+	_, err = g.exec(gen, g.handoff(gen, 11, 1_010, g.freezeV5(0)))
 	require.ErrorIs(t, err, errTestRegistryVerdict)
 }
 
@@ -594,16 +582,15 @@ func TestVRReconciliationOfAnAdditionOnlyHandoff(t *testing.T) {
 	require.ErrorIs(t, err, storage.ErrAssignmentHistory, "nil is no configurations known")
 }
 
-// The retained layout is the same however a root came to hold the handoff: the admitting root (the Freeze v5 retention) and a root that
+// The retained layout is the same however a root came to hold the handoff: the root that admitted the block (the Freeze v5 retention) and a root that
 // got it by delivery (RetainHandoffArtifacts with the candidate v6) both hold the v5 view under the candidate key and the v6 bytes behind
 // the committed-preimage accessor, so the request history and the activation evidence read identical bytes on both and derive the same
 // activations (#1185 review F5).
 func TestVRDeliveredAndAdmittingRootsRetainTheSameLayout(t *testing.T) {
 	f := newVXPartitions(t, nil, false)
 	g := f.genesis()
-	prep := f.must(g, f.block(g, 11, 1_010, [][]byte{f.record("prepare", 0, 11).Bytes()}))
-	freezeBlock := f.block(prep, 12, 1_020, [][]byte{f.record("freeze", 0, 12).Bytes(), f.freezeV5(0)})
-	fz := f.must(prep, freezeBlock)
+	ordering := f.handoff(g, 11, 1_010, f.freezeV5(0))
+	h := f.must(g, ordering)
 	_, record, retained := f.committed(t)
 	id := record.NextBodyID
 
@@ -618,7 +605,7 @@ func TestVRDeliveredAndAdmittingRootsRetainTheSameLayout(t *testing.T) {
 		return s, db
 	}
 	admitting, _ := newStore("admitting.db")
-	require.NoError(t, storage.RetainVRFreezeForTest(admitting, freezeBlock, fz))
+	require.NoError(t, storage.RetainVRFreezeForTest(admitting, ordering, h))
 	delivered, _ := newStore("delivered.db")
 	require.NoError(t, delivered.RetainHandoffArtifacts(id, retained.body[string(id)], retained.v6[string(id)]))
 

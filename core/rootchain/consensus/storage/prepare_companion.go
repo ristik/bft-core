@@ -34,7 +34,7 @@ var (
 )
 
 // PrepareAuthorization is the companion of an operator's Prepare: the plan as its members declared themselves ready for it. Preimage is empty for a
-// change of the root committee alone, and Receipts for an exact recovery. A registry chain's Prepare carries its Freeze v5 companion instead.
+// change of the root committee alone, and Receipts for an exact recovery.
 type PrepareAuthorization struct {
 	_         struct{} `cbor:",toarray"`
 	Domain    string
@@ -99,14 +99,13 @@ func (a *v1HandoffAuthority) VerifyPrepare(r handoffstate.OrderedHandoffRecord, 
 	return err
 }
 
-// VerifyPrepare of a registry chain takes the same two companions as its VerifyFreeze: the Freeze v5 over the EVM state the Prepare binds, and an
-// operator's exact recovery.
+// VerifyPrepare of a registry chain takes an operator's exact recovery only.
 func (a *vrFreezeAuthority) VerifyPrepare(r handoffstate.OrderedHandoffRecord, companion []byte) error {
 	if !validFreezeCompanionSize(len(companion)) {
 		return fmt.Errorf("%w: %d bytes", ErrPrepareCompanion, len(companion))
 	}
-	if fv, err := handoffview.DecodeFreezeV5(companion); err == nil {
-		return a.deriveV5(r, fv)
+	if _, err := handoffview.DecodeFreezeV5(companion); err == nil {
+		return fmt.Errorf("%w: a registry result is ordered in one block, without a Prepare", ErrVRFreeze)
 	}
 	p, err := parsePrepareCompanion(companion)
 	if err != nil {

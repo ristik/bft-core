@@ -47,7 +47,7 @@ func TestTheProtocolPinSelectsTheEndorsementRule(t *testing.T) {
 	defaultPin, final, derived := pinOf("default"), pinOf("final", "--final-handoff-endorsement"), pinOf("derived", "--successor-derivation")
 	require.Equal(t, defaultPin, final)
 	require.NotEqual(t, final, derived)
-	require.Equal(t, derived, pinOf("both", "--successor-derivation", "--final-handoff-endorsement"), "revision 4 contains the final-handoff rule")
+	require.Equal(t, derived, pinOf("both", "--successor-derivation", "--final-handoff-endorsement"), "the derived rules contain the final-handoff rule")
 	plainTuple, err := q3format.ConfigOf(tb, q3format.Q3Config)
 	require.NoError(t, err)
 	finalTuple, err := q3format.ConfigOf(tb, q3format.Q3ConfigUTBFinal)
@@ -82,11 +82,11 @@ func TestTheProtocolPinSelectsTheEndorsementRule(t *testing.T) {
 			return fmt.Sprintf("0x%x", old.Identity())
 		}(), true, true, none},
 		{"the final-handoff tuple", final, true, true, finalTuple},
-		{"the combined tuple of revision 4", derived, true, true, derivedTuple},
-		{"the old revision-4 D3 pin", "0x" + string(bytesHex(oldDerivedID[:])), true, true, none},
-		{"the intermediate revision-4 consent-only pin", "0x" + string(bytesHex(consentOnlyID[:])), true, true, none},
+		{"the combined tuple of revision 5", derived, true, true, derivedTuple},
+		{"the revision-5 D3 pin", "0x" + string(bytesHex(oldDerivedID[:])), true, true, none},
+		{"the consent-only pin", "0x" + string(bytesHex(consentOnlyID[:])), true, true, none},
 		{"the final-handoff tuple without the V3 rules", final, true, false, none},
-		{"the tuple of revision 4 without the V3 rules", derived, true, false, none},
+		{"the tuple of revision 5 without the V3 rules", derived, true, false, none},
 		{"a pin without the profile", final, false, true, none},
 		{"a malformed pin", "0x12", true, true, none},
 		{"another deployment's tuple", "0x" + string(bytesHex(make([]byte, 32))), true, true, none},
@@ -94,6 +94,21 @@ func TestTheProtocolPinSelectsTheEndorsementRule(t *testing.T) {
 		got, err := pinnedProtocol(tb, tc.utb, tc.v3, tc.pin)
 		require.Equal(t, tc.want != none, err == nil, "%s: %v", tc.name, err)
 		require.Equal(t, tc.want, got, tc.name)
+	}
+
+	// The networks of the revision before, whose registry handoffs take three blocks, are named in the refusal. Their binaries know no tuple of this
+	// revision either: the identities differ.
+	for _, tuple := range []func(uint64, [32]byte) q3format.ProtocolConfig{q3format.Q3ConfigCheckpointConsent, q3format.Q3ConfigGovernedGenesis} {
+		now, err := q3format.ConfigOf(tb, tuple)
+		require.NoError(t, err)
+		require.EqualValues(t, 5, now.Revision)
+		before := now
+		before.Revision = 4
+		require.Error(t, before.Validate())
+		id := before.Identity()
+		require.NotEqual(t, now.Identity(), id)
+		_, err = pinnedProtocol(tb, true, true, fmt.Sprintf("0x%x", id))
+		require.ErrorContains(t, err, "is of protocol revision 4, whose validator handoffs take three root blocks")
 	}
 
 	for _, protocol := range []q3format.ProtocolConfig{finalTuple, derivedTuple} {

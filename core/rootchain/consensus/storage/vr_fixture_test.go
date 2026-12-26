@@ -110,14 +110,6 @@ func (c vxCandidates) HandoffCandidate(id []byte) ([]byte, error) { return c[str
 // HandoffVRCandidate is the canonical candidate v6 retained beside the v5 view, as the store retains an admitted Freeze v5.
 func (c vxCandidates) HandoffVRCandidate(id []byte) ([]byte, error) { return c["v6:"+string(id)], nil }
 
-// retainFrozen retains what the store retains of an admitted Freeze v5 for its H: the v5 view and the canonical v6 bytes.
-func (c vxCandidates) retainFrozen(t *testing.T, id []byte, fz *storage.ExecutedBlock) {
-	t.Helper()
-	_, _, v5, v6, ok := storage.VRRetainedForTest(fz)
-	require.True(t, ok)
-	c[string(id)], c["v6:"+string(id)] = v5, v6
-}
-
 type vxNoClosures struct{}
 
 func (vxNoClosures) VerifyClosure([]byte, uint64, handoffassign.Deployment) (storage.ClosureFacts, error) {
@@ -504,6 +496,10 @@ func (f *vxFixture) must(parent *storage.ExecutedBlock, b *rctypes.BlockData) *s
 	f.t.Helper()
 	next, err := f.exec(parent, b)
 	require.NoError(f.t, err)
+	if _, _, v5, v6, ok := storage.VRRetainedForTest(next); ok { // as the store does when it adds the block
+		id := f.q3.Identity()
+		f.candidates[string(id[:])], f.candidates["v6:"+string(id[:])] = v5, v6
+	}
 	return next
 }
 
@@ -516,6 +512,26 @@ func (f *vxFixture) record(kind string, attempt, round uint64) handoffstate.Orde
 		r.FrozenID = handoffstate.D4FrozenID(id[:], f.q3.StateSummary, f.parentEV, cd[:], attempt, f.body[:])
 	}
 	return r
+}
+
+// final is the record that orders the whole handoff of the fixture's result at round over parent.
+func (f *vxFixture) final(parent *storage.ExecutedBlock, round uint64) handoffstate.OrderedHandoffRecord {
+	f.t.Helper()
+	r := f.record("freeze", f.attempt, round)
+	r.Kind = "commit"
+	var ok bool
+	r.ActivationRound, ok = storage.PrepareActivationRoundForWindow(round, storage.PrepareFreezeLapseRounds)
+	require.True(f.t, ok)
+	var err error
+	r.SuccessorTRHash, err = storage.AssignmentSuccessorTRHash(parent.ShardState.States[vxShard], f.candRaw, r.ActivationRound, crypto.SHA256)
+	require.NoError(f.t, err)
+	return r
+}
+
+// handoff is the child of parent that orders the whole handoff of the fixture's result with the given companion.
+func (f *vxFixture) handoff(parent *storage.ExecutedBlock, round, ts uint64, companion []byte, controls ...rctypes.PosControl) *rctypes.BlockData {
+	f.t.Helper()
+	return f.block(parent, round, ts, [][]byte{f.final(parent, round).Bytes(), companion}, controls...)
 }
 
 // rootState decodes the VR root state of an executed block.

@@ -23,7 +23,13 @@ const (
 	// ConfigRevisionDerived is the revision of a chain whose old committee derives everything a successor epoch is installed with before it commits
 	// the handoff, and whose successor is admitted by a quorum of readiness receipts (#1511). It exists only with vote codec 4: the one value selects
 	// all these rules together, from the genesis on.
-	ConfigRevisionDerived = 4
+	//
+	// It was 4 while the handoff of a registry result took three blocks. One block orders it now (storage/registry_handoff.go), and the two rules
+	// would split a network, so the value changed: a binary of either rule refuses the other's network at startup. Texts that speak of the rules of
+	// "protocol revision 4" mean the rules this value selects, which are otherwise the same.
+	ConfigRevisionDerived = 5
+	// ConfigRevisionThreeBlocks is the retired revision whose registry handoffs took three blocks. No tuple of this binary has it.
+	ConfigRevisionThreeBlocks = 4
 	// QuorumProfileCheckpointConsent is the selector of the amended revision 4: checkpoint commitments in the successor trust-base entries and
 	// registry standing consent, one release profile (docs/design/utb-checkpoint-v2.md). It is "-v2" because "-v1" (QuorumProfileConsentOnly) was
 	// first given to standing consent alone (#1546), and binaries of that state accept a "-v1" pin and run the rules without checkpoint
@@ -79,7 +85,7 @@ func Q3ConfigUTBFinal(network uint64, genesis [32]byte) ProtocolConfig {
 	return c
 }
 
-// Q3ConfigDerived is the original revision-4 tuple used by internal fixtures.
+// Q3ConfigDerived is the plain tuple of the derived rules, used by internal fixtures.
 // Generation manifest and pin resolution use Q3ConfigCheckpointConsent.
 func Q3ConfigDerived(network uint64, genesis [32]byte) ProtocolConfig {
 	c := Q3ConfigUTBFinal(network, genesis)
@@ -104,6 +110,18 @@ func Q3ConfigGovernedGenesis(network uint64, genesis [32]byte) ProtocolConfig {
 
 func (c ProtocolConfig) GovernedGenesis() bool {
 	return c.Derived() && c.QuorumProfile == QuorumProfileGovernedGenesis
+}
+
+// ThreeBlocks reports whether id is the identity of a tuple of the retired revision 4 for this chain, so that a node can say what it refuses.
+func ThreeBlocks(network uint64, genesis, id [32]byte) bool {
+	for _, tuple := range []func(uint64, [32]byte) ProtocolConfig{Q3ConfigDerived, Q3ConfigCheckpointConsent, Q3ConfigGovernedGenesis} {
+		c := tuple(network, genesis)
+		c.Revision = ConfigRevisionThreeBlocks
+		if c.Identity() == id {
+			return true
+		}
+	}
+	return false
 }
 
 // ConfigOf binds a protocol tuple to a genesis trust base.

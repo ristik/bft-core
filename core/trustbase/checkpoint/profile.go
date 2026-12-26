@@ -49,7 +49,7 @@ func ValidateConfig(c q3format.ProtocolConfig) error {
 		return c.Validate()
 	}
 	if c != Config(c.Network, c.Genesis) {
-		return fmt.Errorf("%w: revision 4 requires the amended profile", q3format.ErrConfig)
+		return fmt.Errorf("%w: revision 5 requires the amended profile", q3format.ErrConfig)
 	}
 	return q3format.Q3ConfigDerived(c.Network, c.Genesis).Validate()
 }

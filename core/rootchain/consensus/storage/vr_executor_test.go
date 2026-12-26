@@ -9,38 +9,45 @@ import (
 	"github.com/stretchr/testify/require"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
 )
 
-// A VR-mode primary handoff through the real block executor: the Prepare is PR of the stored attempt, the Freeze v5 is admitted by
-// registry-mode admission over the real VR witness at the frozen parent, its certificate's view drives FZ, the Boundary is staged with the
-// candidate's rejectedBitmap, and the block retains the derived body, the merged receipts and both candidate encodings.
-func TestVRPrimaryFreezeThroughTheExecutor(t *testing.T) {
+// The handoff of a registry result through the real block executor: one block takes the Prepare and the Freeze of the backoff, admits the result at
+// the certified EVM block, stages its Boundary, commits the successor, and retains the derived body, the merged receipts and both candidate
+// encodings.
+func TestVRHandoffInOneBlock(t *testing.T) {
 	f := newVXFixture(t)
 	g := f.genesis()
 	require.Equal(t, uint8(0), rootState(t, g).Backoff.Level)
 
-	prep := f.must(g, f.block(g, 11, 1_010, [][]byte{f.record("prepare", 0, 11).Bytes()}))
-	s := rootState(t, prep)
+	r := f.final(g, 11)
+	h := f.must(g, f.handoff(g, 11, 1_010, f.freezeV5(0)))
+	control := h.ShardState.Control
+	require.Equal(t, "committed", control.Phase)
+	require.Equal(t, f.parentEV, control.FrozenParent, "the last certified EVM block")
+	require.Equal(t, r.Bytes(), []byte(control.RecordBytes))
+	require.EqualValues(t, 11+storage.PrepareFreezeLapseRounds+8, r.ActivationRound)
+	require.Empty(t, control.CandidateDigest, "the commit needs no candidate lookup")
+	require.Zero(t, control.CommitExpiryRound)
+	s := rootState(t, h)
 	require.True(t, s.Backoff.Prepared, "PR")
-	require.EqualValues(t, 1_010, s.PrepareUCTime, "the activation time gate reads the Prepare's committed UC time")
-	require.Equal(t, f.parentEV, prep.ShardState.Control.FrozenParent)
-
-	fz := f.must(prep, f.block(prep, 12, 1_020, [][]byte{f.record("freeze", 0, 12).Bytes(), f.freezeV5(0)}))
-	require.Equal(t, "endorsed", fz.ShardState.Control.Phase)
-	s = rootState(t, fz)
 	require.True(t, s.Backoff.Settled, "FZ settles the attempt")
+	require.EqualValues(t, 1_010, s.PrepareUCTime, "the activation time gate reads the block's UC time")
 	require.Equal(t, uint8(0), s.Backoff.Level, "decLevel(0, 0, 4) = 0")
 	require.Equal(t, f.r, s.StagedResult)
 	require.Equal(t, f.q3.Identity(), s.StagedBody)
 	require.Zero(t, s.StagedBitmap, "the one change is Accepted")
-	require.Zero(t, f.auth.FreezeCalls, "a Freeze v5 is not judged by the old-set endorsement")
-	body, receipts, v5, v6, ok := storage.VRRetainedForTest(fz)
+	pending := posState(t, h).Pending
+	require.Len(t, pending, 1)
+	require.Equal(t, f.q3.Identity(), pending[0].BodyID)
+	require.Zero(t, f.auth.FreezeCalls, "a registry result is not judged by the old-set endorsement")
+	body, receipts, v5, v6, ok := storage.VRRetainedForTest(h)
 	require.True(t, ok)
-	require.Equal(t, f.q3.Encode(), body)
+	require.Equal(t, f.q3.Encode(), body, "the body is derived, never carried")
 	require.Equal(t, f.candRaw, v6)
 	c5, err := assignment.DecodeCandidate(v5)
 	require.NoError(t, err, "the v5 view is what the install, lifecycle and acknowledgement paths decode")
@@ -48,11 +55,41 @@ func TestVRPrimaryFreezeThroughTheExecutor(t *testing.T) {
 	require.NotEmpty(t, receipts)
 	require.Len(t, f.intents.queries, 1)
 	require.Equal(t, f.candRaw, f.intents.queries[0].Candidate, "the intent is derived over the certified candidate")
+
+	// after it: empty blocks only
+	f.must(h, f.block(h, 12, 1_010, nil))
+	_, err = storage.ExtendVerifiedForTest(h, evmBlock(f, h, 12), f.orch, f.auth, f.candidates, f.svc, &evmVerifier{})
+	require.Error(t, err, "no request of the EVM shard")
+	_, err = f.exec(h, f.block(h, 12, 1_010, nil, f.intentView(12, 1)))
+	require.ErrorIs(t, err, storage.ErrHandoffSuffix, "no control")
+	_, err = f.exec(h, f.handoff(h, 12, 1_010, f.freezeV5(0)))
+	require.ErrorIs(t, err, storage.ErrHandoffSuffix, "no second handoff")
+	for _, kind := range []string{"prepare", "freeze", "abort"} {
+		_, err = f.exec(h, f.block(h, 12, 1_010, [][]byte{f.record(kind, 0, 12).Bytes()}))
+		require.ErrorIs(t, err, storage.ErrHandoffSuffix, kind)
+	}
+}
+
+// The three records of an operator's handoff carry no registry result: a Prepare or a Freeze with the companion of one is refused, and so is a
+// Commit without its companion.
+func TestVRResultInSeparateRecordsIsRefused(t *testing.T) {
+	f := newVXFixture(t)
+	g := f.genesis()
+	c := f.freezeV5(0)
+	_, err := f.exec(g, f.block(g, 11, 1_010, [][]byte{f.record("prepare", 0, 11).Bytes(), c}))
+	require.ErrorIs(t, err, storage.ErrHandoffRecord)
+	prep := f.must(g, f.block(g, 11, 1_010, [][]byte{f.record("prepare", 0, 11).Bytes()}))
+	_, err = f.exec(prep, f.block(prep, 12, 1_020, [][]byte{f.record("freeze", 0, 12).Bytes(), c}))
+	require.ErrorIs(t, err, storage.ErrVRFreeze)
+	_, err = f.exec(prep, f.handoff(prep, 12, 1_020, c))
+	require.ErrorIs(t, err, storage.ErrHandoffRecord, "a Commit of an attempt that another Prepare opened")
+	_, err = f.exec(g, f.block(g, 11, 1_010, [][]byte{f.final(g, 11).Bytes()}))
+	require.ErrorIs(t, err, storage.ErrHandoffRecord)
 }
 
 // A success decrements relative to the clamped effective level: at L = 2 with a certificate of view 1 (n = 4) the level becomes
 // decLevel(2, 1, 4) = 1.
-func TestVRFreezeOfALaterViewDecrementsFromTheEffectiveLevel(t *testing.T) {
+func TestVRHandoffOfALaterViewDecrementsFromTheEffectiveLevel(t *testing.T) {
 	f := newVXFixture(t)
 	g := f.genesis()
 	s := rootState(t, g)
@@ -60,15 +97,12 @@ func TestVRFreezeOfALaterViewDecrementsFromTheEffectiveLevel(t *testing.T) {
 	raw, err := s.Encode()
 	require.NoError(t, err)
 	g.ShardState.Control.VR = raw
-	view := rctypes.PosControl{Registry: true, Network: vxNetwork, ChainID: f.dep.ChainID, Custody: f.dep.Registry, OrderingEpoch: 1, OrderingRound: 11,
-		Op: rctypes.OpHandoffView, View: &rctypes.ViewContext{IntentDigest: f.intent, View: 1}}
-	_, err = f.exec(g, f.block(g, 11, 1_039, nil, view))
+	_, err = f.exec(g, f.block(g, 11, 1_039, nil, f.intentView(11, 1)))
 	require.ErrorIs(t, err, storage.ErrVRControlRefused, "T(2, 0) = 40 s")
-	b1 := f.must(g, f.block(g, 11, 1_040, nil, view))
-	prep := f.must(b1, f.block(b1, 12, 1_041, [][]byte{f.record("prepare", 0, 12).Bytes()}))
-	fz := f.must(prep, f.block(prep, 13, 1_042, [][]byte{f.record("freeze", 0, 13).Bytes(), f.freezeV5(1)}))
-	require.Equal(t, uint8(1), rootState(t, fz).Backoff.Level)
-	require.True(t, rootState(t, fz).Backoff.Settled)
+	b1 := f.must(g, f.block(g, 11, 1_040, nil, f.intentView(11, 1)))
+	h := f.must(b1, f.handoff(b1, 12, 1_041, f.freezeV5(1)))
+	require.Equal(t, uint8(1), rootState(t, h).Backoff.Level)
+	require.True(t, rootState(t, h).Backoff.Settled)
 }
 
 // HandoffView through the executor: the replay rule over the committed backoff and the derivable intent, the HV transition and the view's
@@ -107,10 +141,12 @@ func TestVRHandoffViewThroughTheExecutor(t *testing.T) {
 }
 
 // The backoff through the executor: a Prepare that lapses and cools down opens the next attempt in the first block past the cooldown,
-// settles the prepared attempt with its level unchanged, and only then admits a Prepare of the new attempt (the plannedAttempt alignment);
-// a Prepare of a not yet opened attempt is refused.
+// settles the prepared attempt with its level unchanged, and only then admits a Prepare or a registry handoff of the new attempt (the
+// plannedAttempt alignment); either is refused during the cooldown and for an attempt that is not open yet.
 func TestVRBackoffLapseCooldownAndTheNextAttempt(t *testing.T) {
 	f := newVXFixture(t)
+	f.attempt = 1 // the candidate is of the attempt after the lapsed one
+	f.build()
 	g := f.genesis()
 	prep := f.must(g, f.block(g, 11, 1_010, [][]byte{f.record("prepare", 0, 11).Bytes()}))
 	b := prep
@@ -119,7 +155,9 @@ func TestVRBackoffLapseCooldownAndTheNextAttempt(t *testing.T) {
 	}
 	s := rootState(t, b)
 	require.EqualValues(t, 0, s.Backoff.Attempt, "no next attempt during the cooldown")
-	_, err := f.exec(b, f.block(b, 60, 1_100, [][]byte{f.record("prepare", 1, 60).Bytes()}))
+	_, err := f.exec(b, f.handoff(b, 60, 1_100, f.freezeV5(0)))
+	require.ErrorIs(t, err, storage.ErrVRMode, "a handoff of an attempt that is not open yet")
+	_, err = f.exec(b, f.block(b, 60, 1_100, [][]byte{f.record("prepare", 1, 60).Bytes()}))
 	require.ErrorIs(t, err, storage.ErrVRMode, "the first block past the cooldown opens attempt 1 only at its end")
 	b60 := f.must(b, f.block(b, 60, 1_100, nil))
 	s = rootState(t, b60)
@@ -129,6 +167,7 @@ func TestVRBackoffLapseCooldownAndTheNextAttempt(t *testing.T) {
 	require.Zero(t, s.PrepareUCTime)
 	next := f.must(b60, f.block(b60, 61, 1_101, [][]byte{f.record("prepare", 1, 61).Bytes()}))
 	require.True(t, rootState(t, next).Backoff.Prepared)
+	require.Equal(t, "committed", f.must(b60, f.handoff(b60, 61, 1_101, f.freezeV5(0))).ShardState.Control.Phase)
 }
 
 // rejectControl is the RejectResult v2 of R for the parent's certified EVM state.
@@ -186,9 +225,9 @@ func TestVRRejectResultThroughTheExecutor(t *testing.T) {
 	require.ErrorIs(t, err, errTestRegistryReject)
 }
 
-// A rejection is refused once a Prepare protects the attempt, and a Freeze of R is refused after its rejection (S2a: RejectResult first
-// refuses a later Freeze, even before the EVM imports the closure).
-func TestVRRejectFirstRefusesALaterFreezeAndAPrepareProtectsTheAttempt(t *testing.T) {
+// A rejection is refused once a Prepare protects the attempt, and the handoff of R is refused after its rejection (S2a: RejectResult first
+// refuses it, even before the EVM imports the closure).
+func TestVRRejectFirstRefusesALaterHandoffAndAPrepareProtectsTheAttempt(t *testing.T) {
 	f := newVXFixture(t)
 	f.progress, f.attempt = 100+testVRLifetime, 1 // the candidate of the root's attempt 1, the one after the rejection
 	f.build()
@@ -199,13 +238,12 @@ func TestVRRejectFirstRefusesALaterFreezeAndAPrepareProtectsTheAttempt(t *testin
 	require.ErrorIs(t, err, storage.ErrRejectNotQuiet, "a Prepare ordered first protects the attempt")
 
 	rej := f.must(g, f.block(g, 11, 1_010, nil, f.rejectControl(t, 11, 0, expired)))
-	p1 := f.must(rej, f.block(rej, 12, 1_011, [][]byte{f.record("prepare", 1, 12).Bytes()})) // attempt 1 opened at the end of block 11
-	_, err = f.exec(p1, f.block(p1, 13, 1_012, [][]byte{f.record("freeze", 1, 13).Bytes(), f.freezeV5(0)}))
-	require.ErrorIs(t, err, storage.ErrVRFreeze, "the resolved R gets no Freeze")
+	_, err = f.exec(rej, f.handoff(rej, 12, 1_011, f.freezeV5(0))) // attempt 1 opened at the end of block 11
+	require.ErrorIs(t, err, storage.ErrVRFreeze, "the resolved R gets no handoff")
 }
 
 // Freeze v5 admission refusals through the executor, each one input away from the admitted control.
-func TestVRFreezeRefusalsThroughTheExecutor(t *testing.T) {
+func TestVRHandoffRefusalsThroughTheExecutor(t *testing.T) {
 	cases := map[string]struct {
 		mut  func(f *vxFixture) []byte // returns the companion
 		want error
@@ -224,18 +262,24 @@ func TestVRFreezeRefusalsThroughTheExecutor(t *testing.T) {
 			f.freezeError = errors.New("result not published")
 			return f.freezeV5(0)
 		}, storage.ErrVRFreeze},
-		"no derivable intent":                                   {func(f *vxFixture) []byte { f.intents.ok = false; return f.freezeV5(0) }, storage.ErrVRFreeze},
-		"a body that does not link":                             {func(f *vxFixture) []byte { f.auth.Link = bytes.Repeat([]byte{0x12}, 32); return f.freezeV5(0) }, storage.ErrVRFreeze},
-		"a certificate of an uncommitted view":                  {func(f *vxFixture) []byte { return f.freezeV5(1) }, storage.ErrVRFreeze},
-		"a companion other than Freeze v5 or an exact recovery": {func(f *vxFixture) []byte { return []byte{0x81, 0x04} }, storage.ErrVRFreeze},
+		"a body that activates later": {func(f *vxFixture) []byte {
+			f.q3.EarliestActivation = 11 + storage.PrepareFreezeLapseRounds + 9
+			digest := sha256.Sum256(f.candRaw)
+			f.q3.ChangeRecordHash = handoffstate.D4CandidateContextHash(vxNetwork, f.body[:], f.attempt, digest[:], f.q3.EarliestActivation)
+			f.intents.in.Body = f.q3
+			return f.freezeV5(0)
+		}, storage.ErrVRFreeze},
+		"no derivable intent":                  {func(f *vxFixture) []byte { f.intents.ok = false; return f.freezeV5(0) }, storage.ErrVRFreeze},
+		"a body that does not link":            {func(f *vxFixture) []byte { f.auth.Link = bytes.Repeat([]byte{0x12}, 32); return f.freezeV5(0) }, storage.ErrVRFreeze},
+		"a certificate of an uncommitted view": {func(f *vxFixture) []byte { return f.freezeV5(1) }, storage.ErrVRFreeze},
+		"a companion other than Freeze v5":     {func(f *vxFixture) []byte { return []byte{0x81, 0x04} }, storage.ErrRegistryHandoff},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			f := newVXFixture(t)
 			companion := c.mut(f)
 			g := f.genesis()
-			prep := f.must(g, f.block(g, 11, 1_010, [][]byte{f.record("prepare", 0, 11).Bytes()}))
-			_, err := f.exec(prep, f.block(prep, 12, 1_020, [][]byte{f.record("freeze", 0, 12).Bytes(), companion}))
+			_, err := f.exec(g, f.handoff(g, 11, 1_010, companion))
 			require.ErrorIs(t, err, c.want)
 			require.ErrorIs(t, err, storage.ErrHandoffRecord)
 		})
@@ -279,8 +323,8 @@ func TestVRReplayIsDeterministic(t *testing.T) {
 		again := f.must(g, f.block(g, 11, 1_010, nil, view))
 		require.Equal(t, b1.RootHash, again.RootHash)
 		require.Equal(t, before, g.ShardState.Control.Digest(), "the parent is unchanged")
-		b2 := f.must(b1, f.block(b1, 12, 1_020, [][]byte{f.record("prepare", 0, 12).Bytes()}))
-		b3 := f.must(b2, f.block(b2, 13, 1_030, [][]byte{f.record("freeze", 0, 13).Bytes(), f.freezeV5(1)}))
+		b2 := f.must(b1, f.handoff(b1, 12, 1_020, f.freezeV5(1)))
+		b3 := f.must(b2, f.block(b2, 13, 1_020, nil))
 		return [][]byte{b1.RootHash, b1.ShardState.Control.Digest(), b2.RootHash, b2.ShardState.Control.Digest(), b3.RootHash, b3.ShardState.Control.Digest()}
 	}
 	require.Equal(t, run(), run())

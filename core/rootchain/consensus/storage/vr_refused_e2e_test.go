@@ -14,8 +14,8 @@ import (
 )
 
 // #1306 through the real executor and the real admission code: a published result whose candidate is an EVM-only change (the root
-// committee unchanged, the EVM validators changed) is refused by item (5) of admission. The leader-side check over the Prepare's parent
-// refuses it with the error every root's Freeze admission returns, so no Prepare is ordered; an ordinary child of that parent executes with
+// committee unchanged, the EVM validators changed) is refused by item (5) of admission. The leader-side check over the parent refuses
+// it with the error every root's admission returns, so no handoff is ordered; an ordinary child of that parent executes with
 // an EVM certification, so the EVM keeps certifying while R waits for its RejectResult.
 
 type evmVerifier struct{ round uint64 }
@@ -26,7 +26,7 @@ func (v *evmVerifier) VerifyIRChangeReq(round uint64, _ *storage.ShardInfo, r *r
 		PreviousHash: bytes.Repeat([]byte{0x33}, 32), SummaryValue: []byte{}, Timestamp: 961}, nil
 }
 
-func TestVRRefusedCandidateIsNotPreparedAndTheEVMKeepsCertifying(t *testing.T) {
+func TestVRRefusedCandidateIsNotOrderedAndTheEVMKeepsCertifying(t *testing.T) {
 	f := newVXFixture(t)
 	f.intents.in.AnchorUCTime = 950
 	g := f.genesis()
@@ -46,15 +46,11 @@ func TestVRRefusedCandidateIsNotPreparedAndTheEVMKeepsCertifying(t *testing.T) {
 	require.ErrorIs(t, check, rootregistry.ErrH3)
 	require.ErrorIs(t, check, assignment.ErrEVMOnly)
 
-	// the check predicts the executor: a Prepare would execute, and every root would refuse its Freeze with the same error, the EVM frozen
-	prep := f.must(b1, f.block(b1, 12, 961, [][]byte{f.record("prepare", 0, 12).Bytes()}))
-	require.Equal(t, "prepared", prep.ShardState.Control.Phase)
-	_, err := f.exec(prep, f.block(prep, 13, 962, [][]byte{f.record("freeze", 0, 13).Bytes(), freeze}))
+	// the check predicts the executor: every root refuses the handoff with the same error
+	_, err := f.exec(b1, f.handoff(b1, 12, 961, freeze))
 	require.ErrorIs(t, err, rootregistry.ErrH3)
 	require.ErrorIs(t, err, assignment.ErrEVMOnly)
-	require.ErrorContains(t, err, check.Error(), "the Freeze is refused with exactly the leader-side check's refusal")
-	_, err = storage.ExtendVerifiedForTest(prep, evmBlock(f, prep, 13), f.orch, f.auth, f.candidates, f.svc, &evmVerifier{})
-	require.ErrorIs(t, err, storage.ErrHandoffFrozen, "after a Prepare the EVM is frozen")
+	require.ErrorContains(t, err, check.Error(), "the handoff is refused with exactly the leader-side check's refusal")
 
 	// what the leader orders instead: an ordinary child of the same parent, and the EVM certifies in it and after it
 	v := &evmVerifier{}
@@ -67,7 +63,7 @@ func TestVRRefusedCandidateIsNotPreparedAndTheEVMKeepsCertifying(t *testing.T) {
 	again, err := storage.ExtendVerifiedForTest(idle, evmBlock(f, idle, 14), f.orch, f.auth, f.candidates, f.svc, v)
 	require.NoError(t, err)
 	require.Equal(t, bytes.Repeat([]byte{0xb0 + 14}, 32), []byte(again.ShardState.States[vxShard].IR.BlockHash), "and keeps certifying")
-	// and the check, over the later parent, still refuses: the leader still orders no Prepare for R
+	// and the check, over the later parent, still refuses: the leader still orders no handoff of R
 	require.ErrorIs(t, again.VRCandidateCheck(f.orch, f.auth, 15, f.candRaw, f.q3, 0, f.body[:]), rootregistry.ErrH3)
 }
 

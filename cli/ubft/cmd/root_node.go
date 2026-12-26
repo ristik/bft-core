@@ -591,7 +591,11 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 		options = append(options, consensus.WithVRAutoRecovery(flags.VRRecoveryAfter))
 	}
 	if protocol.Derived() && flags.PosDeploymentFile != "" {
-		return fmt.Errorf("%w: revision 4 requires --vr-deployment for standing consent; standalone --pos-deployment is unsupported", ErrPosDeployment)
+		return fmt.Errorf("%w: a network with successor derivation requires --vr-deployment for standing consent; standalone --pos-deployment is unsupported", ErrPosDeployment)
+	}
+	if !protocol.Derived() && flags.VRDeploymentFile != "" {
+		// the binaries of the older revisions order a registry handoff in three blocks, this one in one block: the two would split the network
+		return fmt.Errorf("%w: a validator registry requires protocol revision %d, this network is of revision %d", ErrVRGenesis, requiredRevision, protocol.Revision)
 	}
 	if flags.UTBGenesisFile != "" { // the first voting epoch is a UTB epoch whether or not a verified Q3 history later takes over the answers
 		trustBaseStore.EnableUTBProfile()
