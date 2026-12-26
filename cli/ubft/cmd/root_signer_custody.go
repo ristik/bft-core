@@ -721,7 +721,7 @@ func signerCustodyImportCmd(base *baseFlags) *cobra.Command {
 		},
 	}
 	f.add(cmd, true, false)
-	cmd.Flags().StringVar(&f.protocolID, "utb-protocol-config-id", "", "the pinned protocol config ID from the deployment manifest, required for a package with a timeout certificate")
+	cmd.Flags().StringVar(&f.protocolID, "utb-protocol-config-id", "", "the pinned protocolConfigId from the deployment's checked UTB manifest. Always supply it for import")
 	cmd.Flags().StringVar(&f.q3Journal, "q3-journal-db", "", "the verified epoch history (default: $UBFT_HOME/"+q3JournalDBFileName+")")
 	cmd.Flags().StringVar(&f.pkg, "package", "", "the transfer package")
 	_ = cmd.MarkFlagRequired("package")
@@ -731,6 +731,9 @@ func signerCustodyImportCmd(base *baseFlags) *cobra.Command {
 // Use the pinned protocol and the verified bundles, including epochs ahead of
 // the local root store, to select the committee and signing rules.
 func (f *signerCustodyFlags) verifyTransferRoundTC(tc *rctypes.TimeoutCert, generation [32]byte) error {
+	if f.protocolID == "" {
+		return errors.New("the package carries a timeout certificate. Add --utb-protocol-config-id with the protocolConfigId from the network's checked UTB manifest and retry the import.")
+	}
 	genesis, err := f.homeTrustBase(1)
 	if err != nil {
 		return err

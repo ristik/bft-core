@@ -19,6 +19,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-go-base/types"
+	"github.com/unicitynetwork/bft-go-base/util"
 
 	q3active "github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/boltdb"
@@ -26,6 +27,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-core/core/rootchain/signerjournal"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/core/trustbase/checkpoint"
 	testobserve "github.com/unicitynetwork/bft-core/internal/testutils/observability"
@@ -122,6 +124,35 @@ func TestSignerCustodyVerifiesTimeoutAgainstCheckpointHistory(t *testing.T) {
 	generation, err := genesis.EntryID()
 	require.NoError(t, err)
 	require.NoError(t, flags.verifyTransferRoundTC(tc, generation))
+	t.Run("retry with protocol ID", func(t *testing.T) {
+		node := f.NewNodes[0]
+		keys := &KeyConf{AuthKey: Key{Algorithm: KeyAlgorithmSecp256k1, PrivateKey: node.PeerConf.KeyPair.PrivateKey}}
+		require.NoError(t, util.WriteJsonFile(filepath.Join(home, keyConfFileName), keys))
+		dest, err := parseCustodyHash("destination", custodyDest(t, home))
+		require.NoError(t, err)
+		pub, err := node.Verifier.MarshalPublicKey()
+		require.NoError(t, err)
+		binding := signerjournal.Binding{Network: 5, Generation: generation, NodeID: node.PeerConf.ID.String(), Key: pub}
+		raw, err := types.Cbor.Marshal(tc)
+		require.NoError(t, err)
+		state := signerjournal.SigningState{Epoch: g.Epoch, Marks: signerjournal.Marks{Voted: tc.GetRound() + 1}, RoundTC: raw}
+		pkg, err := signerjournal.BuildTransfer(binding, node.Signer, state, dest)
+		require.NoError(t, err)
+		path := filepath.Join(t.TempDir(), "transfer.pkg")
+		require.NoError(t, os.WriteFile(path, pkg, 0600))
+		args := []string{"import", "--package", path, "--utb-genesis-id", "0x" + c.genesisID}
+		_, err = custody(t, home, args...)
+		require.ErrorContains(t, err, "--utb-protocol-config-id")
+		require.NoFileExists(t, filepath.Join(home, signerjournal.FileName))
+		_, err = custody(t, home, append(args, "--utb-protocol-config-id", c.configID)...)
+		require.NoError(t, err)
+		journal, err := signerjournal.Open(home, binding)
+		require.NoError(t, err)
+		defer journal.Close()
+		kept, err := journal.RoundTC()
+		require.NoError(t, err)
+		require.Equal(t, raw, kept)
+	})
 	anchor.StateRoot[0] ^= 1
 	require.ErrorIs(t, flags.verifyTransferRoundTC(tc, generation), rctypes.ErrEpochAnchor)
 }
