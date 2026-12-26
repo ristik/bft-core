@@ -5,7 +5,6 @@ names they act on were trusted:
 
 * `scripts/ci/mongo-up.sh` removed a container and a volume named from `CI_MONGO_NAME`, an environment variable;
 * `scripts/vt12-monitoring.sh` removed three containers named from `MON_NAME`;
-* `deploy/testnet/remote_joiner.py` created volumes and inspected networks outside Compose;
 * the checkpoint live gate stopped, killed and removed its own containers by name, and several stages read the volume and network namespace.
 
 Those names live in the same namespace as the public testnet's (slot 0), so on a shared host `CI_MONGO_NAME=tn-public-regen10` would have removed

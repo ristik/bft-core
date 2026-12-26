@@ -26,14 +26,12 @@ generator enrolls keys inside the long-lived Docker authorities, never in a
 throwaway init process. Full host/daemon loss requires a fresh testnet reset.
 
 **ureth's node key (bft-core#1148).** The execution client signs nothing (block seals are verified, not made, by it; the EVM signing
-key is the signing authority's), but it has one key of its own: its devp2p node key, its RLPx peer id. The generator (and `joiner.py prepare`,
-`remote_joiner.py init`) makes it once as `validator<N>/ureth-key/p2p-secret` (directory 0700, file 0600, UID 10001), outside the data
+key is the signing authority's), but it has one key of its own: its devp2p node key, its RLPx peer id. The generator and `joiner.py prepare` create it once as `validator<N>/ureth-key/p2p-secret` (directory 0700, file 0600, UID 10001), outside the data
 directory `validator<N>/ureth`, and mounts it read-only into `ureth<N>` only (`--p2p-secret-key /ureth-key/p2p-secret`). It is kept across
 restarts, `up --force-recreate`, image upgrades and a cold restore that empties `validator<N>/ureth`. A preflight in the service's entrypoint
 refuses to start when the file is missing, empty, unreadable or not a regular file (a symbolic link is refused) (exit 78, "refusing to start under a new identity"): ureth then restart-loops with that
 message instead of making a new key. Restore the file from the generation's backup (backup.py archives it); never create a new one in its
-place for a running generation. A repeated `remote_joiner.py init` likewise refuses a lost key once the entity was initialized with one (`urethKeyCreated` in its `state.json`, or a `compose.json` that mounts it). Generations made before #1148 keep reth's default: `validator<N>/ureth/discovery-secret`, made by reth on the
-first start (0644) and made again, silently, whenever the data directory is emptied. The Engine JWT (`validator<N>/jwt/jwt.hex`) is the one
+place for a running generation. The Engine JWT (`validator<N>/jwt/jwt.hex`) is the one
 secret ureth shares, by design and only within its entity: the HMAC secret of its shard node's Engine API calls (the root reads it too, for
 q3-readiness).
 The one aggregator is aggregator-go (owner decision 40): partition 7, one full-range
@@ -266,7 +264,7 @@ The faucet's settings are generator options: `--faucet-payout` (UCT per claim, d
 A public generation behind one name (e.g. pos.staging.unicity.network):
 
 ```
-generate.py --out /srv/testnet/tn-NAME ... --pos --utb [--faucet-subnet A --edge-subnet B]
+generate.py --out /srv/testnet/tn-NAME ... --vr-pos --utb --governed-genesis --quality-profile 1 [--faucet-subnet A --edge-subnet B]
 rehearse.py --generation G --evidence E --stages up,identity,first-tx,pos-smoke
 bridge/nb2/deploy_nb2.py G --nb2-evidence BIN   # the NB2 v1.1 graph (bridge/README.md)
 docker compose -f G/compose.yaml --project-directory G up -d --no-deps signer
@@ -316,8 +314,7 @@ predecessor. The inventory is cumulative:
   `retired-root-keys.json`, if it has one.
 
 The new generation publishes the union as `network/retired-root-keys.json`.
-The release ships it, and `joiner.py`, `pos_join.py`, `remote_joiner.py` and
-`ubft validator apply` and `rotate` refuse any key on it by default.
+The release ships it. `joiner.py`, `ubft validator apply` and `rotate` refuse any key on it by default.
 
 In this historical regeneration example, the prior generation was `tn-public-20261126` on the dev server under
 `~/public-testnet-20261126`. Read it only through its public gateway (127.0.0.1:9545
@@ -892,10 +889,10 @@ announce asset loss before restoring ingress. No compatibility or migration.
 
 ## Reward pool (PoS profile)
 
-The PoS deployment record carries the funded reward pool (`rewardPool`, `rewardPoolCodeHash`), and generation checks the pool's code hash and its exact
-funding against the genesis state. The generation's `manifest.json` publishes the address as `pos.rewardPool` for clients such as the PoS visualizer.
+The governed deployment record in `network/deployment.json` carries the funded reward pool (`rewardPool`, `rewardPoolCodeHash`). The generation's `manifest.json` publishes the address as `pos.rewardPool` for clients such as the PoS visualizer.
 The pool's commands are the relayer's `ubft pos-relayer tx reward` (each takes `--eth-rpc`, `--pos-deployment` and `--sender-key`,
-the account that pays for the transaction):
+the account that pays for the transaction). The relayer takes a restricted
+deployment file. See `governed_rehearsal.reward` for the fields it accepts.
 
 - `settle`: anyone. It reads the pool's next authenticated root records and closes the next intervals until the pool accepts no more (`--max-steps` bounds a run).
   No operator privilege is involved: the pool decides from the authenticated records.
@@ -920,130 +917,9 @@ with `utb-live`. The [bridge workflow](../../.github/workflows/testnet-bridge-po
 rotates two payees and uses `vr-wait-epoch` after each change and after the
 epoch 3 pod restarts.
 
-### Host tools for earlier generations
-
-`handoff_drive.py` expects the earlier `network/pos-deployment.json` and
-`network/pos-plan.json` files. The drive, timer and laptop instructions below
-apply to those generations. For revision 5 follow [section 5b](../../docs/operations/testnet/OPERATOR.md#5b-governed-handoffs-and-exact-recovery).
-
-For an earlier generation, run the driver from the host.
-
-```bash
-sudo -E env "PATH=$PATH" python3 deploy/testnet/handoff_drive.py $G [<resultID>] --ubft $UBFT [--restore-pin $H4PIN] [--plan]
-```
-
-The driver logs steps in `$G/handoff/log.jsonl` and resumes after the last
-completed step. Use `--plan` to check the result, epochs, membership change
-and remaining window. See [the driver](handoff_drive.py) for the required
-files and the checks before installation.
-
-Unattended (Q35): `handoff_auto.py $G --members 1,2,3,4 --log DIR -- --ubft $UBFT [--funder DIR]` is one pass for a timer (its docstring has a
-`systemd-run --user --on-calendar` line). It runs the drive with `--only-if-members`: a result whose elected committee is anything else (a joiner, a retirement)
-is skipped before any step (exit 4) and stays an operator act. Every drive, manual or not, holds `$G/handoff/drive.lock`; one started meanwhile exits 5 and
-does nothing. The owner's gas top-up comes from the generation's funder account (`funder-secrets/`), or from an operator account given as `--funder` (a directory with
-`keystore.json` and `password`); never from the faucet account, whose nonces the public faucet's signer owns (bft-core#1287). Each pass appends a line to `DIR/auto.log` and keeps the output of a pass that drove,
-stopped or was refused in `DIR/drive-<time>.log`. A skip (exit 4, e.g. an operator's join drive that stopped half way) is an idle pass: one `auto.log` line per
-result per hour, no drive log, and the unit does not fail.
-
-**The timer and a laptop join.** The pass stands down, without starting a drive, while any `$G/handoff/remote-joiners/<entity>.json` is `registered`,
-`bonded`, `prepared` or `retiring` (from `remote_joiner.py init` until the join's drive makes it a `member`), logging that once an hour: the join drives its own
-results, and a timer drive of a no-change result under a prepared joiner would move the epoch past its authority's scope. A timer pass that started just before
-the marker appeared can still hold the lock: the join's drives wait for it (exit 5, retried every 10 s for at most `--busy-wait`, 600 s). A joiner that never
-completes keeps the timer down: finish the join, or move its file aside, before relying on unattended handoffs again. After a join the committee is
-[1..5]: a timer still on `--members 1,2,3,4` then skips every later result (one hourly line each), so restart it with the new `--members`.
-
-### A validator on another machine (a laptop behind NAT)
-
-`remote_joiner.py` (on the laptop) and `remote_entity.py` (on the host) add a fifth entity whose services run on a laptop's docker (colima on macOS was the
-target) and whose keys never leave it: root and shard node keys in docker volumes of the laptop's VM, the EVM key in its signing authority's memory, the owner,
-withdrawal and payee keys in a volume (`evm_keys.py`, standard library). Only public material crosses: node ids and node-info, trust bases and the joiner's
-signature, possession proofs, readiness receipts, shard configurations, the restore pin. The handoff drive runs each of that entity's per-entity steps (trust-base
-sign, evm-pop, sign-pop, q3-readiness, the root's install restart, complete-enrollment or advance-epoch and replace-session, the shard node's restore) through the
-laptop's agent instead of `docker compose exec`; `handoff_ops.py propose` reaches its root the same way once it is an incumbent.
-
-```bash
-python3 deploy/testnet/remote_joiner.py init --host $HOST --generation $GEN   # keys, volumes, compose.json; host: ~/rjoin/$GEN, relay container, registration
-python3 deploy/testnet/remote_joiner.py start                                 # peer stubs, pod, ureth, root (follower); agent + ssh tunnel under caffeinate
-python3 deploy/testnet/remote_joiner.py join [--stop-after bonded]            # host unit: fund, register, bond, [drive the open result], prepare, admit, drive
-```
-
-Network: one `ssh -N` from the laptop, with no TCP listener on the host and no sshd change (`GatewayPorts no` stays): the host container
-`<generation>-laptop-relay` (rpc image, `tunnel_relay.py`, uid of the ssh user, `--restart unless-stopped`) sits on the internal `validators` network with the
-aliases `root5`/`shard5` and joins TCP and Unix sockets in `~/rjoin/<generation>/sock/` (mode 0700):
-
-| laptop (127.0.0.1) | ssh | host socket | host target |
-|---|---|---|---|
-| 18001-18004 | -L | `root<i>.sock` | `root<i>:8000` |
-| 19001-19004 | -L | `shard<i>.sock` | `shard<i>:9000` |
-| 18541-18544 | -L | `ureth<i>.sock` | `ureth<i>:8545` (the join transactions, sent to every pool) |
-| 28000 (colima publishes `pod5:8000`) | -R | `root5.sock` | the relay's `root5:8000` |
-| 29000 (`pod5:9000`) | -R | `shard5.sock` | the relay's `shard5:9000` |
-| 28700 (the agent) | -R | `agent.sock` | the drive (root), bearer token |
-
-On the laptop, peer stubs `peer1..4` (aliases `root<i>`, `shard<i>`, `ureth<i>`) forward to the `-L` ports through `host.docker.internal`; the laptop's root and
-shard node announce `/dns4/root5/tcp/8000` and `/dns4/shard5/tcp/9000`. Operator RPCs (8002, 9101) never cross the tunnel.
-On a Linux docker host, pass the bridge gateway as `--mac-host` (an IP literal, e.g. `172.17.0.1`): the `-L` listeners then bind that address, because a
-container cannot reach the host's loopback. Every container on that bridge can then reach the forwarded root, shard and EL ports. The p2p ports authenticate
-their peers; the execution clients' 8545 does not.
-
-A second entity on the same Linux host is not separated from the generation by default: Docker routes between bridges, so after its activation it can
-dial the validators' private container addresses directly instead of going through the tunnel, which a real external machine could not.
-`remote_joiner.py start --isolate-bridge` (opt-in, bft-core#1075) adds three DOCKER-USER rules for this project's bridge only: its own containers
-talk to each other, and anything forwarded out of or into the bridge is dropped. The host's own addresses stay reachable (INPUT, not FORWARD): the
-`-L` listeners on the gateway and the published loopback ports, which is exactly what an external party reaches over its ssh connection.
-`--emulate-wan MS` (MS > 0) adds a netem delay of MS ms on the bridge; netem on a bridge delays only its egress (host to container), so the added round trip is MS. Both apply after the network and containers are created and before any of them starts, and a re-run replaces the project's rules in one pass (RETURN first).
-The rules carry the comment `unicity-joiner <project>`; `remote_joiner.py unisolate` removes them and the delay, and touches nothing else.
-
-The registry `$G/handoff/remote-joiners/<J>.json` is written only under `handoff/drive.lock`, over the file's current content, by an atomic, fsynced
-replacement. Its state only moves forward (`follower`, `registered`, `bonded`, `preparing`, `prepared`, `member`, `retiring`, `retired`); a writer holding a
-stale copy is refused. A drive reads it afresh for its guard and refuses when a record is unreadable. Nothing rolls a root store back: an install
-interrupted before its record prefix was fetched completes on the root's next start (bft-core#1028). The `root-pre-epoch-N` copy is forensic only.
-
-`join` funds the owner from the operator account given as `--funder DIR` (a directory on the host with `keystore.json` and `password`), or else from the
-generation's funder account (100 UCT and gas; the key stays on the host), and passes `--funder` on to its drives; it registers and bonds (the laptop signs), and then prepares only
-right after an acknowledgement, driving an open result that predates the joiner first: the trust base of E+1 over the committee and the joiner, the joiner's
-authority started at that scope, `admitDelegation`. While `$G/handoff/remote-joiners/5.json` says `prepared`, `handoff_drive.py` refuses a result that leaves the
-joiner out (it would move the epoch past the authority's scope) unless `--allow-excluding-joiner`; `--require-member ENTITY` makes the same refusal explicit.
-
-Prerequisites and what they expose:
-
-- The ssh user needs **passwordless sudo on the host**. `init` (relay container, registration), `join` (the drive) and the archive seeding run
-  `sudo` over a BatchMode ssh session, and the generation directory is uid 10001, mode 0700.
-- The host runs **the laptop's copy of `deploy/testnet/*.py` as root**. `init` refuses a dirty or uncommitted checkout and records the commit, the
-  dirty flag and a digest of the copy in `~/rjoin/<gen>/testnet/SOURCE.json`. `join` logs that record in its run log. Both refuse a copy whose digest is not the
-  recorded one, or not the laptop checkout's. `--allow-dirty` overrides these checks.
-- The laptop gets **the host validators' execution-client RPC on its loopback** (`127.0.0.1:18541-18544` -> `ureth1..4:8545`). That is the full HTTP API
-  the package enables, `eth,net,web3,debug`, unauthenticated, and it is not the gateway's allow-listed subset. The join transactions need it. Anyone with a shell on
-  the laptop can use it while the tunnel is up. The root and shard peer ports (18001-18004, 19001-19004) are libp2p, authenticated by peer id. The operator
-  RPCs (8002, 9101) are never forwarded.
-
-Trust model: the laptop's keys never leave it, but **the laptop adds no independence against a compromised host**. Its agent signs what the host's drive
-asks: trust bases, possession proofs, readiness receipts and the session orders. It checks only that a trust base names its own root, and that the operation
-is one of its fixed list. A host that runs the drive can therefore make the laptop sign a successor of its choosing, as it can with its own four entities.
-The separation protects the laptop's keys from being copied, not the laptop's vote from being steered. An independent fifth validator needs its own operator
-deciding what it signs (for example, checking the trust base and the assignment against the election's published result before signing). That is not built.
-
-With five unit weights the quorum is four: while the laptop is away the network has no fault tolerance left. Do not sleep the laptop, restart colima or its VM,
-or `docker compose down` its project: a restarted signing authority is a new EVM key that the delegation does not name, and nothing replaces it yet.
-`remote_entity.py retire-plan` prints the retirement sequence. `remote_joiner.py retire` runs it:
-1. It records `retiring`, then sends the owner's requestRetirement (signed on the laptop) unless custody already shows one. A rerun never sends it twice.
-2. It drives the result that excludes the entity (`--allow-unrehearsed-retirement`).
-3. It leaves the retired validator running as a follower, unless the operator passes `--evidence-retained NOTE`. NOTE is a statement, recorded in the
-   registry, that the surviving providers hold the UTB/Q3 lineage, the record cuts and logs and the other recovery evidence through this handoff.
-4. With that statement, it waits until every host writer's `archivePolicy` passes the gate, records the statement, and only then stops the validator
-   services. Volumes and keys are kept.
-
-A writer passes the gate when:
-- its `checkedShardEpoch` is at least the shard epoch the excluding handoff activated. A node without that field (before bft-core#1047) fails closed,
-  and `shardEpoch` is not used;
-- its `replicas` are exactly the ones archivepolicy derives for it from that epoch's installed shard configuration;
-- the retiree is in neither `replicas` nor `retained`;
-- `migrationComplete` is true.
-
-An unreadable report fails closed.
-
-`remote_joiner.py claim` matures and claims the bond once its holds pass. A join reuses an on-chain registration of the laptop's root key instead of
-registering again. One join, retire, claim or catch-up command per entity runs at a time; another is refused.
+See [section 5b](../../docs/operations/testnet/OPERATOR.md#5b-governed-handoffs-and-exact-recovery)
+for the operator checks and [the validator handbook](../../docs/operations/validator-handbook.md)
+for joining from another machine.
 
 ## Observation/fault campaign and evidence limits
 
@@ -1059,14 +935,12 @@ certification logs and before/after manifest IDs. Record failures as failures.
 
 The sampler is `observe.py` (read-only: no key, credential or signing method): `python3 deploy/testnet/observe.py $G --out /secure/path/observe` takes one sample a minute for 24 hours (`--interval`, `--duration`, `--samples`): every root's certified epoch and round, the gateway's `/healthz` and block number, the faucet guard's `/healthz` (its body, with the budget and balance, is kept for the OPERATOR to compare with the reserve: not judged by the tool; the aggregator's `/health` and the `mongo` healthcheck are likewise manual), every service's state, health and restart count, memory of this project's containers and disk use. It prints an `ALERT` and exits 1 for the notification rules above: certified heads stopped for `--stall` seconds (120; no root's round moved, or the execution chain's block at the gateway did not: the roots keep certifying while a stuck shard does not), a service not running or unhealthy, a restart count that went up, disk above `--disk-limit` percent (80), the gateway or faucet not answering 200, a container's memory above `--mem-limit` percent (90) of its limit for `--mem-samples` (5) samples in a row while its tasks stall on memory (cgroup memory pressure, PSI full avg60, at least `--mem-pressure` percent, 1.0; docker's figure counts page cache, which can sit at a limit for a whole run without stalling anyone; without pressure figures the samples in a row alone), an OOM kill in a container, and the execution chain's block rate over the last `--rate-window` seconds (3600) below `--rate-drop` (0.5) of the median of such rates, counted after the first `--rate-warmup` seconds (one window) so that a catch-up when sampling starts, or a later burst, is not the usual rate. These catch a starving shard hours before it stalls (#1018: the rate fell from 2800/h to 350/h over four hours, and the memory sat at its limit throughout, at 4 to 11 % memory pressure). The rehearsal runs it as a four-sample smoke (stage `observe`, `--no-faucet`: the faucet guard's health needs the signer, which a rehearsal does not start); that proves the collection and the alert rules on a runner, not a day on the host.
 
-For a generation made with `--pos`, `pos_sample.py` (same options, same read-only rule, reuses `observe.collect` and `observe.Watch`) adds the contracts' clock and books to every sample, read through the gateway: the registry's `progress()`, `ucTime()`, `recordCount()`, the custody's `recordCursor()`, the election's `thresholds()`, `openResult()`, `liveCount()`, and the reward pool's balance, `available()`, `totalCredits()`, `accounted()`, `nextStart()`. Extra alerts: registry progress stopped (`--stall`), the custody behind the registry's record count for more than `--lag` s, an election result open for more than `--open-limit` s (while one is open the pool closes the tail only up to the reservation progress, contracts#72), the pool holding less than it has accounted for, no funded balance left, an unreadable view. On a rehearsal runner use `--no-faucet`; the gateway needs the forwarded address, which the sampler sets. The rehearsal stage `pos-observe` runs it for two samples against the running package. It samples the package where it runs; it says nothing about a host unless it runs on that host.
+For a generation made with `--vr-pos`, `pos_sample.py` (same options, same read-only rule, reuses `observe.collect` and `observe.Watch`) adds the contracts' clock and books to every sample, read through the gateway: the registry's `progress()`, `ucTime()`, `recordCount()`, the custody's `recordCursor()`, the election's `thresholds()`, `openResult()`, `liveCount()`, and the reward pool's balance, `available()`, `totalCredits()`, `accounted()`, `nextStart()`. Extra alerts: registry progress stopped (`--stall`), the custody behind the registry's record count for more than `--lag` s, an election result open for more than `--open-limit` s (while one is open the pool closes the tail only up to the reservation progress, contracts#72), the pool holding less than it has accounted for, no funded balance left, an unreadable view. On a rehearsal runner use `--no-faucet`; the gateway needs the forwarded address, which the sampler sets. The rehearsal stage `pos-observe` runs it for two samples against the running package. It samples the package where it runs; it says nothing about a host unless it runs on that host.
 
 The hosted rehearsal (`.github/workflows/testnet-rehearsal.yml`) builds the images once
-and runs fresh generations on separate runners. Manual dispatch selects from
-the PoA package (up, identity, first transaction, gateway limits, faucet guard, load, observation smoke, pod restart, backup/restore, reset); a PoS package (the 5a smoke, the
-reward pool, the election, the first handoff, Abort before and after H, restarts, stale credentials, the second handoff, recreate without the install flag, the resource smoke and the
-owner-key operations); and a PoS **join** package (a fifth entity registers, bonds and is delegated, the election has five members, the handoff takes it in, its signature is needed for
-the quorum, it restarts, and a weight-2 candidate yields no committee change: unequal weights are not reachable at D <= 1/2, nMax 6, owner decision §42). The opt-in crash stages (#843) and `pos_stages` dispatches run on the PoS package only.
+and runs fresh generations on separate runners. Manual dispatch with a stage
+list runs the selected PoA checks. With an empty list it runs the full PoA
+rehearsal and all three governed jobs.
 
 Use `rehearse` to test the packaged BFT revision or `rehearse-head` to test
 the PR’s exact BFT head. The latter takes precedence if both labels are present.
@@ -1091,9 +965,12 @@ vote unit with `validator top-up`. No installed weight may change before the
 epoch boundary; after the next routine election the new weight must be in the
 frozen result, the trust base, the shard configuration and `validator status`.
 Five seats are needed: with four, the quarter limit leaves every seat one equal
-share. See `testnet-rehearsal-raise-evidence`.
+share. The job restarts two validators, checks session fencing and requires a
+vote from a root rebuilt with an empty store. It funds and settles the reward
+pool, checks two claims and ends with retirement and premature maturity checks.
+See `testnet-rehearsal-raise-evidence`.
 
-**Governed join** starts with four equal voters and uses manual publication.
+**Governed join** starts with four equal voters and runs the participant command from the rehearsal.
 The first bidder joins with 100 UCT. With root 2 stopped, a new certified block
 and a committed quorum certificate must show the fifth root signing. Removing
 its weight from that certificate must put the remaining weight below quorum.

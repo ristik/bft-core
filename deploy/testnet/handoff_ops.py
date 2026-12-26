@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The host wrapper of the packaged handoff (#437 item 1).
+"""Compose transport for exact recovery and handoffs on networks without a validator registry.
 
 `ubft root handoff propose` runs the plan, intent and endorse phases of ONE attempt in one process against every old root's loopback-only operator endpoint.
 In the package each validator entity's root and shard share a private network namespace and the operator listeners bind to the generation's loopback address
@@ -12,13 +12,12 @@ target entity's namespace by a one-shot helper container (`docker run --network 
     `propose` commands would each build their own attempt and are never run.
   * Prepare-bound endorsements: roots that hold the intent are asked to endorse in parallel; a refusal "before the handoff is prepared" is retried until --prepare-timeout; a
     lapsed Prepare ("the Prepare's freeze has lapsed") ends the attempt and re-plans, at most --max-attempts times (the typed outcome is `HandoffLapsed`).
-  * The quorum is the incumbent trust base's weights and threshold, never a count of roots. Revision 5 also goes on past roots that do not answer, and reports them.
+  * The quorum is the incumbent trust base's weights and threshold, never a count of roots. Exact recovery can proceed with an available quorum.
 
 Inputs (trust base, candidate, receipts, assignment) are files written by the host; outputs go to the generation directory's `handoff/` with a record of the
 SHA-256 of the request and of the plan and of every attempt (`handoff/log.jsonl`). No key and no authority credential passes through these files.
 
     handoff_ops.py propose <generation> --ubft UBFT --next-trust-base F [--next-evm-assignment F] [--readiness-receipts F,F] [--q3]
-    handoff_ops.py hold    <generation> --ubft UBFT --next-trust-base F [--old-trust-base F] [...the propose options]   (rehearsal: plan, intents, ONE endorsement; prints the abort target)
     handoff_ops.py abort   [--exec-timeout SECONDS] [--committee N,N] [--old-trust-base F] <generation> -- <the `ubft root handoff abort` flags except --root-rpc>
 """
 import argparse
@@ -80,7 +79,7 @@ class IncumbentUnavailable(HandoffError):
 
 
 JOINER_OVERRIDE = 'compose.joiner.json'
-RESTORE_OVERRIDE = 'compose.joiner-restore.json'   # exists only while the joiner's shard node is being restored
+RESTORE_OVERRIDE = 'compose.joiner-restore.json'   # include an existing override when checking the effective configuration
 RECOVER_OVERRIDE = 'compose.recover.json'   # vr_recover.py (#1286): a recovered entity's authority, root and shard node on its fresh node slot
 
 
@@ -188,11 +187,10 @@ def incumbent_quorum(transport, entities, trust_base=None):
 
 
 class Wrapper:
-    def __init__(self, transport, entities, log, prepare_timeout=60.0, max_attempts=3, sleep=time.sleep, now=time.monotonic, intent_delay=0.0,
+    def __init__(self, transport, entities, log, prepare_timeout=60.0, max_attempts=3, sleep=time.sleep, now=time.monotonic,
                  incumbent_trust_base=None, tolerate_unavailable=None):
         self.transport, self.entities, self.log = transport, list(entities), log
         self.prepare_timeout, self.max_attempts, self.sleep, self.now = prepare_timeout, max_attempts, sleep, now
-        self.intent_delay = intent_delay   # a pause before each intent: slow delivery on purpose (the rehearsal reproduces #795 with it)
         self.allow_unavailable = incumbent_trust_base is not None if tolerate_unavailable is None else tolerate_unavailable
         self.weights, self.threshold = incumbent_quorum(transport, self.entities, incumbent_trust_base)
 
@@ -236,8 +234,6 @@ class Wrapper:
         """The plan as this root's intent. A refusal that says this validator's committed state already plans a LATER attempt is a lapse: the plan's Prepare was
         ordered and ran out its freeze window before the intent arrived, so the attempt is dead and propose re-plans (the root accepts a late intent for a Prepare
         that is still open, #795). Any other refusal is final and recorded."""
-        if self.intent_delay:
-            self.sleep(self.intent_delay)
         status, text = self.incumbent_post(entity, '/api/v1/handoff/intent', plan)
         if 200 <= status < 300:
             return
@@ -268,7 +264,7 @@ class Wrapper:
             plan = self.plan(request, number)
         try:
             planned, next_body_id = plan_identity(plan)
-        except (ValueError, KeyError, TypeError):   # an opaque plan (a fake transport's): the rows say nothing about its identity, and pos-too-late then refuses to run
+        except (ValueError, KeyError, TypeError):   # an opaque plan (a fake transport's): no plan identity to record
             planned = next_body_id = None
         self.record(event='plan', attempt=number, request_sha256=sha(request), plan_sha256=sha(plan), entity=self.entities[0], plan_attempt=planned, next_body_id=next_body_id)
         eligible, unavailable = self.distribute_intents(plan, number)
@@ -297,26 +293,6 @@ class Wrapper:
                                f'(weight {weight}, need {self.threshold}, unavailable: {sorted(unavailable)})' +
                                (': ' + '; '.join(refusals) if refusals else ''))
         return len(accepted)
-
-    def hold(self, request, plan=None):
-        """A rehearsal of Abort: distribute the intent as `attempt` does, then endorse at the first entity only (its weight is below the quorum, so no Freeze
-        follows). Returns the plan; the Prepare has been ordered when this returns, and lapses by itself after PrepareFreezeLapseRounds."""
-        if plan is None:
-            plan = self.plan(request, 1)
-        self.record(event='plan', attempt=1, request_sha256=sha(request), plan_sha256=sha(plan), entity=self.entities[0])
-        _, unavailable = self.distribute_intents(plan, 1)
-        first = self.entities[0]
-        if self.weights[first] >= self.threshold:
-            raise HandoffError('the first incumbent can endorse a quorum on its own; cannot hold the Prepare')
-        try:
-            refusal = self.endorse(first, plan, self.now() + self.prepare_timeout)
-        except IncumbentUnavailable as error:
-            unavailable[first] = str(error)
-            refusal = f'entity {first} did not answer the endorsement'
-        self.record(event='hold', plan_sha256=sha(plan), endorsed=[first] if not refusal else [], refusal=refusal, unavailable=unavailable)
-        if refusal:
-            raise HandoffError(refusal)
-        return plan
 
     def propose(self, request, first_plan=None):
         for number in range(1, self.max_attempts + 1):
@@ -396,28 +372,10 @@ def run_abort(generation, flags, weights, threshold, output=print, *, exec_timeo
     return None, []
 
 
-def abort_context(transport, entity):
-    """The root's context (network, predecessor, the attempt it plans). Read BEFORE the plan: the root answers only while idle, a committed Prepare makes it refuse."""
-    status, body = transport.post(entity, '/api/v1/handoff/evm-assignment/context', b'{}')
-    if status != 200:
-        raise HandoffError(f'entity {entity} refused the context: {status} {body.decode(errors="replace")}')
-    return json.loads(body)
-
-
 def plan_identity(plan):
-    """(attempt, successor body identity) of a plan: the SHA-256 of its canonical body is what Abort names as the next body."""
+    """The attempt and successor body ID for the operator log."""
     held = json.loads(plan)
     return held['Attempt'], '0x' + sha(base64.b64decode(held['Body'], validate=True))
-
-
-def abort_target(context, plan, old_epoch):
-    """The exact target of Abort for the plan held (the fields scripts/h6/prepare-handoff.py derives): network, predecessor and attempt from the context read before
-    the plan, the successor body identity as the SHA-256 of the plan's canonical body."""
-    attempt, next_body_id = plan_identity(plan)
-    if attempt != context['attempt']:
-        raise HandoffError(f'the context planned attempt {context["attempt"]}, the plan is attempt {attempt}')
-    return {'network': context['network'], 'oldEpoch': old_epoch, 'predecessorBodyId': '0x' + context['predecessor'].removeprefix('0x'),
-            'attempt': attempt, 'nextBodyId': next_body_id}
 
 
 def build_request(ubft, out, next_trust_base, assignment=None, receipts=None, q3=False):
@@ -432,19 +390,10 @@ def build_request(ubft, out, next_trust_base, assignment=None, receipts=None, q3
 
 
 def proposal_transport(generation, committee=None):
-    import remote_entity   # an entity on another machine is reached through its agent
     transport = DockerTransport(generation)
-    if remote := remote_entity.load(generation):
-        transport = remote_entity.EntityTransport(transport, remote)
     if committee is not None:
         transport.entities = sorted(committee)
     return transport
-
-
-def registry_generation(generation):
-    manifest_path = generation / 'manifest.json'
-    manifest = json.loads(manifest_path.read_text()) if manifest_path.is_file() else {}
-    return utb_protocol.derived(utb_protocol.generation_rule(manifest.get('utb') or {}))
 
 
 def incumbent_base(generation, epoch, old_trust_base):
@@ -460,12 +409,9 @@ def proposal_incumbent_base(generation, next_trust_base, old_trust_base):
 
 
 @contextmanager
-def logged_wrapper(generation, transport, output=None, *, readiness_grace=False, prepare_timeout=60.0, **options):
+def logged_wrapper(generation, transport, output=None, *, prepare_timeout=60.0, **options):
     work = generation / 'handoff'
     work.mkdir(mode=0o700, exist_ok=True)
-    if readiness_grace:
-        # A sufficient subset can wait up to LongEpochReadinessGrace before the root orders Prepare.
-        prepare_timeout += 120
     with (work / 'log.jsonl').open('a') as log:
         def record(row):
             line = json.dumps(row, sort_keys=True)
@@ -490,17 +436,7 @@ def main():
     q.add_argument('--q3', action='store_true')
     q.add_argument('--prepare-timeout', type=float, default=60)
     q.add_argument('--max-attempts', type=int, default=3)
-    q.add_argument('--intent-delay', type=float, default=0.0, help='seconds to wait before handing each validator the intent (testing slow delivery)')
     q.add_argument('--committee', help='comma separated entities of the committee being LEFT (default: every entity of the generation); a joiner is not one of them: it gets no intent and endorses nothing')
-    h = sub.add_parser('hold')
-    h.add_argument('generation', type=Path)
-    h.add_argument('--ubft', type=Path, required=True)
-    h.add_argument('--old-trust-base', type=Path, help='the trust base of the epoch being left (default: the generation\'s network/trust-base.json, the first handoff\'s)')
-    h.add_argument('--next-trust-base', type=Path, required=True)
-    h.add_argument('--next-evm-assignment', type=Path)
-    h.add_argument('--readiness-receipts')
-    h.add_argument('--q3', action='store_true')
-    h.add_argument('--prepare-timeout', type=float, default=60)
     r = sub.add_parser('abort')
     r.add_argument('--committee', help='comma separated incumbent entities (default: all entities of the generation)')
     r.add_argument('--old-trust-base', type=Path, help='incumbent trust base (default: the generation’s trust base for --old-epoch)')
@@ -531,21 +467,11 @@ def main():
     committee = getattr(a, 'committee', None)
     transport = proposal_transport(a.generation, map(int, committee.split(',')) if committee else None)
     incumbent = proposal_incumbent_base(a.generation, a.next_trust_base, a.old_trust_base)
-    with_registry = registry_generation(a.generation)   # only a chain with a registry goes on without a root that does not answer
     work = a.generation / 'handoff'
     work.mkdir(mode=0o700, exist_ok=True)
     request = build_request(a.ubft, work / f'plan-request-{int(time.time())}.json', a.next_trust_base, a.next_evm_assignment, a.readiness_receipts, a.q3)
-    if a.action == 'hold':
-        old_epoch = json.loads(incumbent.read_text())['epoch']
-        with logged_wrapper(a.generation, transport, prepare_timeout=a.prepare_timeout, readiness_grace=with_registry,
-                            incumbent_trust_base=incumbent, tolerate_unavailable=with_registry) as wrapper:
-            context = abort_context(transport, transport.entities[0])
-            plan = wrapper.hold(request)
-        print(json.dumps(abort_target(context, plan, old_epoch), sort_keys=True))
-        return
     with logged_wrapper(a.generation, transport, print, prepare_timeout=a.prepare_timeout,
-                        max_attempts=a.max_attempts, intent_delay=a.intent_delay, readiness_grace=with_registry,
-                        incumbent_trust_base=incumbent, tolerate_unavailable=with_registry) as wrapper:
+                        max_attempts=a.max_attempts, incumbent_trust_base=incumbent, tolerate_unavailable=False) as wrapper:
         accepted = wrapper.propose(request)
     print(f'submitted {accepted} root endorsements')
 

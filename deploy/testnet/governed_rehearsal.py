@@ -9,13 +9,12 @@ import secrets
 
 import checkpoint_live_gate
 import governed_join
-import handoff_drive
 import handoff_ops
 import pos_owner
 import utb_protocol
 import vr_genesis
 import vr_recover
-from vr_weighted_roster import DepartureWatch, assert_weights
+from vr_weighted_roster import DepartureWatch, assert_weights, frozen_members
 
 CADENCE = {'rounds': 600, 'ucSeconds': 1200}
 RAISE_CADENCE = {'rounds': 300, 'ucSeconds': 600}   # the private bridge profile's clocks: one routine election is all the raise needs
@@ -254,7 +253,7 @@ def raise_stake(r):
     result = q['lastAssessment']['resultId']
     encoded = r.ureth(1, 'eth_call', [{'to': rec.deployment['election'],
                                        'data': r.cast_run('calldata', 'frozenMembers(bytes32)', result)}, 'latest'])
-    frozen = handoff_drive.frozen_members(r.cast_run('abi-decode', 'frozenMembers(bytes32)((uint64,uint64,uint64,uint64,bytes32)[])', encoded))
+    frozen = frozen_members(r.cast_run('abi-decode', 'frozenMembers(bytes32)((uint64,uint64,uint64,uint64,bytes32)[])', encoded))
     trust = json.loads(rec.fetch('root1', 'q3', 'trust-base', '--root-rpc', rec.root_rpc, '--epoch', str(q['rootEpoch'])))
     conf = json.loads(rec.fetch('root1', 'q3', 'shard-conf', '--root-rpc', rec.root_rpc, '--epoch', str(q['shardEpoch'])))
     assert_weights(r, seats, frozen, trust, conf)

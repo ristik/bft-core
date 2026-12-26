@@ -314,7 +314,7 @@ func TestAJoinedMemberAuthenticatesItsProvisionedCommitteeAndAdvances(t *testing
 	require.EqualValues(t, 3, lineage3.Epoch)
 	prepared := func(edit func(tb *types.RootTrustBaseV1)) *types.RootTrustBaseV1 {
 		tb := f2.History.Tip().Projection()
-		tb.EpochStart = 400000 // the drive's prepare-time boundary (handoff_drive.epoch_start), not the committed activation round
+		tb.EpochStart = 400000 // the prepare-time boundary, not the committed activation round
 		require.NotEqual(t, lineage3.EpochStart, tb.EpochStart)
 		if edit != nil {
 			edit(tb)

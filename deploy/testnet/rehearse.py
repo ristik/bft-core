@@ -18,25 +18,19 @@ import json
 import math
 import os
 import re
-import shutil
 import subprocess
 import sys
-import tempfile
-import threading
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 
 import generation_ports
-import docker_guard
 import handoff_ops
-import operator_rpc
 import recovery_election
 import compose_guard
 import start_generation
 import service_lifecycle
-import pos_reject
 import pos_sample
 import utb_protocol
 
@@ -829,40 +823,6 @@ class Rehearsal:
         self.expect(receipt['status'] == '0x1', f'the relayer {labels} succeeded', tx)
         return receipt
 
-    def node_run(self, args, mounts=()):
-        """`ubft` (the node image) in a one-shot container on the validators network, with the limits of the package's own services: read-only, no capabilities,
-        bounded, uid 10001. `mounts` are 'host:container[:ro]' volumes. Returns the finished process (text stdout and stderr)."""
-        compose = handoff_ops.load_compose(self.gen)
-        # the network namespace is read through deploy/testnet/docker_guard.py (bft-core#1623): the project's own networks, by its label
-        network = [n['Name'] for n in docker_guard.networks(project=compose['name'])
-                   if (n.get('Labels') or {}).get('com.docker.compose.network') == 'validators']
-        self.expect(len(network) == 1, 'the generation has one validators network', str(network))
-        command = ['docker', 'run', '--rm', '--network', network[0], '--user', '10001:10001', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
-                   '--memory', '256m', '--pids-limit', '128', '--tmpfs', '/tmp', '-e', 'HOME=/tmp']
-        for mount in mounts:
-            command += ['-v', mount]
-        return subprocess.run(command + [compose['services']['root1']['image'], *args], text=True, capture_output=True)
-
-    def relayer(self, key_file, *args, joiner=False, mounts=()):
-        """`ubft pos-relayer tx ...` in a one-shot container (node_run): the public gateway has no X-Forwarded-For from a host client and the relayer sends each
-        transaction to every validator (a joiner's pool has no gossip, bft-core#1362), so it talks to the execution clients directly. The key is copied to a directory only uid 10001
-        can read, mounted read-only, and removed afterwards. The relayer's own output is returned: (exit status, stderr). With `joiner` the staged file is a `join`
-        identity file instead of a sender key; `mounts` are further volumes."""
-        staging = Path(tempfile.mkdtemp(prefix='tn-relayer-key-'))
-        try:
-            key = staging / 'key'
-            key.write_text(Path(key_file).read_text())
-            for path, mode in ((key, 0o400), (staging, 0o500)):
-                os.chown(path, 10001, 10001)
-                os.chmod(path, mode)
-            urls = ','.join(f'http://ureth{i}:8545' for i in range(1, self.n + 1))
-            run = self.node_run(['pos-relayer', 'tx', *args, '--eth-rpc', urls, '--pos-deployment', '/deployment.json', *(('--joiner',) if joiner else ('--sender-key',)), '/key/key'],
-                                [f'{staging}:/key:ro', f'{self.gen / "network" / "pos-deployment.json"}:/deployment.json:ro', *mounts])
-        finally:
-            shutil.rmtree(staging, ignore_errors=True)
-        self.say('  relayer ' + ' '.join(args) + f': exit {run.returncode}: ' + ' | '.join(run.stderr.strip().splitlines()[-4:]))
-        return run.returncode, run.stderr
-
     def exec_in(self, service, *command, binary=False, timeout=None):
         run = compose_guard.exec_(self.gen, service, command, extra_files=handoff_ops.overrides(self.gen), check=False,
                                   text=not binary, timeout=timeout)
@@ -870,35 +830,6 @@ class Rehearsal:
             stderr = run.stderr if isinstance(run.stderr, str) else run.stderr.decode(errors='replace')
             raise Failure(f'{service}: {" ".join(command[:5])}: exit {run.returncode}: {stderr.strip()[-500:]}')
         return run.stdout
-
-    def successor_shard_epoch(self):
-        """The EVM shard configuration epoch the handoff activates: the one after the last installed (the genesis configuration, or a later one a handoff left)."""
-        work = self.gen / 'network' / 'handoff'
-        installed = max([json.loads((self.gen / 'network' / 'full-shard-conf.json').read_text())['epoch']] + [json.loads(f.read_text())['epoch'] for f in work.glob('shard-conf-*.json')])
-        return installed + 1
-
-    _bundle_lock = threading.Lock()   # the drive advances entities in parallel and they share the bundle files
-
-    def activation_bundles(self, after):
-        """The roots' activation bundles of epochs after..target (q3/bundle of root 1, which serves every epoch it installed from its journal), each kept
-        once as network/handoff/q3-bundle-<N>.cbor for every authority to read. They are evidence, not trust: an authority verifies each one itself
-        from its own pin (bft-core#1085), so a bundle written here and a bundle from anywhere else are refused or accepted alike."""
-        transport = getattr(self, 'transport', None) or handoff_ops.DockerTransport(self.gen)
-        work = self.gen / 'network' / 'handoff'
-        files = []
-        with self._bundle_lock:
-            for epoch in range(int(after) + 1, self.target + 1):
-                path = work / f'q3-bundle-{epoch}.cbor'
-                if not path.exists():
-                    status, body = transport.post(1, '/api/v1/q3/bundle', json.dumps({'epoch': epoch}).encode())
-                    self.expect(status == 200, f'root 1 serves the activation bundle of epoch {epoch}', body[:200].decode(errors='replace'))
-                    raw = bytes.fromhex(json.loads(body)['bundle'])
-                    tmp = path.with_name(f'.{path.name}.tmp')
-                    tmp.write_bytes(raw)
-                    os.chmod(tmp, 0o644)
-                    os.replace(tmp, path)
-                files.append(path)
-        return files
 
     def root_epoch(self, i, transport=None):
         """The epoch of root i's committed certificate, or None while it does not answer."""
@@ -916,142 +847,6 @@ class Rehearsal:
             return json.loads(body) if status == 200 else None
         except (handoff_ops.HandoffError, ValueError):
             return None
-
-    def root_listens(self, i, transport):
-        try:
-            transport.post(i, '/api/v1/q3/signers', b'{}')
-            return True
-        except handoff_ops.HandoffError:
-            return False
-
-    PID_SAMPLE_SECONDS = 0.25
-
-    def pid_counters(self, container):
-        """The container cgroup's pid counters (threads count: a Go thread is a task): (current, peak or None, events max or None), or None when the cgroup is not readable."""
-        for base in (Path(f'/sys/fs/cgroup/system.slice/docker-{container}.scope'), Path(f'/sys/fs/cgroup/docker/{container}'), Path(f'/sys/fs/cgroup/pids/docker/{container}')):
-            if not (base / 'pids.current').exists():
-                continue
-            try:
-                current = int((base / 'pids.current').read_text())
-                peak = int((base / 'pids.peak').read_text()) if (base / 'pids.peak').exists() else None
-                events = None
-                if (base / 'pids.events').exists():
-                    events = int(dict(line.split() for line in (base / 'pids.events').read_text().splitlines()).get('max', 0))
-                return current, peak, events
-            except (OSError, ValueError):
-                return None
-        return None
-
-    ABORT_LINES = re.compile(r'SIGABRT|pthread_create|fatal error|runtime/cgo|\bpanic:|out of memory|PC=')
-
-    def observe_restore(self, i, tag, seconds=30):
-        """Watch the joiner's restore start for `seconds`: the effective pid limit of its container (docker inspect, not what was asked for), the cgroup's pid counters
-        sampled four times a second, and its whole log (the first crash is at the start of it, #905). Returns the record, also appended to restore-repeat.jsonl."""
-        container = self.compose('ps', '-q', f'shard{i}', check=False).strip()
-        limit = None
-        if container:
-            inspect = subprocess.run(['docker', 'inspect', '--format', '{{.HostConfig.PidsLimit}}', container], text=True, capture_output=True)
-            limit = int(inspect.stdout.strip()) if inspect.returncode == 0 and inspect.stdout.strip().lstrip('-').isdigit() else None
-        current_max, peak, events, samples, end = 0, None, 0, 0, time.time() + seconds
-        while time.time() < end:
-            got = self.pid_counters(container) if container else None
-            if got:
-                samples += 1
-                current_max = max(current_max, got[0])
-                peak = max(peak or 0, got[1] or 0) or peak
-                events = max(events, got[2] or 0)
-            time.sleep(self.PID_SAMPLE_SECONDS)
-        running = f'shard{i}' in self.compose('ps', '--status', 'running', '--services').split()
-        whole = self.compose('logs', '--no-color', '--timestamps', f'shard{i}', check=False)
-        self.keep_redacted(self.evh() / f'joiner-shard-{i}-restore-whole-{tag}.log', whole)
-        lines = whole.splitlines()
-        record = {'tag': tag, 'pidsLimit': limit, 'running': running, 'samples': samples, 'currentMax': current_max, 'peak': peak, 'eventsMax': events,
-                  'peakOrMax': max(current_max, peak or 0), 'pthreadCreateFailed': any('pthread_create failed' in l for l in lines),
-                  'freshDirRefusal': any('restore requires a fresh BFT data directory' in l for l in lines),
-                  'head': [l[:220] for l in lines if self.ABORT_LINES.search(l)][:6]}
-        with (self.evh() / 'restore-repeat.jsonl').open('a') as out:
-            out.write(json.dumps(record) + '\n')
-        self.say(f'  restore {tag}: limit {limit} peak {record["peakOrMax"]} (current max {current_max}, pids.events max {events}, {samples} samples) {"running" if running else "NOT running"}'
-                 + (' PTHREAD_CREATE FAILED' if record['pthreadCreateFailed'] else ''))
-        return record
-
-    def expect_restore_running(self, i):
-        """The joiner's restore is up after 30 s. Its whole log is kept either way: the first crash is at the start of it, each restart only adds a refusal (#905), and a
-        container in a restart loop can read as running at the moment of the look."""
-        record = self.observe_restore(i, 'main')
-        logs = self.compose('logs', '--no-color', '--tail', '60', f'shard{i}', check=False)
-        self.keep_redacted(self.evh() / f'joiner-shard-{i}-restore.log', logs)
-        self.say(f'  joiner shard {i} restoring after 30 s: {"running" if record["running"] else "NOT running"}: ' + self.scrub(' | '.join(logs.strip().splitlines()[-3:])[-500:], True))
-        self.keep_redacted(self.evh() / f'joiner-shard-{i}-restore-whole.log', self.compose('logs', '--no-color', '--timestamps', f'shard{i}', check=False))
-        self.expect(record['running'], f'the joiner\'s shard node {i} runs as a restore under its new session', self.scrub(logs.strip()[-500:], True))
-
-    def restore_joiner(self, i):
-        """The joiner's shard node after the Commit. Its staging run left a candidate without the certificates a node needs (run 40087359371: "durable state is damaged or
-        untrusted"), and the genesis configuration does not name it: it comes back by RESTORING, as the native lane does: its execution client and node state are emptied,
-        the pin (latest certified record, its technical record and the trust history's body id) is read from a survivor's immutable archive, and the node starts as
-        `shard-node restore` under its new session. Once it runs it is started again as an ordinary node (a restore refuses a node that has state)."""
-        self.expect(bool(self.restore_pin), 'the joiner\'s restore needs --restore-pin (scripts/h4-restore-pin of the pinned source)')
-        val = self.gen / f'validator{i}'
-        self.compose('stop', f'shard{i}', f'ureth{i}')
-        for sub, keep in (('evm', {'keys.json', 'node-info.json'}), ('archive', set()), ('ureth', set())):
-            for path in (val / sub).iterdir():
-                if path.name not in keep:
-                    shutil.rmtree(path) if path.is_dir() else path.unlink()
-        self.compose('up', '-d', '--no-deps', f'ureth{i}')
-        self.wait(f'the joiner\'s execution client {i} answers', lambda: self.ureth(i, 'eth_blockNumber') is not None, 180)
-        # This package runs the Q3 lane, and a Q3 activation is not archived as a handoff bundle, so no survivor's archive ever holds the new epoch's verified-trust body: the tool is
-        # told the V3 body id of every activated epoch from the activation records (H4_RESTORE_BODY_IDS, as every lane does; an operator anchor that the restored node checks against
-        # its verified history and refuses to start on a mismatch). Before this the stage waited for the archive to "hold" the body, and passed only while the survivors' newest
-        # archived record was still of epoch 1 (the pin was then the predecessor's body id, run 40105312249); it failed once an archive had a record of epoch 2 (runs 40091999009,
-        # 40101751785, 40105561580: "neither the archive nor H4_RESTORE_BODY_IDS names epoch 2" for two minutes).
-        bodies = self.restore_body_ids()
-        self.expect(bool(bodies), 'an activation record names the V3 body id the restore is anchored to')
-        env = dict(os.environ, H4_RESTORE_BODY_IDS=bodies)
-        newest = bodies.split(',')[-1].split('=')[1]
-        attempts = []
-        survivors = [j for j in range(1, self.n + 1) if j != i]
-        def pinned():
-            for j in survivors:
-                run = subprocess.run([str(self.restore_pin), str(self.gen / f'validator{j}' / 'archive'), str(self.gen / 'network' / 'trust-base.json'), str(val / 'evm' / 'tip')],
-                                     text=True, capture_output=True, env=env)
-                attempts.append(f'validator {j} archive: exit {run.returncode}: {(run.stdout + run.stderr).strip()[-300:]}')
-                # the pin must be a record of the new epoch: an epoch-1 record also pins (its body id is the predecessor's) and would leave the anchor above untested
-                if run.returncode == 0 and f'bodyID=0x{newest}' in run.stdout:
-                    return run
-            return None
-        try:
-            pin = self.wait('a survivor\'s archive yields a certified record of the new epoch to pin', pinned, 120)
-        except Failure:
-            pin = None
-        (self.evh() / f'joiner-restore-pin-{i}.txt').write_text('\n'.join(attempts) + '\n')
-        self.say(f'  restore pin: {len(attempts)} attempt(s): {attempts[-1][:200]}')
-        if pin is None:
-            pin = subprocess.CompletedProcess([], 1, '', attempts[-1] if attempts else '')
-        self.expect(pin.returncode == 0, 'a survivor\'s archive yields the restore pin', (pin.stdout + pin.stderr).strip()[-400:])
-        found = re.search(r'bodyID=(0x[0-9a-fA-F]+)', pin.stdout)
-        self.expect(bool(found), 'the pin names the trust history\'s body id', pin.stdout.strip()[-300:])
-        for name in ('tip.uc.cbor', 'tip.tr.cbor'):
-            os.chown(val / 'evm' / name, 10001, 10001)
-        services = handoff_ops.load_compose(self.gen)['services']
-        entry = list(services[f'shard{i}']['entrypoint'])
-        entry[entry.index('run')] = 'restore'
-        entry += ['--tip-uc', '/state/tip.uc.cbor', '--tip-tr', '/state/tip.tr.cbor', '--trust-body-id', found.group(1)]
-        restore_file = self.gen / handoff_ops.RESTORE_OVERRIDE
-        try:
-            restore_file.write_text(json.dumps({'services': {f'shard{i}': {'entrypoint': entry}}}, indent=1) + '\n')
-            self.compose('up', '-d', '--no-deps', '--force-recreate', f'shard{i}')
-            self.expect_restore_running(i)
-            survivor = self.wait(f'the joiner\'s execution client {i} catches up with validator 1', lambda: int(self.ureth(i, 'eth_blockNumber'), 16) + 5 >= int(self.ureth(1, 'eth_blockNumber'), 16), 300)
-            self.expect(survivor, f'the joiner\'s execution client {i} is at validator 1\'s block')
-            # an ordinary node from here on: the restore flags go, the state stays
-            restore_file.unlink()
-            self.compose('up', '-d', '--no-deps', '--force-recreate', f'shard{i}')
-            time.sleep(20)
-            running = f'shard{i}' in self.compose('ps', '--status', 'running', '--services').split()
-            self.keep_redacted(self.evh() / f'joiner-shard-{i}-run.log', self.compose('logs', '--no-color', '--tail', '60', f'shard{i}', check=False))
-            self.expect(running, f'the restored shard node {i} runs again as an ordinary node')
-        finally:
-            restore_file.unlink(missing_ok=True)   # a failed restore leaves no override behind for the next Compose call
 
     UTB_VERIFIED = re.compile(r'^ok: epochs (\d+)\.\.(\d+), tip (0x[0-9a-f]{64})$', re.M)
 

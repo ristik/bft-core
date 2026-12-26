@@ -77,8 +77,8 @@ MAX_EPOCHS, DELTA_EV, DELTA_HOLD = 2, 16, 17
 # The faucet (faucet/README.md): one claim pays FAUCET_PAYOUT UCT; the faucet account starts with FAUCET_BALANCE UCT (keygen's default too). 200 UCT covers a
 # demo wallet's 100 UCT bond plus gas (owner decision 2026-11-12); 50,000 UCT is 250 claims, five days at 50 a day.
 FAUCET_PAYOUT, FAUCET_BALANCE, FAUCET_DAILY_CLAIMS = '200', '50000', 50
-# The funder account (funder-secrets/, host-private like faucet-secrets/): every transfer the package's tools make (rehearse.py and its stages, handoff_drive.py and
-# remote_entity.py owner top-ups and joins, the bridge deployment and smoke). The faucet key belongs to the eth-faucet signer alone: a transaction from it
+# The funder account (funder-secrets/, host-private like faucet-secrets/): every transfer the package's tools make (rehearse.py and its stages,
+# operator funding, the bridge deployment and smoke). The faucet key belongs to the eth-faucet signer alone: a transaction from it
 # anywhere else leaves the signer's nonce stale (bft-core#1287). 5,000 UCT: a full rehearsal spends about 450 (the PoS joins bond 300, the owners' gas
 # top-ups about 20, the NB2 driver keys 75, the load and the deployments well under 1), a laptop join 102 (one bond unit and gas), so a public generation
 # has room for about 40 joins besides.

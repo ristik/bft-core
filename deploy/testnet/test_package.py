@@ -691,44 +691,6 @@ class UtbProfile(unittest.TestCase):
                     verify.assert_called_once_with(native, check=True, stdin=subprocess.DEVNULL, timeout=30)
                 launch.assert_not_called()
 
-    def test_revision5_install_validates_a_reused_override_before_the_first_stop(self):
-        import compose_guard
-        import rehearse
-
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / 'tn-fixture'
-            work = path / 'network' / 'handoff'
-            work.mkdir(parents=True)
-            (work / 'v3-body-id.txt').write_text('ab' * 32)
-            pin, doc = utb_manifest(5, 4, self.PIN, 'D3-checkpoint-consent-v2')
-            manifest = {'utb': {'genesis_id': self.PIN, 'protocol_config_id': pin, 'protocol_revision': 5}}
-            (path / 'network' / utb_protocol.MANIFEST).write_text(json.dumps(doc))
-            ids = {'root': ['r1', 'r2'], 'evm': ['s1', 's2']}
-            compose = generate.topology(path, 2, ids, self.images, 'captcha', utb=self.PIN, utb_protocol_pin=pin)
-            (path / 'compose.yaml').write_text(json.dumps(compose))
-            stale = path / 'compose.install-epoch-2.json'
-            install = handoff.install_override(compose, 2)
-            entry = install['services']['root2']['entrypoint']
-            entry[entry.index(utb_protocol.NODE_FLAG) + 1] = self.PIN
-            stale.write_text(json.dumps(install))
-            for name, spec in json.loads(stale.read_text())['services'].items():
-                compose['services'][name].update(spec)
-
-            r = rehearse.Rehearsal.__new__(rehearse.Rehearsal)
-            r.gen, r.manifest, r.n, r.target, r.joiners = path, manifest, 2, 2, set()
-            r.say = lambda _: None
-            with patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, stdout=json.dumps(compose))) as launch:
-                with self.assertRaisesRegex(ValueError, 'root2: mixed or missing'):
-                    rendered = compose_guard.run(path, 'config', '--format', 'json', extra_files=[stale], check=True)
-                    r.check_compose_protocol(json.loads(rendered.stdout))
-            # one validation before the first stop, through compose_guard: the project is pinned from the generation's file, the caller's
-            # COMPOSE_* variables are cleared, and the call is bounded
-            launch.assert_called_once()
-            self.assertEqual(launch.call_args.args[0], ['docker', 'compose', '-p', compose['name'], '-f', str((path / 'compose.yaml').resolve()),
-                                                        '-f', str(stale.resolve()), 'config', '--format', 'json'])
-            self.assertEqual((launch.call_args.kwargs['timeout'], launch.call_args.kwargs['check']), (600, True))
-            self.assertFalse({'COMPOSE_PROJECT_NAME', 'COMPOSE_FILE', 'COMPOSE_PROFILES'} & set(launch.call_args.kwargs['env']))
-
     def test_revision5_refuses_standalone_pos_before_generation(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / 'tn-standalone'
@@ -2057,6 +2019,12 @@ class MetricsRelay(unittest.TestCase):
         self.assertFalse(headers&{'origin','content-type','x-forwarded-for','cookie'},headers)
 
 class HandoffWrapper(unittest.TestCase):
+    def test_the_elected_weights_are_read_never_assumed(self):
+        from vr_weighted_roster import frozen_members
+        text = '[(1, 1, 1, 1, 0xab), (2, 1, 2, 2, 0xcd), (7, 1, 3, 3, 0xef)]'
+        rows = frozen_members(text)
+        self.assertEqual([(r['stakingId'], r['weight'], r['raw']) for r in rows], [(1, 1, 1), (2, 2, 2), (7, 3, 3)])
+
     class Fake:
         """A transport that records every call. `endorse_script[entity]` is the list of (status, body) the entity answers, last one repeating."""
         def __init__(self,entities,plans=None,endorse_script=None):
@@ -2147,22 +2115,6 @@ class HandoffWrapper(unittest.TestCase):
         self.assertEqual(list(rows[-1]['unavailable']), [4])
         self.assertEqual(rows[-1]['refusals'], ['entity 3: 422 endorsement refused'])
 
-    def test_revision5_hold_distributes_to_an_incumbent_quorum_and_only_one_endorses(self):
-        fake = self.Fake([1, 2, 3, 4])
-        original = fake.post
-
-        def post(entity, path, body, timeout=10):
-            if entity == 4 and path.endswith('/intent'):
-                raise handoff_ops.HandoffError('root4 is down')
-            return original(entity, path, body, timeout)
-
-        fake.post = post
-        rows = []
-        with tempfile.TemporaryDirectory() as tmp:
-            base = self.incumbent_base(tmp, [1, 1, 1, 1], 3)
-            self.assertEqual(self.wrapper(fake, rows, incumbent_trust_base=base).hold(b'REQUEST'), b'PLAN-1')
-        self.assertEqual([entity for entity, path, _ in fake.calls if path.endswith('/endorse')], [1])
-        self.assertEqual(list(rows[-1]['unavailable']), [4])
     def test_one_plan_from_the_first_entity_the_same_bytes_as_every_intent_then_endorsements_of_that_plan(self):
         fake=self.Fake([1,2,3,4]);rows=[]
         self.assertEqual(self.wrapper(fake,rows).propose(b'REQUEST'),4)
@@ -2173,37 +2125,6 @@ class HandoffWrapper(unittest.TestCase):
         self.assertEqual(fake.calls.index(plans[0]),0,'the plan precedes every intent and endorsement')
         self.assertEqual([r['event'] for r in rows],['plan','intent','endorse'])
         self.assertEqual(rows[0]['plan_sha256'],handoff_ops.sha(b'PLAN-1'));self.assertEqual(rows[0]['request_sha256'],handoff_ops.sha(b'REQUEST'))
-    def test_hold_endorses_at_the_first_entity_only_and_the_abort_target_is_derived_from_the_context_and_the_plan(self):
-        import base64,json
-        body=b'CANONICAL-BODY';plan=json.dumps({'Attempt':3,'Body':base64.b64encode(body).decode()}).encode()
-        fake=self.Fake([1,2,3,4],plans=[plan]);rows=[]
-        self.assertEqual(self.wrapper(fake,rows).hold(b'R'),plan)
-        self.assertEqual([c[0] for c in fake.calls if c[1].endswith('/endorse')],[1],'one endorsement, below the quorum: no Freeze follows')
-        self.assertEqual(sorted(c[0] for c in fake.calls if c[1].endswith('/intent')),[2,3,4])
-        self.assertEqual([r['event'] for r in rows],['plan','intent','hold'])
-        class Context(self.Fake):
-            def post(self,entity,path,body,timeout=10):
-                return (200,json.dumps({'network':7,'attempt':3,'predecessor':'0x'+'ab'*32}).encode()) if path.endswith('/evm-assignment/context') else (422,b'invalid operator approval')
-        context=handoff_ops.abort_context(Context([1]),1)
-        target=handoff_ops.abort_target(context,plan,1)
-        self.assertEqual(target,{'network':7,'oldEpoch':1,'predecessorBodyId':'0x'+'ab'*32,'attempt':3,'nextBodyId':'0x'+handoff_ops.sha(body)})
-        with self.assertRaisesRegex(handoff_ops.HandoffError,'planned attempt 3'):
-            handoff_ops.abort_target(context,json.dumps({'Attempt':2,'Body':base64.b64encode(body).decode()}).encode(),1)
-        with self.assertRaises(ValueError,msg='a tampered plan (a body that is not canonical base64) names no target'):
-            handoff_ops.abort_target(context,json.dumps({'Attempt':3,'Body':'not base64!'}).encode(),1)
-        with self.assertRaises(KeyError,msg='a plan without a body names no target'):
-            handoff_ops.abort_target(context,json.dumps({'Attempt':3}).encode(),1)
-        with self.assertRaisesRegex(handoff_ops.HandoffError,'refused the context: 422'):
-            handoff_ops.abort_context(type('Busy',(),{'post':lambda self,*a,**k:(422,b'invalid operator approval')})(),1)
-    def test_hold_is_not_held_when_the_first_endorsement_is_refused_and_a_proposal_records_the_plan_identity_abort_names(self):
-        import base64,json
-        body=b'B2';plan=json.dumps({'Attempt':1,'Body':base64.b64encode(body).decode()}).encode()
-        fake=self.Fake([1,2,3,4],plans=[plan],endorse_script={1:[(422,b'refused')]});rows=[]
-        with self.assertRaises(handoff_ops.HandoffError):
-            self.wrapper(fake,rows).hold(b'R')
-        self.assertEqual(rows[-1]['event'],'hold');self.assertEqual(rows[-1]['endorsed'],[],'nothing is held when the endorsement is refused')
-        rows=[];self.wrapper(self.Fake([1,2,3,4],plans=[plan]),rows).propose(b'R')
-        self.assertEqual((rows[0]['plan_attempt'],rows[0]['next_body_id']),(1,'0x'+handoff_ops.sha(body)),'the plan row carries what pos-too-late names in the Abort')
     def test_an_endorsement_refused_before_the_prepare_is_retried_until_it_is_prepared(self):
         fake=self.Fake([1,2,3,4],endorse_script={2:[(409,b'endorsed before the handoff is prepared')]*2+[(204,b'')]})
         self.assertEqual(self.wrapper(fake,[]).propose(b'R'),4)
@@ -2236,12 +2157,6 @@ class HandoffWrapper(unittest.TestCase):
         fake.post=lambda e,p,b,timeout=10:(422,b'no') if (e==3 and p.endswith('/intent')) else original(e,p,b,timeout)
         with self.assertRaisesRegex(handoff_ops.HandoffError,'validator 3 refused the plan'): self.wrapper(fake,[]).propose(b'R')
         self.assertFalse([c for c in fake.calls if c[1].endswith('/endorse')])
-    def test_the_intent_delay_pauses_before_each_intent_only(self):
-        fake=self.Fake([1,2,3,4]);clock=[0.0];slept=[]
-        def sleep(s): slept.append(s);clock[0]+=s
-        wrapper=handoff_ops.Wrapper(fake,[1,2,3,4],[].append,sleep=sleep,now=lambda:clock[0],intent_delay=1.5)
-        self.assertEqual(wrapper.propose(b'R'),4)
-        self.assertEqual(slept,[1.5,1.5,1.5],'one pause for each of the three intents')
     def test_an_intent_refused_because_its_prepare_lapsed_replans_and_any_other_refusal_is_final_and_recorded(self):
         later=(422,b"root handoff: invalid operator approval: the plan is for attempt 0, this validator's committed state plans attempt 1")
         fake=self.Fake([1,2,3,4],plans=[b'PLAN-1',b'PLAN-2']);original=fake.post
@@ -4486,11 +4401,6 @@ class UrethKey(unittest.TestCase):
         services=joiner.joiner_services(self.cfg(),5,'r5','e5')
         self.assertIn('./validator5/ureth-key:/ureth-key:ro',services['ureth5']['volumes'])
         self.assertNotIn('./validator4/ureth-key:/ureth-key:ro',services['ureth5']['volumes'])
-    def test_the_laptop_entity_keeps_the_key_in_a_volume_of_its_own_that_a_cold_restore_never_mounts(self):
-        import remote_joiner
-        self.assertEqual(remote_joiner.volume_mount('./validator5/ureth-key:/ureth-key:ro',5),'ureth-key:/ureth-key:ro')
-        self.assertIn('ureth-key',remote_joiner.PRIVATE);self.assertNotIn('ureth-key',remote_joiner.COLD_RESTORE_VOLUMES)
-        self.assertNotIn('ureth-key',remote_joiner.COLD_RESTORE_WIPE)
     def test_create_makes_one_private_key_and_never_replaces_it(self):
         import stat,ureth_key
         with tempfile.TemporaryDirectory() as d:
@@ -4529,33 +4439,6 @@ class UrethKey(unittest.TestCase):
                     r=run();self.assertEqual((r.returncode,r.stdout),(78,''),'an unreadable key');self.assertIn('unreadable',r.stderr)
             finally: key.chmod(0o600)
             r=run();self.assertEqual(r.returncode,0,'the readable regular file again')
-    def test_a_repeated_laptop_init_never_replaces_a_lost_key(self):
-        import remote_joiner
-        class Lap:
-            rpc_image='sha256:rpc'
-            def __init__(self): self.state={};self.saved=[];self.made=[]
-            def vol(self,v): return 'p_'+v
-            def save(self): self.saved.append(dict(self.state))
-            def one(self,image,args,mounts,**kw): self.made.append(mounts);volume['key']=True
-        with tempfile.TemporaryDirectory() as d:
-            compose=Path(d)/'compose.json';volume={'key':False}
-            have=lambda v,rel:(v,rel)==('ureth-key','p2p-secret') and volume['key']
-            lap=Lap()
-            self.assertEqual(remote_joiner.ensure_ureth_key(lap,have,compose),'created')   # the first init
-            self.assertEqual(lap.made,[['p_ureth-key:/k']]);self.assertIn(remote_joiner.URETH_KEY_MARK,lap.saved[-1],'the marker is saved at once')
-            compose.write_text(json.dumps({'services':{'ureth5':{'volumes':['ureth:/state','ureth-key:/ureth-key:ro']}}}))
-            self.assertEqual(remote_joiner.ensure_ureth_key(lap,have,compose),'kept');self.assertEqual(len(lap.made),1)   # init again: the key is there
-            volume['key']=False   # the file (or the whole volume) lost
-            with self.assertRaises(remote_joiner.Failure) as e: remote_joiner.ensure_ureth_key(lap,have,compose)
-            self.assertIn('restore the file',str(e.exception));self.assertEqual(len(lap.made),1,'no new key')
-            fresh=Lap()   # state.json lost too: the compose that mounts the key still says the entity was initialized with one
-            with self.assertRaises(remote_joiner.Failure): remote_joiner.ensure_ureth_key(fresh,have,compose)
-            self.assertEqual(fresh.made,[])
-            compose.unlink()   # the marker alone suffices
-            with self.assertRaises(remote_joiner.Failure): remote_joiner.ensure_ureth_key(lap,have,compose)
-            self.assertEqual(len(lap.made),1)
-            volume['key']=True;old=Lap()   # an entity whose key predates the marker: kept, and marked
-            self.assertEqual(remote_joiner.ensure_ureth_key(old,have,compose),'kept');self.assertIn(remote_joiner.URETH_KEY_MARK,old.state);self.assertEqual(old.made,[])
     def test_reruns_of_generate_and_prepare_cannot_make_a_second_key(self):
         import ureth_key
         source=(Path(__file__).parent/'generate.py').read_text()
@@ -4610,10 +4493,6 @@ class Joiner(unittest.TestCase):
         for name in want: self.assertEqual(got[name],want[name],name)
         # the one difference: the joiner follows the genesis shard nodes, never a root, until its activation
         self.assertEqual([a.split('/')[2] for a in follow.split(',')],['shard1','shard2','shard3','shard4'])
-    def test_the_relayer_identity_file_has_the_fields_it_reads_and_no_evm_key(self):
-        f=pos_join.joiner_file('0x'+'1'*64,'0x'+'2'*64,'0x'+'3'*40,'0x'+'4'*40,'rid','eid')
-        self.assertEqual(sorted(f),['evmNodeId','expiry','ownerKey','payee','rootKey','rootNodeId','withdrawal'])
-        self.assertNotIn('evmKey',f,'the EVM key stays in the signing authority')
     def test_a_fresh_wallet_is_read_from_whatever_cast_prints(self):
         one={'address':'0x'+'a'*40,'private_key':'0x'+'b'*64}
         for out in (json.dumps(one),json.dumps([one]),json.dumps({'Address':one['address'],'PrivateKey':one['private_key']}),'Address: %s\nPrivate key: %s'%(one['address'],one['private_key'])):
@@ -4658,41 +4537,6 @@ class Joiner(unittest.TestCase):
             self.assertEqual(sorted(override['services']),['authority5','metrics5','pod5','root5','shard5','ureth5'])
             self.assertIn('./validator5/ureth-key:/ureth-key:ro',override['services']['ureth5']['volumes'])
             self.assertIn('id-evm',override['services']['authority5']['entrypoint'])
-    def test_set_scope_moves_only_the_authority_epochs_and_trust_base(self):
-        with tempfile.TemporaryDirectory() as d:
-            gen=Path(d);compose=self.topology(4)
-            services=joiner.joiner_services(compose,5,'r4','e4');(gen/'compose.joiner.json').write_text(json.dumps({'services':services}))
-            joiner.set_scope(gen,5,2,1,'/network/handoff/trust-base-epoch2.json')
-            got=json.loads((gen/'compose.joiner.json').read_text())['services']
-            entry=got['authority5']['entrypoint'];at=lambda f:entry[entry.index(f)+1]
-            self.assertEqual((at('--root-epoch'),at('--shard-epoch'),at('--trust-base')),('2','1','/network/handoff/trust-base-epoch2.json'))
-            self.assertEqual(at('--node-id'),'e4',"the node id is untouched")
-            for name in services:
-                if name!='authority5': self.assertEqual(got[name],services[name],name)
-    def test_the_restore_override_changes_only_the_joiner_shard_entrypoint_and_only_while_it_exists(self):
-        with tempfile.TemporaryDirectory() as d:
-            compose=self.topology(4);compose['name']='tn-joiner';gen=Path(d).resolve()/'tn-joiner';gen.mkdir();(gen/'compose.yaml').write_text(json.dumps(compose))
-            services=joiner.joiner_services(compose,5,'r4','e4');(gen/'compose.joiner.json').write_text(json.dumps({'services':services}))
-            plain=handoff_ops.load_compose(gen)['services']['shard5']
-            entry=list(plain['entrypoint']);entry[entry.index('run')]='restore'
-            (gen/handoff_ops.RESTORE_OVERRIDE).write_text(json.dumps({'services':{'shard5':{'entrypoint':entry}}}))
-            got=handoff_ops.load_compose(gen)['services']['shard5']
-            self.assertEqual(got['entrypoint'][2],'restore');self.assertEqual({k:v for k,v in got.items() if k!='entrypoint'},{k:v for k,v in plain.items() if k!='entrypoint'})
-            self.assertEqual(handoff_ops.compose_files(gen)[-1],str(gen/handoff_ops.RESTORE_OVERRIDE))
-            (gen/handoff_ops.RESTORE_OVERRIDE).unlink()
-            self.assertEqual(handoff_ops.load_compose(gen)['services']['shard5']['entrypoint'][2],'run')
-    def test_the_restore_is_anchored_to_the_activation_records_not_to_what_a_survivor_archived(self):
-        # the package runs the Q3 lane, whose activations are never archived as bundles: a wait for the archive passed only while the newest archived record was of epoch 1
-        import handoff_drive
-        with tempfile.TemporaryDirectory() as d:
-            driver = handoff_drive.Drive.__new__(handoff_drive.Drive)
-            driver.evidence, driver.target = Path(d), 3
-            driver.exec_in = Mock(side_effect=AssertionError('the activation records already name the bodies'))
-            for epoch, body in ((3, 'c' * 64), (2, 'b' * 64)):
-                folder = Path(d) / f'epoch{epoch}'
-                folder.mkdir()
-                (folder / f'activation-record-{epoch}.json').write_text(json.dumps({'epoch': epoch, 'v3BodyId': body}))
-            self.assertEqual(driver.restore_body_ids(), '2=%s,3=%s' % ('b' * 64, 'c' * 64))
     def test_the_genesis_services_are_untouched_and_a_taken_index_is_refused(self):
         four=self.topology(4);before=json.dumps(four,sort_keys=True)
         joiner.joiner_services(four,5,'r4','e4')
@@ -5650,6 +5494,14 @@ class PosAbort(unittest.TestCase):
         self.assertIn('entity 1 (root1): Docker exec timed out after 0.1 s', output)
 
 class RootKeyIsolation(unittest.TestCase):
+    def test_keccak_and_addresses_match_known_vectors(self):
+        import evm_keys
+        self.assertEqual(evm_keys.keccak256(b'').hex(), 'c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470')
+        self.assertEqual(evm_keys.keccak256(b'abc').hex(), '4e03657aea45a94fc7d47ba826c8d667c0d1e6e33a64a036ec44f58fa12d6c45')
+        self.assertEqual(evm_keys.address('0x' + '00' * 31 + '01'), '0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf')
+        self.assertEqual(evm_keys.address('0x4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318'), '0x2c7536E3605D9C16a7a3D7b1898e529396a65c23')
+
+
     """#1297 (astra): a root key signs one root history only. A generation records its root keys and publishes the retired ones of the earlier
     histories it was generated against; generation, joiners, enrollment and rotation refuse a retired key."""
     K1 = '0x02' + '11' * 32
@@ -5751,7 +5603,6 @@ class RootKeyIsolation(unittest.TestCase):
         self.assertIn("root_keys.write(out/'network',retired | public_keys)", source)
         self.assertIn("root_identities = root_keys.manifest_entries(roots, root_signing)", source)
         self.assertIn("'root_signing_keys':root_identities", source)
-        for name in ('joiner.py', 'remote_joiner.py'):
-            self.assertIn('root_keys.check_', (generate.HERE / name).read_text(), name)
+        self.assertIn('root_keys.check_', (generate.HERE / 'joiner.py').read_text())
 
 if __name__=='__main__': unittest.main()

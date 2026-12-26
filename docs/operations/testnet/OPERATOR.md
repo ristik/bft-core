@@ -191,84 +191,50 @@ The gateway allows basic `eth_*` reads, call/estimate and `eth_sendRawTransactio
 batches, 16 KiB bodies except raw transactions, `eth_call` and `eth_estimateGas` up to 4.5 MiB, 10 req/s per IP), and the aggregator on `/aggregator` and
 `/api/v1/trustbases` (its own 10 req/s per IP). Open nginx routing last (`nginx.conf.example` routes all three paths).
 
-### Handoff through the host wrapper (untested on containers)
+### Host wrapper for networks without a validator registry
+
+Use the host wrapper for a manually planned handoff on a network without
+a validator registry. For a governed election use section 5b.
+
 `ubft root handoff propose` calls every old root's operator endpoint from one process, which the namespace layout above forbids from outside an entity. `deploy/testnet/handoff_ops.py propose $G --ubft $UBFT --next-trust-base F [--next-evm-assignment F] [--readiness-receipts F,F] [--q3]` does the same phases from the host: it builds ONE plan request with the pinned `ubft root handoff plan-request` (the code `propose` uses), posts it to entity 1's root, distributes that exact plan as every other root's intent and asks every root to endorse it (retrying "before the handoff is prepared", re-planning a lapsed Prepare up to `--max-attempts`), each HTTP call made by a one-shot read-only helper container joined to that entity's namespace (`docker run --network container:<pod<i>>`; no mounts, no capabilities, no Docker socket in any node). It logs the request, plan and attempt hashes to `$G/handoff/log.jsonl`. Manual Abort: `handoff_ops.py abort $G -- --network N --old-epoch E ...` runs `ubft root handoff abort` by `docker compose exec` in each root (one local `--root-rpc` each) and collects the results. Readiness receipts need no wrapper: `docker compose exec root<i> ubft root handoff q3-readiness --root-rpc http://127.0.0.1:8002 --shard-rpc http://127.0.0.1:9101 ...` (in the root: it holds the entity's keys.json and now mounts that entity's Engine JWT read-only) (both are loopback in the shared namespace). **None of this has run on containers**; unit tests drive the wrapper against a fake transport and the helper against a local server.
 
-## 5a. Proof-of-stake profile (groundwork for the isolated PoS rehearsal, [#437](https://github.com/ristik/bft-core/issues/437))
+To prepare a manual install override for a non-registry handoff, run
+`python3 deploy/testnet/handoff.py install-override "$G" "$E"` for the
+successor root epoch. Keep the existing stores. The wrapper's `propose`
+and `abort` commands use the incumbent trust base. Supply `--old-trust-base`
+if it is outside the generation's usual paths.
 
-This section covers the legacy `--pos` rehearsal. For the next generation,
-use the [VR proof-of-stake runbook](../../../deploy/testnet/README.md#vr-proof-of-stake-package)
-and its 20-minute election defaults.
+## 5a. Governed proof of stake
 
-The package can generate the PoS genesis instead of the PoA one: the contracts' genesis state (factory, custody and its genesis implementation `genesisImpl`, election, evidence, selection, policy, reader) is allocated into
-the EVM genesis, the b1-profile pins the records hook and the election to them, and the roots run on the P85 flags (`--pos-deployment`, `--pos-genesis-identities`,
-`--pos-evm-rpc`; they replace `--genesis-identities`). It is the P85 lane's genesis (`scripts/lib/p85-lib.sh`), with the lane's rule: **the custody names the genesis
-assignment id of the FULL shard configuration**, never of the base one. A custody deployed with the base configuration's id halts the shard at the first
-`CloseLiability` (the roots close the full configuration's id; P85 runs 25 and 26). The generator therefore finalizes once without the PoS accounts, takes the id from
-that full configuration, builds the contracts genesis from it, merges the accounts, finalizes for real and runs `ubft pos-relayer verify-genesis` on the result.
+The tools for regen12 are in commit `d8c5ea3435a22878b534916159ff6284beb5c811`.
 
-Extra prerequisites: a clean checkout of `unicity-pos-contracts` at `contracts` in [pins.json](../../../deploy/testnet/pins.json) with its submodules, and `forge` v1.8.1 on
-PATH (the contracts' own CI pin: the registry's bytecode and code hash are protocol surface). Build `ubft` from the pinned `bft` revision, which must contain
-`pos-relayer verify-genesis`.
+For a fresh governed generation follow the [VR package instructions](../../../deploy/testnet/README.md#vr-proof-of-stake-package).
+Use `--vr-pos --utb --governed-genesis` with the selected quality profile,
+the contracts checkout at the `vr-contracts` pin and its independent measurement.
+The testnet profile uses `--quality-profile 1`. Record the generation's chain
+ID, genesis hash, signed history pin and the assignment in
+`network/pos-genesis-assignment.txt`.
+
+After the checks in section 5, use the public RPC through the configured
+proxy. Confirm the registry, custody, election and reward pool have code at
+the addresses in `network/deployment.json`. Check that registry progress rises
+and custody has applied the records. The `pos-smoke` and `pos-observe` stages
+run these checks on the governed removal rehearsal.
+
 ```sh
-git clone https://github.com/ristik/unicity-pos-contracts.git /srv/src/contracts-pinned && cd /srv/src/contracts-pinned
-git checkout --detach "$(jq -r .contracts /srv/src/pkg/deploy/testnet/pins.json)" && git submodule update --init --recursive
-cd /srv/src/pkg; umask 077; G=/srv/testnet/tn-pos-$(date -u +%Y%m%d)
-sudo env PATH="$PATH:$HOME/.foundry/bin" python3 deploy/testnet/generate.py --out $G --validators 4 --chain-id 31337 \
-  --ubft /srv/src/bft-pinned/build/ubft --b1genesis /srv/src/bft-pinned/build/b1genesis --captcha-sitekey SITE_KEY --captcha-secret-file /srv/secrets/hcaptcha-secret \
-  --pos --pos-contracts /srv/src/contracts-pinned
+D=network/deployment.json
+REG=$(jq -r .registry "$D")
+CUSTODY=$(jq -r .custody "$D")
+for name in registry custody election rewardPool; do
+  cast code "$(jq -r ".$name" "$D")" --rpc-url "$RPC"
+done
+cast call "$REG" 'progress()(uint64)' --rpc-url "$RPC"
+cast call "$REG" 'recordCount()(uint64)' --rpc-url "$RPC"
+cast call "$CUSTODY" 'recordCursor()(uint64)' --rpc-url "$RPC"
 ```
-The generator refuses a contracts checkout that is not clean at the pin (the contracts' `p85-genesis.sh` writes a temporary directory inside that checkout and removes it on exit: after a failed run `git status` there may briefly show it; remove it by hand and rerun). It prints `pos: the genesis assignment of the base configuration (…) is not the full configuration's (…)`
-when it had to prepare the contracts genesis again (it always does: the base id is never the deployed one). Success adds to the manifest a `pos` block (`genesis_assignment`,
-`first_pass_assignment`, the custody and election addresses, the cadence) and to `network/`: `pos-deployment.json`, `pos-genesis-identities.json`, `pos-plan.json`,
-`pos-contracts-genesis.json`, `pos-genesis-assignment.txt`. **Cadence:** the election is due 400 ordinary root rounds and 300 UC seconds after the last acknowledged rotation
-(`--pos-cadence-rounds`, `--pos-cadence-seconds`): the P85 lane's rehearsal values. Set the rehearsal cadence before generating. The weight-distance
-bound is the package's churn budget (1/2), committed in the shard configuration and in the contracts.
 
-**Caps and hook gas.** The election and the records hook are priced at the caps `vMax,lMax,nMax` = 16,1,6 (`pos.CAPS`; the lane's too). The generator measures the cold
-worst record of the records hook at them (`script/measure-hook-gas.sh`, passed to `b1-profile --hook-measurement`, which refuses a per-record reservation below 1.25 x
-the largest figure) and checks the finished profile against a second, fresh measurement (`ubft engine-api check-hook-gas`). 16,2,8 is refused: its RecoveryAck costs
-3,629,888 cold against the 3,000,000 reservation; raising the limit or keeping lower caps is the owner's decision (Q12), not a package default.
-
-**Weights.** `--pos-weights 1,1,1,1` (one per validator, trust-base order; default all 1) is the genesis weight of each identity: the bond units in the contracts genesis, the
-root member's weight and the EVM validator's weight, which must agree. The genesis rules only build 1: the shard configuration takes unit-stake validators (`node must have
-stake == 1`), so the generator refuses any other value before it generates a key, and says so.
-
-**Unequal weights are not reachable on this network, by owner decision §42 (Q21 = A).** A joiner bonds ONE lot (`lMax` 1), so a weight above 1 can only enter as a new identity, and under the churn bound (D ≤ 1/2, `nMax` 6) the election cannot take it in: a weight-2 identity next to four or five unit members is D = 4/7 ≈ 0.571. A stake that would break the bound simply cannot join. Since #854 (contracts `Selection`, pin `be6e86fb`) the election **skips** such an outsider and elects the best feasible committee, so it no longer blocks other identities from joining; `NoCandidate` with reason WeightChurn (4) remains when no feasible change exists. The weighted-epoch evidence is the native Q3 lane, not this network; `nMax` and D are not raised for the testnet. Rehearsed by stage `pos-join-heavy` (a weight-2 identity: no candidate, the committee of five stays).
-
-**Verify the ids once more on the shipped files, before `docker compose up`** (the generator did it; this is the independent check, and it needs no node):
-```sh
-N=$G/network; /srv/src/bft-pinned/build/ubft pos-relayer verify-genesis --plan $N/pos-plan.json --trust-base $N/trust-base.json \
-  --shard-conf $N/full-shard-conf.json --contracts-genesis $N/pos-contracts-genesis.json
-# genesis assignment 0x… is the full shard configuration's   (it must equal $(cat $N/pos-genesis-assignment.txt) and manifest.pos.genesis_assignment)
-```
-**Owner keys.** The lane's plan derives each genesis identity's `owner`, `withdrawal` and `payee` addresses from the root node id by hash: addresses nobody holds the key of, so
-no identity could top up, exit, withdraw or claim a reward. The package's ceremony instead generates, per identity, three fresh secp256k1 keys (`tn-keygen owners`) and puts
-their addresses in `pos-plan.json` (public: the assignment id does not depend on them, `verify-genesis` recomputes from that plan). The keys are in
-`$G/pos-owner-keys/identity-<stakingId>/{owner,withdrawal,payee}.key` (0x-prefixed hex, mode 0600, directory 0700), generated at ceremony time, never in `network/`, never mounted into a
-container and never committed. Handling is that of `faucet-secrets/` and `funder-secrets/`: private host material; `backup.py` archives the whole generation (mode-0600 archive), so keep the archive
-as private as the directory; the section 4 `chown -R 10001` makes them readable only by that uid, so `sudo chown -R "$USER" $G/pos-owner-keys` before use. The owners hold
-no balance at genesis (a genesis balance would change the supply the bond accounting is audited against): fund the owner of an identity from the funder account for gas and
-bonds when rehearsing, e.g. `cast send OWNER --value 1ether --keystore $G/funder-secrets/keystore.json --password-file $G/funder-secrets/password --rpc-url $R`.
-Never from the faucet key: the faucet signer counts its nonce locally, and a transaction sent past it makes claims fail until the signer resyncs (bft-core#1287). Which custody calls each key makes is the contracts' interface, not this package's.
-Without `--pos` nothing of this exists.
-
-**Status: the PoS smoke below has not yet been executed on containers** (no Linux images/host yet; the CI probe starts native roots only). Treat everything it lists as untested on a package until its evidence is recorded.
-A different id fails with both ids printed; do not start such a package. Start as in section 4. **PoS smoke** (after `docker compose up -d`; the chain RPC is the gateway's, `cast` from
-`foundry`; `REG=0xff00000000000000000000000000000000000002`, `CUSTODY` and `ELECTION` are in `network/pos-deployment.json`):
-```sh
-R=http://127.0.0.1:8545; D=$G/network/pos-deployment.json; CUSTODY=$(jq -r .custody $D); ELECTION=$(jq -r .election $D)
-for a in $REG $CUSTODY $ELECTION; do cast code $a --rpc-url $R | wc -c; done                       # all three non-trivial (code is in the genesis)
-cast call $REG 'progress()(uint64)' --rpc-url $R; sleep 60; cast call $REG 'progress()(uint64)' --rpc-url $R   # the clock ticks: must rise
-cast call $ELECTION 'thresholds()(uint256,uint256)' --rpc-url $R                                   # (cadence rounds, cadence seconds) past the anchors
-cast call $REG 'recordCount()(uint64)' --rpc-url $R; cast call $CUSTODY 'recordCursor()(uint64)' --rpc-url $R   # equal: custody has applied every root record
-docker compose logs root1 | grep -ci 'revert\|AssignmentNotActive'                                    # 0
-```
-Expect `progress` to rise while shard heights rise (section 5), `recordCursor == recordCount` after each epoch boundary, and no `AssignmentNotActive` anywhere. The first closure-bearing
-epoch boundary needs a handoff (the P85 lane's recovery steps, `scripts/p85-recovery-steps.sh`); this package's CI cannot run it, so the rehearsal does. The CI probe
-(`validate-pos.py`, in `testnet-package`) proves what needs no EVM node: the ids agree and a contracts genesis of the base configuration's id is refused naming both, the EVM
-genesis carries the contracts' code at the deployed addresses, the deployment file pins the profile's registry code hash, and the four roots start from the generated entrypoints on
-the P85 flags and certify rounds. It does **not** start the EVM shard, so it says nothing about the first blocks or the election clock: that is this smoke.
+Set `RPC` to the proxied chain endpoint. Repeat after a minute. Check the
+assignment and both election clocks using the quality status in section 5b.
 
 ## 5b. Governed handoffs and exact recovery
 
@@ -359,17 +325,23 @@ install override. Never restart a signing authority as part of a pod restart.
 For a package without automatic authority follow, `vr_advance.py` verifies
 activation proofs through each authority and restarts the shard clients.
 
-## 5c. Owner-key operations: bond, exit, claim (PoS profile)
-**Status.** Written from the contracts' interface (`unicity-pos-contracts`, `StakeCustody`, `RewardPool`). The rehearsal stage `pos-owner` (`pos_owner.py`, runner run 40063422404 on top of all the PoS stages) has run these on a package: `reward settle` closed intervals up to progress 1,031; the payee of identity 1 claimed half, then the rest, of its credit (257,750,000,000,000,000 wei) to a fresh address, each time the recipient got exactly the amount and the pool paid exactly it; a further claim and a claim by a key without credit reverted `InsufficientCredit`; `requestRetirement` reverted `NotOwner` for a stranger and for the withdrawal key, succeeded for the owner (event `RetirementRequested`) and then reverted `RetirementAlreadyRequested`; a new bond reverted `GenerationClosing`; `mature` of the lot reverted `LotStillReferenced` (the identity is still in the active assignment); the withdrawal address held no credit. **Not yet run:** a successful `mature` and withdrawal claim (the identity has to leave the committee through a handoff and its retirement has to be imported by the roots), a bond that succeeds (the package's `lMax` is 1), and anything on the public network. Runner evidence, not host. Roles, not people: the **owner** key manages an identity (bond, retirement), the **withdrawal** key claims released principal, the **payee** key claims reward credit. The keys are `$G/pos-owner-keys/identity-<stakingId>/{owner,withdrawal,payee}.key` (section 5a); `CUSTODY` and `REWARDS` (`rewardPool`) are in `network/pos-deployment.json`. Use the gateway (`R` below, as in 5a) with `--legacy` for `cast` (the `ubft pos-relayer tx` commands take the execution clients' own RPCs through `--eth-rpc` instead, as the rehearsal does), and fund the key's address first (it holds nothing at genesis).
-```sh
-R=http://127.0.0.1:8545   # the gateway, as in 5a. The rehearsal signs with `cast mktx` and submits through the gateway itself with X-Forwarded-For (cast cannot set it); do the same if `cast send` is refused
-D=$G/network/pos-deployment.json; CUSTODY=$(jq -r .custody $D); REWARDS=$(jq -r .rewardPool $D); K=$G/pos-owner-keys/identity-$ID
-cast send $(cast wallet address --private-key $(cat $K/owner.key)) --value 1ether --legacy --private-key <funded-key> --rpc-url $R   # gas and bond value for the owner
-```
-- **Bond.** `cast send $CUSTODY 'bond(uint64)(uint256)' $ID --value <wei> --private-key $(cat $K/owner.key) --legacy --rpc-url $R` returns the lot id (event `Bonded`). The package's caps are `lMax` 1: a genesis identity has used its one lot, so a second bond reverts `LotCapacity`; a new lot is possible only after `requestRetirement` and the maturity of every old lot (then a new generation opens). Other reverts: `ZeroValue` (no value), `NotOwner` (not the owner key), `GenerationClosing`.
-- **Declare an exit.** `cast send $CUSTODY 'requestRetirement(uint64)' $ID --private-key $(cat $K/owner.key) --legacy --rpc-url $R`. It stops new lots and future primary eligibility and releases nothing (`NoOpenLots` if nothing is bonded, `RetirementAlreadyRequested` the second time). The identity's lots are read with `cast call $CUSTODY 'generationLots(uint64,uint64)(uint256[])' $ID 1 --rpc-url $R` (generation 1 for a genesis identity).
-- **Withdraw.** Principal is released in two steps. (1) Once the root has imported the retirement (`recordCursor == recordCount`) and the round and UC-time gates have passed, anyone calls `cast send $CUSTODY 'mature(uint256[])' '[<lot-id>]' ...`; it credits the identity's withdrawal address. It reverts with the named gate that has not been met (`RetirementNotImported`, `RoundGateNotMet`, `TimeGateNotMet`, `EvidenceHoldPending`, `LotStillReferenced`, `RecordsPending`): wait and retry. (2) The withdrawal key claims: `cast send $CUSTODY 'claim(uint256,address)' <wei> <to> --private-key $(cat $K/withdrawal.key) --legacy --rpc-url $R` (`InsufficientCredit` above its credit). The withdrawal credit is read with `cast call $CUSTODY 'credit(address)(uint256)' <withdrawal-address>`.
-- **Rewards.** Anyone closes the next interval: `cast send $REWARDS 'closeInterval()' --legacy ...` (or `ubft pos-relayer tx reward settle`); it reverts `NothingToDo` when none is due and `NotCaughtUp` while the custody or pool has unread root records. While an election result is open (a reserved candidate not yet acknowledged) the tail closes only up to the progress at which the candidate was reserved (contracts#72); the rest closes when the session resolves. The payee claims: `ubft pos-relayer tx reward claim --amount-wei <wei> --to <address> --sender-key $K/payee.key ...` (the same flags as the rehearsal's relayer, see `rehearse.py`) or `cast send $REWARDS 'claim(uint256,address)' <wei> <to> --private-key $(cat $K/payee.key) --legacy`. Credits are `cast call $REWARDS 'credits(address)(uint256)' <payee>`; the pool's funded balance is `available()`. `fund()` (payable, anyone) adds to the pool.
+## 5c. Owner operations
+
+Use the operator's own validator home and the [validator handbook](../validator-handbook.md).
+For a seated validator use `ubft validator top-up` with the expected principal
+and the additional amount. Preview with `--dry-run` and verify the live stake
+after the payment. The installed weight changes only at an election boundary.
+
+Use `ubft validator exit` to request retirement. Keep the validator available
+through the handoff. Check the successor and wait for the retirement record,
+term anchors and maturity gates before withdrawing with `ubft validator claim`.
+Use `validator exit --check-stop` before stopping services.
+
+Reward credits belong to the payee. Use `ubft pos-relayer tx reward` with
+the execution RPC, the pool deployment pins and the sender's key file.
+See the [reward pool instructions](../../../deploy/testnet/README.md#reward-pool-pos-profile)
+for funding, permissionless settlement and claims. The governed raise
+rehearsal checks two partial claims and refuses premature withdrawal.
 
 ## 6. Routine operations
 In a new shell, first: `G=/srv/testnet/tn-…; cd $G && SERVICES=$(docker compose config --services | sed '/^authority/d')`.
@@ -394,9 +366,8 @@ sudo env PATH="$PATH" python3 /srv/src/pkg/deploy/testnet/backup.py restore /srv
 sudo chown -R 10001:10001 /srv/testnet/tn-restored && cd /srv/testnet/tn-restored && docker compose up -d $SERVICES
 ```
 
-**Not yet supported in the container stack (record as such, do not improvise):** coupled validator rotation,
-operator Abort of a rotation attempt, and archive restore of a *single* validator. No tooling creates a successor
-pod. Native procedures: rotation [H6 §1](../h6/scenarios.md#1-coupled-key-rotation-joiners-stalled-successors-and-supersession-h3)
+**For networks without a validator registry**, see the native procedures for coupled rotation,
+operator Abort and archive restore of a single validator. See rotation [H6 §1](../h6/scenarios.md#1-coupled-key-rotation-joiners-stalled-successors-and-supersession-h3)
 and [H3](../h3-evm-assignment-runbook.md), Abort [H6 §6](../h6/scenarios.md#6-abort-before-and-after-h)
 and [root-handoff-abort.md](../root-handoff-abort.md), restore [M2 §3](../m2-runbook.md#3-replace-a-validator-after-complete-disk-loss); H6 is validated on macOS x86_64 only.
 
