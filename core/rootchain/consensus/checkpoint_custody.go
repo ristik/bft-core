@@ -549,7 +549,10 @@ func (s *custodySafetyStore) setHighestVotedRound(round uint64) error {
 	if err := s.journal.RaiseMarks(epoch, signerjournal.MarkRaise{Voted: round, TC: tc}); err != nil {
 		return err
 	}
-	return s.root.SetHighestVotedRound(round)
+	if err := s.root.SetHighestVotedRound(round); err != nil {
+		return uncertainWrite("persisting voting rounds", err)
+	}
+	return nil
 }
 
 func (s *custodySafetyStore) GetHighestQcRound() (uint64, error) {
@@ -644,7 +647,10 @@ func (s *custodySafetyStore) setHighestQcRound(qcRound, votedRound uint64) error
 	if err := s.journal.RaiseMarks(epoch, signerjournal.MarkRaise{Voted: votedRound, QCRound: qcRound, TC: tc}); err != nil {
 		return err
 	}
-	return s.root.SetHighestQcRound(qcRound, votedRound)
+	if err := s.root.SetHighestQcRound(qcRound, votedRound); err != nil {
+		return uncertainWrite("persisting voting rounds", err)
+	}
+	return nil
 }
 
 // RecordLock keeps the certificate of the key's lock with its round, so a transfer carries it and admission can reconcile it with the chain.
@@ -706,7 +712,7 @@ func (s *custodySafetyStore) recordSignedDecision(kind storage.DecisionKind, epo
 		return nil, err
 	}
 	if _, err := s.root.RecordSignedDecision(kind, epoch, round, statement, recorded); err != nil {
-		return nil, err
+		return nil, uncertainWrite("recording the journal decision", err)
 	}
 	return recorded, nil
 }
@@ -821,9 +827,6 @@ func (s *custodySafetyStore) decide(kind storage.DecisionKind, epoch, round, qcR
 	if err != nil {
 		if errors.Is(err, signerjournal.ErrDecisionConflict) {
 			return nil, fmt.Errorf("%w: %w", storage.ErrDecisionConflict, err)
-		}
-		if errors.Is(err, signerjournal.ErrWriteUncertain) {
-			return nil, storage.PersistenceUncertain(err)
 		}
 		return nil, err
 	}

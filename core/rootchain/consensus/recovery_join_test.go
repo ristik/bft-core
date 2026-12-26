@@ -16,9 +16,11 @@ import (
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-core/core/rootchain/signerjournal"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	testnetwork "github.com/unicitynetwork/bft-core/internal/testutils/network"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
+	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 )
 
 func deliverDelayed(t *testing.T, root *ConsensusManager, state *abdrc.StateMsg) {
@@ -509,16 +511,59 @@ func TestRecoveryJoinExecutionFailureIsARefusal(t *testing.T) {
 	require.Empty(t, f.votes())
 }
 
+// journalDownSigner is a signer whose journal cannot say whether it recorded the signature.
+type journalDownSigner struct{ abcrypto.Signer }
+
+func (journalDownSigner) SignBytes([]byte) ([]byte, error) {
+	return nil, fmt.Errorf("%w: fence lost", signerjournal.ErrWriteUncertain)
+}
+
+func TestUncertainWriteLeavesRefusalsUnmarked(t *testing.T) {
+	for _, refusal := range []error{storage.ErrDecisionConflict, storage.ErrBelowMark, storage.ErrDecisionEpoch} {
+		require.NotErrorIs(t, uncertainWrite("record", refusal), storage.ErrPersistenceUncertain)
+	}
+	require.ErrorIs(t, uncertainWrite("record", errors.New("disk full")), storage.ErrPersistenceUncertain)
+}
+
+func TestCustodyDecisionMarksOnlyWrites(t *testing.T) {
+	t.Run("refusals", func(t *testing.T) {
+		r := newCustodyRig(t)
+		m := r.open("")
+		require.NoError(t, r.journal.Raise(1, 9, 0, nil))
+		store := m.storage.(*custodySafetyStore)
+		record := func(round uint64) error {
+			_, err := m.recordDecision(store, storage.DecisionVote, 1, round, []byte("s"), []byte("m"), DecisionMarks{Voted: round, QCRound: round - 1})
+			return err
+		}
+		err := record(5)
+		require.ErrorIs(t, err, signerjournal.ErrBelowMark)
+		require.NotErrorIs(t, err, storage.ErrPersistenceUncertain)
+		require.NoError(t, r.journal.SetGate(false, r.binding.Generation))
+		err = record(12)
+		require.ErrorIs(t, err, signerjournal.ErrGateClosed)
+		require.NotErrorIs(t, err, storage.ErrPersistenceUncertain)
+	})
+	for _, fault := range []string{"root decision", "root rounds"} {
+		t.Run(fault, func(t *testing.T) {
+			r := newCustodyRig(t)
+			_, err := r.open(fault).MakeVote(r.committingBlock(5), hash32(1), nil, nil)
+			require.ErrorIs(t, err, storage.ErrPersistenceUncertain)
+		})
+	}
+}
+
 func TestRecoveryJoinUncertainWriteLatches(t *testing.T) {
-	for name, arm := range map[string]func(*spyDB){
-		"block":     func(db *spyDB) { db.failBlock = true },
-		"last vote": func(db *spyDB) { db.failWrite = true },
+	for name, arm := range map[string]func(*followup){
+		"block":     func(f *followup) { f.db.failBlock = true },
+		"last vote": func(f *followup) { f.db.failWrite = true },
+		"signature record": func(f *followup) {
+			f.cm.safety.signer = journalDownSigner{f.cm.safety.signer}
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := liveProposal(t, nil)
-			err := installThenJoin(t, f, func() { arm(f.db) })
+			err := installThenJoin(t, f, func() { arm(f) })
 			require.ErrorIs(t, err, errRecoveryWrite)
-			require.ErrorIs(t, err, storage.ErrPersistenceUncertain)
 			require.True(t, f.cm.frontier.faulted.Load())
 			require.Empty(t, f.votes())
 		})

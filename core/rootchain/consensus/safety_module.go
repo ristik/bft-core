@@ -992,8 +992,9 @@ func (s *SafetyModule) signTimeoutDomainBound(cfg votesig.Config, tmoVote *abdrc
 // It returns the message recorded for the statement, which the caller releases in place of its own when the two differ.
 func (s *SafetyModule) recordDecision(decisions DecisionStorage, kind storage.DecisionKind, epoch, round uint64, statement, message []byte, marks DecisionMarks) (recorded []byte, err error) {
 	if m, ok := decisions.(MarkedDecisionStorage); ok {
+		// this store marks its own uncertain writes: the journal's refusals write nothing
 		if recorded, err = m.RecordSignedDecisionMarked(kind, epoch, round, statement, message, marks); err != nil {
-			return nil, uncertainWrite("persisting signing decision", err)
+			return nil, fmt.Errorf("persisting signing decision: %w", err)
 		}
 		return recordedOrFault(recorded)
 	}
@@ -1070,10 +1071,10 @@ func journalRefusal(err error, rule error) error {
 	return err
 }
 
-// uncertainWrite is the failure of a write of the signing state. A store's refusal of a conflicting decision writes nothing.
+// uncertainWrite is the failure of a write of the signing state. A store's refusal of a decision writes nothing.
 func uncertainWrite(what string, err error) error {
 	err = fmt.Errorf("%s: %w", what, err)
-	if errors.Is(err, storage.ErrDecisionConflict) {
+	if errors.Is(err, storage.ErrDecisionConflict) || errors.Is(err, storage.ErrBelowMark) || errors.Is(err, storage.ErrDecisionEpoch) {
 		return err
 	}
 	return storage.PersistenceUncertain(err)

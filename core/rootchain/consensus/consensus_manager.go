@@ -32,6 +32,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
+	"github.com/unicitynetwork/bft-core/core/rootchain/signerjournal"
 	"github.com/unicitynetwork/bft-core/core/rootevidence"
 	"github.com/unicitynetwork/bft-core/core/steptrace"
 	"github.com/unicitynetwork/bft-core/core/trustbase/checkpoint"
@@ -3092,7 +3093,7 @@ func (x *ConsensusManager) finishInstalled(ctx context.Context, triggerMsg any, 
 	// safety or send error): the error is returned, the votes are still replayed.
 	admitted, err := x.completeRecovery(ctx, triggerMsg, witnesses)
 	// Only a write whose outcome isn't known is a fault: a proposal which is refused or does not execute is not.
-	if admitted && errors.Is(err, storage.ErrPersistenceUncertain) {
+	if admitted && (errors.Is(err, storage.ErrPersistenceUncertain) || errors.Is(err, signerjournal.ErrWriteUncertain)) {
 		err = x.recoveryWriteError(err)
 	}
 	if x.recovery.InRecovery() {
