@@ -1914,7 +1914,7 @@ func (x *ConsensusManager) onProposalMsg(ctx context.Context, proposal *abdrc.Pr
 	}()
 	endCheck := trace.Phase("check")
 	defer x.handover.arrivesFrom(certificateProposal)()
-	if proposal.Block.Round < x.pacemaker.GetCurrentRound() {
+	if !x.recovery.InRecovery() && proposal.Block.Round < x.pacemaker.GetCurrentRound() {
 		return fmt.Errorf("stale proposal for round %d from %s", proposal.Block.Round, proposal.Block.Author)
 	}
 	// verify signature on proposal (does not verify partition request signatures)
@@ -1947,14 +1947,26 @@ func (x *ConsensusManager) onProposalMsg(ctx context.Context, proposal *abdrc.Pr
 		}
 	}
 	// Check current state against new QC
+	if proposal.Block.Qc == nil && x.recovery.InRecovery() {
+		if err := x.recovery.buffer(proposal, len(x.Validators())); err != nil {
+			return err
+		}
+		return x.tryJoin(ctx)
+	}
 	if proposal.Block.Qc != nil {
-		if err := x.checkRecoveryNeeded(proposal.Block.Qc); err != nil {
+		if err := x.checkRecoveryNeeded(proposal.Block.Qc); err != nil || x.recovery.InRecovery() {
 			// A fixed schedule can identify the leader even without the parent.
 			switch x.leaderSelector.(type) {
 			case *leader.Weighted, *leader.RoundRobin:
 				if l, e := x.proposalLeader(proposal.Block.Round, proposal.Block.Qc); e != nil || l.String() != proposal.Block.Author {
 					return fmt.Errorf("invalid recovery proposal leader for round %d", proposal.Block.Round)
 				}
+			}
+			if err == nil {
+				if err = x.sendRecoveryRequests(ctx, proposal); err != nil {
+					return err
+				}
+				return x.tryJoin(ctx)
 			}
 			err = fmt.Errorf("proposal triggers recovery: %w", err)
 			if e := x.sendRecoveryRequests(ctx, proposal); e != nil {
@@ -2456,6 +2468,10 @@ func (x *ConsensusManager) refreshProposers() {
 }
 
 func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
+	// A historical QC can advance the pacemaker between two join steps.
+	if a := x.recovery.active; a != nil && a.state == nil && x.CurrentRound() <= x.recovery.ToRound() {
+		return
+	}
 	if x.checkpointSilent() {
 		x.holdBack(func(s *silencedRound) { s.propose = true })
 		return
@@ -2868,11 +2884,7 @@ func (x *ConsensusManager) acceptAnswer(ctx context.Context, a *recoveryAnswer) 
 	}
 	a.batch = x.recovery.cached
 	a.batch.store = x.blockStore()
-	trigger := target.trigger
-	if step {
-		trigger = nil
-	}
-	pull, err := x.preparePull(a, replay, trigger)
+	pull, err := x.preparePull(a, replay)
 	if err != nil {
 		return err
 	}
@@ -2906,10 +2918,7 @@ func (x *ConsensusManager) acceptAnswer(ctx context.Context, a *recoveryAnswer) 
 		if !recoveryWriteStarted || rErr == nil {
 			return
 		}
-		if x.frontier != nil {
-			x.frontier.latchFault(fmt.Errorf("recovery failed after its first write: %w", rErr))
-		}
-		rErr = errors.Join(errRecoveryWrite, rErr)
+		rErr = x.recoveryWriteError(rErr)
 	}()
 	var blockStore *storage.BlockStore
 	// The head commits a source log this root may not retain in full (the records committed while it was away): complete it from the
@@ -3060,6 +3069,9 @@ func (x *ConsensusManager) acceptAnswer(ctx context.Context, a *recoveryAnswer) 
 	// Replay is complete. Ordinary live admission errors of the trigger below are not uncertain writes: the latch is armed again once the
 	// trigger is admitted (a proposal executed and signed after a recovery can fail after it has written).
 	recoveryWriteStarted = false
+	if len(x.recovery.proposals) != 0 && !target.lock {
+		return x.startJoin(ctx, a)
+	}
 	if step {
 		x.recovery.cached = witnessBatch{}
 		// Let the loop handle a waiting answer in its own turn.
@@ -3070,18 +3082,18 @@ func (x *ConsensusManager) acceptAnswer(ctx context.Context, a *recoveryAnswer) 
 		x.dropStaleBufferedVotes()
 		return x.sendRecoveryBatch(ctx, x.recovery.retry(x.recovery.tick()))
 	}
+	return x.finishInstalled(ctx, target.trigger, replay.Witnesses)
+}
+
+func (x *ConsensusManager) finishInstalled(ctx context.Context, triggerMsg any, witnesses storage.Witnesses) error {
 	x.log.DebugContext(ctx, "completed recovery")
-	contenders := x.recovery.contenders
-	triggerMsg := x.recovery.Clear()
-	if prop, ok := triggerMsg.(*abdrc.ProposalMsg); ok && len(contenders) > 0 {
-		if l, err := x.proposalLeader(prop.Block.Round, prop.Block.Qc); err == nil && contenders[l.String()] != nil {
-			triggerMsg = contenders[l.String()]
-		}
-	}
+	x.recovery.Clear()
 	// Once the validated state is installed, the buffer housekeeping is not skipped by whatever the trigger handling ends with (identity, leader,
 	// safety or send error): the error is returned, the votes are still replayed.
-	admitted, err := x.completeRecovery(ctx, triggerMsg, replay.Witnesses)
-	recoveryWriteStarted = admitted
+	admitted, err := x.completeRecovery(ctx, triggerMsg, witnesses)
+	if admitted && err != nil {
+		err = x.recoveryWriteError(err)
+	}
 	if x.recovery.InRecovery() {
 		// the handling of the trigger started a new recovery: its trigger and the votes buffered for it stay. The votes which are already stale cannot
 		// belong to it (a replay would refuse them), they are dropped so that they do not count toward the "votes but no proposal" recovery trigger.
@@ -3090,6 +3102,13 @@ func (x *ConsensusManager) acceptAnswer(ctx context.Context, a *recoveryAnswer) 
 	}
 	x.replayVoteBuffer(ctx)
 	return err
+}
+
+func (x *ConsensusManager) recoveryWriteError(err error) error {
+	if x.frontier != nil {
+		x.frontier.latchFault(fmt.Errorf("recovery failed after its first write: %w", err))
+	}
+	return errors.Join(errRecoveryWrite, err)
 }
 
 // dropStaleBufferedVotes removes the buffered votes of rounds before the current one.
@@ -3299,21 +3318,20 @@ func (x *ConsensusManager) requestRecovery(ctx context.Context, triggerMsg any, 
 		return fmt.Errorf("recovery QC is outside the installed epoch: %w", ErrVoteEpoch)
 	}
 	current := x.recovery.currentTarget()
-	// A parent-dependent election can only be checked after replay. Keep one
-	// proposal per authenticated author for this round until then.
-	if p, ok := triggerMsg.(*abdrc.ProposalMsg); ok && qc.GetRound() == current.qc.GetRound() {
-		if first, ok := current.trigger.(*abdrc.ProposalMsg); ok && first.Block.Round == p.Block.Round && first.Block.Author != p.Block.Author {
-			if x.recovery.contenders == nil {
-				x.recovery.contenders = make(map[string]*abdrc.ProposalMsg)
-			}
-			x.recovery.contenders[p.Block.Author] = p
-		}
-	}
-	if qc.GetRound() < x.blockStore().CommittedRound() || !current.lock && qc.GetRound() <= current.qc.GetRound() {
+	if qc.GetRound() < x.blockStore().CommittedRound() {
 		return nil
 	}
 	if err := qc.VerifyWith(x.trustBaseStore); err != nil {
 		return fmt.Errorf("verifying recovery QC: %w", err)
+	}
+	if p, ok := triggerMsg.(*abdrc.ProposalMsg); ok {
+		if err := x.recovery.buffer(p, len(x.Validators())); err != nil {
+			return err
+		}
+		triggerMsg = nil
+	}
+	if !current.lock && qc.GetRound() <= current.qc.GetRound() {
+		return nil
 	}
 	if !x.recovery.setTarget(recoveryTarget{qc: qc, trigger: triggerMsg, lock: lock}) {
 		return nil

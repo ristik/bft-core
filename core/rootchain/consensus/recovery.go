@@ -37,7 +37,7 @@ type recoveryState struct {
 	next            int
 	tried           int    // positions visited, including failed sends
 	requested       uint64 // last target successfully requested
-	contenders      map[string]*abdrc.ProposalMsg
+	proposals       []*queuedProposal
 
 	// A recovery towards this root's own lock that asked everybody in vain is tried again after a pause that doubles up to 16 times the first.
 	exhausted  bool // the last batch was sent, but an answer is still in flight
@@ -161,7 +161,7 @@ func (rs *recoveryState) clear() {
 	if rs.timer != nil {
 		rs.timer.Stop()
 	}
-	rs.contenders, rs.requested, rs.exhausted = nil, 0, false
+	rs.proposals, rs.requested, rs.exhausted = nil, 0, false
 	rs.target, rs.timer, rs.peers, rs.next, rs.tried = recoveryTarget{}, nil, nil, 0, 0
 }
 
@@ -182,7 +182,7 @@ func (rs *recoveryState) setTarget(target recoveryTarget) bool {
 		return false
 	}
 	start := rs.target.qc == nil || rs.target.poll || rs.exhausted
-	rs.contenders, rs.exhausted = nil, false
+	rs.exhausted = false
 	rs.target = target
 	return start
 }

@@ -170,22 +170,29 @@ type blockEvidenceStore interface {
 	Block(round uint64) (*storage.ExecutedBlock, error)
 }
 
-// ensureBlockEvidence is ensureHandoffEvidence for a proposal about to be executed (or, stored already, voted on) on its parent in the store,
+// evidenceForBlock identifies the parent control for a proposal about to be executed (or, stored already, voted on) on its parent in the store,
 // when the block can need it: it carries a Commit (the candidate), or its parent's handoff is committed (the body its committing vote derives
-// the successor entry from). An Abort or any other block executes from the authenticated parent alone and never waits. The error is
-// ErrAssignmentEvidence when a Commit's candidate is still missing, the one thing that would make the executor refuse the block; the live
-// path only logs it, a recovery's vote refuses the proposal before anything is written (voteAfterRecovery).
-func (x *ConsensusManager) ensureBlockEvidence(ctx context.Context, store blockEvidenceStore, block *drctypes.BlockData, budget time.Duration) error {
+// the successor entry from). An Abort or any other block executes from the authenticated parent alone and never waits.
+func evidenceForBlock(store blockEvidenceStore, block *drctypes.BlockData) (*handoffstate.ControlState, bool) {
 	if store == nil || block == nil {
-		return nil
+		return nil, false
 	}
 	parent, err := store.Block(block.GetParentRound())
 	if err != nil || parent == nil || parent.ShardState.Control == nil {
-		return nil // the executor refuses a block without its parent
+		return nil, false // the executor refuses a block without its parent
 	}
 	control := parent.ShardState.Control
 	commit := block.Payload != nil && len(block.Payload.HandoffRecords) != 0 && storage.IsCommitRecord(block.Payload.HandoffRecords[0])
 	if !commit && control.Phase != "committed" {
+		return nil, false
+	}
+	return control, commit
+}
+
+// ensureBlockEvidence refuses a Commit if the endorsed parent's candidate is still missing.
+func (x *ConsensusManager) ensureBlockEvidence(ctx context.Context, store blockEvidenceStore, block *drctypes.BlockData, budget time.Duration) error {
+	control, commit := evidenceForBlock(store, block)
+	if control == nil {
 		return nil
 	}
 	if budget > 0 {
