@@ -264,18 +264,20 @@ the committee in office signs nothing for a registry result. Its votes for the
 block are its consent.
 
 **Rule.** Block B at round `o` is valid only if all of this holds on the state
-of its parent:
+of its parent, together with the certificate for the parent that B carries:
 
 1. A Prepare could be ordered: control is `idle`, `aborted`, or a lapsed
    Prepare after its cooldown; no block is protected after an Abort; the EVM
    acknowledged the previous handoff.
-2. The last certification of the EVM shard is committed. The shard's reference
-   is known, not inherited, and not the parent block itself. The EVM block it
-   names is the frozen parent P.
+2. The last certification of the EVM shard is committed, at the latest by the
+   certificate in B. This is the condition for the EVM's next request: the
+   shard's reference in B is known and not inherited (ADR 0013). The EVM block
+   it names is the frozen parent P.
 3. H names this network, epoch and round, the current body and the open attempt.
 4. H names the body derived from the companion at P, the frozen commitment to
    that body, P, candidate, attempt and predecessor, and the activation round
-   `o+L+8`. The body's earliest activation is not later.
+   `max(o+8, A_min)`, where `A_min` is the body's earliest activation. The
+   leader cannot choose it (#1495).
 5. The registry admission passes, with the time of B as the time of the Prepare.
 6. H names the successor record hash of the companion's candidate, and the
    first block of the new epoch executes on the resulting state.
@@ -291,9 +293,14 @@ after B its branch carries empty blocks only.
 - *One record per epoch.* A second handoff on the same branch is not empty, so
   the suffix rule refuses it. Two branches cannot both commit: that is the
   safety of the consensus, whose voting, locking and commit rules are unchanged.
-- *P is final and stays the last EVM block.* Check 2 makes its certification
-  committed before B. Neither B nor a later block of the old epoch certifies the
-  EVM shard. The activation proof therefore covers P.
+- *P is final and stays the last EVM block.* A root processes the certificate in
+  B before it executes B. So every voter has committed the certification of P,
+  and sent the certificate of P to the shard, before it votes. Neither B nor a
+  later block of the old epoch certifies the EVM shard. The activation proof
+  therefore covers P.
+- *A busy EVM cannot keep the handoff out.* The EVM can be certified in every
+  second round at most. In each round in which its next request would be
+  admitted, the handoff is admitted instead.
 - *An abandoned B changes nothing.* It has no effect outside its own branch, so
   there is nothing to abort. The next leader orders the handoff in a new block
   with its own round, activation round and frozen commitment.
@@ -302,6 +309,16 @@ after B its branch carries empty blocks only.
 round after a timeout, so that a handoff block that failed to gather votes does
 not follow itself in every round.
 
+**Limit: the base round time.** The ordinary block resets the pacemaker's count
+of timeouts, so a handoff block never gets the longer deadline that follows many
+timeouts in a row. A quorum must receive, check and vote for it within the base
+deadline, 3 s. With 16 members the leader sends 109 kB to 15 others, 13 Mbit in
+all. About 1.5 s remains for that after the pacing of the round and the time for
+checks and votes, so a leader needs about 9 Mbit/s of upload. With 7 members it
+is 55 kB to 6 others, about 2 Mbit/s. Slower leaders cost one timeout each; the
+next faster leader orders the handoff. If no leader can deliver the block in
+time, the rounds go on and the result expires.
+
 **Unchanged.** Operator handoffs on a chain without a registry. The exact
 recovery, which keeps Prepare, Freeze and Commit because the committee in office
 signs it after it sees the Prepare; its lapse, cooldown, expiry and Abort rules
@@ -309,6 +326,14 @@ stay with it.
 
 **Cost.** The block is as large as one of the two companions was before: about
 109 kB with 16 members and 55 kB with 7. The limit stays 1 MiB.
+
+Every root stores the companion of each handoff block it executes, before it
+votes. A commit deletes the ones of all rounds up to the committed one, because
+such a block can no longer become final. So a leader that proposes a valid
+handoff block in each of its rounds and withholds its certificate occupies space
+only until the next commit. Without that rule the bound would be the life of a
+result: 16384 rounds, that is 1024 turns or 1 GiB for one of 16 equal members,
+and more for a member with a larger share of the turns.
 
 **Versions.** The encodings are the same and the block rules are not. Binaries of
 revision 4 and 5 refuse each other's protocol pin at startup.
