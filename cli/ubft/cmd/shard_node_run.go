@@ -2024,7 +2024,8 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 					return deriveArchivePolicy(ctx)
 				}
 				if !bootstrapConnected {
-					if err := peer.BootstrapConnect(ctx, flags.observe.Logger()); err != nil {
+					// the catch-up below asks each source only once: wait for all bootstrap peers up to their configured retries
+					if err := peer.BootstrapConnectAll(ctx, flags.observe.Logger()); err != nil {
 						return fmt.Errorf("restore bootstrap connect: %w", err)
 					}
 				}

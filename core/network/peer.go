@@ -24,6 +24,7 @@ import (
 	drouting "github.com/libp2p/go-libp2p/p2p/discovery/routing"
 	"github.com/libp2p/go-libp2p/p2p/host/peerstore/pstoremem"
 	rcmgr "github.com/libp2p/go-libp2p/p2p/host/resource-manager"
+	"github.com/libp2p/go-libp2p/p2p/net/swarm"
 	ma "github.com/multiformats/go-multiaddr"
 	msmux "github.com/multiformats/go-multistream"
 	"github.com/prometheus/client_golang/prometheus"
@@ -37,6 +38,8 @@ const (
 	dhtProtocolPrefix                 = "/ab/dht/0.1.0"
 	defaultBootstrapConnectRetry      = 0
 	defaultBootstrapConnectRetryDelay = 1
+	bootstrapSlowRetryBase            = 30 * time.Second
+	bootstrapSlowRetrySpread          = 30 * time.Second
 )
 
 var (
@@ -86,6 +89,8 @@ type (
 		stopDials context.CancelFunc
 		dialMu    sync.Mutex
 		dials     sync.WaitGroup
+		// delay between later background bootstrap dials; tests shorten it
+		slowBootstrapRetry func() time.Duration
 	}
 )
 
@@ -191,7 +196,7 @@ func newPeer(ctx context.Context, conf *PeerConfiguration, log *slog.Logger, pro
 	if err != nil {
 		return nil, errors.Join(err, rm.Close())
 	}
-	p := &Peer{host: h, conf: conf, dht: kademliaDHT}
+	p := &Peer{host: h, conf: conf, dht: kademliaDHT, slowBootstrapRetry: nextSlowBootstrapRetry}
 	p.lifetime, p.stopDials = context.WithCancel(context.Background())
 	if err := h.Network().Listen(listenAddrs...); err != nil {
 		return nil, errors.Join(err, p.Close())
@@ -233,14 +238,27 @@ func isBootnode(peerID peer.ID, bootNodes []peer.AddrInfo) bool {
 }
 
 // BootstrapConnect dials the bootstrap peers and returns as soon as one of them is connected: a silent or dead one must not
-// delay the start. The others are still being dialled, with the configured retries, until ctx ends or the peer is closed, so ctx
-// must live as long as the node does. It fails only when every peer has used up its retries (a bootstrap node ignores that).
+// delay the start. The others keep being dialled: the configured retries first, clearing libp2p's dial backoff before every try,
+// then at a slow random pace until they connect, ctx ends or the peer is closed. A failed peer stops when all peers have used up
+// their retries. ctx must live as long as the node does. It fails only when every peer has used up its retries (a bootstrap node
+// ignores that).
 //
 // One is enough: the DHT needs one peer to find the rest, callers name the peers they ask by ID, and what they are told is verified.
 // The first peer to answer cannot keep the node to itself, as all of them are dialled at once.
 //
 // This code is borrowed from the go-ipfs bootstrap process.
 func (p *Peer) BootstrapConnect(ctx context.Context, log *slog.Logger) error {
+	return p.bootstrapConnect(ctx, log, false)
+}
+
+// BootstrapConnectAll is BootstrapConnect for a caller whose next step asks every bootstrap peer only once: it waits until
+// every peer has connected or used up its configured retries, as the start did before one peer was enough. Peers that used up
+// their retries keep their slow background retries if another peer connected.
+func (p *Peer) BootstrapConnectAll(ctx context.Context, log *slog.Logger) error {
+	return p.bootstrapConnect(ctx, log, true)
+}
+
+func (p *Peer) bootstrapConnect(ctx context.Context, log *slog.Logger, waitAll bool) error {
 	bootstrapPeers := bootstrapPeers(p.conf.BootstrapPeers, p.host.ID())
 	if len(bootstrapPeers) == 0 {
 		return nil
@@ -251,8 +269,17 @@ func (p *Peer) BootstrapConnect(ctx context.Context, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	// each dial reports once; nil is a connection
+	// each dial reports its initial outcome once; nil is a connection
 	results := make(chan error, len(bootstrapPeers))
+	connected := make(chan struct{})
+	abort := make(chan struct{})
+	defer func() {
+		select {
+		case <-connected:
+		default:
+			close(abort)
+		}
+	}()
 	for _, peerAddr := range bootstrapPeers {
 		// known before the first dial returns: callers open streams to a bootstrap peer by ID
 		p.host.Peerstore().AddAddrs(peerAddr.ID, peerAddr.Addrs, peerstore.PermanentAddrTTL)
@@ -273,7 +300,7 @@ func (p *Peer) BootstrapConnect(ctx context.Context, log *slog.Logger) error {
 			retryDelay := time.Duration(p.conf.BootstrapConnectRetry.Delay) * time.Second
 
 			for ; ; countdown-- {
-				err := p.host.Connect(ctx, peerAddr)
+				err := p.connectBootstrap(ctx, peerAddr)
 				if err == nil {
 					log.DebugContext(ctx, fmt.Sprintf("Bootstrap dial %s to %s: success", p.host.ID(), peerAddr.ID))
 					results <- nil
@@ -282,6 +309,12 @@ func (p *Peer) BootstrapConnect(ctx context.Context, log *slog.Logger) error {
 				if countdown <= 0 {
 					log.WarnContext(ctx, fmt.Sprintf("Bootstrap dial %s to %s failed: %s", p.host.ID(), peerAddr.ID, err))
 					results <- err
+					select {
+					case <-connected:
+						p.retryBootstrapSlowly(ctx, log, peerAddr, abort)
+					case <-abort:
+					case <-ctx.Done():
+					}
 					return
 				}
 				log.DebugContext(ctx, fmt.Sprintf("Bootstrap dial %s to %s failed: %s, retry in %s", p.host.ID(), peerAddr.ID, err, retryDelay))
@@ -300,15 +333,28 @@ func (p *Peer) BootstrapConnect(ctx context.Context, log *slog.Logger) error {
 	// our failure condition is when no connection attempt succeeded.
 	failed := 0
 	var allErr error
+	anySuccess := false
 	for range bootstrapPeers {
 		err := <-results
 		if err == nil {
-			return p.dht.Bootstrap(ctx)
+			anySuccess = true
+			select {
+			case <-connected:
+			default:
+				close(connected)
+			}
+			if !waitAll {
+				return p.dht.Bootstrap(ctx)
+			}
+			continue
 		}
 		if !errors.Is(err, errDialStopped) {
 			failed++
 			allErr = errors.Join(allErr, err)
 		}
+	}
+	if anySuccess {
+		return p.dht.Bootstrap(ctx)
 	}
 	if failed == len(bootstrapPeers) {
 		err := fmt.Errorf("failed to bootstrap: %w", allErr)
@@ -319,6 +365,46 @@ func (p *Peer) BootstrapConnect(ctx context.Context, log *slog.Logger) error {
 		return err
 	}
 	return p.dht.Bootstrap(ctx)
+}
+
+// connectBootstrap clears libp2p's dial backoff for the peer before trying, so a previous failure does not swallow the retry.
+func (p *Peer) connectBootstrap(ctx context.Context, peerAddr peer.AddrInfo) error {
+	if sw, ok := p.host.Network().(*swarm.Swarm); ok {
+		sw.Backoff().Clear(peerAddr.ID)
+	}
+	return p.host.Connect(ctx, peerAddr)
+}
+
+// retryBootstrapSlowly keeps dialling a bootstrap peer that used up its configured retries, at a slow random pace, until it
+// connects, the peer is closed, ctx ends, or the bootstrap attempt is abandoned.
+func (p *Peer) retryBootstrapSlowly(ctx context.Context, log *slog.Logger, peerAddr peer.AddrInfo, abort <-chan struct{}) {
+	next := p.slowBootstrapRetry
+	if next == nil {
+		next = nextSlowBootstrapRetry
+	}
+	for {
+		delay := next()
+		timer := time.NewTimer(delay)
+		select {
+		case <-timer.C:
+		case <-abort:
+			timer.Stop()
+			return
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		}
+		err := p.connectBootstrap(ctx, peerAddr)
+		if err == nil {
+			log.DebugContext(ctx, fmt.Sprintf("Bootstrap dial %s to %s: success", p.host.ID(), peerAddr.ID))
+			return
+		}
+		log.DebugContext(ctx, fmt.Sprintf("Bootstrap dial %s to %s failed: %s, retry in %s", p.host.ID(), peerAddr.ID, err, next()))
+	}
+}
+
+func nextSlowBootstrapRetry() time.Duration {
+	return bootstrapSlowRetryBase + time.Duration(rand.Int64N(int64(bootstrapSlowRetrySpread)))
 }
 
 // startDials registers n dialling goroutines, which may outlive the caller: the returned context ends with ctx or with Close, which
