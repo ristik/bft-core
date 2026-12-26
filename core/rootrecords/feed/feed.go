@@ -24,6 +24,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
+	"github.com/unicitynetwork/bft-core/internal/sourcebudget"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -129,8 +130,9 @@ func VerifyCut(cut Cut, origin observation.RootOriginV2) (rootrecords.State, roo
 type Source struct {
 	remotes []Remote
 
-	mu  sync.Mutex
-	log []rootrecords.Record
+	mu      sync.Mutex
+	history sourcebudget.History[string]
+	log     []rootrecords.Record
 	// cuts retains the cuts this source verified, bounded (oldest dropped first), so that the node can mirror them to non-active
 	// followers (ServerSource) without their asking a root.
 	cuts     map[CutKey]Cut
@@ -252,12 +254,11 @@ func (s *Source) retainCut(key CutKey, cut Cut) {
 	}
 }
 
-// NewSource returns a source that fetches from the remotes in order and retains every record it has verified.
+// NewSource returns a source that defers recent failures and retains every record it has verified.
 func NewSource(remotes ...Remote) *Source { return &Source{remotes: remotes} }
 
-// Cursor fetches and verifies the cut of the origin's committed block and extends the verified log to the length it authenticates. A
-// remote that withholds, or serves what the origin does not authenticate, is skipped for the next; the cursor is returned only from a
-// remote whose cut and records both verified, and every failure is reported when none did.
+// Cursor fetches and verifies the cut of the origin's committed block and extends the verified log to the length it authenticates. Each
+// attempt shares the caller's deadline with the remaining sources. A cut and the records it authenticates must both verify.
 //
 // A cut this source already verified for the origin's key, or one prefetched for it (Prefetch), is verified against the origin again and
 // used without asking a remote (bft-core#1071): each block's derivation asks for its origin's cursor twice, and a catch-up asks for one
@@ -268,51 +269,66 @@ func (s *Source) Cursor(ctx context.Context, origin observation.RootOriginV2) (r
 	if err != nil {
 		return rootrecords.Cursor{}, err
 	}
-	if cut, verified, ok := s.knownCut(ctx, key); ok {
-		if cursor, err := s.cursorWithCut(ctx, key, cut, origin, !verified); err == nil {
-			return cursor, nil
-		}
-		// a prefetched cut that does not verify, or a log the remotes must extend: the remotes are asked below, as without one
-	}
-	var errs []error
-	for _, remote := range s.remotes {
-		cursor, err := s.cursorFrom(ctx, remote, origin)
+	cut, verified, known := s.knownCut(ctx, key)
+	var state rootrecords.State
+	var cursor rootrecords.Cursor
+	if known {
+		state, cursor, err = VerifyCut(cut, origin)
 		if err == nil {
-			return cursor, nil
+			err = s.extendLocal(state)
+			if err == nil {
+				if !verified {
+					s.retainCut(key, cut)
+				}
+				return cursor, nil
+			}
+			if !errors.Is(err, errNeedsRecords) {
+				return rootrecords.Cursor{}, err
+			}
+		} else {
+			known = false
 		}
-		errs = append(errs, err)
+	}
+	sources := s.candidates()
+	var errs []error
+	for i, src := range sources {
 		if ctx.Err() != nil {
 			break
 		}
+		attempt, cancel := sourcebudget.Attempt(ctx, len(sources)-i, alternateDeadline)
+		if !known {
+			cut, err = src.remote.Cut(attempt, key)
+			if err != nil {
+				err = errors.Join(ErrUnavailable, err)
+			} else {
+				state, cursor, err = VerifyCut(cut, origin)
+			}
+		} else {
+			err = nil
+		}
+		if err == nil {
+			err = s.extend(attempt, src.remote, state)
+		}
+		cancel()
+		if ctx.Err() != context.Canceled {
+			s.history.Record(src.id, err)
+		}
+		if err == nil {
+			if !verified || !known {
+				s.retainCut(key, cut)
+			}
+			return cursor, nil
+		}
+		errs = append(errs, err)
 	}
 	if len(errs) == 0 {
-		errs = append(errs, ErrUnavailable)
+		errs = append(errs, ErrUnavailable, ctx.Err())
 	}
 	return rootrecords.Cursor{}, errors.Join(errs...)
 }
 
-func (s *Source) cursorFrom(ctx context.Context, remote Remote, origin observation.RootOriginV2) (rootrecords.Cursor, error) {
-	key, err := KeyOf(origin)
-	if err != nil {
-		return rootrecords.Cursor{}, err
-	}
-	cut, err := remote.Cut(ctx, key)
-	if err != nil {
-		return rootrecords.Cursor{}, errors.Join(ErrUnavailable, err)
-	}
-	state, cursor, err := VerifyCut(cut, origin)
-	if err != nil {
-		return rootrecords.Cursor{}, err
-	}
-	if err := s.extend(ctx, remote, state); err != nil {
-		return rootrecords.Cursor{}, err
-	}
-	s.retainCut(key, cut)
-	return cursor, nil
-}
-
 // knownCut is a cut for key this source holds without asking a remote: a verified one (the cache, then the durable store), else a
-// prefetched one, waiting for a prefetch still in flight. verified tells the two apart: a prefetched cut is unverified until cursorWithCut
+// prefetched one, waiting for a prefetch still in flight. verified tells the two apart: a prefetched cut is unverified until Cursor
 // verifies it.
 func (s *Source) knownCut(ctx context.Context, key CutKey) (cut Cut, verified, ok bool) {
 	s.mu.Lock()
@@ -329,43 +345,6 @@ func (s *Source) knownCut(ctx context.Context, key CutKey) (cut Cut, verified, o
 	}
 	cut, ok = s.prefetch.take(ctx, key)
 	return cut, false, ok
-}
-
-// cursorWithCut verifies cut against the origin and returns the cursor when the verified log already covers the length it authenticates,
-// else extends the log from the remotes in order. retain retains the cut once verified (a prefetched one; a cut taken from the cache or
-// the store is retained already).
-func (s *Source) cursorWithCut(ctx context.Context, key CutKey, cut Cut, origin observation.RootOriginV2, retain bool) (rootrecords.Cursor, error) {
-	state, cursor, err := VerifyCut(cut, origin)
-	if err != nil {
-		return rootrecords.Cursor{}, err
-	}
-	errs := []error{ErrUnavailable}
-	extended := false
-	if err := s.extendLocal(state); err == nil {
-		extended = true
-	} else if !errors.Is(err, errNeedsRecords) {
-		return rootrecords.Cursor{}, err
-	}
-	for _, remote := range s.remotes {
-		if extended {
-			break
-		}
-		if err := s.extend(ctx, remote, state); err != nil {
-			errs = append(errs, err)
-			if ctx.Err() != nil {
-				break
-			}
-			continue
-		}
-		extended = true
-	}
-	if !extended {
-		return rootrecords.Cursor{}, errors.Join(errs...)
-	}
-	if retain {
-		s.retainCut(key, cut)
-	}
-	return cursor, nil
 }
 
 // errNeedsRecords: the verified log is shorter than the state the cut authenticates, so a remote has to serve the rest.
