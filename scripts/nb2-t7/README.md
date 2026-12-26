@@ -50,8 +50,10 @@ fresh directory before acquiring a slot. It installs from the tracked lockfile,
 records the generated files in `plugin-lib.sha256`, and removes the build tree
 after the lane stops.
 
-Use a free private slot 0 or 2. The launcher defaults to slot 2 and takes its
-claim before starting MongoDB. The driver authenticates UTB history under the
+On the shared dev server, use a free private slot 2 and set `NB2_LANE_SLOT=2`.
+Slot 0 serves the public testnet. Avoid `wait` there because it tries slot 0
+first. The launcher takes its claim before starting MongoDB. The driver
+authenticates UTB history under the
 deployed genesis pin and waits for finalized B1 import of every required signer
 epoch before broadcasting a return. The resulting descriptors bind the
 imported-tip verifier and the wallet build.
@@ -201,9 +203,9 @@ envelopes need measured bounds for the combined qualification workloads.
 
 ## Private ERC20 qualification
 
-Start the same launcher under nohup with `NB2_LANE_SLOT=wait`,
+Start the same launcher under nohup with `NB2_LANE_SLOT=2`,
 `NB2_LANE_OWNER=nb2-1038-qual` and `NB2_QUALIFY_ERC20=1`. The launcher
-waits for slot 0 or 2 and claims one before starting the lane. Use the
+claims the private slot before starting the lane. Use the
 existing UCT build inputs above. Also set:
 
 - `NB2_ERC20_CONTRACTS` to the clean #107 merge checkout `de62921f1`
@@ -234,7 +236,7 @@ lock is shared with the host and the listener checks run in the namespace.
 The launcher builds the ERC20 contracts and SDK from fresh exports of their
 pinned Git trees before taking the slot. For slot 3, MongoDB uses a private
 data directory for each invocation, which the launcher removes after teardown.
-On slots 0 and 2 the Docker container and volume use the invocation's random
+On slot 2 the Docker container and volume use the invocation's random
 claim token in their names.
 
 After the certified 40/60 UCT control the runner deploys two disposable tokens with separate
