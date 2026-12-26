@@ -13,5 +13,5 @@ ADD --checksum=sha256:a4b4158601f8636cdeeab09bd76afb640030bb5b144aafe261a5e8af02
 COPY java/build.gradle.kts java/settings.gradle.kts ./
 COPY released/java/SdkClient.java src/main/java/acceptance/
 ENV SDK_JAR=/sdk.jar
-RUN jar xf /gradle.zip && sh gradle-8.8/bin/gradle --no-daemon installDist
+RUN chmod 0644 /sdk.jar && jar xf /gradle.zip && sh gradle-8.8/bin/gradle --no-daemon installDist
 ENTRYPOINT ["/client/build/install/client/bin/client"]
