@@ -1,6 +1,6 @@
 {
   "commits": {
-    "bft": "b1b8f6bfd8d06ac6c178bc625009a5be97eb9de1",
+    "bft": "77014fa4895acc57460a7b1229fab578837647b0",
     "ureth": "95eba8b6f0d3a1c7248ab8f68c62a6725a9a0616",
     "vr-contracts": "a74b54d68d3d119fc5a9aaa9414fb0714c620900"
   },
@@ -16,14 +16,14 @@
     "core/rootrecords/testdata/records-vectors.json": "f8ff6772461a76ed9089c074a8e1d757531631e9efe4368286328c122a43d7e7",
     "deploy/testnet/bridge/nb2/cert-batch-v2-tip.json": "de172f54df94fc655fbf96a705bf65a248dc2e537a7388cc378c29e5552d6d87",
     "deploy/testnet/bridge/nb2/execution-tip.json": "5e7173550263d3a08fcdf2b0e9b8a7d5d8ad75ffc38aace7dbc6ca00736731d6",
-    "deploy/testnet/bridge/nb2/issuer-calibration-batches-v1.json": "1f0d24f9090b5b2706005d2afacbbce34de22be423f007eea9907f85f73ed5cf",
+    "deploy/testnet/bridge/nb2/issuer-calibration-batches-v1.json": "2ffc86a4724464287bb51bb22118e5ec61c26ae3eefdfc9c9a24ca56f1e44a43",
     "deploy/testnet/bridge/nb2/issuer-calibration-v1.json": "e4e4b23f81bc704409e25aefcad67e93d772c897717a3275b5fb62cdd88dda08",
     "deploy/testnet/bridge/nb2/primitive-vectors-tip.json": "6306522791a97bc8e586bdbf65023b86cbc6883b75fe283d51634c790dbcaea5",
     "deploy/testnet/bridge/nb2/registry-layout-tip.json": "fcc314a2ddcc80b352c79ef9f1bd0ff1e5a89977acee5d2b6096df8c33f57f94",
     "deploy/testnet/bridge/nb2/rsmt-member-v1-tip.json": "f00025519904603cb671c28efa0c2ffa64541029e1816c06c41bd3be7dd5ba1f",
     "deploy/testnet/bridge/nb2/semantic-profile-sources-tip.json": "9e13a43f2168f9d2c33ddc9d6ec5b5674a1178f376e8e38aaffbcc64362f1585",
     "deploy/testnet/bridge/nb2/semantic-profile-tip.json": "f6429a83c08cf153557cd90d89e425ead2c5565ce933eb644ddeee5eaf63ca6d",
-    "deploy/testnet/bridge/pins.json": "1d2916341be18090db5d5147d6122b89509bfa8ff82270cbaf97866404da5c85",
+    "deploy/testnet/bridge/pins.json": "68f6efb515fe3522d1c2bf21b41389dc0568e47fad97209feb49ae464b6c0701",
     "deploy/testnet/measurements/vr-hook-pos16-independent.json": "f6c0bb7ec4dea504952c9907390ec45d259a4a64e34665401de5f1eb755b5f86",
     "deploy/testnet/measurements/vr-hook-pos16-standing-independent.json": "67229a637ccf96068a87fcc200cb59c6589ae6b12c9b1532cca5a31f5018446a",
     "deploy/testnet/measurements/vr-hook-pos16-standing.json": "67229a637ccf96068a87fcc200cb59c6589ae6b12c9b1532cca5a31f5018446a",
