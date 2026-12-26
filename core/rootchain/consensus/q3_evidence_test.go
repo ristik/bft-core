@@ -95,6 +95,7 @@ func TestTheActivationEvidenceRefusesWhatIsNotTheCommittedV3Handoff(t *testing.T
 		check(name, true, mutate, epoch)
 	}
 	absent("the checkpoint of the handoff into the installed epoch", func(*fixtureSource) {}, f.Claim.Epoch+1)
+	absent("the checkpoint has moved past the requested epoch", func(s *fixtureSource) { s.record.Epoch++ }, f.Claim.Epoch)
 	absent("no committed checkpoint", func(s *fixtureSource) { s.checkpoint = storage.ErrNoHandoffCheckpoint }, f.Claim.Epoch)
 	refused("a checkpoint that cannot be read", func(s *fixtureSource) { s.checkpoint = storage.ErrHandoffRecord }, f.Claim.Epoch)
 	// a committed record this root retains and cannot decode is its own damaged store, not an epoch it has not committed: no peer can make it good

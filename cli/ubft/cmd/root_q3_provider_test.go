@@ -63,6 +63,11 @@ func TestBundleProviderMarksOnlyUncommittedFutureEpochs(t *testing.T) {
 	require.NotErrorIs(t, ask(2, consensus.ErrQ3NoHandoff), q3delivery.ErrNotYetCommitted)
 	require.NotErrorIs(t, ask(4, consensus.ErrQ3EvidenceAbsent), q3delivery.ErrNotYetCommitted)
 	require.NotErrorIs(t, ask(4, consensus.ErrQ3CommittedRecordInvalid), q3delivery.ErrNotYetCommitted)
+	require.ErrorIs(t, ask(2, consensus.ErrQ3NoHandoff), q3delivery.ErrNotRetained)
+	require.ErrorIs(t, ask(3, consensus.ErrQ3EvidenceAbsent), q3delivery.ErrNotRetained)
+	require.NotErrorIs(t, pending, q3delivery.ErrNotRetained)
+	require.NotErrorIs(t, ask(4, consensus.ErrQ3EvidenceAbsent), q3delivery.ErrNotRetained)
+	require.NotErrorIs(t, ask(2, consensus.ErrQ3CommittedRecordInvalid), q3delivery.ErrNotRetained)
 }
 
 // The in-process switch captures through the provider the root node wires (the manager's own evidence, then BundleFor, which verifies it
