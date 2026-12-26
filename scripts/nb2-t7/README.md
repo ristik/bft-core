@@ -19,7 +19,7 @@ artifact hashes. The launcher checks the selected source and binary revisions
 and writes the verified selection to `$NB2_OUT/pins.json`. Both the driver
 and the descriptor generator consume that file. Historical replays continue to
 use the pins recorded with their original evidence. The campaign's
-`wireProfileSource` identifies the unchanged wire-profile source. The build
+`wireProfileSource` is the bft-core commit whose documents the wire profile names. The build
 index verifies and binds the current specification and holder amendment.
 Clone the pinned contracts, plug-in, Ureth and aggregator repositories separately.
 Use Linux, Go, Node 22, Forge

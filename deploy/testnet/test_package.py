@@ -3535,9 +3535,8 @@ class NB2Release(unittest.TestCase):
             graph['readbackCheckpoints'] = [{'validator': i, 'blockHash': block, 'blockNumber': 14} for i in range(1, 5)]
             manifest.write_text(json.dumps(package))
             (gen / 'compose.yaml').write_text(json.dumps({'services': self.services()}))
-            premerge = '5bf66e3b34089542fb50321abdf1f75c15bc4d78'
             image = json.loads((art / 'bridge-images.json').read_bytes())
-            image['sources']['contracts'] = premerge
+            image['sources']['contracts'] = publish_admission.ISSUER_CONTRACTS
             (art / 'bridge-images.json').write_text(json.dumps(image))
             native = self.build(gen, art, graph)
             profile_hash = '0x' + '33' * 32
@@ -4280,16 +4279,22 @@ class NB2DriverKeys(unittest.TestCase):
         spec.loader.exec_module(module)
         return module
 
-    def test_nb2_checks_the_registry_for_the_exact_revision_four_profile(self):
+    def test_nb2_deploys_only_on_the_registry_with_the_block_history(self):
         m = self.deploy_module()
         ordinary = {'protocol_revision': 4, 'protocol_config_id': '0x' + '11' * 32}
         governed = dict(ordinary, quorum_profile=m.utb_protocol.PROFILES[m.utb_protocol.GOVERNED_GENESIS])
-        legacy = json.loads((m.REPO / 'scripts/nb2-t7/pins.json').read_bytes())['registryRuntimeKeccak']
-        quality = json.loads((m.REPO / 'evm/registry/artifact/quality-seal-registry.json').read_bytes())['codeHash']
-        for utb, expected, wrong in ((ordinary, legacy, quality), (governed, quality, legacy)):
-            m.check_registry(utb, expected)
-            with self.assertRaisesRegex(SystemExit, 'native seal registry runtime'):
-                m.check_registry(utb, wrong)
+        older = json.loads((m.REPO / 'evm/registry/artifact/seal-registry.json').read_bytes())
+        quality = json.loads((m.REPO / 'evm/registry/artifact/quality-seal-registry.json').read_bytes())
+        functions = lambda artifact: {entry.get('name') for entry in artifact['abi']}
+        self.assertIn('blockInHistory', functions(quality))
+        self.assertNotIn('blockInHistory', functions(older))
+        self.assertEqual(json.loads((m.REPO / 'scripts/nb2-t7/pins.json').read_bytes())['registryRuntimeKeccak'], quality['codeHash'])
+        m.check_registry(governed, quality['codeHash'])
+        with self.assertRaisesRegex(SystemExit, 'native seal registry runtime'):
+            m.check_registry(governed, older['codeHash'])
+        for artifact in (older, quality):
+            with self.assertRaisesRegex(SystemExit, 'registry with the block history'):
+                m.check_registry(ordinary, artifact['codeHash'])
 
     def test_nb2_deployment_pins_the_verified_vault_for_the_gateway_and_guards(self):
         m = self.deploy_module()
@@ -4324,7 +4329,7 @@ class NB2DriverKeys(unittest.TestCase):
             self.assertEqual(cert['ureth'], pins['ureth'])
             self.assertEqual(hashes['semantic-profile'], '0x' + hashlib.sha256(profile).hexdigest())
             # The deployed configuration and the paired wallets pin these exact bytes.
-            self.assertEqual(hashes['semantic-profile'], '0x63158aeb61ee273e6c319c19f1663ec3910d6b5403b7affc90dec31813514e7e')
+            self.assertEqual(hashes['semantic-profile'], '0xf6429a83c08cf153557cd90d89e425ead2c5565ce933eb644ddeee5eaf63ca6d')
             self.assertEqual(json.loads(profile)['b1ExecutionRevision'], 2)
             index = (gen / 'public/descriptors/build-index.json').read_bytes()
             self.assertEqual(hashes['build-index'], '0x' + hashlib.sha256(index).hexdigest())

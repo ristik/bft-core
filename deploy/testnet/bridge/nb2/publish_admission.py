@@ -22,9 +22,7 @@ ISSUER_SCHEMA = 'unicity-nb2-issuer-network-v1'
 CALIBRATION_SCHEMA = 'unicity-nb2-issuer-calibration-v1'
 ISSUER_PLANNER = '3444c89fc0039115bbc335ff4dfc07c439dbba2d'
 ISSUER_BATCH_PLANNER = '80bcb180cfe310050246f84a076b44f38b52769b'
-ISSUER_CONTRACTS = 'e54a0225a3ecc70941bc190e94c7e37fcdf3d985'
-# Both source pins produce the same factory and bridge artifacts in the approved build descriptor.
-ISSUER_BRIDGE_SOURCES = {ISSUER_CONTRACTS, '5bf66e3b34089542fb50321abdf1f75c15bc4d78'}
+ISSUER_CONTRACTS = 'dadc4fc2aa30d01e6c1b7a73ca660bec00d4e9d3'
 
 
 def verify_issuer_measurements(calibration, scope, ingress):
@@ -131,7 +129,7 @@ def issuer_network(gen, native, calibration_bytes, calibration_sha256):
             native['pins'].get('maxEncodedTxBytes') != ingress['signedBytes'] or
             native['limits']['calldataBytes']['value'] != ingress['calldataBytes']):
         raise SystemExit('issuer network ingress or B1 block profile differs from the verified release')
-    if native['bridge']['sources']['contracts'] not in ISSUER_BRIDGE_SOURCES:
+    if native['bridge']['sources']['contracts'] != ISSUER_CONTRACTS:
         raise SystemExit('issuer network uses an unmeasured factory source')
     calibration = json.loads(calibration_bytes)
     measured_scope = calibration.get('scope') if isinstance(calibration, dict) else None
