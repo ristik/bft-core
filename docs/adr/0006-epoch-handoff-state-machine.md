@@ -294,13 +294,16 @@ after B its branch carries empty blocks only.
   the suffix rule refuses it. Two branches cannot both commit: that is the
   safety of the consensus, whose voting, locking and commit rules are unchanged.
 - *P is final and stays the last EVM block.* A root processes the certificate in
-  B before it executes B. So every voter has committed the certification of P,
-  and sent the certificate of P to the shard, before it votes. Neither B nor a
-  later block of the old epoch certifies the EVM shard. The activation proof
-  therefore covers P.
+  B before it executes B. So every voter has committed the certification of P
+  before it votes. Neither B nor a later block of the old epoch certifies the
+  EVM shard. The activation proof therefore covers P.
+- *A vote does not show that the shard has the certificate of P.* The voter has
+  queued it for delivery, and delivery is asynchronous. A shard node that misses
+  it asks a root again, which answers with the shard's last certificate.
 - *A busy EVM cannot keep the handoff out.* The EVM can be certified in every
-  second round at most. In each round in which its next request would be
-  admitted, the handoff is admitted instead.
+  second round at most. Wherever check 2 admits its next request, it admits the
+  handoff instead. This says nothing about how soon a leader has the rest of
+  what it needs (see the limits below).
 - *An abandoned B changes nothing.* It has no effect outside its own branch, so
   there is nothing to abort. The next leader orders the handoff in a new block
   with its own round, activation round and frozen commitment.
@@ -318,6 +321,15 @@ checks and votes, so a leader needs about 9 Mbit/s of upload. With 7 members it
 is 55 kB to 6 others, about 2 Mbit/s. Slower leaders cost one timeout each; the
 next faster leader orders the handoff. If no leader can deliver the block in
 time, the rounds go on and the result expires.
+
+**Limit: the proof of the result.** The companion proves the result at P. A
+leader asks its execution client for that proof when it executes the block that
+certifies P, about two rounds before the handoff can take the turn of the EVM's
+next request, and never waits for it in a proposal. If the proof comes later
+than that turn, the leader proposes an ordinary block. If that block certifies
+the next EVM block, the proof no longer fits and the race starts again. So there
+is no bound on the number of rounds a busy EVM and slow proofs can cost; the
+result then expires. A quiet EVM ends the race, because P stays the same.
 
 **Unchanged.** Operator handoffs on a chain without a registry. The exact
 recovery, which keeps Prepare, Freeze and Commit because the committee in office

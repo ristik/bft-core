@@ -149,7 +149,7 @@ func ExploreD4OneBlock(rounds int, rules D4OneBlockRules) (D4OneBlockResult, err
 				if t[i].payload == d4Handoff {
 					if t.committed(i) {
 						result.Committed++
-						if t[i].round == t[t[i].bound].round+2 {
+						if p := t[t[i].bound]; p.payload == d4EVM && t[i].round == p.round+2 { // not the certification of the committed block at the start
 							result.Next++
 						}
 					} else {
