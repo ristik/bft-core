@@ -448,9 +448,7 @@ func TestMoveSignerAfterVoteFollowingTimeout(t *testing.T) {
 			header, err := journal.Header()
 			require.NoError(t, err)
 			require.NoError(t, journal.SetGate(true, header.Binding.Generation))
-			moved.manager.safety.signer = &custodySigner{journal: journal, admit: func() (uint64, error) {
-				return anchor.Epoch, nil
-			}}
+			permitCheckpointVoting(t, header.Binding.Generation)
 			for _, r := range replicas {
 				image := path
 				if r != moved {
@@ -485,6 +483,15 @@ func TestMoveSignerAfterVoteFollowingTimeout(t *testing.T) {
 				}
 				require.False(t, m.recovery.InRecovery())
 			}
+			gate := &votingGate{
+				journal: journal, binding: header.Binding, trust: moved.store,
+				installed: m.InstalledRootEpoch,
+				committed: func() (uint64, uint64) { return anchor.Epoch, m.blockStore().CommittedRound() },
+				highQC:    func() *rctypes.QuorumCert { return m.blockStore().GetHighQc() },
+				duties:    dutiesFunc(func(uint64, uint64) error { return nil }),
+			}
+			m.safety.voting = gate
+			m.safety.signer = gate.signer(ordinaryConsensus)
 			vote, err := m.safety.MakeVote(proposal.Block, make([]byte, 32), m.blockStore().GetHighQc(), m.pacemaker.LastRoundTC())
 			require.ErrorIs(t, err, ErrAlreadyVotedForRound)
 			require.Nil(t, vote)
