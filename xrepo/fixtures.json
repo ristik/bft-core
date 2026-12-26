@@ -2,7 +2,7 @@
   "format": "UNICITY_XREPO_FIXTURES/v1",
   "contracts": {
     "repo": "https://github.com/ristik/unicity-pos-contracts",
-    "commit": "afd207009f24c68f94723f013d075c480cb58fec"
+    "commit": "a74b54d68d3d119fc5a9aaa9414fb0714c620900"
   },
   "fixtures": [
     {"producer": "contracts", "contracts": "test/p85/fixtures/publication.json", "bftCore": ["evm/assignment/testdata/publication.json", "evm/pos/state/testdata/publication.json"],
@@ -48,6 +48,8 @@
     {"producer": "bft-core", "contracts": "test/vr/fixtures/storage-flat.json", "bftCore": ["testvectors/validator-registry/storage-flat.json"],
      "pair": "schema v1 VR and liability-holder slots and words (vrschema) -> VRSchemaStorage.t.sol typed ERC-7201 structs"},
     {"producer": "contracts", "contracts": "test/vr/fixtures/storage-forge.json", "bftCore": ["testvectors/validator-registry/storage-forge.json"],
-     "pair": "the same storage written by the Solidity compiler (VRSchemaStorage.t.sol) -> vrschema TestForgeStorageIsTheGoLayout"}
+     "pair": "the same storage written by the Solidity compiler (VRSchemaStorage.t.sol) -> vrschema TestForgeStorageIsTheGoLayout"},
+    {"producer": "contracts", "contracts": "test/vr/fixtures/first-registry-repair.json", "bftCore": ["core/handoff/assignment/testdata/first-registry-repair.json"],
+     "pair": "the certified result of a first election (attempt 1) and of the registry's first own repair (attempt 0), as qualityOutput returns them -> evmassign.DecodeQualityResult and the root's weight and limit checks"}
   ]
 }

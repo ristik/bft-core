@@ -9,6 +9,8 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
+	dto "github.com/prometheus/client_model/go"
+	"github.com/prometheus/common/model"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	promexp "go.opentelemetry.io/otel/exporters/prometheus"
@@ -105,6 +107,18 @@ func (o *otelMetricsAndTrace) PrometheusRegisterer() prometheus.Registerer {
 	return o.pr
 }
 
+// underscoreRegistry serves every metric under its documented name. OpenTelemetry names have dots, and a Prometheus that accepts UTF-8 names (the
+// default since version 3) would get them with the dots, which the alerts, the dashboard and the documentation do not use.
+type underscoreRegistry struct{ *prometheus.Registry }
+
+func (r underscoreRegistry) Gather() ([]*dto.MetricFamily, error) {
+	families, err := r.Registry.Gather()
+	for i, f := range families {
+		families[i] = model.EscapeMetricFamily(f, model.UnderscoreEscaping)
+	}
+	return families, err
+}
+
 func (o *otelMetricsAndTrace) initMeterProvider(exporter string, res *resource.Resource) (*sdkmetric.MeterProvider, error) {
 	var reader sdkmetric.Reader
 	switch exporter {
@@ -116,7 +130,7 @@ func (o *otelMetricsAndTrace) initMeterProvider(exporter string, res *resource.R
 		reader = sdkmetric.NewPeriodicReader(me)
 	case "prometheus":
 		var err error
-		o.pr = prometheus.NewRegistry()
+		o.pr = underscoreRegistry{prometheus.NewRegistry()}
 		if reader, err = promexp.New(promexp.WithRegisterer(o.pr), promexp.WithNamespace("ab")); err != nil {
 			return nil, fmt.Errorf("creating Prometheus exporter: %w", err)
 		}

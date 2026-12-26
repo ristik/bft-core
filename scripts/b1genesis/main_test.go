@@ -61,6 +61,7 @@ func TestOfflineExportBindsFreshAllocationAndRefusesOverwrite(t *testing.T) {
 	t.Run("governed runtime", func(t *testing.T) {
 		p := f.Pair.Profile
 		p.RuntimeHash = common.HexToHash(b1registry.QualityCodeHashHex)
+		p.RestGas = b1registry.MinRestGasFor(p.RuntimeHash, p.MaxEpochsPerUpdate)
 		p.RecordsCustody = common.HexToAddress("0xff00000000000000000000000000000000000003")
 		p.ElectionContract = p.RecordsCustody
 		p.HRecords, p.HookRecordGas = 16, b1state.GovernedRecordGas

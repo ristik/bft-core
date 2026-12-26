@@ -102,7 +102,7 @@ func TestERC20FlatReturnVectors(t *testing.T) {
 	otherERC20.Generation = HU([]byte("other factory generation"))
 	otherDeployment := verifierA.deployment
 	otherDeployment.Salt = otherERC20.Generation
-	otherVerifier, err := NewFlatVerifier(FlatConfigBytes(&otherGeneration), otherDeployment, verifierA.authority)
+	otherVerifier, err := fixtureVerifier(FlatConfigBytes(&otherGeneration), otherDeployment, verifierA.authority)
 	require.NoError(t, err)
 	_, err = otherVerifier.VerifyFlatReturn(evidenceA)
 	require.ErrorIs(t, err, ErrMintDomain)
