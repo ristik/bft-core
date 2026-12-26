@@ -1,6 +1,6 @@
 {
-  "bft": "2e950b8666d4da9fd8a713d24a30a72f97c25cd6",
-  "ureth": "9b2eea7f35727914c4496e2612b026490b979e7e",
+  "bft": "85b765021efa2869cf498c8dae7a327cfd83f2a5",
+  "ureth": "3c7e206853eee95a3afaa25db3a479da9782314b",
   "aggregator-go": "5718ae3960cf1e17dde04b8da26b6cbf6340e498",
   "aggregator-go-upstream": "12ab9074b02dedf39b90b0bb49829ac77fb2da68",
   "mongo": "mongo:7.0.45@sha256:c53852c00c23ca9f23fc39690350ffa9a80e3642fe8f96879726d8da0abe80a7",

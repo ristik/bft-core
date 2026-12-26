@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"math/big"
+	"sync"
 	"testing"
 	"time"
 
@@ -177,14 +178,32 @@ func TestValidatorRotateRefusesChangedPayeeWhileJournaled(t *testing.T) {
 
 func TestPoSResolveFindsArchivedBondReceiptAfterMaturity(t *testing.T) {
 	chain, home := posApplyBondNetwork(t)
+	bondSent := make(chan struct{})
+	var bondOnce sync.Once
 	chain.With(func(c *vrfake.Chain) {
 		c.AfterSend = func(c *vrfake.Chain, data []byte) {
 			if bytes.Equal(selector(data), vrclient.CustodyABI.Methods["bond"].ID) {
 				c.HideReceipts = true
+				bondOnce.Do(func() { close(bondSent) })
 			}
 		}
 	})
+	// End the receipt wait when the hidden bond has been sent, not on a wall-clock deadline that can expire during earlier RPCs on a loaded host.
+	previousWait := txWaitContext
+	txWaitContext = func(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+		bounded, cancel := context.WithCancel(ctx)
+		go func() {
+			select {
+			case <-bondSent:
+				cancel()
+			case <-bounded.Done():
+			}
+		}()
+		return bounded, cancel
+	}
+	t.Cleanup(func() { txWaitContext = previousWait })
 	out, err := runValidator(t, home, "apply", "--wait", "20ms")
+	txWaitContext = previousWait
 	require.ErrorContains(t, err, "was not mined", out)
 	require.Equal(t, 4, chain.Sends())
 	out, err = runValidator(t, home, "tx", "resolve")
