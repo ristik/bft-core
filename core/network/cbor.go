@@ -81,7 +81,7 @@ func readFrameLength(src *bufio.Reader, maxLen uint64) (uint64, error) {
 		return 0, fmt.Errorf("unexpected data length zero")
 	}
 	if length > maxLen {
-		return 0, fmt.Errorf("data length %d exceeds the limit %d", length, maxLen)
+		return 0, fmt.Errorf("%w: data length %d exceeds the limit %d", ErrFrameTooLarge, length, maxLen)
 	}
 	return length, nil
 }
@@ -89,11 +89,25 @@ func readFrameLength(src *bufio.Reader, maxLen uint64) (uint64, error) {
 // readFramePayload reads exactly length payload bytes and decodes them. The buffer grows with the bytes actually received (#1032): a
 // declared length alone allocates nothing beyond the first chunk, however large it is.
 func readFramePayload(src *bufio.Reader, msg any, length uint64) error {
+	return readFrameInSteps(src, msg, length, length, nil)
+}
+
+// readFrameInSteps is readFramePayload that has reserve admit every step of the payload before it is read.
+func readFrameInSteps(src *bufio.Reader, msg any, length, step uint64, reserve func(n int64) error) error {
 	var buf bytes.Buffer
-	buf.Grow(int(min(length, frameReadChunk)))   /* #nosec G115 length is bounded by the frame limit */
-	n, err := io.CopyN(&buf, src, int64(length)) /* #nosec G115 length is bounded by the frame limit */
-	if err != nil {
-		return fmt.Errorf("reading message data (%d of %d bytes): %w", n, length, err)
+	buf.Grow(int(min(length, frameReadChunk))) /* #nosec G115 length is bounded by the frame limit */
+	for read := uint64(0); read < length; {
+		next := int64(min(step, length-read)) /* #nosec G115 length is bounded by the frame limit */
+		if reserve != nil {
+			if err := reserve(next); err != nil {
+				return fmt.Errorf("after %d of %d bytes: %w", read, length, err)
+			}
+		}
+		n, err := io.CopyN(&buf, src, next)
+		read += uint64(n) /* #nosec G115 not negative */
+		if err != nil {
+			return fmt.Errorf("reading message data (%d of %d bytes): %w", read, length, err)
+		}
 	}
 	if err := types.Cbor.Unmarshal(buf.Bytes(), msg); err != nil {
 		return fmt.Errorf("decoding message data: %w", err)

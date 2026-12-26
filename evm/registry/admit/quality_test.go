@@ -104,9 +104,12 @@ func TestGovernedNativeRangeRepair(t *testing.T) {
 		name             string
 		shrinkFixture    bool
 		minimum, maximum uint8
+		first            bool
 	}{
-		{"below revised minimum", false, 5, 7},
-		{"above revised maximum", true, 4, 4},
+		{"below revised minimum", false, 5, 7, false},
+		{"above revised maximum", true, 4, 4, false},
+		// The registry counts its own results from 0.
+		{"first result of the registry", false, 5, 7, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w, q := governedWorld(t, tc.shrinkFixture)
@@ -131,6 +134,9 @@ func TestGovernedNativeRangeRepair(t *testing.T) {
 			q.StatHash, q.EvidenceDigest, q.QueueDigest, q.BaseSnapshot = vrword.Word{}, vrword.Word{}, vrword.Word{}, vrword.Word{}
 			q.Primary, q.Recovery = qualitySeats(t, w.j), qualitySeats(t, w.k)
 			q.Departures = make([]uint8, len(w.k))
+			if tc.first {
+				w.state.Output.Attempt, q.Attempt = 0, 0
+			}
 			publishQuality(t, w, q)
 			a := w.admission()
 			require.NoError(t, rootregistry.VerifyCandidateRules(a.Candidate, a.Verify, a.Lifecycle))
@@ -226,6 +232,15 @@ func TestGovernedQualityRefusalAtBothAdmissionBoundaries(t *testing.T) {
 	require.ErrorContains(t, err, "incumbent principal")
 	_, freeze = VerifyRegistryOutput(a)
 	require.EqualError(t, freeze, err.Error())
+	// An election module counts its results from 1. Only the registry itself starts at 0,
+	// so such a result enters neither a candidate nor the voters' check of the commitments.
+	w, q = governedWorld(t)
+	w.state.Output.Attempt, q.Attempt = 0, 0
+	publishQuality(t, w, q)
+	_, err = w.cand.Encode()
+	require.ErrorIs(t, err, assignment.ErrQualityResult)
+	_, err = QualityChangesCommit(w.cand.Quality, w.state, w.cand.RegistryChanges)
+	require.ErrorIs(t, err, assignment.ErrQualityResult)
 }
 
 func TestGovernedQualityABIAndBounds(t *testing.T) {

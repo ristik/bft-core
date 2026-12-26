@@ -49,7 +49,7 @@ func sampleCompanion() *SealCompanion {
 
 func TestQualityProofStrictCompanion(t *testing.T) {
 	c := sampleCompanion()
-	c.QualityProof = bytes.Repeat([]byte{9}, 302)
+	c.QualityProof = bytes.Repeat([]byte{9}, 306)
 	block, err := EncodeBlockWithSealCompanion(samplePayload(), c)
 	require.NoError(t, err)
 	decoded, err := DecodeBlock(block)
@@ -57,8 +57,8 @@ func TestQualityProofStrictCompanion(t *testing.T) {
 	require.Equal(t, c, decoded.SealCompanion)
 	for _, raw := range []string{
 		`{"qualityProof":null}`, `{"qualityProof":"0x"}`,
-		`{"qualityProof":"0x` + strings.Repeat("12", 849) + `"}`,
-		`{"qualityProof":"0x` + strings.Repeat("12", 301) + `"}`,
+		`{"qualityProof":"0x` + strings.Repeat("12", 853) + `"}`,
+		`{"qualityProof":"0x` + strings.Repeat("12", 305) + `"}`,
 		`{"qualityPair":"0x"}`, `{"provenance":"build","provenance":"reexec"}`,
 	} {
 		var companion SealCompanion
@@ -156,6 +156,10 @@ func TestBlockSizeIsThePayloadJSONAlone(t *testing.T) {
 	// BlockSize is the payload JSON length, not the envelope's. If EncodeBlock ever sized the
 	// envelope instead, this would be larger.
 	require.Equal(t, uint64(len(payloadJSON)), block.BlockSize)
+	size, stateSize, err := (*Adapter)(nil).BlockSizes(shardnode.Block{Raw: block.Raw, BlockSize: 1, StateSize: 1})
+	require.NoError(t, err)
+	require.Equal(t, block.BlockSize, size, "a follower computes the same size from the raw body")
+	require.Equal(t, block.StateSize, stateSize)
 
 	// TRIPWIRE: the companion cannot reach BlockSize today only because EncodeBlock has no
 	// parameter for it. W2 gives EncodeBlock a companion, and the invariant then stops being

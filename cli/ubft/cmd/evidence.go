@@ -18,6 +18,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/boltdb"
 	"github.com/unicitynetwork/bft-core/core/rootevidence"
 	"github.com/unicitynetwork/bft-core/evm/pos/relayer"
+	vrclient "github.com/unicitynetwork/bft-core/evm/registry/client"
 )
 
 // ErrEvidence is a refusal of the evidence command.
@@ -128,12 +129,18 @@ func newEvidenceCmd() *cobra.Command {
 				res, err := s.Submit(ctx, p)
 				if err != nil {
 					cmd.PrintErrf("epoch %d round %d %s: %v\n", p.Epoch, p.Round, p.Author, err)
+					if unconfirmed(err) {
+						return fmt.Errorf("%w: %w. It is mined; run again to continue", ErrEvidence, err)
+					}
 					firstErr = errors.Join(firstErr, err)
 					continue
 				}
 				cmd.Printf("epoch %d round %d %s: %s case=%x tx=%s %s\n", p.Epoch, p.Round, p.Author, res.Outcome, res.CaseID, res.TxHash, res.Reason)
 				if settle && (res.Outcome == posevidence.Submitted || res.Outcome == posevidence.AlreadyAdmitted) {
 					n, err := s.Settle(ctx, res.CaseID)
+					if unconfirmed(err) {
+						return fmt.Errorf("%w: %w. It is mined; run again to continue", ErrEvidence, err)
+					}
 					if err != nil {
 						firstErr = errors.Join(firstErr, err)
 						continue
@@ -156,6 +163,12 @@ func newEvidenceCmd() *cobra.Command {
 	}
 	root.AddCommand(scan, submit)
 	return root
+}
+
+// unconfirmed reports a mined transaction whose effect the node's state is not confirmed to include: the command stops there.
+func unconfirmed(err error) bool {
+	var u *vrclient.UnconfirmedError
+	return errors.As(err, &u)
 }
 
 // evidenceReader reads the execution client's latest state: every transaction the submitter sends changes what its next read must see.

@@ -87,6 +87,8 @@ type PayloadAttributesV3 struct {
 type UnicityPayloadAttributes struct {
 	PayloadAttributesV3
 	Commitment data32 `json:"commitment"`
+	// WithoutTransactions requests a block without pool transactions. It is sent only when set.
+	WithoutTransactions bool `json:"withoutTransactions,omitempty"`
 }
 
 // PayloadStatus mirrors the enum PayloadStatusV1.status takes. See

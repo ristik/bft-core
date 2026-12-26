@@ -1,13 +1,17 @@
+import contextlib
 import hashlib
 import importlib.util
 import io
+import itertools
 import json
 import re
 import subprocess
+import sys
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 import tarfile
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, Mock, patch
@@ -107,7 +111,7 @@ class CheckpointContainer(unittest.TestCase):
             with patch.object(validator, 'RELEASE', release), patch.object(validator, 'command') as run:
                 validator.local_status('--sample', 0)
                 run.assert_called_once_with('handoff-ubft', 'validator', 'status', '--custody', '0x' + 'ab'*20,
-                                            '--json', '--sample', 0, output=True, check=False, timeout=25)
+                                            '--json', '--sample', 0, output=True, check=False, timeout=25, poll=True)
 
     def test_governed_generation_status_reports_release_digests_and_pair_health(self):
         with tempfile.TemporaryDirectory() as d:
@@ -502,7 +506,7 @@ class CheckpointContainer(unittest.TestCase):
                 children.append(proc)
                 return proc
 
-            def wait(description, read_value, *, limit):
+            def wait(description, read_value, limit=None, **_):
                 for _ in range(2):
                     got = read_value()
                     if got:
@@ -572,7 +576,7 @@ class CheckpointContainer(unittest.TestCase):
             health = MagicMock()
             health.__enter__.return_value.handle_request.side_effect = [None, Served]
 
-            def wait(message, probe, *, limit):
+            def wait(message, probe, limit=None, **_):
                 messages.append((message, limit))
                 for _ in range(3):
                     try:
@@ -604,7 +608,7 @@ class CheckpointContainer(unittest.TestCase):
             controls['provision_scope'].assert_not_called()
             controls['advance'].assert_not_called()
             self.assertEqual(samples, 3)
-            self.assertIn(('the surviving checkpoint authority', 3600), messages)
+            self.assertIn(('the surviving checkpoint authority', None), messages)
             roots = [args for args in starts if args[1:2] == ['root-node']]
             self.assertEqual(admission_checks, [0, 1, 2])
             self.assertIn('--install-handoff-epoch', roots[1])
@@ -889,9 +893,9 @@ class CheckpointContainer(unittest.TestCase):
                  patch.object(validator, 'sync_checkpoint_authority', return_value={'retired': True, 'lineageEpoch': 4}) as sync, \
                  patch.object(validator.subprocess, 'Popen', side_effect=process), patch.object(validator.signal, 'signal'), \
                  patch.object(validator, 'serve_checkpoint_follower', side_effect=serve), \
-                 patch.object(validator.subprocess, 'run', return_value=SimpleNamespace(returncode=0)) as stopped:
+                 patch.object(validator, 'command', return_value=SimpleNamespace(returncode=0)) as stopped:
                 validator.node(SimpleNamespace(action='run', checkpoint_pin_checked=True), {'utb_genesis_id': 'g'})
-                self.assertEqual(stopped.call_args.args[0][:6],
+                self.assertEqual(list(stopped.call_args.args[:6]),
                                  ['handoff-ubft', 'validator', 'exit', '--check-stop', '--root-rpc', validator.ROOT])
                 shard.assert_called_once_with({'rpc': 'public'}, {'utb_genesis_id': 'g'}, 1)
 
@@ -962,22 +966,27 @@ class CheckpointContainer(unittest.TestCase):
                     with self.assertRaises(BlockingIOError), validator.lock('.tx.lock'):
                         self.fail('the in-flight claim lock was released')
 
-            with patch.multiple(validator, HOME=home, CONFIG=config), \
-                 patch.object(validator, 'bootstrap'), patch.object(validator, 'require_checkpoint_signer_history', return_value='3'*64), \
-                 patch.object(validator, 'rpc', return_value='0x3'), patch.object(validator, 'ureth_command', return_value=['ureth']), \
-                 patch.object(validator, 'root_command', return_value=['ubft', 'root-node']), \
-                 patch.object(validator, 'shard_command', side_effect=lambda n,p,k,checkpoint_voter=False:
-                              ['voting-shard' if checkpoint_voter else 'follower-shard']), \
-                 patch.object(validator, 'link_authority'), patch.object(validator, 'checkpoint_scope', return_value=scope), \
-                 patch.object(validator, 'authority_status', return_value={'rootEpoch': 2}), \
-                 patch.object(validator, 'sync_checkpoint_authority', return_value={'retired': False}), \
-                 patch.object(validator, 'checkpoint_duty_status', return_value=scope), \
-                 patch.object(validator, 'live_checkpoint_duty', return_value=scope) as admitted, \
-                 patch.object(validator, 'serve_checkpoint_duty', return_value=(Mock(), Mock())), \
-                 patch.object(validator, 'HTTPServer', return_value=MagicMock()), \
-                 patch.object(validator.threading, 'Thread', side_effect=participant), \
-                 patch.object(validator.subprocess, 'Popen', side_effect=process), patch.object(validator.signal, 'signal'), \
-                 patch.object(validator.os, 'execv', side_effect=Restarted) as restart:
+            patches = [
+                patch.multiple(validator, HOME=home, CONFIG=config),
+                patch.object(validator, 'bootstrap'), patch.object(validator, 'require_checkpoint_signer_history', return_value='3'*64),
+                patch.object(validator, 'rpc', return_value='0x3'), patch.object(validator, 'ureth_command', return_value=['ureth']),
+                patch.object(validator, 'root_command', return_value=['ubft', 'root-node']),
+                patch.object(validator, 'shard_command', side_effect=lambda n,p,k,checkpoint_voter=False:
+                             ['voting-shard' if checkpoint_voter else 'follower-shard']),
+                patch.object(validator, 'link_authority'), patch.object(validator, 'checkpoint_scope', return_value=scope),
+                patch.object(validator, 'authority_status', return_value={'rootEpoch': 2}),
+                patch.object(validator, 'sync_checkpoint_authority', return_value={'retired': False}),
+                patch.object(validator, 'checkpoint_duty_status', return_value=scope),
+                patch.object(validator, 'serve_checkpoint_duty', return_value=(Mock(), Mock())),
+                patch.object(validator, 'HTTPServer', return_value=MagicMock()),
+                patch.object(validator.threading, 'Thread', side_effect=participant),
+                patch.object(validator.subprocess, 'Popen', side_effect=process), patch.object(validator.signal, 'signal'),
+            ]
+            with contextlib.ExitStack() as stack:
+                for override in patches:
+                    stack.enter_context(override)
+                admitted = stack.enter_context(patch.object(validator, 'live_checkpoint_duty', return_value=scope))
+                restart = stack.enter_context(patch.object(validator.os, 'execv', side_effect=Restarted))
                 restart_during_claim()
                 restart.assert_called_once_with(validator.sys.executable, [validator.sys.executable, *validator.sys.argv])
                 admitted.assert_called_once()
@@ -1037,6 +1046,191 @@ class CheckpointContainer(unittest.TestCase):
                 restart = stack.enter_context(patch.object(validator.os, 'execv', side_effect=Restarted))
                 self.assertRaises(Restarted, validator.run, SimpleNamespace(action='run', checkpoint_pin_checked=True), {'utb_genesis_id': 'g'})
                 restart.assert_called_once()
+
+
+@unittest.skipUnless(Path('/proc/self/io').exists(), 'progress is read from /proc')
+class SlowDisk(unittest.TestCase):
+    """#1829: a step on a slow machine outlasts its limit for as long as it moves; one that does nothing is stopped. The stand-in processes
+    write slowly (as a step on a slow disk does) or sleep."""
+
+    SLOW = 'import time\nfor _ in range(30):\n    open("out", "ab").write(bytes(65536)); time.sleep(0.1)\nprint("done")'
+
+    def quick(self, home):
+        return patch.multiple(validator, HOME=Path(home), STALL=1, POLL=0.1, REPORT=1)
+
+    def test_a_slow_command_outlasts_its_limit_and_reports(self):
+        with tempfile.TemporaryDirectory() as home, self.quick(home), patch('sys.stderr', new_callable=io.StringIO) as said:
+            done = validator.command(sys.executable, '-c', self.SLOW, output=True, timeout=1)
+        self.assertEqual(done.stdout, 'done\n')
+        self.assertRegex(said.getvalue(), r'still working after \d+ s: .*wrote')
+
+    def test_a_command_that_does_nothing_is_stopped_at_its_limit(self):
+        with tempfile.TemporaryDirectory() as home, self.quick(home), patch('sys.stderr', new_callable=io.StringIO):
+            started = time.monotonic()
+            with self.assertRaises(subprocess.TimeoutExpired):
+                validator.command(sys.executable, '-c', 'import time; time.sleep(60)', timeout=1)
+        self.assertLess(time.monotonic() - started, 10)
+
+    def test_a_wait_lasts_while_the_service_works_and_ends_when_it_stops_or_exits(self):
+        with tempfile.TemporaryDirectory() as home, self.quick(home), patch('sys.stderr', new_callable=io.StringIO):
+            def service(code):
+                return subprocess.Popen([sys.executable, '-c', code], cwd=home, stdout=subprocess.DEVNULL)
+
+            def ready():
+                path = Path(home)/'out'
+                return path.exists() and path.stat().st_size >= 30 * 65536
+
+            with service(self.SLOW) as slow:
+                self.assertTrue(validator.wait_for('slow', ready, limit=1, progress=validator.Progress({'ureth': slow})))
+            for code, message in (('import time; time.sleep(60)', 'nothing moved'), ('pass', 'ureth exited with status 0')):
+                with service(code) as process:
+                    with self.assertRaisesRegex(RuntimeError, message):
+                        validator.wait_for('idle', lambda: None, limit=2, progress=validator.Progress({'ureth': process}))
+                    process.kill()
+
+    def test_a_poll_is_stopped_at_its_limit_although_it_works(self):
+        with tempfile.TemporaryDirectory() as home, self.quick(home), patch('sys.stderr', new_callable=io.StringIO):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                validator.command(sys.executable, '-c', self.SLOW, output=True, timeout=1, poll=True)
+
+    def test_past_the_usual_time_the_wait_says_so(self):
+        with patch.multiple(validator, REPORT=1), patch.object(validator.time, 'sleep'), \
+                patch.object(validator.time, 'monotonic', side_effect=itertools.count(step=0.5)), \
+                patch('sys.stderr', new_callable=io.StringIO) as said:
+            answers = itertools.chain([None] * 8, itertools.repeat(True))
+            validator.wait_for('the scope', lambda: next(answers), usual=2)
+        first, *_, last = said.getvalue().splitlines()
+        self.assertNotIn('longer than', first)
+        self.assertIn('longer than the usual 2 s', last)
+
+    def test_new_blocks_are_progress(self):
+        with patch.multiple(validator, STALL=1), patch.object(validator.time, 'sleep'), patch.object(validator.time, 'monotonic') as clock, \
+                patch('sys.stderr', new_callable=io.StringIO):
+            clock.side_effect = itertools.count(step=0.25)
+            heights = itertools.chain(range(40), itertools.repeat(39))
+            seen = []
+            with self.assertRaisesRegex(RuntimeError, 'nothing moved'):
+                validator.wait_for('the head', lambda: seen.append(1), limit=1, progress=validator.Progress(values=lambda: next(heights)))
+        self.assertGreaterEqual(len(seen), 40)
+
+
+class SlowFirstStart(unittest.TestCase):
+    """#1829 review: the waits of a slow first start still end when they cannot succeed any more."""
+
+    def first_start(self, home=None, stored=None, checkpoint=False, **patches):
+        with contextlib.ExitStack() as stack:
+            if home is None:
+                home = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+            (home/'validator.json').write_text('{}')
+            if not (home/'network.json').exists():
+                (home/'network.json').write_text(json.dumps(stored or {'rpc': 'public', 'rootEpoch': 1}))
+            children = {}
+
+            def process(args, **_):
+                proc = Mock()
+                proc.poll.return_value, proc.returncode = None, 1
+                children[args[0]] = proc
+                return proc
+
+            if checkpoint:
+                (home/'checkpoint-start.json').write_text(json.dumps({'pin': 'p'}))
+                stack.enter_context(patch.multiple(
+                    validator, check_checkpoint_release=Mock(), require_checkpoint_signer_history=Mock(return_value='3'*64),
+                    checkpoint_scope_or_none=Mock(return_value={'rootEpoch': 1}), shard_command=Mock(return_value=['shard']),
+                    checkpoint_initial_scope=Mock(return_value={'rootEpoch': 1, 'shardEpoch': 1})))
+            stack.enter_context(patch.multiple(validator, HOME=home, CONFIG=home/'validator.json', bootstrap=Mock(), REPORT=5, **{
+                name: value(children) for name, value in patches.items()}))
+            for target, replacement in (
+                    ('rpc', Mock(return_value='0x3')), ('ureth_command', Mock(return_value=['ureth'])),
+                    ('root_command', Mock(return_value=['root']))):
+                stack.enter_context(patch.object(validator, target, replacement))
+            stack.enter_context(patch.object(validator.time, 'sleep'))
+            stack.enter_context(patch.object(validator.time, 'monotonic', side_effect=itertools.count(step=1.0).__next__))
+            stack.enter_context(patch.object(validator.Progress, 'idle', return_value=10**6))
+            stack.enter_context(patch.object(validator.subprocess, 'Popen', side_effect=process))
+            stack.enter_context(patch.object(validator.signal, 'signal'))
+            said = io.StringIO()
+            stack.enter_context(contextlib.redirect_stdout(said))
+            stack.enter_context(contextlib.redirect_stderr(said))
+            try:
+                validator.node(SimpleNamespace(action='run', checkpoint_pin_checked=True), {'utb_genesis_id': 'g'})
+            finally:
+                self.said = said.getvalue()
+                self.network = json.loads((home/'network.json').read_text())
+
+    @staticmethod
+    def unanswering(calls=100):
+        """An authority that does not answer, long enough for a wait to report, then ends the test."""
+        def status(*_):
+            if next(count) >= calls:
+                raise RuntimeError('enough')
+            raise OSError('no answer')
+        count = itertools.count()
+        return lambda _: Mock(side_effect=status)
+
+    ROOT_AT_1 = {'root_status': lambda _: Mock(return_value={'activeEpoch': 1, 'follower': True}),
+                 'provision_scope': lambda _: Mock(return_value={'rootEpoch': 1, 'shardEpoch': 1})}
+
+    def test_a_service_that_exits_during_the_authority_wait_ends_it(self):
+        def authority_status(children):
+            def status(*_):
+                children['root'].poll.return_value = 1
+                raise OSError('no authority yet')
+            return Mock(side_effect=status)
+        with self.assertRaisesRegex(RuntimeError, 'root exited with status 1'):
+            self.first_start(authority_status=authority_status,
+                             root_status=lambda _: Mock(return_value={'activeEpoch': 1, 'follower': True}),
+                             provision_scope=lambda _: Mock(return_value={'rootEpoch': 1, 'shardEpoch': 1}))
+
+    def test_a_root_past_the_first_starts_epoch_ends_the_scope_wait(self):
+        with self.assertRaisesRegex(RuntimeError, 'past the epoch 1 .*--root-epoch is dropped'):
+            self.first_start(root_status=lambda _: Mock(return_value={'activeEpoch': 2, 'follower': True}))
+        # the next start asks the registry instead of reading the same stale number again
+        self.assertEqual({'rpc': 'public', 'rootEpoch': None}, self.network)
+
+    def test_stored_numbers_the_chain_has_passed_do_not_reach_the_authority(self):
+        chain = {'root_status': lambda _: Mock(return_value={'activeEpoch': 4, 'follower': True}),
+                 'registry_root_epoch': lambda _: Mock(return_value=4),
+                 'command': lambda _: Mock(return_value=SimpleNamespace(stdout='{"rootEpoch": 4, "shardEpoch": 6}'))}
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            with self.assertRaisesRegex(RuntimeError, 'past the epoch 2'):
+                self.first_start(home, stored={'rpc': 'public', 'rootEpoch': 2, 'shardEpoch': 3}, **chain)
+            with self.assertRaisesRegex(RuntimeError, 'linked'):
+                self.first_start(home, link_authority=lambda _: Mock(side_effect=RuntimeError('linked')), **chain)
+            self.assertEqual({'rootEpoch': 4, 'shardEpoch': 7}, json.loads((home/'authority-scope.json').read_text()))
+
+    def test_the_first_starts_authority_wait_says_to_start_the_container(self):
+        for checkpoint in (False, True):
+            with self.subTest(checkpoint=checkpoint), self.assertRaisesRegex(RuntimeError, 'enough'):
+                self.first_start(checkpoint=checkpoint, authority_status=self.unanswering(), **self.ROOT_AT_1)
+            self.assertIn('the long-lived authority container (start the authority container if it is not running)', self.said)
+
+    def test_no_wait_says_to_start_an_authority_whose_lifetime_started(self):
+        # before the fingerprint was recorded (first start) and after it (restarts): a lost one must not be started again
+        for checkpoint, linked in itertools.product((False, True), (False, True)):
+            with self.subTest(checkpoint=checkpoint, linked=linked), tempfile.TemporaryDirectory() as d:
+                home = Path(d)
+                (home/'authority').mkdir()
+                (home/'authority/lifetime').write_text('fail-stop')
+                if linked:
+                    (home/'authority/fingerprint').write_text('f')
+                with self.assertRaisesRegex(RuntimeError, 'enough'):
+                    # a restart that is not a checkpoint voter's outlives the authority wait and goes on to the shard node
+                    shard = {} if checkpoint else {'shard_command': lambda _: Mock(side_effect=RuntimeError('enough'))}
+                    self.first_start(home, checkpoint=checkpoint, authority_status=self.unanswering(), **shard, **self.ROOT_AT_1)
+                self.assertIn('waiting for the ', self.said)
+                self.assertNotIn('start the authority container', self.said)
+
+    def test_a_missed_target_epoch_ends_the_wait_although_blocks_arrive(self):
+        clock = itertools.count(step=1.0)
+        with tempfile.TemporaryDirectory() as d, patch.object(validator, 'HOME', Path(d)), \
+                patch.object(validator, 'checkpoint_start', return_value=Path(d)), patch.object(validator, 'read', return_value={}), \
+                patch.object(validator, 'checkpoint_scope', return_value={'rootEpoch': 8}), \
+                patch.object(validator, 'local_height', side_effect=itertools.count()), \
+                patch.object(validator.time, 'sleep'), patch.object(validator.time, 'monotonic', side_effect=lambda: next(clock)), \
+                patch('sys.stderr', new_callable=io.StringIO), self.assertRaisesRegex(RuntimeError, 'timed out waiting'):
+            validator.advance(7)
 
 
 class ValidatorContainer(unittest.TestCase):
@@ -1726,7 +1920,7 @@ class ValidatorContainer(unittest.TestCase):
                 self.assertEqual(args[:2], ('q3', 'shard-conf'))
                 Path(args[args.index('--out') + 1]).write_text(json.dumps({'epoch':2, 'validators':[info]}))
 
-            def wait(description, read_value, *, limit):
+            def wait(description, read_value, limit=None, **_):
                 self.assertEqual(description, 'committee membership after recovery activated')
                 self.assertEqual(limit, recovery_election.WAIT_SECONDS)
                 self.assertEqual(json.loads(journal.read_text()), {'phase':'activated', **rec})
@@ -2377,7 +2571,7 @@ class LeavingValidator(unittest.TestCase):
         for rc in (0, 1, 'timeout'):
             with tempfile.TemporaryDirectory() as d, patch.object(validator, 'HOME', Path(d)), patch.object(validator, 'lock', lock), \
                     patch.object(validator, 'stream', side_effect=stream) as streamed, patch('builtins.print') as printed, \
-                    patch.object(validator.subprocess, 'run', return_value=SimpleNamespace(returncode=0)):
+                    patch.object(validator, 'command', return_value=SimpleNamespace(returncode=0)):
                 a = SimpleNamespace(yes=True, claim=True, check_stop=False)
                 if rc:
                     with self.assertRaises(RuntimeError) as raised:
@@ -2403,16 +2597,16 @@ class LeavingValidator(unittest.TestCase):
             for rc in (0, 1):
                 with self.subTest(claim=claim, rc=rc), tempfile.TemporaryDirectory() as d, patch.object(validator, 'HOME', Path(d)), \
                         patch.object(validator, 'lock', lock), patch.object(validator, 'stream', return_value=0) as streamed, \
-                        patch.object(validator.subprocess, 'run', return_value=SimpleNamespace(returncode=rc)) as run, patch('builtins.print') as printed:
+                        patch.object(validator, 'command', return_value=SimpleNamespace(returncode=rc)) as run, patch('builtins.print') as printed:
                     a = SimpleNamespace(yes=claim, claim=claim, check_stop=not claim)
                     if rc:
                         with self.assertRaisesRegex(RuntimeError, 'keep the node and authority containers running'):
                             validator.leave(a, {})
                     else:
                         validator.leave(a, {})
-                    self.assertEqual(run.call_args.args[0], [validator.BINARIES['ubft'], 'validator', 'exit', '--check-stop', '--root-rpc', validator.ROOT,
-                                                             '--execution', validator.EXECUTION, '--trust-base',
-                                                             str(validator.RELEASE/'trust-base.json')])
+                    self.assertEqual(list(run.call_args.args), [validator.BINARIES['ubft'], 'validator', 'exit', '--check-stop', '--root-rpc',
+                                                                validator.ROOT, '--execution', validator.EXECUTION, '--trust-base',
+                                                                validator.RELEASE/'trust-base.json'])
                     self.assertEqual(streamed.called, claim, 'the check alone sends no transaction')
                     stop = any(validator.STOP_CONTAINERS in str(c.args[0]) for c in printed.call_args_list if c.args)
                     self.assertEqual(stop, rc == 0)
@@ -2524,6 +2718,39 @@ class JoinInOneRun(unittest.TestCase):
                 (args,) = calls
                 self.assertEqual(args[args.index('--bond') + 1] if '--bond' in args else None, amount and amount * 10**18)
 
+    def test_a_chosen_bond_follows_the_generations_vote_unit_and_minimum(self):
+        class Stop(Exception):
+            pass
+        release = self.home/'plan-release'
+        release.mkdir()
+        governed = {'pos': {'bondUnit': str(10 * 10**18), 'minBond': str(100 * 10**18)}}
+        for plan, bond, accepted in ((governed, 110, True), (governed, 105, False), (governed, 90, False),
+                                     (None, 200, True), (None, 110, False)):
+            with self.subTest(plan=bool(plan), bond=bond), patch.object(validator, 'RELEASE', release), \
+                    patch.object(validator, 'wait_for', side_effect=Stop):
+                (release/'vr-input.json').unlink(missing_ok=True)
+                if plan:
+                    (release/'vr-input.json').write_text(json.dumps(plan))
+                (self.home/'join.json').unlink(missing_ok=True)
+                with self.assertRaisesRegex(*((Stop, '') if accepted else (ValueError, '--bond is at least'))):
+                    validator.join(SimpleNamespace(yes=True, bond=bond), {})
+                self.assertEqual((self.home/'join.json').exists(), accepted, 'a refused bond records nothing')
+
+    def test_a_plan_without_a_minimum_and_stake_above_the_voting_ceiling(self):
+        class Stop(Exception):
+            pass
+        release = self.home/'plan-release'
+        release.mkdir()
+        unit_only = {'qualityProfile': 1, 'pos': {'bondUnit': str(10 * 10**18)}}
+        for bond, noted in ((10, False), (200, False), (210, True)):
+            with self.subTest(bond=bond), patch.object(validator, 'RELEASE', release), patch.object(validator, 'wait_for', side_effect=Stop), \
+                    patch('builtins.print') as said:
+                (release/'vr-input.json').write_text(json.dumps(unit_only))
+                (self.home/'join.json').unlink(missing_ok=True)
+                with self.assertRaises(Stop):   # accepted: one unit is the minimum
+                    validator.join(SimpleNamespace(yes=True, bond=bond), {})
+                self.assertEqual(any('does not count for voting' in str(c) for c in said.call_args_list), noted)
+
     def test_the_bond_of_a_started_join_is_fixed(self):
         for phase in ('applying', 'electing', 'activation', 'activated'):
             for recorded in (None, 300):
@@ -2590,11 +2817,11 @@ class JoinInOneRun(unittest.TestCase):
         removed = {'member': False, 'nextStep': 'it can apply again now'}
         (args,) = self.rejoin(status=removed)
         self.assertEqual(args[:4], ('handoff-ubft', 'validator', 'apply', '--pin-pos-policy'))
-        self.assertEqual(args[5:], ())
+        self.assertEqual(args[5:], ('--root-rpc', validator.ROOT))
         (args,) = self.rejoin(status=removed, resume_paused=True)
-        self.assertEqual(args[5:], ('--resume-paused',))
+        self.assertEqual(args[5:], ('--root-rpc', validator.ROOT, '--resume-paused'))
         (args,) = self.rejoin(status=removed, certified=True)
-        self.assertEqual(args[5:], ('--follower-until-elected',))
+        self.assertEqual(args[5:], ('--root-rpc', validator.ROOT, '--follower-until-elected'))
         with self.assertRaisesRegex(RuntimeError, 'did not apply again'):
             self.rejoin(status=removed, returncode=1)
 

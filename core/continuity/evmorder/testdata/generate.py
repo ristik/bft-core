@@ -39,6 +39,18 @@ def vectors():
     for label, slot in [('new-assignment',0),('block',1),('timeout',2),('impossible',3),('reissue',3),('cancelled-attempt',3),('root-only',3),('key-change',3)]:
         data['transitions'].append({'case':label,'partition':p,'shard':shard.hex(),'epoch':str(e),'start':str(start),'round':str(start+slot),'ids':ids,'leader':expected[slot]})
     data['transitions'].append({'case':'handoff','partition':p,'shard':shard.hex(),'epoch':str(e+1),'start':str(start+4),'round':str(start+4),'ids':ids[1:]+[f'{1234:016x}'],'leader':after[0]})
+    # Slots in which some seats are passed over: the next remaining seat of the same cycle leads.
+    data['passedOver'] = []
+    for n, out in ((4, (1,)), (5, (0, 3)), (7, (2, 4)), (16, (1, 5, 6, 11, 15))):
+        ids = [f'{i:016x}' for i in range(1, n+1)]
+        full = order(8, bytes.fromhex('80'), 5, ids, 3)
+        without = [ids[i] for i in out]
+        leaders = []
+        for slot in range(len(full)):
+            cycle = full[slot//n*n:slot//n*n+n]
+            turned = cycle[slot % n:] + cycle[:slot % n]
+            leaders.append([i for i in turned if i not in without][0])
+        data['passedOver'].append({'seats':ids,'partition':8,'shard':'80','epoch':'5','start':'9','without':without,'leaders':leaders})
     return json.dumps(data, indent=2)+'\n'
 
 

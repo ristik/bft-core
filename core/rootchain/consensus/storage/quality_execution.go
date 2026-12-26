@@ -146,11 +146,11 @@ func qualityMembers(ids []assignment.Identity, conf *types.PartitionDescriptionR
 // qualityContext is immutable and shared across branches in the same
 // verified root and shard assignment. Only each branch's live window is copied.
 type qualityContext struct {
-	profile         quality.Profile
-	assignment      *quality.Assignment
-	root            QualityRoot
-	rootIDs, evmIDs map[string]uint64
-	committee       []string
+	profile    quality.Profile
+	assignment *quality.Assignment
+	root       QualityRoot
+	rootIDs    map[string]uint64
+	committee  []string
 }
 
 type qualityStep struct {
@@ -168,7 +168,7 @@ func newQualityContext(profile quality.Profile, root QualityRoot, orch Orchestra
 	if len(root.Members) != len(members) {
 		return nil, quality.ErrMismatch
 	}
-	ctx := &qualityContext{profile: profile, assignment: a, root: root, rootIDs: make(map[string]uint64, len(members)), evmIDs: make(map[string]uint64, len(members))}
+	ctx := &qualityContext{profile: profile, assignment: a, root: root, rootIDs: make(map[string]uint64, len(members))}
 	projection := make(map[string]*types.NodeInfo, len(root.Members))
 	for _, v := range root.Members {
 		if v == nil {
@@ -182,9 +182,7 @@ func newQualityContext(profile quality.Profile, root QualityRoot, orch Orchestra
 		if v == nil || v.Stake != m.Weight || !bytes.Equal(v.SigKey, m.RootKey) {
 			return nil, quality.ErrMismatch
 		}
-		id := binary.BigEndian.Uint64(m.ID[24:])
-		ctx.rootIDs[m.RootNodeID] = id
-		ctx.evmIDs[m.EVMNodeID] = id
+		ctx.rootIDs[m.RootNodeID] = binary.BigEndian.Uint64(m.ID[24:])
 	}
 	slices.Sort(ctx.committee)
 	return ctx, nil
@@ -261,7 +259,11 @@ func startQuality(parent *ExecutedBlock, block *rctypes.BlockData, next *ShardSt
 			return nil, err
 		}
 		ring.Records = ring.Records[:1]
-		step.state, err = quality.NewState(p, block.Epoch, a)
+		if genesis {
+			step.state, err = quality.NewState(p, block.Epoch, a)
+		} else {
+			step.state, err = succeedingQuality(oldRing, prior, next.States[key], p, block.Epoch, a, orchestration, configs[key])
+		}
 	} else {
 		if oldRing == nil || oldRing.Service == nil {
 			return nil, quality.ErrMissing
@@ -275,6 +277,17 @@ func startQuality(parent *ExecutedBlock, block *rctypes.BlockData, next *ShardSt
 		}
 	}
 	if err != nil {
+		return nil, err
+	}
+	// A replayed child may already hold the next authorization. Its leader is
+	// compared after the resolution, the parent's here.
+	authorized := next.States[key]
+	if !reset {
+		started := *authorized
+		started.TR = prior.TR
+		authorized = &started
+	}
+	if err = authorized.checkEVMLeader(step.state); err != nil {
 		return nil, err
 	}
 	if reset {
@@ -352,6 +365,37 @@ func startQuality(parent *ExecutedBlock, block *rctypes.BlockData, next *ShardSt
 	return step, nil
 }
 
+// succeedingQuality opens the windows of a new root epoch. What the closing
+// state knows about faulty members carries over to those that stay.
+func succeedingQuality(closing *rctypes.LeaderState, prior, next *ShardInfo, p quality.Profile, epoch uint64, a *quality.Assignment, orchestration Orchestration, conf *types.PartitionDescriptionRecord) (*quality.State, error) {
+	if closing == nil || closing.Service == nil {
+		return nil, quality.ErrMissing
+	}
+	same := prior.TR.Epoch == next.TR.Epoch
+	old := a
+	if !same {
+		history, ok := orchestration.(derivedHistory)
+		if !ok {
+			return nil, ErrAssignmentHistory
+		}
+		oldConf, err := history.ShardConfigByEpoch(conf.PartitionID, conf.ShardID, prior.TR.Epoch)
+		if err != nil {
+			return nil, err
+		}
+		if oldConf == nil {
+			return nil, ErrAssignmentHistory
+		}
+		if old, _, err = qualityCommittee(orchestration, oldConf); err != nil {
+			return nil, err
+		}
+	}
+	state, err := quality.DecodeState(closing.Service, p, closing.Epoch, old)
+	if err != nil {
+		return nil, fmt.Errorf("closing quality state: %w", err)
+	}
+	return state.Reset(p, epoch, a, same)
+}
+
 func (s *qualityStep) snapshot(shard *ShardInfo, round uint64) error {
 	summary, err := s.state.Summary(shard.TR.Epoch, round).Encode()
 	if err != nil {
@@ -373,14 +417,17 @@ func (s *qualityStep) resolve(shard *ShardInfo, reason rctypes.IRChangeReason, r
 	default:
 		return errors.New("unknown quality resolution")
 	}
-	leader, err := shard.selectLeader(shard.TR.Round)
+	if shard.AssignmentStart == 0 {
+		return quality.ErrMismatch
+	}
+	leader, owner, err := shard.evmLeader(s.state)
 	if err != nil {
 		return err
 	}
-	if shard.AssignmentStart == 0 || leader != shard.TR.Leader {
+	if leader.NodeID != shard.TR.Leader {
 		return quality.ErrMismatch
 	}
-	if err := s.state.ApplyEVMResolution(kind, s.evmIDs[leader]); err != nil {
+	if err := s.state.ApplyEVMResolution(kind, leader.ID, owner.ID); err != nil {
 		return err
 	}
 	return s.snapshot(shard, round)

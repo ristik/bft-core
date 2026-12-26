@@ -74,10 +74,20 @@ func initConsensusManager(t *testing.T, rootNet RootNet, opts ...Option) (*Conse
 // initConsensusManagerOver is initConsensusManager with the root's database wrapped by store (nil: the database itself).
 func initConsensusManagerOver(t *testing.T, rootNet RootNet, store func(storage.BoltDB) PersistentStore, opts ...Option) (*ConsensusManager, *testutils.TestNode, []*testutils.TestNode) {
 	rootNode := testutils.NewTestNode(t)
-	shardNodes, shardNodeInfos := testutils.CreateTestNodes(t, 3)
-	trustBase := trustbase.NewTrustBaseFromSigners(t, map[string]abcrypto.Signer{
+	cm, shardNodes := initConsensusManagerFor(t, rootNode, nil, rootNet, store, opts...)
+	return cm, rootNode, shardNodes
+}
+
+// initConsensusManagerFor is initConsensusManagerOver for a given root node, in a committee that also has the other roots.
+func initConsensusManagerFor(t *testing.T, rootNode *testutils.TestNode, others []*testutils.TestNode, rootNet RootNet, store func(storage.BoltDB) PersistentStore, opts ...Option) (*ConsensusManager, []*testutils.TestNode) {
+	rootSigners := map[string]abcrypto.Signer{
 		rootNode.PeerConf.ID.String(): rootNode.Signer,
-	})
+	}
+	for _, n := range others {
+		rootSigners[n.PeerConf.ID.String()] = n.Signer
+	}
+	shardNodes, shardNodeInfos := testutils.CreateTestNodes(t, 3)
+	trustBase := trustbase.NewTrustBaseFromSigners(t, rootSigners)
 	observe := testobservability.Default(t)
 
 	shardConf := &types.PartitionDescriptionRecord{
@@ -94,9 +104,6 @@ func initConsensusManagerOver(t *testing.T, rootNet RootNet, store func(storage.
 		EpochStart:      1,
 	}
 
-	rootSigners := map[string]abcrypto.Signer{
-		rootNode.PeerConf.ID.String(): rootNode.Signer,
-	}
 	rootDB, orchestration := createStorage(t, shardConf, rootSigners, observe)
 	rcDB := rootDB
 	if store != nil {
@@ -119,7 +126,7 @@ func initConsensusManagerOver(t *testing.T, rootNet RootNet, store func(storage.
 	)
 	require.NoError(t, err)
 
-	return cm, rootNode, shardNodes
+	return cm, shardNodes
 }
 
 func TestRecoveryProfile2ManagerRequiresHistoryAndRoutesVerification(t *testing.T) {
@@ -1407,6 +1414,17 @@ func Test_ConsensusManager_IsShardValidator(t *testing.T) {
 	for _, n := range shardNodes {
 		require.True(t, cm.IsShardValidator(partitionID, shardID, n.PeerConf.ID.String()), "a member of the installed configuration")
 	}
+	all, err := cm.ShardValidators()
+	require.NoError(t, err)
+	require.Len(t, all, len(shardNodes))
+	for _, n := range shardNodes {
+		require.Contains(t, all, n.PeerConf.ID.String())
+	}
+	cm.q3StagedEVM.Store(&stagedEVMMembers{epoch: cm.trustBase.Load().Epoch + 1, ids: map[string]struct{}{"next": {}}})
+	all, err = cm.ShardValidators()
+	require.NoError(t, err)
+	require.Contains(t, all, "next", "of the staged assignment")
+	require.Len(t, all, len(shardNodes)+1)
 	require.False(t, cm.IsShardValidator(partitionID, shardID, rootNode.PeerConf.ID.String()), "a root is not a member of the shard")
 	require.False(t, cm.IsShardValidator(partitionID, shardID, testutils.NewTestNode(t).PeerConf.ID.String()), "a stranger")
 	require.False(t, cm.IsShardValidator(partitionID+1, shardID, shardNodes[0].PeerConf.ID.String()), "an unknown shard has no members")
@@ -1998,6 +2016,7 @@ func Test_ConsensusManager_recoveryTipMustBeTheProposedBlock(t *testing.T) {
 		}()
 		// the durable vote state is monotonic: the node is set to the state it had before the vote of the setup
 		cm.safety.storage = &votedRoundStorage{SafetyStorage: cm.safety.storage, round: votedRound}
+		cm.pacemaker.Reset(ctx, cm.blockStore().GetHighQc().GetRound(), nil, nil) // it has not seen TC(3) either
 		mockNet.ResetSentMessages(network.ProtocolRootVote)
 		// round 4 extends QC(2), the proposal carries TC(3)
 		prop := &abdrc.ProposalMsg{Block: honest}

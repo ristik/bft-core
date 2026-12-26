@@ -20,6 +20,7 @@ import (
 )
 
 type retryRPC struct {
+	head           func() (uint64, error) // the node's head; nil: ahead of every block
 	t              *testing.T
 	sent           []*types.Transaction
 	nonceReads     int
@@ -65,6 +66,13 @@ func (s *retryRPC) CallContext(ctx context.Context, result any, method string, a
 				r.BlockHash = ethcommon.BigToHash(new(big.Int).SetUint64(uint64(r.BlockNumber) + 1))
 				*result.(**Receipt) = r
 			}
+		}
+	case "eth_blockNumber": // the head has every mined block (see AwaitHead)
+		*result.(*hexutil.Uint64) = 1 << 62
+		if s.head != nil {
+			head, err := s.head()
+			*result.(*hexutil.Uint64) = hexutil.Uint64(head)
+			return err
 		}
 	case "eth_getBlockByNumber":
 		tag := args[0].(string)
@@ -577,6 +585,27 @@ func TestResolveIsolatesAnArchiveFailureFromAnActiveAttempt(t *testing.T) {
 			require.Error(t, s.checkConsumed(old.Tx), "the unreadable archive's operation stays fenced")
 		})
 	}
+}
+
+func TestResolveRebroadcastRevertsAlreadyFinal(t *testing.T) {
+	s, plan, rpc := retrySender(t)
+	s, err := s.WithJournal(t.TempDir())
+	require.NoError(t, err)
+	defer s.CloseJournal()
+	rpc.finalizedNonce = 7
+	rpc.sendErr = errors.New("connection lost")
+	_, _, err = s.Send(t.Context(), plan)
+	require.ErrorIs(t, err, rpc.sendErr)
+	rpc.sendErr = nil
+	rpc.receipt = func(ethcommon.Hash) *Receipt {
+		if len(rpc.sent) == 2 {
+			return &Receipt{Status: 0, BlockNumber: 75}
+		}
+		return nil
+	}
+	_, err = s.ResolveJournal(t.Context())
+	require.ErrorContains(t, err, "reverted in block 75")
+	require.Nil(t, s.journal.pending)
 }
 
 func TestResolveRetainsRevertedAttemptUntilFinality(t *testing.T) {

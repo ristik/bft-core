@@ -24,8 +24,7 @@ reboot on a network you intend to keep. Design detail: [deploy/testnet/README.md
   9090 (Prometheus) bind host loopback only; never publish them or any validator port. Docker subnets
   172.30.88.0/24 and 172.30.89.0/24 must be free. DNS names, TLS certificates and hCaptcha keys come from the owner.
 
-**Keep root RPC private.** The root (and shard node) RPC address has no operator authentication of its own: `PUT /api/v1/trustbases` is
-unguarded and the `/api/v1/handoff/*` and `/api/v1/q3/*` endpoints only require a loopback TCP peer, which a reverse proxy on the same host defeats.
+**Keep root RPC private.** The root (and shard node) RPC address has no operator authentication of its own: the `/api/v1/handoff/*` and `/api/v1/q3/*` endpoints only require a loopback TCP peer, which a reverse proxy on the same host defeats.
 Bind it to loopback or an isolated operator network (the containers' internal Docker network, port not published); never publish it or
 proxy it through the public JSON-RPC gateway. The operator listeners bind to the generator's `--rpc-bind` (a loopback address, default `127.0.0.1`; owner decision Q25: operator access is loopback only; a non-loopback value is refused before any key is generated; the chosen value is `operator_rpc.bind` in `manifest.json` and in the roots' and shards' `--rpc-server-address`), so the start-up `WARN` "the root RPC address is not loopback ..." must NOT appear in a root or shard log: if it does, the generation is misconfigured, do not start it (`docker compose logs root1 shard1 | grep -i "not loopback"` must print nothing).
 What each endpoint can do if reached: [root-rpc-exposure.md](../root-rpc-exposure.md) ([#533](https://github.com/ristik/bft-core/issues/533)).
@@ -101,6 +100,37 @@ The default root target remains 450 ms. At startup, root `--target-block-interva
 strictly below 1.5 s. One missed leader can cost two timers, for collection and proposal. Several misses or a
 restart can pause commits for longer. Shard T2 still counts root rounds using the 900 ms block rate. At the
 default rate, 5 s, 18 s and 20 s correspond to 12, 41 and 45 rounds, respectively.
+
+**Silent roots.** With root reputation, a root doesn't wait for a proposer or collector it believes to be off. It sends its
+timeout vote on entering the round if two things hold: the newest max(8, n) certificates lack the member's vote, and the root itself
+has heard nothing from it for more than 2n rounds, with n roots. Once such votes exceed the fault allowance, the other roots
+join. A root whose last commit is more than 4n + 4 rounds old always waits for the timer.
+
+A root that changes epoch in its running process keeps this knowledge for members who stay with the same node ID and signing key. The
+last certificates of the old epoch then count too, and the start of the new epoch counts as a commit. Rounds skipped between
+the epochs don't count as silence. Any verified message from the member in the new epoch, or its vote in a new certificate, ends the
+suspicion. A new member, or one with a new key, gets a full observation window. So does everybody at a root that only followed the old
+epoch, because a follower gets no votes. If the committee shrinks, a carried silence is judged by the old, longer window.
+
+This is local to each root. It changes neither the leader schedule nor messages, blocks or state. A root that restarted or recovered its
+state starts without this knowledge: its certificates show who is missing from them, but not whether that root is off or just far away. If
+so many roots restart around an epoch change that those who remember don't exceed the fault allowance, a silent member costs full timeouts
+again until the others have learnt.
+
+**Faulty EVM leaders.** The roots pass over a validator when they name the next EVM leader. This starts after one failed EVM turn if the
+newest max(8, n) or more certificates also lack its root vote, and after two failed turns in a row if it still votes. The next
+validator in the cycle's order that isn't faulty leads instead. If the faulty ones exceed the fault allowance by weight, nobody is
+passed over and the count of failures starts again.
+
+- One successful block restores all turns. A vote alone doesn't clear the failures.
+- A validator whose root votes were missing leads again at its next own turn after its first vote in a certificate, if it failed only once. After more failures it waits for a trial like the voting ones.
+- A validator that votes gets a trial after 2, 4 and then 8 of its own turns passed over.
+- One without votes gets a trial after every 2 turns passed over with the test profile and every 8 with the main profile, because a distant one may work although its votes arrive too late.
+
+All roots decide this from the same agreed record, and it carries over to the next epoch for members with the same IDs and keys. The
+root logs `EVM round N: validator X is passed over, Y leads`. In the validator summary, turns passed over count as turns without
+success at once if the validator's root votes are missing, so a dead validator is replaced as soon as if it had lost them all. If it
+votes, they count only when its next trial has failed too. The next success deletes them.
 
 **Measured range.** In private four- and sixteen-root trials with 1,500 warm rounds per case, the 3 s timer
 had no false timeout at 0 or 150 ms one way, with one distant root or all links delayed, 10% normal jitter

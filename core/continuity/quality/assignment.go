@@ -61,13 +61,15 @@ type Assignment struct {
 	total    uint64
 	preimage []byte
 	digest   [32]byte
+	// credentials identify a member by identity, nodes and keys, without its weight.
+	credentials [][32]byte
 }
 
 func NewAssignment(members []continuity.Member) (*Assignment, error) {
 	if len(members) < MinMembers || len(members) > MaxMembers {
 		return nil, fmt.Errorf("%w: assignment size %d", ErrBounds, len(members))
 	}
-	a := &Assignment{ids: make([]uint64, len(members)), weights: make([]uint64, len(members))}
+	a := &Assignment{ids: make([]uint64, len(members)), weights: make([]uint64, len(members)), credentials: make([][32]byte, len(members))}
 	rows := make(canonicalcbor.Array, len(members))
 	keys := make(map[string]bool, 2*len(members))
 	nodes := make(map[string]bool, 2*len(members))
@@ -96,7 +98,9 @@ func NewAssignment(members []continuity.Member) (*Assignment, error) {
 		}
 		a.ids[i], a.weights[i] = id, m.Weight
 		a.total += m.Weight
-		rows[i] = canonicalcbor.Array{canonicalcbor.Bytes(m.ID[:]), canonicalcbor.Bytes(m.RootNodeID), canonicalcbor.Bytes(m.RootKey), canonicalcbor.Bytes(m.EVMNodeID), canonicalcbor.Bytes(m.EVMKey), canonicalcbor.Uint(m.Weight)}
+		row := canonicalcbor.Array{canonicalcbor.Bytes(m.ID[:]), canonicalcbor.Bytes(m.RootNodeID), canonicalcbor.Bytes(m.RootKey), canonicalcbor.Bytes(m.EVMNodeID), canonicalcbor.Bytes(m.EVMKey)}
+		a.credentials[i] = sha256.Sum256(canonicalcbor.Marshal(row))
+		rows[i] = append(row, canonicalcbor.Uint(m.Weight))
 	}
 	a.preimage = canonicalcbor.Marshal(rows)
 	a.digest = sha256.Sum256(a.preimage)

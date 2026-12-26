@@ -16,7 +16,7 @@ func (p *lastCRPipeline) commitUCs(s *BlockStore, round uint64) ([]*certificatio
 		_, err := p.add(s, round+1, round)
 		require.NoError(p.t, err)
 	}
-	return s.tree().Commit(certOf(p.t, s, round+1))
+	return s.tree().Commit(pipelineCert(p.t, s, round+1))
 }
 
 // Freeze/suppression (#475): a commit whose block and previous root both hold the committed handoff control record of the same epoch
@@ -57,7 +57,7 @@ func TestCommittedControlSuppressesTheResponseAndKeepsThePair(t *testing.T) {
 
 	// a certification after the suppression (a block that no longer carries the same-epoch committed record) propagates normally
 	tr := tip.ShardState.States[p.f.shard].TR // the executed repeat moved the technical record; the pair itself did not
-	certifying, err := p.add(s, tip.GetRound()+1, tip.GetRound(), p.proof(tip, reqOpts{round: tr.Round, epoch: tr.Epoch, timestamp: 1_000 + repeat.GetRound()}, p.members()...))
+	certifying, err := p.add(s, tip.GetRound()+1, tip.GetRound(), p.proof(tip, reqOpts{round: tr.Round, epoch: tr.Epoch, timestamp: pipelineTime(repeat.GetRound())}, p.members()...))
 	require.NoError(t, err)
 	require.Contains(t, certifying.ShardState.Changed, p.f.shard)
 	ucs, err = p.commitUCs(s, certifying.GetRound())

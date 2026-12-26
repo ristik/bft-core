@@ -59,7 +59,18 @@ class WeightedRosterTest(unittest.TestCase):
             with self.subTest(name=name, flags=flags):
                 self.assertIn(error, self.generate(name, '--vr-pos', '--governed-genesis', '--quality-profile', '1', *flags))
 
+    def test_first_joiner_enrolls_in_the_genesis_epoch(self):
+        genesis = {'rootEpoch': 1, 'shardEpoch': 0}
+        self.enroll_first([genesis], root_epoch=1, shard_epoch=0)
+
     def test_boundary_enrollment_provisions_the_successor_of_the_installed_shard_epoch(self):
+        self.enroll_first([
+            {'rootEpoch': 2, 'shardEpoch': 0},  # The first enrollment probe still sees the handoff's older shard input.
+            {'rootEpoch': 2, 'shardEpoch': 1},  # The installed shard configuration now certified an input.
+        ], root_epoch=2, shard_epoch=1)
+
+    def enroll_first(self, certificates, root_epoch, shard_epoch):
+        """Run the rehearsal until the first joiner's authority starts. Another read of a certificate fails."""
         class AuthorityStarted(Exception):
             pass
 
@@ -77,15 +88,10 @@ class WeightedRosterTest(unittest.TestCase):
                 'root5': {'entrypoint': ['ubft']},
                 'ureth5': {'entrypoint': ['ureth', '--log.file.max-files', '3']},
             }}))
-            handoff_uc = {'rootEpoch': 2, 'shardEpoch': 0}
-            uc = Mock(side_effect=[
-                handoff_uc,  # The rehearsal observes the root epoch change.
-                handoff_uc,  # The first enrollment probe still sees the handoff's older shard input.
-                {'rootEpoch': 2, 'shardEpoch': 1},  # The installed shard configuration now certified an input.
-            ])
+            uc = Mock(side_effect=certificates)
 
             def fetch(_service, _group, query, *_flags):
-                return b'{"epoch": 1}' if query == 'shard-conf' else b'{}'
+                return json.dumps({'epoch': shard_epoch}).encode() if query == 'shard-conf' else b'{}'
 
             def wait(message, probe, _seconds):
                 for _ in range(2):
@@ -98,19 +104,22 @@ class WeightedRosterTest(unittest.TestCase):
                 if args[-1] != 'authority5':
                     return
                 entry = json.loads(override.read_text())['services']['authority5']['entrypoint']
-                self.assertEqual(entry[entry.index('--shard-epoch') + 1], '2')
-                self.assertEqual(entry[entry.index('--root-epoch') + 1], '2')
+                self.assertEqual(entry[entry.index('--shard-epoch') + 1], str(shard_epoch + 1))
+                self.assertEqual(entry[entry.index('--root-epoch') + 1], str(root_epoch))
                 self.assertIn('--pending-join-scope', entry)
-                self.assertEqual(uc.call_count, 3)
-                rec.fetch.assert_any_call('root1', 'q3', 'shard-conf', '--root-rpc', 'root', '--epoch', '1')
+                self.assertEqual(uc.call_count, len(certificates))
+                rec.fetch.assert_any_call('root1', 'q3', 'shard-conf', '--root-rpc', 'root', '--epoch', str(root_epoch - 1))
                 raise AuthorityStarted
 
+            (gen / 'network').mkdir(exist_ok=True)
+            (gen / 'network/vr-input.json').write_text(json.dumps({'pos': {'bondUnit': str(10 * 10**18)},
+                'identities': [{'rootNodeID': f'root{i}', 'principal': str(100 * 10**18)} for i in range(1, 5)]}))
             r = SimpleNamespace(gen=gen, ubft='ubft', evidence=gen / 'evidence', members=list,
                                 manifest={'chain_id': 3, 'genesis_hash': 'genesis', 'pos': {'cadence_seconds': 300}},
                                 expect=lambda ok, msg: self.assertTrue(ok, msg), wait=wait, rescan=Mock())
-            rec = SimpleNamespace(i=1, root_rpc='root', root_view=Mock(return_value={'activeEpoch': 2}),
+            rec = SimpleNamespace(i=1, root_rpc='root', root_view=Mock(return_value={'activeEpoch': root_epoch}),
                                   verified_uc=uc, fetch=Mock(side_effect=fetch), dc=compose, deployment={'registry': 'vr'},
-                                  exec=Mock(return_value=SimpleNamespace(stdout=json.dumps(handoff_uc))))
+                                  exec=Mock(return_value=SimpleNamespace(stdout=json.dumps(certificates[0]))))
             m = vr_exactk_member
             with patch.object(m.joiner_lib, 'prepare', return_value={'index': 5, 'evm': 'evm5'}), \
                  patch.object(m.subprocess, 'run'), patch.object(m.shutil, 'copyfile'), \
@@ -213,6 +222,26 @@ class WeightedRosterTest(unittest.TestCase):
         shard['validators'][0]['stake'] = 1
         with self.assertRaisesRegex(AssertionError, 'installed shard weights'):
             vr_weighted_roster.assert_weights(r, seats, election, root, shard)
+
+    def test_the_wait_for_votes_ignores_the_entry_epoch_and_other_weights(self):
+        rehearsal = object.__new__(vr_weighted_roster.Rehearsal)
+        rehearsal.budget = 1
+        seen = [(4, 14), (5, 10), (6, 14)]
+
+        def poll(_label, node, want_member):
+            self.assertTrue(want_member)
+            epoch, stake = seen.pop(0)
+            return epoch, {'validators': [{'nodeId': 'evm1', 'stake': 10}, {'nodeId': node['evm'], 'stake': stake}]}
+
+        def wait(_label, probe, _seconds, **_kwargs):
+            while seen:
+                if value := probe():
+                    return value
+            self.fail('no epoch matched')
+
+        rehearsal.poll_roster, rehearsal.r = poll, SimpleNamespace(wait=wait)
+        epoch, _ = rehearsal.poll_votes({'index': 7, 'evm': 'evm7'}, 4, 14)
+        self.assertEqual((epoch, seen), (6, []))
 
     def test_leaver_stop_requires_fresh_shard_and_root_progress(self):
         with tempfile.TemporaryDirectory() as work:

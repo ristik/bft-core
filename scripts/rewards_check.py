@@ -267,8 +267,10 @@ def replay_check(a):
     count = c.raw(a.policy, "currentPolicyID()")[0]
     snaps = [(0, 0)]   # index 0 unused
     for i in range(1, count + 1):
-        w = c.raw(a.policy, "snapshotAt(uint32)", i)   # Policy (10 words), rewardRate, hash, effectiveProgress, effectiveTime
-        snaps.append((w[12], w[10]))
+        w = c.raw(a.policy, "snapshotAt(uint32)", i)
+        # Both policy versions end with rewardRate, hash, effectiveProgress, effectiveTime.
+        need(len(w) in (14, 15), "unexpected governance snapshot length")
+        snaps.append((w[-2], w[-4]))
     start = c.raw(a.pool, "START()")[0]
     events = fetch_events(a, c)
     state = replay(events, segments, members_of, start, snaps, a.initial_funding)

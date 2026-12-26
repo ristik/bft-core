@@ -31,6 +31,7 @@ HASH = re.compile(r'0x[0-9a-fA-F]{64}')
 QUANTITY = re.compile(r'0x(?:0|[1-9a-fA-F][0-9a-fA-F]{0,15})')
 BRIDGE_PREFLIGHT = {'eth_call', 'eth_estimateGas'}
 LOOKUP_HASH_FIELD = {'eth_getTransactionReceipt': 'transactionHash', 'eth_getTransactionByHash': 'hash'}
+HISTORY_PROOF, HISTORY_NOT_READY = 'unicity_getBlockHistoryProofV1', -32002
 STATE_READS = {'eth_getBalance', 'eth_getCode', 'eth_getTransactionCount', 'eth_call', 'eth_estimateGas'}
 
 
@@ -469,7 +470,8 @@ class Relay:
                     if covered and method in BRIDGE_PREFLIGHT and reply['error'].get('code') == 3:
                         error = reply
                         revert_height = heads.get(url, -1)
-                    elif covered and error is None:
+                    elif covered and (error is None or method == HISTORY_PROOF and reply['error'].get('code') == HISTORY_NOT_READY):
+                        # A node that still computes its block history can answer later, one without the first blocks never can.
                         error = reply
                     continue
                 result = reply['result']

@@ -65,6 +65,24 @@ func TestNearFutureRequestIsHeldThenCountedAfterTheCommit(t *testing.T) {
 	require.Len(t, certs[0].Requests, 3)
 }
 
+// A root that is one commit behind holds a request of every validator of a large shard.
+func TestNearFutureRequestsOfALargeShardAreAllHeld(t *testing.T) {
+	const validators = earlyRequestsPerShard + 8
+	f := newFixture(t, fxOpts{validators: validators})
+	nodes := make([]int, validators)
+	for i := range nodes {
+		nodes[i] = i
+	}
+	_, _, reqs := f.futureRequests(9, nodes...)
+	for _, r := range reqs {
+		require.NoError(t, f.submit(r))
+	}
+	require.Equal(t, validators, f.node.early.len())
+	f.setParent(1, f.pdr)
+	f.replay()
+	require.Len(t, f.certs(), 1)
+}
+
 // The certificate of the commit wakes the held requests through the node's own loops.
 func TestNearFutureRequestIsReplayedOnTheCertificate(t *testing.T) {
 	f := newFixture(t, fxOpts{})

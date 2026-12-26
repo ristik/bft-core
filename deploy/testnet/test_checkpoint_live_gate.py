@@ -7,6 +7,7 @@ store and signer custody.
 """
 import json
 import pathlib
+import tempfile
 import unittest
 from unittest import mock
 
@@ -84,70 +85,6 @@ class ReplacementCommand(unittest.TestCase):
             self.assertNotIn(flag, args)
         self.assertEqual(args[args.index('--address') + 1], '/ip4/0.0.0.0/tcp/8020')
         self.assertEqual(args[args.index('--rpc-server-address') + 1], '127.0.0.1:8022')
-
-    def test_the_suffix_sources_name_the_entities_this_gate_never_replaces(self):
-        import tempfile
-        g = gate(tempfile.mkdtemp())
-        g.r.n = 4
-        self.assertEqual(g.suffix_sources(start=False), [f'http://root{j}:{checkpoint_live_gate.SUFFIX_PORT}' for j in (1, 2, 3)])
-
-
-class SuffixSource(unittest.TestCase):
-    """--checkpoint-suffix-source arrives with the backfill work: a build without it must fail on the reconstruction, not on an unknown flag."""
-
-    def help_text(self, takes_flag):
-        text = 'Usage:\n  ubft root-node run [flags]\n\nFlags:\n      --home string\n'
-        return text + ('      --checkpoint-suffix-source strings\n' if takes_flag else '')
-
-    def launch_command(self, takes_flag):
-        import tempfile
-        g = gate(tempfile.mkdtemp())
-        done = mock.Mock(returncode=0, stdout=self.help_text(takes_flag), stderr='')
-        with mock.patch('subprocess.run', return_value=done) as run:
-            g.run_args = lambda home, **kw: []
-            g.launch('replacement', '/w/home')
-        return run.call_args.args[0]
-
-    def test_a_build_with_the_flag_gets_the_relay_urls(self):
-        command = self.launch_command(True)
-        self.assertIn('--checkpoint-suffix-source', command)
-        self.assertIn(f'http://root{1}:{checkpoint_live_gate.SUFFIX_PORT}', command)
-
-    def test_a_build_without_the_flag_is_not_given_it(self):
-        command = self.launch_command(False)
-        self.assertNotIn('--checkpoint-suffix-source', command)
-
-    def test_the_probe_asks_the_image_it_runs(self):
-        import tempfile
-        g = gate(tempfile.mkdtemp())
-        done = mock.Mock(returncode=0, stdout=self.help_text(True), stderr='')
-        with mock.patch('subprocess.run', return_value=done) as run:
-            self.assertTrue(g.suffix_flag())
-            self.assertTrue(g.suffix_flag())   # cached: one probe per stage, not one per launch
-        self.assertEqual(run.call_count, 1)
-        self.assertIn(g.image, run.call_args.args[0])
-
-    def test_a_flag_printed_on_stderr_is_still_found_and_a_failed_probe_fails_the_stage(self):
-        import tempfile
-        g = gate(tempfile.mkdtemp())
-        done = mock.Mock(returncode=0, stdout='', stderr=self.help_text(True))
-        with mock.patch('subprocess.run', return_value=done):
-            self.assertTrue(g.suffix_flag())
-        g = gate(tempfile.mkdtemp())
-        done = mock.Mock(returncode=1, stdout='', stderr='no such image')
-        with mock.patch('subprocess.run', return_value=done):
-            with self.assertRaisesRegex(RuntimeError, 'no such image'):
-                g.suffix_flag()
-
-    def test_the_marker_and_the_build_must_agree(self):
-        # fail closed both ways: an unmarked run needs the flag, and a marked run must not have it
-        cases = {(True, False): True, (False, True): True, (False, False): False, (True, True): False}
-        for (flag, marked), passes in cases.items():
-            with self.subTest(flag=flag, marked=marked):
-                ok, detail = checkpoint_live_gate.suffix_expectation(flag, marked)
-                self.assertEqual(ok, passes, detail)
-                self.assertTrue(detail)
-
 
 class ReferenceBracket(unittest.TestCase):
     """cp-reference brackets the status read between two incumbent reads: the chain commits a round a second and each read is a container run."""
@@ -418,11 +355,11 @@ class ReturningVotes(unittest.TestCase):
             g.chown = mock.Mock()
             g.chain_position = mock.Mock(return_value=((2, 480), False))
             g.launch = mock.Mock(side_effect=lambda *args, **kwargs: g.mark('replacement-started'))
-            g.suffix_flag = mock.Mock(return_value=True)
             g.wait_signed = mock.Mock(side_effect=[(2, 495), (3, 560)])
             g.wait_epoch_after = mock.Mock(return_value=(3, 550))
             replaying = {'epoch': 2, 'round': 496, 'voting': {'gate': True, 'voting': False, 'missing': 'duties'}}
-            ready = {'epoch': 2, 'round': 500, 'voting': {'gate': True, 'voting': True}}
+            ready = {'epoch': 2, 'round': 500, 'voting': {'gate': True, 'voting': True},
+                     'backfillSources': {'roots': 3, 'connected': 3, 'configured': 0}}
             g.checkpoint_status = mock.Mock(side_effect=[replaying, ready])
 
             with mock.patch.object(checkpoint_live_gate.shutil, 'copyfile'), \
@@ -563,8 +500,7 @@ class Boundary(unittest.TestCase):
                 calls.append(kw)
 
         for stage, expected in ((checkpoint_live_gate.cp_returning, {'boundary': checkpoint_live_gate.BOUNDARY}),
-                                (checkpoint_live_gate.cp_returning_crossing, {'boundary': 'previous'}),
-                                (checkpoint_live_gate.cp_returning_retry, {'hold_sources': True})):
+                                (checkpoint_live_gate.cp_returning_crossing, {'boundary': 'previous'})):
             calls.clear()
             with mock.patch.object(checkpoint_live_gate, 'LiveGate', lambda r: Recorder()):
                 stage(object())
@@ -633,7 +569,8 @@ class GenerationGateway(unittest.TestCase):
     def compose(self, directory, ports, number=0):
         gen = pathlib.Path(directory) / f'tn-cp-live-{number}'
         gen.mkdir()
-        (gen / 'compose.yaml').write_text('services:\n  rpc:\n    ports:\n' + ''.join(f'    - 127.0.0.1:{p}:8545\n' for p in ports))
+        (gen / 'compose.yaml').write_text(json.dumps({'name': gen.name, 'services': {
+            'rpc': {'ports': [f'127.0.0.1:{p}:8545' for p in ports]}}}))
         return gen
 
     def test_the_gateway_is_read_from_the_generation(self):
@@ -662,7 +599,7 @@ class GenerationGateway(unittest.TestCase):
             with mock.patch.dict('os.environ', {}, clear=True):
                 self.assertEqual(checkpoint_live_gate.require_private_gateway(gen), '127.0.0.1:9545')
                 self.assertEqual(os.environ['TN_PUBLIC_RPC'], '127.0.0.1:9545')   # the tools a stage spawns read this
-                self.assertEqual(rehearse.PUBLIC_RPC, '127.0.0.1:9545')          # rpc() reads its host at call time, not at import
+                self.assertFalse(hasattr(rehearse, 'PUBLIC_RPC'), 'the rehearsal has no host default at import')
                 self.assertEqual(rehearse.Rehearsal.rpc.__defaults__, (None,))
 
     def test_an_environment_naming_another_gateway_is_refused_not_overridden(self):
@@ -677,8 +614,7 @@ class GenerationGateway(unittest.TestCase):
                 self.assertEqual(checkpoint_live_gate.require_private_gateway(gen), '127.0.0.1:9545')
 
     def test_the_cli_instance_gets_the_gateway_not_an_imported_copy(self):
-        # the CLI runs rehearse.py as __main__: `import rehearse; rehearse.PUBLIC_RPC = ...` never reaches that instance, so the gateway is bound to
-        # the instance the stage is dispatched to as well
+        # the gateway is bound to the instance the stage is dispatched to, not to an imported module
         import rehearse, tempfile
         class Instance:
             rpc_host = '127.0.0.1:8545'
@@ -708,13 +644,146 @@ class GenerationGateway(unittest.TestCase):
         self.assertLess(body.index('refuse_unless_private(r)'), body.index('joiner_lib.prepare('))
 
 
+class PublishedEndpoints(unittest.TestCase):
+    """Every tool acting on a generation derives its own published ports and refuses a missing port or another network's address."""
+
+    def generation(self, directory, rpc=9545, faucet=9088, prometheus=10090):
+        import rehearse
+        gen = pathlib.Path(directory) / 'tn-x'
+        gen.mkdir()
+        (gen / 'manifest.json').write_text(json.dumps({'validators': 1, 'chain_id': 1, 'genesis_hash': '0x' + '00' * 32}))
+        (gen / 'compose.yaml').write_text(json.dumps({'name': 'tn-x', 'services': {
+            'rpc': {'ports': [f'127.0.0.1:{rpc}:8545']},
+            'faucet': {'ports': [f'127.0.0.1:{faucet}:8080']},
+            'prometheus': {'ports': [f'127.0.0.1:{prometheus}:9090']},
+        }}))
+        return gen
+
+    def test_offset_generation_uses_its_own_ports_without_environment(self):
+        import generation_ports
+        import observe
+        import rehearse
+        with tempfile.TemporaryDirectory() as d:
+            gen = self.generation(d)
+            with mock.patch.dict('os.environ', {}, clear=True):
+                self.assertEqual(generation_ports.resolve(gen, ('rpc', 'faucet', 'prometheus')),
+                                 {'rpc': '127.0.0.1:9545', 'faucet': '127.0.0.1:9088', 'prometheus': '127.0.0.1:10090'})
+                r = rehearse.Rehearsal(gen, pathlib.Path(d) / 'ev', 'cast')
+                self.addCleanup(r.log.close)
+                self.assertEqual((r.rpc_host, r.faucet), ('127.0.0.1:9545', '127.0.0.1:9088'))
+                seen = []
+                def get(host, path, body=None, timeout=10, headers=None):
+                    seen.append((host, path))
+                    return 200, '{"result":"0x7"}'
+                with mock.patch.object(observe, 'get', get), mock.patch('compose_guard.run', return_value=mock.Mock(stdout='')), \
+                        mock.patch.object(observe.shutil, 'disk_usage', return_value=mock.Mock(used=1, total=10)), \
+                        mock.patch.object(observe.subprocess, 'run', return_value=mock.Mock(stdout='')):
+                    sample = observe.collect(gen, type('T', (), {'entities': []})())
+                self.assertEqual(sample['gateway']['block'], 7)
+                self.assertIn(('127.0.0.1:9545', '/healthz'), seen)
+                self.assertIn(('127.0.0.1:9088', '/healthz'), seen)
+
+    def test_environment_naming_another_network_is_refused(self):
+        import generation_ports
+        import rehearse
+        with tempfile.TemporaryDirectory() as d:
+            gen = self.generation(d)
+            with mock.patch.dict('os.environ', {'TN_PUBLIC_RPC': '127.0.0.1:8545'}, clear=True):
+                with self.assertRaisesRegex(RuntimeError, 'own gateway'):
+                    generation_ports.resolve_port(gen, 'rpc')
+                with self.assertRaisesRegex(RuntimeError, 'own gateway'):
+                    rehearse.Rehearsal(gen, pathlib.Path(d) / 'ev', 'cast')
+            with mock.patch.dict('os.environ', {'TN_FAUCET': '127.0.0.1:8088'}, clear=True):
+                with self.assertRaisesRegex(RuntimeError, 'own faucet'):
+                    generation_ports.resolve_port(gen, 'faucet')
+            with mock.patch.dict('os.environ', {'TN_PUBLIC_RPC': 'http://127.0.0.1:9545/',
+                                                 'TN_FAUCET': '127.0.0.1:9088'}, clear=True):
+                self.assertEqual(generation_ports.resolve(gen), {'rpc': '127.0.0.1:9545', 'faucet': '127.0.0.1:9088'})
+
+    def test_generation_without_published_ports_stops_with_the_message(self):
+        import generation_ports
+        import rehearse
+        with tempfile.TemporaryDirectory() as d:
+            gen = pathlib.Path(d) / 'tn-none'
+            gen.mkdir()
+            (gen / 'manifest.json').write_text(json.dumps({'validators': 1, 'chain_id': 1, 'genesis_hash': '0x' + '00' * 32}))
+            (gen / 'compose.yaml').write_text(json.dumps({'name': 'tn-none', 'services': {}}))
+            with mock.patch.dict('os.environ', {}, clear=True):
+                with self.assertRaisesRegex(RuntimeError, 'publishes 0 JSON-RPC gateway ports'):
+                    generation_ports.resolve_port(gen, 'rpc')
+                with self.assertRaisesRegex(RuntimeError, 'publishes 0 JSON-RPC gateway ports'):
+                    rehearse.Rehearsal(gen, pathlib.Path(d) / 'ev', 'cast')
+            missing = pathlib.Path(d) / 'tn-missing'
+            missing.mkdir()
+            with self.assertRaisesRegex(RuntimeError, 'cannot be derived'):
+                generation_ports.resolve_port(missing, 'rpc')
+
+    def test_only_the_named_service_mapping_is_read(self):
+        import generation_ports
+        import public_routes
+        import rehearse
+        with tempfile.TemporaryDirectory() as d:
+            gen = self.generation(d)
+            def write(services):
+                (gen / 'compose.yaml').write_text(json.dumps({'name': gen.name, 'services': services}))
+            write({'rpc': {'ports': []}, 'other': {'environment': {'URL': 'http://127.0.0.1:8545:8545'}}})
+            with mock.patch.dict('os.environ', {}, clear=True):
+                with self.assertRaisesRegex(RuntimeError, 'refusing a run whose gateway is unknown'):
+                    generation_ports.resolve_port(gen, 'rpc')
+                with self.assertRaisesRegex(RuntimeError, 'refusing a run whose gateway is unknown'):
+                    rehearse.Rehearsal(gen, pathlib.Path(d) / 'ev', 'cast')
+            with self.assertRaises(SystemExit):
+                public_routes.upstreams(gen)
+            write({'faucet': {'ports': ['127.0.0.1:9088:8080']}})
+            with self.assertRaisesRegex(RuntimeError, 'refusing a run whose gateway is unknown'):
+                generation_ports.resolve_port(gen, 'rpc')
+            write({'rpc': {'ports': ['127.0.0.1:9545:8545']}, 'faucet': {'ports': []},
+                   'other': {'environment': {'URL': 'http://127.0.0.1:8088:8080'}}})
+            with self.assertRaisesRegex(RuntimeError, 'refusing a run whose faucet is unknown'):
+                generation_ports.resolve_port(gen, 'faucet')
+            write({'rpc': {'ports': ['127.0.0.1:9545:8545']}})
+            with self.assertRaisesRegex(RuntimeError, 'refusing a run whose faucet is unknown'):
+                generation_ports.resolve_port(gen, 'faucet')
+
+    def test_service_ports_need_one_complete_loopback_tcp_mapping(self):
+        import generation_ports
+        with tempfile.TemporaryDirectory() as d:
+            gen = self.generation(d)
+            for ports in (['127.0.0.1:0:8545'], ['127.0.0.1:65536:8545'], ['127.0.0.1:9545:8545/udp'],
+                          ['127.0.0.1:9545:8545', '127.0.0.1:9545:8545'], ['127.0.0.1:9545:8545', '127.0.0.1:9546:8545'],
+                          ['127.0.0.1:9545:8545', '[::1]:9545:8545'], ['127.0.0.1:9545:8546'],
+                          [{'target': 8545, 'published': 9545, 'host_ip': '127.0.0.1', 'protocol': 'tcp'}]):
+                with self.subTest(ports=ports):
+                    (gen / 'compose.yaml').write_text(json.dumps({'name': gen.name, 'services': {
+                        'rpc': {'ports': ports},
+                        'faucet': {'ports': ['127.0.0.1:9088:8080']},
+                        'prometheus': {'ports': ['127.0.0.1:10090:9090']},
+                    }}))
+                    with self.assertRaisesRegex(RuntimeError, 'refusing a run whose gateway is unknown'):
+                        generation_ports.resolve_port(gen, 'rpc')
+
+    def test_faucet_stage_resolves_its_address_before_starting_the_faucet(self):
+        import rehearse
+        with tempfile.TemporaryDirectory() as d:
+            gen = self.generation(d)
+            r = rehearse.Rehearsal(gen, pathlib.Path(d) / 'ev', 'cast')
+            self.addCleanup(r.log.close)
+            r.compose = mock.Mock()
+            r.wait = mock.Mock(side_effect=lambda what, probe, seconds: probe())
+            with mock.patch.dict('os.environ', {'TN_FAUCET': '127.0.0.1:8088'}, clear=True):
+                with self.assertRaisesRegex(RuntimeError, 'own faucet'):
+                    r.faucet_guard()
+            r.compose.assert_not_called()
+            r.wait.assert_not_called()
+
+
 class TheDispatchPreflight(unittest.TestCase):
     """bft-core#1589 review 5, P2 2: the private-run check has to happen before the first container, including from the dispatcher, which used to
     call only the reason function and carry on."""
 
     def test_rehearse_refuses_before_the_first_stage_runs(self):
         source = (HERE / 'rehearse.py').read_text()
-        body = source[source.index('checkpoint_stages = '):source.index("for instead in ('cp-returning-retry'")]
+        body = source[source.index('checkpoint_stages = '):source.index("if {'cp-returning', 'cp-returning-crossing'}")]
         self.assertIn('refuse_unless_private(r)', body)          # the whole guard, not just its reason
         self.assertNotIn('private_run_reason(r)', body)
         self.assertIn("p.error(", body)                          # and the refusal stops the run
@@ -950,6 +1019,49 @@ class QualificationBuild(unittest.TestCase):
             source = (HERE / name).read_text()
             self.assertNotIn('qual_ubft', source, name)
             self.assertNotIn('checkpointqual', source, name)
+
+
+
+class EpochChange(unittest.TestCase):
+    """An election that changes nothing starts no epoch, so the gate raises every stake before it waits for one."""
+
+    def gate(self, base, sent='sent: 0xabc', limit=500):
+        g = checkpoint_live_gate.LiveGate.__new__(checkpoint_live_gate.LiveGate)
+        g.gen, g.compose = pathlib.Path(base), {}
+        (g.gen / 'network').mkdir()
+        (g.gen / 'network/vr-input.json').write_text(json.dumps({'pos': {'bondUnit': '100'}}))
+        g.r = mock.Mock(manifest={'validators': 4, 'pos': {'registry': '0xff'}}, scrub=lambda text: text)
+        policy = [0] * 38
+        policy[18], policy[20] = 100, limit
+        g.r.call.return_value = '0x' + ''.join(f'{word:064x}' for word in policy)
+        g.r.wait = lambda what, probe, seconds, every: probe() or probe()
+        g.rec = mock.Mock()
+        g.rec.home = lambda j, name: f'home{j}'
+        g.rec.status = lambda j, home, auth: {'stake': {'live': str(100 * j)}}
+        g.rec.cli.return_value = mock.Mock(stdout=sent)
+        return g
+
+    def test_every_stake_is_raised_before_the_wait(self):
+        with tempfile.TemporaryDirectory() as base, mock.patch.object(checkpoint_live_gate.vr_recover, 'authority_dir', return_value='auth'):
+            g = self.gate(base)
+            g.chain_position = mock.Mock(side_effect=[((3, 90), False), ((4, 1), False)])
+            self.assertEqual(g.wait_epoch_after(3, 60), (4, 1))
+            self.assertEqual(sorted(c.args for c in g.rec.cli.call_args_list),
+                             [(j, f'home{j}', 'validator', 'top-up', '--amount', '100', '--expected-principal', str(100 * j)) for j in range(1, 5)])
+
+    def test_a_raise_over_the_voting_limit_is_refused_before_any_is_sent(self):
+        with tempfile.TemporaryDirectory() as base, mock.patch.object(checkpoint_live_gate.vr_recover, 'authority_dir', return_value='auth'):
+            g = self.gate(base, limit=499)
+            g.chain_position = mock.Mock()
+            with self.assertRaisesRegex(RuntimeError, 'validator 4 has a stake of 400 and the voting limit is 499'):
+                g.wait_epoch_after(3, 60)
+            g.rec.cli.assert_not_called()
+            g.chain_position.assert_not_called()
+
+    def test_a_raise_that_was_not_sent_fails(self):
+        with tempfile.TemporaryDirectory() as base, mock.patch.object(checkpoint_live_gate.vr_recover, 'authority_dir', return_value='auth'):
+            with self.assertRaisesRegex(RuntimeError, 'validator 1: the top-up was not sent'):
+                self.gate(base, sent='dry run: nothing sent').raise_stakes()
 
 
 if __name__ == '__main__':

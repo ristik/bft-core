@@ -142,7 +142,6 @@ offset=$((slot * 1000))
 faucet_net="172.30.$((240 + 2 * slot)).0/24"
 edge_net="172.30.$((241 + 2 * slot)).0/24"
 chain_id=$(python3 -c 'import secrets; print(1_000_000_000 + secrets.randbelow(999_999_999))')
-release=$(jq -er '.binary_sha256["unicity-reth"] | select(test("^[0-9a-f]{64}$"))' "$images")
 run=(sudo -n env "PATH=$PATH" "HOME=$HOME" PYTHONDONTWRITEBYTECODE=1 "PYTHONPATH=$pkg"
      "TN_PUBLIC_RPC=127.0.0.1:$((8545 + offset))" "TN_FAUCET=127.0.0.1:$((8088 + offset))")
 "${run[@]}" python3 - "$offset" <<'PY'
@@ -161,7 +160,7 @@ timeout -k 15s 15m "${run[@]}" python3 -u - "$shard_timeout_ms" \
     --out "$generation" --first-generation --validators 4 --chain-id "$chain_id" --port-offset "$offset" \
     --ubft "$bin/ubft" --b1genesis "$bin/b1genesis" --keygen "$bin/tn-keygen" --images "$images" \
     --vr-pos --utb --governed-genesis --quality-profile 1 --no-bridge-receipt-rule --pos-contracts "$contracts" \
-    --vr-fresh-measurement "$pkg/measurements/vr-hook-pos16-standing-independent.json" --vr-freeze-commit-release-digest "$release" \
+    --vr-fresh-measurement "$pkg/measurements/vr-hook-pos16-standing-independent.json" \
     --captcha-sitekey private-fixture --captcha-secret-file "$work/captcha-fixture" \
     --faucet-subnet "$faucet_net" --edge-subnet "$edge_net" --block-interval-ms "$shard_interval" \
     --pos-cadence-rounds "$cadence_rounds" --pos-cadence-seconds "$cadence_seconds" > "$evidence/generate.log" 2>&1 <<'PY'
@@ -212,7 +211,7 @@ done
 timeout -k 15s 14m "${run[@]}" python3 -u - "$generation" "$evidence/base" "$cast" <<'PY' > "$evidence/base.log" 2>&1
 import sys
 import subprocess
-from rehearse import PUBLIC_RPC, Rehearsal
+from rehearse import Rehearsal
 r = Rehearsal(*sys.argv[1:])
 # The funded payment driver never uses the faucet services. Keep participation
 # off until the observer has armed the gate.
@@ -223,7 +222,7 @@ try:
 except subprocess.CalledProcessError as error:
     print(error.stderr, file=sys.stderr)
     raise
-r.wait('the slot gateway to serve a pinned validator', lambda: r.http(PUBLIC_RPC, 'GET', '/healthz')[0] == 200, 300)
+r.wait('the slot gateway to serve a pinned validator', lambda: r.http(r.rpc_host, 'GET', '/healthz')[0] == 200, 300)
 r.identity()
 r.pos_smoke()
 PY

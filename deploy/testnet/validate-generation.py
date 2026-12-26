@@ -91,6 +91,7 @@ if a.generation:
     manifest = json.loads((g / 'manifest.json').read_text())
     try:
         utb_protocol.check_vr_quality(g / 'network', manifest.get('utb'))
+        utb_protocol.check_freeze_commit_expiry(g / 'network', manifest.get('utb'))
     except ValueError as error:
         p.error(str(error))
     network = json.loads((g / 'network/network.json').read_text())
@@ -194,6 +195,9 @@ with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
             document = json.loads((target/'manifest.json').read_bytes())
             evidence = json.loads((target/'network/governed-genesis.json').read_bytes())
             assert evidence['sources'] == document['artifacts']['sources'] == records['sources']
+            # a governed genesis always carries the automatic end of a frozen, uncommitted handover
+            params = json.loads((target/'network/full-shard-conf.json').read_bytes())['partitionParams']
+            assert params.get('genesis_freeze_commit_expiry_release_digest') == vr_genesis.freeze_commit_release_digest(a.ubft.resolve())
             return document
 
         # Exercise the actual plan, standing consent, Solidity composition and
@@ -250,12 +254,17 @@ with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
         assert len(evidence['contracts']) == 24
         accounts = json.loads((release/'genesis-identities.json').read_bytes())
         assert sorted((int(row['rawWeight']),int(row['weight'])) for row in accounts) == [
-            (1,1),(1,1),*[(2,2)]*3]
+            (10,10),(10,10),*[(20,20)]*3]
         plan = json.loads((release/'vr-input.json').read_bytes())
-        unit = int(plan['pos']['bondUnit'])
+        # what the rehearsals expect of a generation is what ubft gave it
+        assert vr_genesis.genesis_weights(plan) == {row['rootNodeId']: int(row['weight']) for row in accounts}
+        assert int(plan['pos']['bondUnit']) == 10 * 10**18
+        minimum = int(plan['pos']['minBond'])
+        assert minimum == 100 * 10**18
+        assert int(plan['pos']['minTopUp']) == 10**18
         assert sorted(int(row['principal']) for row in plan['identities']) == [
-            unit, unit, *[20000*unit]*3]
-        assert [profile[k] for k in ('electGas','hookRecordGas','systemGas','hRecords')] == [71000000,8000000,230000000,16]
+            minimum, minimum, *[20000*minimum]*3]
+        assert [profile[k] for k in ('electGas','hookRecordGas','systemGas','hRecords')] == [96000000,8000000,256000000,16]
         if document.get("utb"):
             expected.add(utb_protocol.MANIFEST)
             pin = document['utb']['protocol_config_id']

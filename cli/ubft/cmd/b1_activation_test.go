@@ -18,7 +18,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
+	"github.com/unicitynetwork/bft-core/evm/engineapi"
 	"github.com/unicitynetwork/bft-core/evm/registry/artifact"
 	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
 	"github.com/unicitynetwork/bft-core/evm/registry/pairedadmission"
@@ -411,11 +413,11 @@ func TestB1ProfileCommand_PinsFreshPosGenerationTime(t *testing.T) {
 			var logs bytes.Buffer
 			logger := slog.New(slog.NewTextHandler(&logs, nil))
 			cfg := &b1paired.Config{Profile: got}
-			tick := time.Unix(int64(anchor)-30, 0)
+			tick := time.Unix(int64(anchor)-int64(consensus.MaxClockSkew/time.Second), 0)
 			clock := func() time.Time { return tick }
 			monitorGenesisClock(cfg, logger, clock)
 			require.Empty(t, logs.String())
-			tick = tick.Add(-3570 * time.Second)
+			tick = tick.Add(consensus.MaxClockSkew - time.Hour)
 			monitorGenesisClock(cfg, logger, clock)
 			require.Contains(t, logs.String(), "level=WARN")
 			require.Contains(t, logs.String(), fmt.Sprintf("genesisUnix=%d nodeUnix=%d", anchor, anchor-3600))
@@ -621,7 +623,8 @@ func TestTheUrethFlagsPinEveryHookTheProfileHashCommits(t *testing.T) {
 	_, p, _ := electDeployment(t, m)
 	hash, err := p.Hash()
 	require.NoError(t, err)
-	line := urethFlags(p, hash)
+	line, err := urethFlags(p, hash)
+	require.NoError(t, err)
 	for _, want := range []string{"--unicity.records-custody=0xc100000000000000000000000000000000000000", "--unicity.h-records=2",
 		"--unicity.hook-record-gas=3000000", "--unicity.election=0xe100000000000000000000000000000000000000", "--unicity.elect-gas=6234580"} {
 		require.Contains(t, line, want)
@@ -629,22 +632,35 @@ func TestTheUrethFlagsPinEveryHookTheProfileHashCommits(t *testing.T) {
 	d := newB1Deployment(t)
 	plainHash, err := d.profile.Hash()
 	require.NoError(t, err)
-	plain := urethFlags(d.profile, plainHash)
+	plain, err := urethFlags(d.profile, plainHash)
+	require.NoError(t, err)
 	require.NotContains(t, plain, "records-custody")
 	require.NotContains(t, plain, "election")
-	// the pool admits one transaction of the whole ordinary capacity and a 4 MiB encoding (above the bridge's L_max)
+	// the pool admits one transaction of the whole ordinary capacity and of the size that fits into a block
 	require.Contains(t, plain, fmt.Sprintf("--txpool.max-tx-gas=%d", d.profile.OrdinaryCapacity))
-	require.Contains(t, plain, fmt.Sprintf("--txpool.max-tx-input-bytes=%d", 4<<20))
-	// #1124: an explicit pool limit, at or above native bridge v2's L_max, set once
-	require.GreaterOrEqual(t, urethTxInputBytes, nb2LMaxBytes)
+	require.Contains(t, plain, "--txpool.max-tx-input-bytes=3110912 ")
+	require.Contains(t, plain, "--unicity.max-block-bytes=3112960")
+	// #1124: each limit is set once
 	require.Equal(t, 1, strings.Count(plain, "--txpool.max-tx-input-bytes="))
+	require.Equal(t, 1, strings.Count(plain, "--unicity.max-block-bytes="))
+	// a profile whose blocks would not fit a retained body prints no flags
+	crowded := d.profile
+	crowded.CompanionBytes = 4 << 20
+	_, err = urethFlags(crowded, plainHash)
+	require.ErrorIs(t, err, engineapi.ErrBuildLimits)
+	crowded = d.profile
+	crowded.OrdinaryCapacity = 300_000_000
+	_, err = urethFlags(crowded, plainHash)
+	require.ErrorIs(t, err, engineapi.ErrBuildLimits, "more transactions than a body can frame")
 	// the records hook alone prints no election flags
 	records := p
 	records.ElectionContract, records.ElectGas = [20]byte{}, 0
 	rh, err := records.Hash()
 	require.NoError(t, err)
-	require.Contains(t, urethFlags(records, rh), "--unicity.records-custody")
-	require.NotContains(t, urethFlags(records, rh), "election")
+	recordsOnly, err := urethFlags(records, rh)
+	require.NoError(t, err)
+	require.Contains(t, recordsOnly, "--unicity.records-custody")
+	require.NotContains(t, recordsOnly, "election")
 }
 
 // The allocation manifest (T1/T4/T6 geneses) compiles into the fresh-B1 genesis too: the genesis carries the profile's block gas limit, the manifest's

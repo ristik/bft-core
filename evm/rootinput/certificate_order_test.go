@@ -28,3 +28,16 @@ func TestCheckEpochCertificatesOrdersEpochBeforeRound(t *testing.T) {
 	next.InputRecord.PreviousHash = []byte{9}
 	require.Error(t, CheckEpochCertificates(previous, next), "epoch reset cannot bypass state continuity")
 }
+
+// A certificate that was not validated yet may lack its input record: it is refused, in the same epoch and across a handoff.
+func TestCheckEpochCertificatesRequiresInputRecords(t *testing.T) {
+	complete := &types.UnicityCertificate{InputRecord: &types.InputRecord{Version: 1, RoundNumber: 1, Hash: []byte{1}, BlockHash: []byte{0xb1}},
+		UnicitySeal: &types.UnicitySeal{Epoch: 1, RootChainRoundNumber: 100}}
+	for _, epoch := range []uint64{1, 2} {
+		bare := &types.UnicityCertificate{UnicitySeal: &types.UnicitySeal{Epoch: epoch, RootChainRoundNumber: 100}}
+		require.Error(t, CheckEpochCertificates(complete, bare), "epoch %d", epoch)
+	}
+	bare := &types.UnicityCertificate{UnicitySeal: &types.UnicitySeal{Epoch: 1, RootChainRoundNumber: 100}}
+	require.Error(t, CheckEpochCertificates(bare, complete))
+	require.Error(t, CheckEpochCertificates(bare, bare))
+}

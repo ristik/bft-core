@@ -225,7 +225,7 @@ Phases: `Bonded → RetirementRequested → Draining → Released`.
   for timeliness (no forced inbox) and count `Δ` in authenticated *progress*
   (root rounds of ordinary blocks), plus one elapsed-time floor in **UC
   seconds** — the root quorum's certified timestamps, monotonic on import, with
-  the voter clock skew (30 s). Progress alone measures no time: fast rounds
+  the voter clock skew (`MaxClockSkew`, 5 s). Progress alone measures no time: fast rounds
   advance it quickly.
 
 ### 3.1 Retirement report window and time floor (#1298)

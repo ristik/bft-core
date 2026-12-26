@@ -37,6 +37,9 @@ type (
 		// supported by each receiver.
 		SendCertificationResponse(ctx context.Context, cr *certification.CertificationResponse, receivers ...peer.ID) error
 		ReceivedChannel() <-chan any
+		// TakeOrigin returns the authenticated sender of a message from ReceivedChannel and forgets it; ok is false for a message
+		// without one.
+		TakeOrigin(msg any) (from peer.ID, size uint64, ok bool)
 	}
 
 	// RequestViewSource is the optional capability of a ConsensusManager that selects the view-aware branch of collector
@@ -75,6 +78,7 @@ type (
 		offers           EntryOffers // nil: the legacy certificate protocol only
 		qualityScope     func(types.PartitionID, types.ShardID) bool
 		qualityLookup    func(network.QualityPairKey) ([]byte, error)
+		handshakes       *answerLimit
 		early            *earlyRequests // near-future requests held until the committed context advances (#1032)
 		afterCount       func()         // tests only: called between counting a request and handing its outcome over
 		epochMu          sync.Mutex
@@ -121,6 +125,7 @@ func New(
 		net:              pNet,
 		consensusManager: cm,
 		zkRegistry:       zkverifier.NewRegistry(),
+		handshakes:       newAnswerLimit(),
 		early:            newEarlyRequests(),
 		log:              observe.Logger(),
 		tracer:           observe.Tracer("rootchain.node"),
@@ -209,15 +214,22 @@ func (v *Node) partitionMsgLoop(ctx context.Context) error {
 			if !ok {
 				return fmt.Errorf("partition channel closed")
 			}
+			from, _, _ := v.net.TakeOrigin(msg)
+			// the network refuses a message that lacks a part or carries an oversized identifier right after decoding; this is the same
+			// check for every other network a node is given, before anything reads the message
+			if err := network.CheckStructure(msg); err != nil {
+				v.log.WarnContext(ctx, fmt.Sprintf("dropping a malformed %T", msg), logger.Error(err))
+				continue
+			}
 			v.log.LogAttrs(ctx, logger.LevelTrace, fmt.Sprintf("received %T", msg), logger.Data(msg))
-			if err := v.handlePartitionMsg(ctx, msg); err != nil {
+			if err := v.handlePartitionMsg(ctx, from, msg); err != nil {
 				v.log.WarnContext(ctx, fmt.Sprintf("processing %T", msg), logger.Error(err))
 			}
 		}
 	}
 }
 
-func (v *Node) handlePartitionMsg(ctx context.Context, msg any) (rErr error) {
+func (v *Node) handlePartitionMsg(ctx context.Context, from peer.ID, msg any) (rErr error) {
 	partitionID, shardID, nodeID := types.PartitionID(0), types.ShardID{}, ""
 	ctx, span := v.tracer.Start(ctx, "node.handlePartitionMsg")
 	defer func() {
@@ -235,14 +247,21 @@ func (v *Node) handlePartitionMsg(ctx context.Context, msg any) (rErr error) {
 	switch mt := msg.(type) {
 	case *certification.BlockCertificationRequest:
 		partitionID, shardID, nodeID = mt.PartitionID, mt.ShardID, mt.NodeID
-		return v.onBlockCertificationRequest(ctx, mt)
+		return v.onBlockCertificationRequest(ctx, from, mt)
 	case *handshake.Handshake:
 		partitionID, shardID, nodeID = mt.PartitionID, mt.ShardID, mt.NodeID
-		return v.onHandshake(ctx, mt)
+		return v.onHandshake(ctx, from, mt)
 	default:
 		return fmt.Errorf("unknown message type %T", msg)
 	}
 }
+
+// lateCertificates is the consensus manager's say on whether a shard certificate may leave the root.
+type lateCertificates interface {
+	WithholdLateCertificate(context.Context, *certification.CertificationResponse) bool
+}
+
+var _ lateCertificates = (*consensus.ConsensusManager)(nil)
 
 func (v *Node) sendResponse(ctx context.Context, nodeID string, cr *certification.CertificationResponse) error {
 	ctx, span := v.tracer.Start(ctx, "node.sendResponse")
@@ -255,6 +274,12 @@ func (v *Node) sendResponse(ctx context.Context, nodeID string, cr *certificatio
 
 	if err := cr.IsValid(); err != nil {
 		return fmt.Errorf("invalid certification response: %w", err)
+	}
+	// every answer to a shard carries the last certificate; one from past the end of its root epoch stays here. A handshake has subscribed the
+	// node by now, so it gets the next certificate with the commit that makes it. A refused request subscribes nothing: that node gets it
+	// through an earlier subscription or its next handshake.
+	if late, ok := v.consensusManager.(lateCertificates); ok && late.WithholdLateCertificate(ctx, cr) {
+		return nil
 	}
 	governed := v.qualityScope != nil && v.qualityScope(cr.Partition, cr.Shard)
 	cr, err = prepareResponseQuality(cr, governed, v.qualityLookup)
@@ -296,7 +321,25 @@ func (v *Node) sendRejection(ctx context.Context, nodeID string, last *certifica
 	return v.sendResponse(ctx, nodeID, &resp)
 }
 
-func (v *Node) onHandshake(ctx context.Context, req *handshake.Handshake) error {
+// errNotFromNamedNode refuses to answer a message that names another node than the one that sent it.
+var errNotFromNamedNode = errors.New("the message was not sent by the node it names")
+
+// sentBy reports whether the authenticated sender of a message is the node the message names.
+func sentBy(from peer.ID, nodeID string) bool {
+	id, err := peer.Decode(nodeID)
+	return err == nil && from != "" && id == from
+}
+
+// refuseRequest answers a refused request with the last certificate, so that its sender can catch up. Only the node the request names gets
+// the answer, and only when it sent the request itself: nobody causes answers to another node.
+func (v *Node) refuseRequest(ctx context.Context, req *certification.BlockCertificationRequest, origin *heldOrigin, last *certification.CertificationResponse, status uint32, cause error) error {
+	if !sentBy(origin.from, req.NodeID) {
+		return errNotFromNamedNode
+	}
+	return v.sendRejection(ctx, req.NodeID, last, status, cause)
+}
+
+func (v *Node) onHandshake(ctx context.Context, from peer.ID, req *handshake.Handshake) error {
 	ctx, span := v.tracer.Start(ctx, "node.onHandshake")
 	defer span.End()
 	if profile, ok := v.consensusManager.(interface{ HandoffProfileEnabled() bool }); ok && profile.HandoffProfileEnabled() && req != nil && req.PartitionID == rctypes.ControlPartition {
@@ -305,6 +348,9 @@ func (v *Node) onHandshake(ctx context.Context, req *handshake.Handshake) error 
 
 	if err := req.IsValid(); err != nil {
 		return fmt.Errorf("invalid handshake request: %w", err)
+	}
+	if !sentBy(from, req.NodeID) {
+		return fmt.Errorf("handshake for node %s: %w", req.NodeID, errNotFromNamedNode)
 	}
 	si, err := v.consensusManager.ShardInfo(req.PartitionID, req.ShardID)
 	if err != nil {
@@ -316,6 +362,10 @@ func (v *Node) onHandshake(ctx context.Context, req *handshake.Handshake) error 
 	})
 	if err != nil {
 		return fmt.Errorf("node ID is not in active validator set %s - %s - %s: %w", req.PartitionID, req.ShardID, req.NodeID, err)
+	}
+
+	if !v.handshakes.allow(from) {
+		return fmt.Errorf("node %s sends handshakes too often", req.NodeID)
 	}
 
 	// (Re)subscribe on every handshake. Subscriptions have a bounded response
@@ -344,8 +394,8 @@ func (v *Node) onHandshake(ctx context.Context, req *handshake.Handshake) error 
 onBlockCertificationRequest handles Certification Request from shard nodes.
 Shard nodes can only extend the stored/certified state.
 */
-func (v *Node) onBlockCertificationRequest(ctx context.Context, req *certification.BlockCertificationRequest) error {
-	return v.admitRequest(ctx, req, &heldOrigin{})
+func (v *Node) onBlockCertificationRequest(ctx context.Context, from peer.ID, req *certification.BlockCertificationRequest) error {
+	return v.admitRequest(ctx, req, &heldOrigin{from: from})
 }
 
 // admitRequest is onBlockCertificationRequest; origin is where a near-future request admitted again was first held (origin.replay),
@@ -403,7 +453,7 @@ func (v *Node) admitRequest(ctx context.Context, req *certification.BlockCertifi
 	}
 	if err != nil {
 		if legacyNearFuture(si, req) {
-			herr := v.holdNearFuture(req, origin, snapshot, nil)
+			herr := v.holdNearFuture(req, origin, snapshot, nil, si.MemberCount())
 			if herr == nil {
 				v.traceRequest(ctx, req, "held", slog.Uint64("expectedRound", si.TR.Round))
 				v.log.DebugContext(ctx, fmt.Sprintf("holding the request of round %d until the commit of round %d applies", req.IRRound(), si.TR.Round),
@@ -413,7 +463,7 @@ func (v *Node) admitRequest(ctx context.Context, req *certification.BlockCertifi
 			err = errors.Join(err, herr)
 		}
 		err = fmt.Errorf("invalid block certification request: %w", err)
-		if se := v.sendRejection(ctx, req.NodeID, si.LastCR, certification.CertStatusRequestInvalid, err); se != nil {
+		if se := v.refuseRequest(ctx, req, origin, si.LastCR, certification.CertStatusRequestInvalid, err); se != nil {
 			err = errors.Join(err, fmt.Errorf("sending latest cert: %w", se))
 		}
 		return err
@@ -429,7 +479,7 @@ func (v *Node) admitRequest(ctx context.Context, req *certification.BlockCertifi
 		// partition can sync back to the last certified state. The outer
 		// response carries CertStatusProofInvalid + the verifier's error so
 		// the submitter can distinguish this from a timeout repeat UC.
-		if se := v.sendRejection(ctx, req.NodeID, si.LastCR, certification.CertStatusProofInvalid, err); se != nil {
+		if se := v.refuseRequest(ctx, req, origin, si.LastCR, certification.CertStatusProofInvalid, err); se != nil {
 			err = errors.Join(err, fmt.Errorf("failed to send last valid UC: %w", se))
 		}
 		return fmt.Errorf("ZK proof verification failed: %w", err)
@@ -534,17 +584,18 @@ var errHeldAcrossActivation = errors.New("held near-future request crosses a roo
 // holdNearFuture holds an authentic request for the round after the expected one. A new hold takes its origin from the validation that
 // judged it: the epoch installed when the admission started (it must still be installed now) and the root authority of the view. A
 // re-hold of a replayed request keeps its first origin unchanged and must still match it.
-func (v *Node) holdNearFuture(req *certification.BlockCertificationRequest, origin *heldOrigin, snapshot uint64, authority []byte) error {
+func (v *Node) holdNearFuture(req *certification.BlockCertificationRequest, origin *heldOrigin, snapshot uint64, authority []byte, members int) error {
 	if now := v.rootEpoch(); now != snapshot {
 		return fmt.Errorf("%w: root epoch %d installed during the validation in epoch %d", errHeldAcrossActivation, now, snapshot)
 	}
+	origin.members = members
 	if origin.replay {
 		if err := v.fenceReplay(origin, snapshot, authority); err != nil {
 			return err
 		}
 		return v.early.holdOrigin(req, origin)
 	}
-	fresh := &heldOrigin{deadline: origin.deadline, epoch: snapshot, authority: bytes.Clone(authority)}
+	fresh := &heldOrigin{from: origin.from, members: members, deadline: origin.deadline, epoch: snapshot, authority: bytes.Clone(authority)}
 	return v.early.holdOrigin(req, fresh)
 }
 
@@ -691,7 +742,7 @@ func (v *Node) collectUnderView(ctx context.Context, req *certification.BlockCer
 	if err != nil && errors.Is(err, storage.ErrStaleRequestContext) && req.IRRound() == view.ExpectedTR().Round+1 {
 		// ValidRequest compares the round only after membership, signature and shard passed under this view: the request is
 		// authentic and exactly one round ahead. It is counted for nothing until it is admitted under the committed context.
-		herr := v.holdNearFuture(req, origin, snapshot, viewAuthority(view))
+		herr := v.holdNearFuture(req, origin, snapshot, viewAuthority(view), view.MemberCount())
 		if herr == nil {
 			v.traceRequestView(ctx, req, view, "held", origin.replay)
 			return nil
@@ -700,7 +751,7 @@ func (v *Node) collectUnderView(ctx context.Context, req *certification.BlockCer
 	}
 	if err != nil {
 		err = fmt.Errorf("invalid block certification request: %w", err)
-		if se := v.sendRejection(ctx, req.NodeID, lastCR(), certification.CertStatusRequestInvalid, err); se != nil {
+		if se := v.refuseRequest(ctx, req, origin, lastCR(), certification.CertStatusRequestInvalid, err); se != nil {
 			err = errors.Join(err, fmt.Errorf("sending latest cert: %w", se))
 		}
 		return err
@@ -712,7 +763,7 @@ func (v *Node) collectUnderView(ctx context.Context, req *certification.BlockCer
 	target := zkTarget{partition: req.PartitionID, shard: req.ShardID, epoch: view.ExpectedTR().Epoch, params: pdr.GetPartitionParams(), viewed: true}
 	if err := v.verifyZKProof(ctx, req, target); err != nil {
 		v.log.WarnContext(ctx, "ZK proof verification failed - sending last valid UC", logger.Error(err), logger.Shard(req.PartitionID, req.ShardID))
-		if se := v.sendRejection(ctx, req.NodeID, lastCR(), certification.CertStatusProofInvalid, err); se != nil {
+		if se := v.refuseRequest(ctx, req, origin, lastCR(), certification.CertStatusProofInvalid, err); se != nil {
 			err = errors.Join(err, fmt.Errorf("failed to send last valid UC: %w", se))
 		}
 		return fmt.Errorf("ZK proof verification failed: %w", err)

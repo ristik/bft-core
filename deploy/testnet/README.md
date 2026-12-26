@@ -66,7 +66,7 @@ planning budgets, not measured capacity. Each root node gets `--root-cpus` CPUs 
 at 0.5 the staging roots were throttled after 34 handoffs). The default container memory budgets exceed the shared 16 GiB development Mac. Never build Rust while rehearsing the cluster.
 Monitor disks: retention bounds metrics/logs but does not bound chain databases.
 
-Only public RPC (8545), faucet (8088) and Prometheus (9090) bind **host loopback** (`generate.py --port-offset N` adds N to all three, so a second generation can share the host; lane slots use 1000 per slot, docs/lane-slots.md).
+Only public RPC (8545), faucet (8088) and Prometheus (9090) bind **host loopback** (`generate.py --port-offset N` adds N to all three, so a second generation can share the host; lane slots use 1000 per slot, docs/lane-slots.md). Tools acting on a generation derive these ports from its `compose.yaml`; `TN_PUBLIC_RPC` and `TN_FAUCET`, when set, must name the same generation's addresses.
 No root admin, shard admin, authority or Engine endpoint has a published port.
 The validator network is internal (each ureth serves `eth,net,web3,debug` there: the shard node needs `debug_getRawHeader`; the public gateway allow-lists methods and has no `debug_*`). The faucet's isolated signer has Internet
 access for hCaptcha but cannot reach validators; only its relay bridges networks.
@@ -200,8 +200,8 @@ curl --fail http://127.0.0.1:8088/healthz
 
 For a fresh launch, compare the summary's certified start (manifest
 `genesis_uc_time`, Unix seconds) with the host clock. The start command and
-rehearsal refuse a start more than 30 seconds ahead. Check clock synchronization
-on the generator and validators before retrying. Shard nodes only warn about skew, at most
+rehearsal refuse a start more than 5 seconds ahead. Check clock synchronization
+on the generator and validators before retrying ([time synchronisation](../../docs/operations/validator-handbook.md#time-synchronisation)). Shard nodes only warn about skew, at most
 once per minute while the first import waits for certified UC time to catch up.
 A local clock check never blocks startup or recovery.
 
@@ -377,7 +377,9 @@ Use the new SHA-256 values for issuer admission. A host source change requires s
 Build ubft and b1genesis at the BFT source pin before committing the package pins.
 For the five-seat example add `--utb --vr-pos --governed-genesis --quality-profile 1 --validators 5
 --quality-genesis-units 20000,20000,20000,10001,9999` to the ceremony with the independent
-standing measurement and the pinned VR checkout. Set `FOUNDRY_BIN` to an absolute Foundry
+standing measurement and the pinned VR checkout. Each input unit funds 100 UCT, the minimum
+bond. Votes use 10 UCT increments up to 200 UCT. The initial minimum top-up is 1 UCT.
+Set `FOUNDRY_BIN` to an absolute Foundry
 bin directory if the system PATH excludes it. The default pairs are 600 rounds and 1200
 UC seconds each. Override both using `--pos-cadence-rounds` and `--pos-cadence-seconds`
 for a compressed private trial. The genesis planner reports whether each validator can be
@@ -1073,6 +1075,15 @@ member's poor-service departure, the acknowledged four-seat repair and continued
 root and EVM certification. See `testnet-rehearsal-governed-evidence` for the
 assessment, service lifetimes and certificates.
 
+The same labels also run **governed stake raise**, on a runner of its own from
+the same images: five equal governed voters, stages `up,governed-raise`, with
+election clocks of 300 rounds and 600 certified seconds. One validator adds one
+vote unit with `validator top-up`. No installed weight may change before the
+epoch boundary; after the next routine election the new weight must be in the
+frozen result, the trust base, the shard configuration and `validator status`.
+Five seats are needed: with four, the quarter limit leaves every seat one equal
+share. See `testnet-rehearsal-raise-evidence`.
+
 CI runs gateway refusal/topology tests, existing faucet tests, two fresh genesis
 ceremonies with fixture image IDs, Compose validation, Prometheus rule/config
 validation and RPC-image build. It does not run four ureths. Native previous
@@ -1091,9 +1102,9 @@ copies a readable script and invokes it through `/bin/sh`), the aggregator-go an
 MongoDB service settings, and rejection of an otherwise valid allowed JSON-RPC request larger
 than 16 KiB before any relay call (`eth_sendRawTransaction`, `eth_call` and `eth_estimateGas` up to 4.5 MiB pass, within two
 large-request slots), the native bridge v2 wallet evidence reads (`eth_getBlockByHash`, `eth_getBlockReceipts`, `eth_getLogs`, `eth_getProof`,
-`unicity_getSealCompanionV1`, `unicity_sealCompanionHorizonV1`) with their exact parameters, the `eth_getLogs` bound (one address,
+`unicity_getSealCompanionV1`, `unicity_sealCompanionHorizonV1`, `unicity_getBlockHistoryProofV1`) with their exact parameters, the `eth_getLogs` bound (one address,
 a `blockHash` or a numeric window of at most 10,000 blocks, at most 4 topic positions of hashes), the separate rate limit of
-`eth_getLogs`, `eth_getBlockReceipts` and `eth_getProof`, the 8 MiB cap on a relayed answer (413), and the aggregator route's allow-list, bound and
+`eth_getLogs`, `eth_getBlockReceipts`, `eth_getProof` and `unicity_getBlockHistoryProofV1`, the 8 MiB cap on a relayed answer (413), and the aggregator route's allow-list, bound and
 separate rate limit.
 
 The gateway and the validator execution guard admit NB2 `eth_getProof` with a
@@ -1105,6 +1116,12 @@ vault and accept three shapes in order as 32-byte hex keys.
 - `[0, 1, 2, 5]` also opens the last seal height.
 - A contiguous prefix of 1 to 63 live ID slots starts at `16` or `80`, the two
   segment buffers for the production vault's `K = 64`.
+
+The registry at `0xff00000000000000000000000000000000000002` accepts proofs of
+exactly two storage words, the block history record of one epoch. A wallet opens
+it for a deposit or seal whose certificate is more than one epoch old, together
+with `unicity_getBlockHistoryProofV1`. The gateway tries the other validators if
+one can't answer, and passes on the answer "not ready yet" before a lasting error.
 
 The deployer writes `network/nb2-proof-vaults.json` after finalized graph
 readback. Both listeners read it from their read-only network mount and require

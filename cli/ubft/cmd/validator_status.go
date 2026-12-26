@@ -58,16 +58,19 @@ type validatorStatusReport struct {
 	ParkedUntil uint64 `json:"parkedUntilProgress,omitempty"`
 	Member      bool   `json:"member"`
 	// NextStep tells the operator of an identity whose application or consent to be elected ended how it comes back (#1741).
-	NextStep     string                    `json:"nextStep,omitempty"`
-	Pending      []string                  `json:"pendingGovernance,omitempty"`
-	Module       string                    `json:"module"`
-	ModuleTag    string                    `json:"moduleTag"`
-	Health       string                    `json:"health"`
-	Epoch        uint64                    `json:"rootEpoch"`
-	EpochStart   uint64                    `json:"epochStartProgress"`
-	Committee    []uint64                  `json:"committee"`
+	NextStep   string   `json:"nextStep,omitempty"`
+	Pending    []string `json:"pendingGovernance,omitempty"`
+	Module     string   `json:"module"`
+	ModuleTag  string   `json:"moduleTag"`
+	Health     string   `json:"health"`
+	Epoch      uint64   `json:"rootEpoch"`
+	EpochStart uint64   `json:"epochStartProgress"`
+	Committee  []uint64 `json:"committee"`
+	// Links are the direct connections to the other members, as this validator's own nodes see them; nil when no node is configured.
+	Links        *linkReport               `json:"links,omitempty"`
 	Limits       string                    `json:"limits"`
 	Quality      *vrclient.QualityOverview `json:"quality,omitempty"`
+	Stake        *validatorStake           `json:"stake,omitempty"`
 	Fees         validatorFeeState         `json:"fees"`
 	Progress     uint64                    `json:"progress"`
 	UcTime       uint64                    `json:"ucTime"`
@@ -101,6 +104,9 @@ type validatorStatusReport struct {
 	RecordRootTarget *uint64 `json:"recordRootTarget,omitempty"`
 	// RecordRootTargetAt is the unix time the root target was sampled: a separate observation of the root, not at the pinned EVM block.
 	RecordRootTargetAt int64 `json:"recordRootTargetAt,omitempty"`
+
+	// ElectionsPaused is how long governed elections have paused committee changes; nil when not governed or not read.
+	ElectionsPaused *vrclient.PauseRun `json:"electionsPaused,omitempty"`
 
 	// Verdict is the status as a script reads it: "ok", "warning", "critical" or "unknown" (some read failed), with the findings behind it.
 	// `status --exit-code` exits 0, 1, 2 or 3 accordingly.
@@ -150,6 +156,8 @@ type validatorStatusFlags struct {
 	Custody     string
 	RootMetrics string
 	Thresholds  statusThresholds
+	// searchPause looks for earlier paused elections as part of the read (the status command; the exporter does it in the background).
+	searchPause bool
 	// StopCheck asks the leaving question (#1505); it reads the validator's own root (--root-rpc or the config's rootRpc) and execution
 	// (--execution or the config's executionRpc). ShardNode overrides the shard node id its check uses.
 	StopCheck bool
@@ -162,6 +170,7 @@ func validatorStatusCmd(base *baseFlags) *cobra.Command {
 		Use:   "status",
 		Short: "Show the validator's VR record, PoA state, the committee, epoch, next boundary and sync state (public RPC)",
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			f.searchPause = true
 			r, err := validatorStatus(cmd.Context(), f)
 			if r == nil {
 				if f.ExitCode && err != nil {
@@ -193,7 +202,7 @@ func validatorStatusCmd(base *baseFlags) *cobra.Command {
 	cmd.Flags().StringVar(&f.Custody, "custody", "", "PoS generation: the custody contract (holder 0) whose recordCursor is read with the other record counters")
 	cmd.Flags().StringVar(&f.RootMetrics, "root-metrics", "", "the root's metrics URL (http://host:port/api/v1/metrics): its projected-record count joins the record counters")
 	cmd.Flags().BoolVar(&f.StopCheck, "stop-check", false, "add the leaving answer: whether this validator's nodes may be stopped, or what it is waiting for (needs --root-rpc, --execution and --trust-base, or the config's rootRpc, executionRpc and trustBase; the join record comes from this report's own VR read)")
-	cmd.Flags().StringVar(&f.Stop.RootRPC, "root-rpc", "", "with --stop-check: this validator's own root RPC (or the config's rootRpc)")
+	cmd.Flags().StringVar(&f.Stop.RootRPC, "root-rpc", "", "this validator's own root RPC (or the config's rootRpc), for the direct connection check and --stop-check")
 	cmd.Flags().StringVar(&f.Stop.ExecutionRPC, "execution", "", "with --stop-check: this validator's own execution RPC (or the config's executionRpc)")
 	cmd.Flags().StringVar(&f.Stop.TrustBase, "trust-base", "", "with --stop-check: the trust base file this validator was installed with (or the config's trustBase); the chain is verified from it")
 	cmd.Flags().StringVar(&f.Stop.ShardNode, "shard-node", "", "with --stop-check: this validator's shard node id, only to confirm the configured EVM key's node")
@@ -351,6 +360,8 @@ func validatorStatus(ctx context.Context, f *validatorStatusFlags) (*validatorSt
 			r.Unknown = append(r.Unknown, "validator quality: "+err.Error())
 		} else {
 			r.Quality = overview
+			paused := vrclient.FollowPause(overview.LastAssessment, nil)
+			r.ElectionsPaused = &paused
 			if id != 0 && ch.module.Meta.ModuleTag == vrclient.ModuleTagPoS {
 				overview.IdentityOffer, err = vr.QualityOffer(ctx, id)
 				if err != nil {
@@ -407,14 +418,28 @@ func validatorStatus(ctx context.Context, f *validatorStatusFlags) (*validatorSt
 	if err != nil {
 		return nil, err
 	}
-	switch {
-	case pair != ([32]byte{}):
+	if id != 0 && ch.isPoS() && r.Quality != nil {
+		r.Stake = identityStake(r.Quality, id)
+	}
+	if pair != ([32]byte{}) {
 		r.PendingBoundary = true
-		r.NextBoundary = fmt.Sprintf("output %x is acknowledged; its Boundary record is awaited (the committee changes when it is applied)", pair)
-	case open != ([32]byte{}):
+		open = pair
+		r.NextBoundary = fmt.Sprintf("output %x is acknowledged and awaits its Boundary record (the committee changes when it is applied)", pair)
+	}
+	if open != ([32]byte{}) {
 		o, err := vr.Output(ctx, open)
 		if err != nil {
 			return nil, err
+		}
+		if r.Stake != nil {
+			rid := common.Hash(open)
+			r.Stake.ResultID = &rid
+			r.Stake.OutputState = vrclient.OutputState(o.State)
+			r.Stake.Reserved, err = vr.ReservedStake(ctx, ch.module, open, o, id)
+			if err != nil {
+				r.Stake.ReservedKnown = false
+				r.Unknown = append(r.Unknown, "reserved stake: "+err.Error())
+			}
 		}
 		in := ""
 		for _, m := range o.Members {
@@ -425,9 +450,11 @@ func validatorStatus(ctx context.Context, f *validatorStatusFlags) (*validatorSt
 		left := int64(o.ExpiresAtProgress) - int64(clock.Progress)
 		r.OpenOutput = &statusOutput{ID: fmt.Sprintf("%x", open), State: vrclient.OutputState(o.State), StateCode: o.State, Members: len(o.Members), Attempt: o.Attempt,
 			ReservedProgress: o.ReservedProgress, ExpiresAtProgress: o.ExpiresAtProgress, ProgressLeft: left}
-		r.NextBoundary = fmt.Sprintf("output %x is %s (%d members, attempt %d), reserved at progress %d, expires at %d (%d to go)%s; its boundary comes when the roots commit its handoff",
-			open, vrclient.OutputState(o.State), len(o.Members), o.Attempt, o.ReservedProgress, o.ExpiresAtProgress, left, in)
-	default:
+		if !r.PendingBoundary {
+			r.NextBoundary = fmt.Sprintf("output %x is %s (%d members, attempt %d), reserved at progress %d, expires at %d (%d to go)%s",
+				open, vrclient.OutputState(o.State), len(o.Members), o.Attempt, o.ReservedProgress, o.ExpiresAtProgress, left, in)
+		}
+	} else {
 		earliest := ch.cfg.EpochStartProgress + vrclient.MinEpochGap
 		s := "no output is open; the module elects when it has work (an admitted joiner, a leaver, a staged binding, a removal)"
 		if clock.Progress < earliest {
@@ -441,6 +468,9 @@ func validatorStatus(ctx context.Context, f *validatorStatusFlags) (*validatorSt
 		r.NextBoundary = s
 	}
 
+	if r.Stake != nil {
+		r.Stake.Reason = r.Stake.reason(r.Quality, r.PendingBoundary)
+	}
 	r.readActivations(ctx, vr)
 
 	if f.StopCheck {
@@ -465,6 +495,8 @@ func validatorStatus(ctx context.Context, f *validatorStatusFlags) (*validatorSt
 		v := checkStopOnce(ctx, httpStopSources(root, execution, stopTrustFrom(pin, root), p, join), p)
 		r.Stop = &v
 	}
+
+	r.Links = readLinks(ctx, v.linkSources(f.Stop.RootRPC, f.Stop.ExecutionRPC), vr, committee)
 
 	// sync: the public endpoint's head, and this validator's own ureth against it
 	n, ts, err := blockInfo(ctx, ch.rpc, hexutil.EncodeUint64(head)) // the pinned block, so the public head and VR's state are one point
@@ -504,6 +536,13 @@ func validatorStatus(ctx context.Context, f *validatorStatusFlags) (*validatorSt
 		}
 	}
 	r.Sync = buildSyncView(ctx, v, r, f.Sample)
+	if f.searchPause && unsearched(r.ElectionsPaused) { // last: it must cost no other read its time
+		sctx, cancel := context.WithTimeout(ctx, pauseStatusBudget)
+		defer cancel()
+		if run, err := searchPause(sctx, vr, ch.module, r.Block, *r.ElectionsPaused); err == nil {
+			r.ElectionsPaused = &run
+		}
+	}
 	r.judge(f.Thresholds)
 	if len(r.Unknown) > 0 {
 		return r, fmt.Errorf("%w: status is incomplete: %s", ErrValidator, strings.Join(r.Unknown, "; "))
@@ -664,7 +703,10 @@ func (r *validatorStatusReport) text(w io.Writer) {
 		r.RecordCursor, r.RecordCount)
 	if q := r.Quality; q != nil {
 		fmt.Fprintf(w, "quality profile %d, policy %d (%s), caught up %v, acknowledged %v\n", q.Profile, q.PolicyID, q.PolicyDigest, q.CaughtUp, q.Acknowledged)
-		fmt.Fprintf(w, "  acknowledged committee %s, root epoch %d, shard epoch %d\n", q.AssignmentDigest, q.RootEpoch, q.ShardEpoch)
+		fmt.Fprintf(w, "  acknowledged committee %s, root epoch %d, shard epoch %d, assignment %s\n", q.AssignmentDigest, q.RootEpoch, q.ShardEpoch, q.AssignmentID)
+		if s := r.Stake; s != nil {
+			fmt.Fprintf(w, "  stake (base units)  live %s, reserved %s, installed %s\n  stake status  %s\n", s.Live, stakeText(s.Reserved, s.ReservedKnown), stakeText(s.Installed, true), s.Reason)
+		}
 		for _, seat := range q.Seats {
 			fmt.Fprintf(w, "  seat %d generation %d: votes %d, raw %d, principal %s\n", seat.ID, seat.Generation, seat.Weight, seat.RawWeight, seat.Principal)
 		}
@@ -681,8 +723,14 @@ func (r *validatorStatusReport) text(w io.Writer) {
 			}
 			fmt.Fprintf(w, "  last assessment %d (%s): %s, outcome %d, reason %d, progress %d / UC time %d\n", a.Attempt, label, a.Mode, a.Outcome, a.Reason, a.EvaluatedAt.Progress, a.EvaluatedAt.UCTime)
 			fmt.Fprintf(w, "    root epoch %d, shard epoch %d, assignment %s, origin %s, observation round %d, assessment age %d progress / %d s, %d seats, %d samples, collector weight %d\n", a.RootEpoch, a.ShardEpoch, a.AssignmentDigest, a.Origin, a.ObservationRound, a.AgeProgress, a.AgeUCSeconds, a.EvaluatedSeats, a.Samples, a.CollectorWeight)
+			if line := countedLine(q); line != "" {
+				fmt.Fprintln(w, "    "+line)
+			}
 		} else {
 			fmt.Fprintln(w, "  last assessment unavailable")
+		}
+		if line := r.pauseLine(); line != "" {
+			fmt.Fprintln(w, line)
 		}
 	}
 	fmt.Fprintf(w, "next boundary: %s\n", r.NextBoundary)
@@ -712,6 +760,19 @@ func (r *validatorStatusReport) text(w io.Writer) {
 	}
 	fmt.Fprintln(w)
 	r.Sync.text(w)
+	if l := r.Links; l != nil {
+		if len(l.Checked) > 0 {
+			fmt.Fprintf(w, "direct connections (%s): %d committee members not reachable from here\n", strings.Join(l.Checked, ", "), len(l.Missing))
+		}
+		for _, m := range l.Missing {
+			if now := time.Now(); !m.warns(now) { // a warning is listed with the findings below
+				fmt.Fprintf(w, "  note: %s\n", m.message(now))
+			}
+		}
+		for _, n := range l.NotChecked {
+			fmt.Fprintf(w, "direct connections not checked, %s\n", n)
+		}
+	}
 	for _, u := range r.Unknown {
 		fmt.Fprintf(w, "UNKNOWN: %s\n", u)
 	}

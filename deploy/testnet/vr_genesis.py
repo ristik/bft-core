@@ -55,6 +55,8 @@ VR = '0xff00000000000000000000000000000000000003'
 # The PoS prototype's choices (VT-04; deploy/testnet/pos.py's lane values). The committee ceiling and the identity pool are the contracts'
 # measured deployment limit (script/VRPosGenesis.s.sol): nMax 5, an index of 8 identities of one lot each.
 POS_BOND_UNIT = 100 * 10**18
+QUALITY_VOTE_UNIT = 10 * 10**18
+QUALITY_MAX_VOTING_STAKE = 200 * 10**18   # assignment.QualityMaxVotingStake
 POS_TREASURY = '0x00000000000000000000000000000000000000ee'
 POS_REWARD_FUNDING = 10_000 * 10**18
 POS_REWARD_RATE = 10**18
@@ -162,7 +164,9 @@ URETH_FREEZE_COMMIT_EXPIRY = frozenset({
     '28fdd458dbaa4e65294fb161afacaa1f0a5edcda',  # ureth #133 checks RPC log history without changing the execution rules
     '4deacd8dc3fac2c89dc415ac67b32b2d83af75dc',
     '33926ff1b7fd0f67c093a94aef5bb88abbb96ab3',
-    '529f8002635e9c9f8c21bcc35c467cb8b0299f23',
+    'e4ed4a2a9b7fe2a7d5c57964b1f12a7e225b4c82',
+    '9137a57125fc2982d33683fa57711be46d75df36',  # ureth #159 checks counted members in the service evidence, Freeze and Commit are unchanged
+    'b5178f01ca185af5438f2cfd498dc044b2377320',  # ureth #160 adds the block-hash history and the fresh flag, Freeze and Commit are unchanged
 })
 
 
@@ -170,6 +174,12 @@ def check_freeze_commit_ureth(ureth_pin):
     if ureth_pin not in URETH_FREEZE_COMMIT_EXPIRY:
         raise VRGenesisError(f'Freeze/Commit expiry needs a ureth that knows freeze-commit-expiry-v1-n24; the pinned ureth {ureth_pin} '
                              'is not one (vr_genesis.URETH_FREEZE_COMMIT_EXPIRY)')
+
+
+def freeze_commit_release_digest(ubft):
+    """The release digest a genesis records for Freeze/Commit expiry: SHA-256 of the ubft binary, the release that carries the rule. It is
+    advisory: a root decides by the rules its binary supports."""
+    return '0x' + hashlib.sha256(Path(ubft).read_bytes()).hexdigest()
 
 
 def partition_params(chain_id, measurement, freeze_commit_release_digest=None, ureth_pin=None):
@@ -307,6 +317,20 @@ def pos_sample_deployment(contracts, work):
     return json.loads((work / 'out/deployment.json').read_text())
 
 
+def genesis_plan(gen):
+    """The plan a governed generation's genesis was built from (public: network/vr-input.json)."""
+    return json.loads((Path(gen) / 'network/vr-input.json').read_text())
+
+
+def genesis_weights(plan):
+    """{root node id: voting weight} of a governed genesis, from the plan's own vote unit and stakes: whole vote units of the stake up to the
+    voting ceiling, with no seat above a quarter of the total."""
+    unit = int(plan['pos']['bondUnit'])
+    units = {i['rootNodeID']: min(int(i['principal']), QUALITY_MAX_VOTING_STAKE) // unit for i in plan['identities']}
+    cap = max(c for c in range(1, max(units.values()) + 1) if 4 * c <= sum(min(v, c) for v in units.values()))
+    return {root: min(v, cap) for root, v in units.items()}
+
+
 def standing_policy(generation, chain_id, root_network, root_genesis, custody, election, authorized=()):
     """An authority's --registration-policy of a revision-4 (standing-consent) generation: the VR deployment and the standing deployment
     pinned at start, no registration, and the standing offers it may sign (empty at start; the genesis offer of its seat is authorized
@@ -373,7 +397,7 @@ def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, root
             '--governor-signers', (home / 'dev-keys/signers.txt').read_text().strip(), '--limits', ','.join(map(str, limits)),
             '--fee-collector', FEE_COLLECTOR, '--out-input', network / 'vr-input.json',
             '--out-identities', home / 'genesis-identities.json', '--utb-genesis', home / 'vr-utb.cbor',
-            '--utb-genesis-id', home / 'vr-utb.id', '--pos', '--pos-bond-unit', POS_BOND_UNIT,
+            '--utb-genesis-id', home / 'vr-utb.id', '--pos', '--pos-bond-unit', QUALITY_VOTE_UNIT if quality_args else POS_BOND_UNIT,
             '--pos-treasury', POS_TREASURY, '--pos-root-genesis', root_genesis, '--pos-assignment-id', assignment,
             '--pos-reward-funding', POS_REWARD_FUNDING, '--pos-reward-rate', POS_REWARD_RATE,
             '--pos-cadence-rounds', a.pos_cadence_rounds, '--pos-cadence-seconds', a.pos_cadence_seconds,
@@ -465,6 +489,7 @@ def plan(a, network_id):
     if out.exists():
         raise VRGenesisError(f'{out} exists: a generation is never regenerated in place')
     ubft, contracts = str(Path(a.ubft).resolve()), Path(a.contracts).resolve()
+    release = a.freeze_commit_release_digest or freeze_commit_release_digest(ubft)
     interval_flags = certified_block_interval_flags(ubft, a.min_certified_block_interval_ms)
     pos_hash = None
     if a.ureth:
@@ -501,7 +526,7 @@ def plan(a, network_id):
         run(ubft, 'trust-base', 'sign', '--home', home / f'root{i}', '--trust-base', home / 'trust-base.json')
     run(ubft, 'shard-conf', 'generate', '--home', home, '--network-id', network_id, '--partition-id', PARTITION, '--partition-type-id', PARTITION,
         '--shard-id', '0x80', '--epoch-start', '1', '--t2-timeout', '5000', '--partition-params',
-        partition_params(a.chain_id, measurement, a.freeze_commit_release_digest),
+        partition_params(a.chain_id, measurement, release),
         *interval_flags,
         *sum((['--node-info', home / f'evm{i}/node-info.json'] for i in range(1, a.validators + 1)), []))
     trust, conf = home / 'trust-base.json', home / f'shard-conf-{PARTITION}_0.json'
@@ -603,7 +628,7 @@ def main():
     p.add_argument('--ubft', default=str(HERE.parents[1] / 'build/ubft'))
     p.add_argument('--contracts', required=True, help='a unicity-pos-contracts checkout with script/vr-genesis.sh (forge, cast and python3 on PATH)')
     p.add_argument('--measurement', help='the complete-path VR hook measurement the profile is pinned from (not with --pos: a PoS generation takes it with --ureth)')
-    p.add_argument('--freeze-commit-release-digest', help='genesis release digest for root Freeze/Commit expiry (epoch 1)')
+    p.add_argument('--freeze-commit-release-digest', help='genesis release digest for root Freeze/Commit expiry (epoch 1; default: SHA-256 of --ubft)')
     p.add_argument('--pos', action='store_true', help='the PoS-prototype generation (VT-04): the module is the PosElectionAdapter, the P85 stack its holder; default limits 4,5,5')
     p.add_argument('--ureth', help='a ureth checkout at the pin (cargo on PATH): the plan runs its complete-path measurement as the fresh one')
     p.add_argument('--fresh-measurement', help='instead of --ureth: an externally taken fresh measurement (never the recorded file)')

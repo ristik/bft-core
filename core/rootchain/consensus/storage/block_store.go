@@ -732,7 +732,12 @@ func (x *BlockStore) logHandoffOutcome(root *ExecutedBlock) {
 
 // Add adds new round state to pipeline and returns the new state root hash a.k.a. execStateID
 func (x *BlockStore) Add(block *rctypes.BlockData, verifier IRChangeReqVerifier) ([]byte, error) {
-	return x.add(block, verifier, nil)
+	return x.add(block, verifier, nil, nil)
+}
+
+// AddTimed is Add that tells the caller when the block is written: writing is called before the write and the function it returns after it.
+func (x *BlockStore) AddTimed(block *rctypes.BlockData, verifier IRChangeReqVerifier, writing func() func()) ([]byte, error) {
+	return x.add(block, verifier, nil, writing)
 }
 
 // AddReplay attaches a certificate already known when installing the
@@ -744,10 +749,10 @@ func (x *BlockStore) AddReplay(block *rctypes.BlockData, verifier IRChangeReqVer
 	if own != nil && own.GetRound() == block.GetRound() {
 		cert = own
 	}
-	return x.add(block, verifier, cert)
+	return x.add(block, verifier, cert, nil)
 }
 
-func (x *BlockStore) add(block *rctypes.BlockData, verifier IRChangeReqVerifier, cert *rctypes.QuorumCert) ([]byte, error) {
+func (x *BlockStore) add(block *rctypes.BlockData, verifier IRChangeReqVerifier, cert *rctypes.QuorumCert, writing func() func()) ([]byte, error) {
 	if block == nil || block.Payload == nil {
 		return nil, errors.New("missing block or payload")
 	}
@@ -899,6 +904,9 @@ func (x *BlockStore) add(block *rctypes.BlockData, verifier IRChangeReqVerifier,
 		exeBlock.Qc = cert
 	}
 	// append new block
+	if writing != nil {
+		defer writing()()
+	}
 	if err = x.tree().Add(exeBlock); err != nil {
 		return nil, fmt.Errorf("adding block to the tree: %w", err)
 	}
@@ -1002,6 +1010,18 @@ func (x *BlockStore) ShardInfo(partition types.PartitionID, shard types.ShardID)
 	return x.tree().Root().committedShard(types.PartitionShardID{PartitionID: partition, ShardID: shard.Key()})
 }
 
+// ShardMembers lists the validators of all shards in the committed root; one that serves several shards appears several times.
+func (x *BlockStore) ShardMembers() (nodeIDs []string) {
+	x.lock.RLock()
+	defer x.lock.RUnlock()
+	for _, si := range x.tree().Root().ShardState.States {
+		for id := range si.trustBase {
+			nodeIDs = append(nodeIDs, id)
+		}
+	}
+	return nodeIDs
+}
+
 // committedRootID is the block hash of one committed root block.
 type committedRootID struct {
 	block *ExecutedBlock
@@ -1040,6 +1060,11 @@ func (x *BlockStore) committedID(root *ExecutedBlock) ([]byte, error) {
 // GetState reads the live tree for recovery and consensus operations.
 func (x *BlockStore) GetState() (*abdrc.StateMsg, error) {
 	return x.tree().recoveryState()
+}
+
+// RecoveryAnswer is the state for a root that asks for it and has a certificate for the block of round.
+func (x *BlockStore) RecoveryAnswer(round uint64) (*abdrc.StateMsg, error) {
+	return x.tree().recoveryAnswer(round)
 }
 
 // GetStatusState reads the published state for operator status endpoints.

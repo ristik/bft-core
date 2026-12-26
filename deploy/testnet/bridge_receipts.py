@@ -59,7 +59,11 @@ RULE_URETH_RELEASES = {
     # Ureth #155 disables unsupported peer downloads. The receipt rule and Cargo.lock are unchanged.
     '33926ff1b7fd0f67c093a94aef5bb88abbb96ab3': '422dafcc14962a93e918b63239657ad86d8ca3d338721e6dfb6b7368c4c0722b',
     # Ureth #156 uses portable blst with the same receipt rule and Cargo.lock.
-    '529f8002635e9c9f8c21bcc35c467cb8b0299f23': '422dafcc14962a93e918b63239657ad86d8ca3d338721e6dfb6b7368c4c0722b',
+    'e4ed4a2a9b7fe2a7d5c57964b1f12a7e225b4c82': '422dafcc14962a93e918b63239657ad86d8ca3d338721e6dfb6b7368c4c0722b',
+    # Ureth #159 checks counted members in the service evidence. The receipt rule and Cargo.lock are unchanged.
+    '9137a57125fc2982d33683fa57711be46d75df36': '422dafcc14962a93e918b63239657ad86d8ca3d338721e6dfb6b7368c4c0722b',
+    # Ureth #160 keeps the block-hash history and knows the fresh flag of CERT_BATCH_V2. The receipt rule is unchanged, Cargo.lock names one more dependency of the execution crate.
+    'b5178f01ca185af5438f2cfd498dc044b2377320': '171ed3c478c883967fe7f26b4378802b4821109717513d83d36a78114345163a',
 }
 
 VR = '0xff00000000000000000000000000000000000003'

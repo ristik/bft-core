@@ -100,3 +100,41 @@ func TestQualityAbsoluteCeiling(t *testing.T) {
 	require.Equal(t, []uint64{4, 4, 4, 4, 4, 4, 4, 4}, raw)
 	require.Equal(t, raw, votes)
 }
+
+func TestQualityFineVotingProfile(t *testing.T) {
+	uct := func(n int64) *big.Int { return new(big.Int).Mul(big.NewInt(n), big.NewInt(1e18)) }
+	p := QualityPolicy{
+		Profile: 1, MinSeats: 4, MaxSeats: 16, MaxVotes: 65536, MaxOffers: 20, MaxLots: 1,
+		Turns: 8, CollectorMin: 4, TurnMin: 4, HorizonFactor: 2, GapFactor: 4, GapOffset: 4,
+		Regular: QualityInterval{1, 2}, EmergencyMin: QualityInterval{1, 2},
+		ShareCap: QualityRate{1, 4}, Turnover: QualityRate{1, 4}, RoutineDistance: QualityRate{1, 2}, RepairDistance: QualityRate{2, 3},
+		PoorRate: QualityRate{1, 2}, HealthyRate: QualityRate{7, 8}, OtherPoorMax: 1, FirstExclusion: 2, MaxExclusion: 8, NewcomerDeferral: 1,
+		BondUnit: uct(10), MinBond: uct(100), MaxVotingStake: uct(200),
+	}
+	require.NoError(t, p.validate(true))
+	for _, amount := range []*big.Int{p.BondUnit, p.MinBond, p.MaxVotingStake} {
+		amount.Add(amount, big.NewInt(1))
+		require.ErrorContains(t, p.validate(true), "unsupported voting stake profile")
+		amount.Sub(amount, big.NewInt(1))
+	}
+	// The contract refuses these policies too.
+	for _, change := range []func(*QualityPolicy){
+		func(q *QualityPolicy) { q.TurnMin = 3 },
+		func(q *QualityPolicy) { q.TurnMin = 5 },
+		func(q *QualityPolicy) { q.PoorRate = QualityRate{1, 3} },
+		func(q *QualityPolicy) { q.PoorRate = QualityRate{2, 4} },
+		func(q *QualityPolicy) { q.HealthyRate = QualityRate{3, 4} },
+	} {
+		q := p
+		change(&q)
+		require.ErrorContains(t, q.validate(true), "PoS policy")
+	}
+	principals := []*big.Int{uct(201), uct(119), uct(100), uct(100), uct(100), uct(100), uct(100), uct(100)}
+	raw, votes, err := QualityGenesisVotes(principals, p.BondUnit)
+	require.NoError(t, err)
+	require.Equal(t, []uint64{20, 11, 10, 10, 10, 10, 10, 10}, raw)
+	require.Equal(t, raw, votes)
+	principals[0] = uct(99)
+	_, _, err = QualityGenesisVotes(principals, p.BondUnit)
+	require.ErrorIs(t, err, ErrQualityResult)
+}

@@ -43,7 +43,7 @@ func TestAheadLeaderExtendsTheSameShardState(t *testing.T) {
 	// Drain the first certificate batch, as the live manager would.
 	require.NotEmpty(t, ahead.manager.ucSink)
 	<-ahead.manager.ucSink
-	// Let T2 expire even by the ahead root's local clock. The three
+	// Pass the round threshold even at the ahead root. The three
 	// time out with the older QC. No block has to be recovered.
 	window := t2TimeoutToRootRounds(2500*time.Millisecond, ahead.manager.params.BlockRate/2)
 	m := committed + window + 3
@@ -53,6 +53,13 @@ func TestAheadLeaderExtendsTheSameShardState(t *testing.T) {
 		r.manager.leaderSelector = turns
 		require.Less(t, r.manager.blockStore().CommittedRound(), committed)
 	}
+	// Stop every root's clock, so that only this test moves certified time: rounds repeat their parent's time and T2
+	// cannot expire by accident. The times set below stay within MaxClockSkew of the stopped clock.
+	stopped := types.NewTimestamp()
+	for _, r := range c.replicas {
+		r.manager.safety.now = func() uint64 { return stopped }
+	}
+	ahead.manager.safety.now = func() uint64 { return stopped }
 	for round := last.Block.Round - 1; round < m; round++ {
 		var msgs []*abdrc.TimeoutMsg
 		for _, r := range c.replicas {
@@ -89,14 +96,36 @@ func TestAheadLeaderExtendsTheSameShardState(t *testing.T) {
 	require.NotContains(t, requestedPartitions(q.Block.Payload), partitionID)
 	next := c.advance()
 	require.Equal(t, m, next.Block.Qc.LedgerCommitInfo.RootChainRoundNumber)
-	// The new seal starts T2 again. The same leader must include
-	// the timeout at its first due round on that branch.
+	// Hold certified time two seconds past the new seal. Even when the
+	// round threshold is met, 2.5 seconds requires a third whole second.
 	for next.Block.Round < m+window {
 		require.NotContains(t, requestedPartitions(next.Block.Payload), partitionID)
+		next.Block.Timestamp = p.Block.Timestamp + 2
+		require.NoError(t, next.Sign(ahead.manager.safety.signer))
 		next = c.advance()
 	}
 	require.Equal(t, m+window, next.Block.Round)
+	require.NotContains(t, requestedPartitions(next.Block.Payload), partitionID)
+	next.Block.Timestamp = p.Block.Timestamp + 3
+	require.NoError(t, next.Sign(ahead.manager.safety.signer))
+	// A fast proposal cannot make its own timeout valid, live or on replay.
+	early := clone(t, next)
+	early.Block.Payload.Requests = append(early.Block.Payload.Requests, &rctypes.IRChangeReq{Partition: partitionID, CertReason: rctypes.T2Timeout})
+	require.NoError(t, early.Sign(ahead.manager.safety.signer))
+	follower := c.replicas[turns.other]
+	follower.net.ResetSentMessages(network.ProtocolRootVote)
+	err = follower.manager.onProposalMsg(ctx, early)
+	require.ErrorIs(t, err, rctypes.ErrInvalidRequest)
+	require.ErrorContains(t, err, "has not elapsed")
+	require.Empty(t, follower.net.SentMessages(network.ProtocolRootVote))
+	_, err = follower.manager.blockStore().AddReplay(early.Block, follower.manager.irReqVerifier, nil)
+	require.ErrorIs(t, err, rctypes.ErrInvalidRequest)
+	require.ErrorContains(t, err, "has not elapsed")
+
+	// Once that timestamp is certified the first eligible child carries T2.
+	next = c.advance()
 	require.Equal(t, rctypes.T2Timeout, requestedPartitions(next.Block.Payload)[partitionID])
+	c.advance()
 	for _, r := range c.replicas {
 		require.False(t, r.manager.recovery.InRecovery())
 		require.GreaterOrEqual(t, r.manager.blockStore().CommittedRound(), m)
@@ -120,7 +149,7 @@ func TestPendingParentDefersTheRetainedRequest(t *testing.T) {
 	// offers the same proof at the next round until it becomes stale.
 	for range 6 {
 		round := cm.pacemaker.GetCurrentRound() + 1
-		parents := storage.NewRequestParents([]byte{1}, &parent)
+		parents := storage.NewRequestParents([]byte{1}, parent.Reference.Time+1, &parent)
 		require.True(t, cm.irReqBuffer.IsChangeInBuffer(partitionID, types.ShardID{}))
 		due, err := cm.t2Timeouts.GetT2Timeouts(round, parents)
 		require.NoError(t, err)
@@ -133,7 +162,7 @@ func TestPendingParentDefersTheRetainedRequest(t *testing.T) {
 	}
 	// The next parent is clear and the proof is still current.
 	parent.Reference.Inherited = false
-	parents := storage.NewRequestParents([]byte{1}, &parent)
+	parents := storage.NewRequestParents([]byte{1}, parent.Reference.Time+1, &parent)
 	round := cm.pacemaker.GetCurrentRound() + 1
 	due, err := cm.t2Timeouts.GetT2Timeouts(round, parents)
 	require.NoError(t, err)

@@ -72,7 +72,7 @@ func NewEpochReputation(genesis []byte, epoch, start, quorum uint64, nodes []*ty
 	}
 	ordered := make([]*types.NodeInfo, len(nodes))
 	for i, n := range nodes {
-		ordered[i] = &types.NodeInfo{NodeID: n.NodeID, Stake: n.Stake}
+		ordered[i] = &types.NodeInfo{NodeID: n.NodeID, SigKey: bytes.Clone(n.SigKey), Stake: n.Stake}
 	}
 	slices.SortFunc(ordered, func(a, b *types.NodeInfo) int { return strings.Compare(a.NodeID, b.NodeID) })
 	members := make([]peer.ID, len(ordered))

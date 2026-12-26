@@ -44,8 +44,8 @@ func TestProfile2NodeRefusesControlPartition(t *testing.T) {
 	}}}
 	node, err := New(&network.Peer{}, mockPartitionNet{}, cm, testobservability.NOPObservability())
 	require.NoError(t, err)
-	require.ErrorIs(t, node.onHandshake(t.Context(), &handshake.Handshake{PartitionID: rctypes.ControlPartition}), rctypes.ErrControlPartition)
-	require.ErrorIs(t, node.onBlockCertificationRequest(t.Context(), &certification.BlockCertificationRequest{PartitionID: rctypes.ControlPartition}), rctypes.ErrControlPartition)
+	require.ErrorIs(t, handshakeOfItself(node, t.Context(), &handshake.Handshake{PartitionID: rctypes.ControlPartition}), rctypes.ErrControlPartition)
+	require.ErrorIs(t, requestOfItself(node, t.Context(), &certification.BlockCertificationRequest{PartitionID: rctypes.ControlPartition}), rctypes.ErrControlPartition)
 }
 
 func Test_rootNode(t *testing.T) {
@@ -232,7 +232,7 @@ func Test_onHandshake(t *testing.T) {
 			ShardID:     certResp.Shard,
 			NodeID:      nodeID.String(),
 		}
-		err = node.onHandshake(t.Context(), &msg)
+		err = handshakeOfItself(node, t.Context(), &msg)
 		require.EqualError(t, err, `invalid handshake request: invalid partition identifier`)
 	})
 
@@ -253,7 +253,7 @@ func Test_onHandshake(t *testing.T) {
 		}
 		node, err := New(&nwPeer, partNet, cm, nopObs)
 		require.NoError(t, err)
-		err = node.onHandshake(t.Context(), &msg)
+		err = handshakeOfItself(node, t.Context(), &msg)
 		require.EqualError(t, err, fmt.Errorf(`reading partition %s certificate: %w`, msg.PartitionID, expErr).Error())
 	})
 
@@ -276,7 +276,7 @@ func Test_onHandshake(t *testing.T) {
 			ShardID:     certResp.Shard,
 			NodeID:      nodeID.String(),
 		}
-		err = node.onHandshake(t.Context(), &msg)
+		err = handshakeOfItself(node, t.Context(), &msg)
 		require.EqualError(t, err, `failed to send response: not sending`)
 	})
 
@@ -302,7 +302,7 @@ func Test_onHandshake(t *testing.T) {
 			ShardID:     certResp.Shard,
 			NodeID:      nodeID.String(),
 		}
-		require.NoError(t, node.onHandshake(t.Context(), &msg))
+		require.NoError(t, handshakeOfItself(node, t.Context(), &msg))
 	})
 
 	// A retired or superseded validator key is refused at the handshake by the installed set's membership check:
@@ -324,7 +324,7 @@ func Test_onHandshake(t *testing.T) {
 		node, err := New(&nwPeer, partNet, cm, nopObs)
 		require.NoError(t, err)
 		msg := handshake.Handshake{PartitionID: certResp.Partition, ShardID: certResp.Shard, NodeID: retired.String()}
-		err = node.onHandshake(t.Context(), &msg)
+		err = handshakeOfItself(node, t.Context(), &msg)
 		require.ErrorIs(t, err, storage.ErrNodeNotInTrustBase)
 		require.ErrorContains(t, err, "node ID is not in active validator set")
 		require.Zero(t, sends, "a refused node receives no certificate")
@@ -337,7 +337,7 @@ func Test_onHandshake(t *testing.T) {
 
 		// Control: the active member of the same set is accepted by the same code path.
 		msg.NodeID = nodeID.String()
-		require.NoError(t, node.onHandshake(t.Context(), &msg))
+		require.NoError(t, handshakeOfItself(node, t.Context(), &msg))
 		require.Equal(t, 1, sends)
 		require.Contains(t, subscribed(), nodeID)
 	})
@@ -371,7 +371,7 @@ func Test_onHandshake(t *testing.T) {
 			ShardID:     cr.Shard,
 			NodeID:      nodeID.String(),
 		}
-		require.NoError(t, node.onHandshake(t.Context(), &msg))
+		require.NoError(t, handshakeOfItself(node, t.Context(), &msg))
 
 		// Subscribe must have been called — the peer should be registered with
 		// a full response quota, not absent from the subs map.
@@ -429,7 +429,7 @@ func Test_SubscriptionRenewalDependsOnSubmitting(t *testing.T) {
 	hs := handshake.Handshake{PartitionID: certResp.Partition, ShardID: certResp.Shard, NodeID: nodeID.String()}
 
 	// 1. The handshake: the node is authorized, subscribed, and sent the current certificate.
-	require.NoError(t, node.onHandshake(t.Context(), &hs))
+	require.NoError(t, handshakeOfItself(node, t.Context(), &hs))
 	node.subscription.Wait()
 	require.EqualValues(t, 1, delivered.Load(), "the handshake itself answers with the last certificate")
 
@@ -452,7 +452,7 @@ func Test_SubscriptionRenewalDependsOnSubmitting(t *testing.T) {
 		"five certified rounds pass and the node is told about none of them")
 
 	// 4. Delayed renewal. In production this is BFTClient's inactivity timer, 30s by default.
-	require.NoError(t, node.onHandshake(t.Context(), &hs))
+	require.NoError(t, handshakeOfItself(node, t.Context(), &hs))
 	node.subscription.Wait()
 	require.Equal(t, before+1, delivered.Load(), "the handshake answers again")
 	node.subscription.Send(t.Context(), &certResp)
@@ -477,7 +477,7 @@ func Test_handlePartitionMsg(t *testing.T) {
 		cm := mockConsensusManager{}
 		node, err := New(&nwPeer, partNet, cm, nopObs)
 		require.NoError(t, err)
-		err = node.handlePartitionMsg(t.Context(), 555)
+		err = node.handlePartitionMsg(t.Context(), "", 555)
 		require.EqualError(t, err, `unknown message type int`)
 	})
 
@@ -505,7 +505,7 @@ func Test_handlePartitionMsg(t *testing.T) {
 			ShardID:     certResp.Shard,
 			NodeID:      nodeID.String(),
 		}
-		require.NoError(t, node.handlePartitionMsg(t.Context(), &msg))
+		require.NoError(t, node.handlePartitionMsg(t.Context(), nodeID, &msg))
 		require.EqualValues(t, 1, sendCalled)
 	})
 
@@ -528,7 +528,7 @@ func Test_handlePartitionMsg(t *testing.T) {
 			ShardID:     certResp.Shard,
 			NodeID:      nodeID.String(),
 		}
-		require.ErrorIs(t, node.handlePartitionMsg(t.Context(), &msg), expErr)
+		require.ErrorIs(t, node.handlePartitionMsg(t.Context(), "", &msg), expErr)
 	})
 }
 
@@ -746,7 +746,7 @@ func TestInvalidRSMTRootClaimsDoNotBlockAnotherShard(t *testing.T) {
 			node, err := New(&network.Peer{}, partNet, cm, testobservability.NOPObservability())
 			require.NoError(t, err)
 
-			err = node.onBlockCertificationRequest(t.Context(), &invalid)
+			err = requestOfItself(node, t.Context(), &invalid)
 			require.ErrorIs(t, err, zkverifier.ErrProofVerificationFailed)
 			require.Equal(t, []uint32{certification.CertStatusProofInvalid}, statuses)
 			require.Empty(t, certified, "a false root claim must not enter root consensus")
@@ -757,8 +757,8 @@ func TestInvalidRSMTRootClaimsDoNotBlockAnotherShard(t *testing.T) {
 			second.InputRecord = first.InputRecord.NewRepeatIR()
 			second.ZkProof = append([]byte(nil), first.ZkProof...)
 			require.NoError(t, second.Sign(signer2))
-			require.NoError(t, node.onBlockCertificationRequest(t.Context(), &first))
-			require.NoError(t, node.onBlockCertificationRequest(t.Context(), &second))
+			require.NoError(t, requestOfItself(node, t.Context(), &first))
+			require.NoError(t, requestOfItself(node, t.Context(), &second))
 			require.Len(t, certified, 1, "the other shard reaches certification in the same node window")
 			require.Equal(t, healthyShard, certified[0].Shard)
 			require.Equal(t, types.PartitionID(9), certified[0].Partition)
@@ -866,7 +866,7 @@ func Test_onBlockCertificationRequest(t *testing.T) {
 
 		node, err := New(&nwPeer, partNet, cm, testobservability.Default(t))
 		require.NoError(t, err)
-		err = node.onBlockCertificationRequest(t.Context(), &validCertRequest)
+		err = requestOfItself(node, t.Context(), &validCertRequest)
 		require.EqualError(t, err, `acquiring shard 00000001 -  info: no SI`)
 	})
 
@@ -881,8 +881,8 @@ func Test_onBlockCertificationRequest(t *testing.T) {
 		require.NoError(t, err)
 		cr := validCertRequest
 		cr.NodeID = "not valid ID"
-		err = node.onBlockCertificationRequest(t.Context(), &cr)
-		require.ErrorContains(t, err, `invalid receiver id: failed to parse peer ID: invalid cid: selected encoding not supported`)
+		err = requestOfItself(node, t.Context(), &cr)
+		require.ErrorIs(t, err, errNotFromNamedNode)
 	})
 
 	t.Run("nil request is refused at entry", func(t *testing.T) {
@@ -892,7 +892,7 @@ func Test_onBlockCertificationRequest(t *testing.T) {
 		}}
 		node, err := New(&nwPeer, mockPartitionNet{}, cm, testobservability.Default(t))
 		require.NoError(t, err)
-		err = node.onBlockCertificationRequest(t.Context(), nil)
+		err = requestOfItself(node, t.Context(), nil)
 		require.ErrorIs(t, err, rctypes.ErrInvalidRequest)
 		require.ErrorIs(t, err, certification.ErrBlockCertificationRequestIsNil)
 		require.Empty(t, node.incomingRequests.store)
@@ -930,7 +930,7 @@ func Test_onBlockCertificationRequest(t *testing.T) {
 		node, err := New(&nwPeer, partNet, cm, testobservability.Default(t))
 		require.NoError(t, err)
 
-		err = node.onBlockCertificationRequest(t.Context(), &validCertRequest)
+		err = requestOfItself(node, t.Context(), &validCertRequest)
 		require.EqualError(t, err, `invalid block certification request: invalid certification request: node "`+nodeID+`" is not in the trustbase of the shard`)
 		require.ErrorIs(t, err, storage.ErrNodeNotInTrustBase)
 		require.ErrorIs(t, err, quorumweight.ErrUnknownSigner)
@@ -945,7 +945,7 @@ func Test_onBlockCertificationRequest(t *testing.T) {
 		// invalidate CertRequest - any change invalidates the signature
 		cr := validCertRequest
 		cr.BlockSize++
-		err = node.onBlockCertificationRequest(t.Context(), &cr)
+		err = requestOfItself(node, t.Context(), &cr)
 		require.EqualError(t, err, `invalid block certification request: invalid certification request: signature verification: verification failed`)
 		require.ErrorIs(t, err, quorumweight.ErrInvalidSignature)
 		require.EqualValues(t, 2, sendCallCnt, "expected that the latest Cert is sent to the node")
@@ -982,7 +982,7 @@ func Test_onBlockCertificationRequest(t *testing.T) {
 		}
 		node, err := New(&nwPeer, partNet, cm, testobservability.Default(t))
 		require.NoError(t, err)
-		err = node.onBlockCertificationRequest(t.Context(), &cr)
+		err = requestOfItself(node, t.Context(), &cr)
 		require.ErrorContains(t, err, "ZK proof verification failed")
 		require.Equal(t, 1, responseCalls)
 		require.Zero(t, certReqCalls, "invalid proof must never enter root consensus")
@@ -998,11 +998,11 @@ func Test_onBlockCertificationRequest(t *testing.T) {
 		node, err := New(&nwPeer, partNet, cm, testobservability.Default(t))
 		require.NoError(t, err)
 
-		err = node.onBlockCertificationRequest(t.Context(), &validCertRequest)
+		err = requestOfItself(node, t.Context(), &validCertRequest)
 		require.NoError(t, err)
 		// second request from the same node - as two votes is needed shard should be
 		// in the state "in progress" and another request from the same node must return error
-		err = node.onBlockCertificationRequest(t.Context(), &validCertRequest)
+		err = requestOfItself(node, t.Context(), &validCertRequest)
 		require.EqualError(t, err, `storing request: request of the node in this round already stored`)
 	})
 
@@ -1023,7 +1023,7 @@ func Test_onBlockCertificationRequest(t *testing.T) {
 		require.NotContains(t, node.incomingRequests.store, key)
 
 		// the quorum is two votes so we now should have "quorum in progress" state for the shard
-		err = node.onBlockCertificationRequest(t.Context(), &validCertRequest)
+		err = requestOfItself(node, t.Context(), &validCertRequest)
 		require.NoError(t, err)
 		if assert.Contains(t, node.incomingRequests.store, key) {
 			irs := node.incomingRequests.store[key]
@@ -1036,7 +1036,7 @@ func Test_onBlockCertificationRequest(t *testing.T) {
 		cr.NodeID = nodeID2
 		require.NoError(t, cr.Sign(signer2))
 		// ...but CM returns error
-		err = node.onBlockCertificationRequest(t.Context(), &cr)
+		err = requestOfItself(node, t.Context(), &cr)
 		require.ErrorIs(t, err, expErr)
 		// failure to send to CM should clear the Incoming Request Buffer
 		if assert.Contains(t, node.incomingRequests.store, key) {
@@ -1062,19 +1062,19 @@ func Test_onBlockCertificationRequest(t *testing.T) {
 		second := validCertRequest
 		second.NodeID = nodeID2
 		require.NoError(t, second.Sign(signer2))
-		require.NoError(t, node.onBlockCertificationRequest(t.Context(), &validCertRequest))
-		require.NoError(t, node.onBlockCertificationRequest(t.Context(), &second))
+		require.NoError(t, requestOfItself(node, t.Context(), &validCertRequest))
+		require.NoError(t, requestOfItself(node, t.Context(), &second))
 		require.Len(t, handed, 1, "the quorum is handed over once")
 
 		old := redeliverMinInterval
 		t.Cleanup(func() { redeliverMinInterval = old })
 
 		redeliverMinInterval = time.Hour
-		require.NoError(t, node.onBlockCertificationRequest(t.Context(), &validCertRequest))
+		require.NoError(t, requestOfItself(node, t.Context(), &validCertRequest))
 		require.Len(t, handed, 1, "not again within the minimum interval")
 
 		redeliverMinInterval = 0
-		require.NoError(t, node.onBlockCertificationRequest(t.Context(), &validCertRequest))
+		require.NoError(t, requestOfItself(node, t.Context(), &validCertRequest))
 		require.Len(t, handed, 2, "a byte-identical repeat hands the outcome over again")
 		require.Equal(t, handed[0], handed[1], "with the same reason and evidence")
 		require.Equal(t, consensus.Quorum, handed[1].Reason)
@@ -1084,12 +1084,12 @@ func Test_onBlockCertificationRequest(t *testing.T) {
 		changed := validCertRequest
 		changed.BlockSize++
 		require.NoError(t, changed.Sign(signer))
-		require.NoError(t, node.onBlockCertificationRequest(t.Context(), &changed))
+		require.NoError(t, requestOfItself(node, t.Context(), &changed))
 		require.Len(t, handed, 2)
 
 		// once the outcome is certified the buffer is cleared and a repeat is an ordinary new request
 		node.incomingRequests.Clear(t.Context(), validCertRequest.PartitionID, validCertRequest.ShardID)
-		require.NoError(t, node.onBlockCertificationRequest(t.Context(), &validCertRequest))
+		require.NoError(t, requestOfItself(node, t.Context(), &validCertRequest))
 		require.Len(t, handed, 2, "a lone request of a new round decides nothing")
 	})
 
@@ -1114,7 +1114,7 @@ func Test_onBlockCertificationRequest(t *testing.T) {
 		require.NotContains(t, node.incomingRequests.store, key)
 
 		// the quorum is two votes so we now should have "quorum in progress" state for the shard
-		err = node.onBlockCertificationRequest(t.Context(), &validCertRequest)
+		err = requestOfItself(node, t.Context(), &validCertRequest)
 		require.NoError(t, err)
 		require.EqualValues(t, 0, certReqCalls, "unexpected request to certify")
 		if assert.Contains(t, node.incomingRequests.store, key) {
@@ -1127,7 +1127,7 @@ func Test_onBlockCertificationRequest(t *testing.T) {
 		cr := validCertRequest
 		cr.NodeID = nodeID2
 		require.NoError(t, cr.Sign(signer2))
-		err = node.onBlockCertificationRequest(t.Context(), &cr)
+		err = requestOfItself(node, t.Context(), &cr)
 		require.NoError(t, err)
 		require.EqualValues(t, 1, certReqCalls, "expected request to be sent to CM")
 		// the Request Buffer should still have data for the shard - will be cleared when CResp is sent
@@ -1140,7 +1140,7 @@ func Test_onBlockCertificationRequest(t *testing.T) {
 		// send one more request - but quorum is already achieved
 		// should log following DBG message and return nil error
 		// dropping stale block certification request (<status>) for partition %s
-		err = node.onBlockCertificationRequest(t.Context(), &cr)
+		err = requestOfItself(node, t.Context(), &cr)
 		require.NoError(t, err)
 		require.EqualValues(t, 1, certReqCalls, "unexpected request to certify when quorum is already achieved")
 		if assert.Contains(t, node.incomingRequests.store, key) {
@@ -1171,7 +1171,7 @@ func Test_onBlockCertificationRequest(t *testing.T) {
 		require.NotContains(t, node.incomingRequests.store, key)
 
 		// the quorum is two votes so we now should have "quorum in progress" state for the shard
-		err = node.onBlockCertificationRequest(t.Context(), &validCertRequest)
+		err = requestOfItself(node, t.Context(), &validCertRequest)
 		require.NoError(t, err)
 		require.EqualValues(t, 0, certReqCalls, "unexpected request to certify")
 		if assert.Contains(t, node.incomingRequests.store, key) {
@@ -1186,7 +1186,7 @@ func Test_onBlockCertificationRequest(t *testing.T) {
 		cr.BlockSize++
 		cr.NodeID = nodeID2
 		require.NoError(t, cr.Sign(signer2))
-		err = node.onBlockCertificationRequest(t.Context(), &cr)
+		err = requestOfItself(node, t.Context(), &cr)
 		require.NoError(t, err)
 		require.EqualValues(t, 1, certReqCalls, "expected request to certify")
 		if assert.Contains(t, node.incomingRequests.store, key) {
@@ -1337,6 +1337,34 @@ func (pn mockPartitionNet) SendCertificationResponse(ctx context.Context, cr *ce
 
 func (pn mockPartitionNet) ReceivedChannel() <-chan any { return pn.recCh() }
 
+// TakeOrigin names the node of the message: in these tests every node speaks for itself.
+func (pn mockPartitionNet) TakeOrigin(msg any) (p2peer.ID, uint64, bool) {
+	switch m := msg.(type) {
+	case *handshake.Handshake:
+		return hostOf(m.NodeID), 0, true
+	case *certification.BlockCertificationRequest:
+		return hostOf(m.NodeID), 0, true
+	}
+	return "", 0, false
+}
+
+func hostOf(nodeID string) p2peer.ID {
+	id, _ := p2peer.Decode(nodeID)
+	return id
+}
+
+// handshakeOfItself and requestOfItself hand a node a message sent by the host it names.
+func handshakeOfItself(v *Node, ctx context.Context, m *handshake.Handshake) error {
+	return v.onHandshake(ctx, hostOf(m.NodeID), m)
+}
+
+func requestOfItself(v *Node, ctx context.Context, m *certification.BlockCertificationRequest) error {
+	if m == nil {
+		return v.onBlockCertificationRequest(ctx, "", nil)
+	}
+	return v.onBlockCertificationRequest(ctx, hostOf(m.NodeID), m)
+}
+
 type mockConsensusManager struct {
 	certificationResult chan *certification.CertificationResponse
 	shardInfo           func(partition types.PartitionID, shard types.ShardID) (*storage.ShardInfo, error)
@@ -1456,8 +1484,8 @@ func Test_aSupersededSetsValidatorIsRefusedByTheRootOnceTheRecoveryIsInstalled(t
 	require.NoError(t, superseded.ValidRequest(&request), "control: the request is valid for the superseded set")
 
 	// controls, superseded set installed: both members are served
-	require.NoError(t, node.onHandshake(t.Context(), handshakeOf(joiner)))
-	require.NoError(t, node.onHandshake(t.Context(), handshakeOf(kept)))
+	require.NoError(t, handshakeOfItself(node, t.Context(), handshakeOf(joiner)))
+	require.NoError(t, handshakeOfItself(node, t.Context(), handshakeOf(kept)))
 	require.Equal(t, 2, sends)
 	require.Contains(t, subscribed(), joiner)
 
@@ -1467,15 +1495,15 @@ func Test_aSupersededSetsValidatorIsRefusedByTheRootOnceTheRecoveryIsInstalled(t
 	node.subscription.mu.Unlock()
 	installed = recovery
 	before := sends
-	err = node.onHandshake(t.Context(), handshakeOf(joiner))
+	err = handshakeOfItself(node, t.Context(), handshakeOf(joiner))
 	require.ErrorIs(t, err, storage.ErrNodeNotInTrustBase)
 	require.ErrorContains(t, err, "node ID is not in active validator set")
 	require.Equal(t, before, sends, "the superseded validator receives no certificate at the handshake")
-	err = node.onBlockCertificationRequest(t.Context(), &request)
+	err = requestOfItself(node, t.Context(), &request)
 	require.ErrorIs(t, err, storage.ErrNodeNotInTrustBase, "the late acknowledgement is refused by membership")
 	require.Zero(t, subscribed()[joiner], "neither refusal re-subscribes the superseded validator")
-	require.NoError(t, node.onHandshake(t.Context(), handshakeOf(kept)), "a validator K keeps is still served")
-	require.NoError(t, node.onHandshake(t.Context(), handshakeOf(other)), "and K's other member")
+	require.NoError(t, handshakeOfItself(node, t.Context(), handshakeOf(kept)), "a validator K keeps is still served")
+	require.NoError(t, handshakeOfItself(node, t.Context(), handshakeOf(other)), "and K's other member")
 	require.Equal(t, before+3, sends, "one rejection for the refused request (its last certificate) and a response to each of the two members")
 }
 
@@ -1574,7 +1602,7 @@ func Test_onHandshake_redeliversTheOriginalSidecar(t *testing.T) {
 	}
 	node, err := New(&nwPeer, partNet, cm, nopObs)
 	require.NoError(t, err)
-	require.NoError(t, node.onHandshake(t.Context(), &handshake.Handshake{
+	require.NoError(t, handshakeOfItself(node, t.Context(), &handshake.Handshake{
 		PartitionID: own.Partition, ShardID: own.Shard, NodeID: nodeID.String(),
 	}))
 	got, ok := sent.(*certification.CertificationResponse)

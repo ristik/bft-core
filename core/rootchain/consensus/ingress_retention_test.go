@@ -522,21 +522,6 @@ func TestRetainedRequestOfAFrozenShardIsDroppedAndNotBufferedByTheNextLeader(t *
 	})
 }
 
-// The legacy switch of the active trust base: like the other two epoch paths, no root queue crosses it.
-func TestLegacyTrustBaseSwitchDropsRetainedRequests(t *testing.T) {
-	f := newRetentionFixture(t)
-	require.NoError(t, f.cm.retainRequest(f.ctx, f.request(t)))
-	f.cm.updateTrustBase()
-	require.Contains(t, f.cm.retained, f.shard, "no switch: kept")
-	active := *f.cm.trustBase.Load()
-	stored := active.Epoch
-	active.Epoch++ // the active base differs from the store's for this round: the next update switches
-	f.cm.trustBase.Store(&active)
-	f.cm.updateTrustBase()
-	require.Equal(t, stored, f.cm.trustBase.Load().Epoch, "the switch happened")
-	require.Empty(t, f.cm.retained)
-}
-
 func retentionProof(t *testing.T, r *q3Replica) *drctypes.IRChangeReq {
 	t.Helper()
 	cm := r.manager

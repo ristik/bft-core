@@ -1443,16 +1443,25 @@ func (v *votingFollower) cutAndRelease(t *testing.T) (uint64, uint64) {
 	v.rc.cut.Store(true)
 	defer v.rc.cut.Store(false)
 
-	// The network filter drops new sends, but the follower can still process
-	// messages queued before the cut. Require new progress during the cut as
-	// well as a lead over the follower's current committed head.
+	// A lagging follower can already be hundreds of rounds behind at the cut.
+	// Let it take the queued deliveries before reopening the link, so a reply
+	// to its next poll does not sit behind the old proposals.
+	inbox := fresh.cm.net.(*skewedConn).box
 	cutRound := reference.cm.CurrentRound()
 	require.Eventually(t, func() bool {
+		inbox.mu.Lock()
+		// The loop takes the origin on receipt, including for the message
+		// already removed from the FIFO but still waiting on the channel.
+		drained := len(inbox.origins) == 0
+		inbox.mu.Unlock()
+		if !drained {
+			return false
+		}
 		head := reference.cm.blockStore().CommittedRound()
 		behind := fresh.cm.blockStore().CommittedRound()
 		return head >= max(cutRound, behind)+missedRounds
-	}, 2*missedRounds*reference.cm.params.LocalTimeout, 10*time.Millisecond,
-		"three incumbents commit at least %d rounds beyond the cut at round %d and the isolated root", missedRounds, cutRound)
+	}, replayWait, 10*time.Millisecond,
+		"the follower drains its inbox and three incumbents commit at least %d rounds beyond the cut at round %d and the isolated root", missedRounds, cutRound)
 
 	// Any install from an already queued response belongs to the pre-release state.
 	jumps := fresh.cm.CheckpointStatus().RecoveryJumps
@@ -1983,4 +1992,67 @@ func TestAStoreWhoseCheckpointImportDidNotFinishNeverRuns(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, unfinished)
 	require.EqualValues(t, 2, through)
+}
+
+// A root of the committee a follower knows. gone is one that cannot be reached any more.
+type committeeSource struct {
+	suffixClusterSource
+	gone bool
+}
+
+func (s committeeSource) Connected() bool { return !s.gone }
+
+// notARoot is a bootstrap peer that is connected and is no root.
+type notARoot struct{ suffixAddress }
+
+func (notARoot) IsRoot() bool { return false }
+
+func (notARoot) Connected() bool { return true }
+
+func (s committeeSource) SuffixObservations(ctx context.Context, fromEpoch, fromRound, toEpoch, toRound uint64) (storage.ReplayInputs, error) {
+	if s.gone {
+		return storage.ReplayInputs{}, fmt.Errorf("%w: connection refused", ErrSuffixSourceUnreachable)
+	}
+	return s.suffixClusterSource.SuffixObservations(ctx, fromEpoch, fromRound, toEpoch, toRound)
+}
+
+type suffixAddress struct{}
+
+func (suffixAddress) Name() string { return "the operator's address" }
+
+func (suffixAddress) SuffixObservations(context.Context, uint64, uint64, uint64, uint64) (storage.ReplayInputs, error) {
+	return storage.ReplayInputs{}, ErrSuffixSourceUnreachable
+}
+
+func TestFailureListIsShort(t *testing.T) {
+	require.Equal(t, "[a b]", failureList{"a", "b"}.String())
+	require.Equal(t, "[a b c d] and 2 more", failureList{"a", "b", "c", "d", "e", "f"}.String())
+}
+
+// All roots a follower knew at its start are gone. It says so, and asks the roots of the committee it knows by then (#1815).
+func TestCheckpointFollowerAsksTheRootsOfTheMoment(t *testing.T) {
+	c := newGenesisRulesClusterOf(t, q3format.Q3ConfigCheckpointConsent)
+	observed := observeEVMShard(t, c, c.roots...)
+	run := openBackfillFollower(t, c, observed)
+	var roots atomic.Pointer[[]SuffixSource]
+	roots.Store(&[]SuffixSource{committeeSource{gone: true}, committeeSource{gone: true}, notARoot{}})
+	run.follower.cm.SetSuffixPeers(func() []SuffixSource { return *roots.Load() })
+	run.follower.cm.SetSuffixSources(suffixAddress{}) // an address of the operator's list, no longer in use either
+
+	run.letTheChainRunPast(t, 8)
+	require.Eventually(t, func() bool {
+		return strings.Contains(run.follower.cm.CheckpointStatus().BackfillAttempt, "no source of the missed rounds is reachable: [the operator's address:")
+	}, 60*time.Second, 20*time.Millisecond, "the operator's address is asked first")
+	require.Equal(t, &SuffixSourcesStatus{Roots: 2, Configured: 1}, run.follower.cm.CheckpointStatus().BackfillSources)
+	run.follower.cm.SetSuffixSources()
+	require.NotEmpty(t, run.follower.cm.CheckpointStatus().BackfillSources.Problem)
+
+	roots.Store(&[]SuffixSource{committeeSource{gone: true}, committeeSource{suffixClusterSource: suffixClusterSource{roots: c.roots[1:]}}})
+	run.holdTheHead(t)
+	require.Eventually(t, func() bool {
+		st := run.follower.cm.CheckpointStatus()
+		return st.Backfill != nil && st.Backfill.Complete()
+	}, 60*time.Second, 20*time.Millisecond, "the follower reconstructs the rounds the jump passed over")
+	require.Equal(t, &SuffixSourcesStatus{Roots: 2, Connected: 1}, run.follower.cm.CheckpointStatus().BackfillSources)
+	require.Nil(t, c.roots[0].cm.CheckpointStatus().BackfillSources, "a root that did not start from a checkpoint needs none")
 }

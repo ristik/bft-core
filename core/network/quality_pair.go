@@ -23,6 +23,7 @@ const (
 	MaxQualityPairReply    = 1024
 	qualityPairDeadline    = 2 * time.Second
 	qualityPairConcurrency = 16
+	qualityPairPerPeer     = 4
 )
 
 // QualityPairKey is scoped to the node's pinned genesis and the exact TR
@@ -90,14 +91,41 @@ type QualityPairServer struct {
 	allowed func(QualityPairKey) bool
 	lookup  func(QualityPairKey) ([]byte, error)
 	slots   chan struct{}
+	mu      sync.Mutex
+	perPeer map[peer.ID]int
+}
+
+// reservePeer takes one of the host's qualityPairPerPeer places, so that one host cannot hold them all.
+func (s *QualityPairServer) reservePeer(id peer.ID) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.perPeer[id] >= qualityPairPerPeer {
+		return false
+	}
+	s.perPeer[id]++
+	return true
+}
+
+func (s *QualityPairServer) releasePeer(id peer.ID) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.perPeer[id]--; s.perPeer[id] <= 0 {
+		delete(s.perPeer, id)
+	}
 }
 
 func NewQualityPairServer(allowed func(QualityPairKey) bool, lookup func(QualityPairKey) ([]byte, error)) *QualityPairServer {
-	return &QualityPairServer{allowed: allowed, lookup: lookup, slots: make(chan struct{}, qualityPairConcurrency)}
+	return &QualityPairServer{allowed: allowed, lookup: lookup, slots: make(chan struct{}, qualityPairConcurrency), perPeer: make(map[peer.ID]int)}
 }
 
 func (s *QualityPairServer) Handler(stream libnetwork.Stream) {
 	defer stream.Close()
+	id := stream.Conn().RemotePeer()
+	if !s.reservePeer(id) {
+		_ = stream.Reset()
+		return
+	}
+	defer s.releasePeer(id)
 	select {
 	case s.slots <- struct{}{}:
 		defer func() { <-s.slots }()

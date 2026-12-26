@@ -19,6 +19,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
 	"github.com/unicitynetwork/bft-core/core/signingauthority/service"
 	"github.com/unicitynetwork/bft-core/evm/pos/relayer"
+	vrclient "github.com/unicitynetwork/bft-core/evm/registry/client"
 )
 
 // joinerFile is a joiner's identity as the operator keeps it: three secp256k1 keys (hex), two addresses and two peer ids.
@@ -161,14 +162,28 @@ func (e *txEnv) sender(key *ecdsa.PrivateKey) posrelayer.Sender {
 }
 
 func (e *txEnv) send(cmd *cobra.Command, key *ecdsa.PrivateKey, to [20]byte, value *big.Int, data []byte, what string) error {
+	_, err := e.sendIncluded(cmd, key, to, value, data, what)
+	var unconfirmed *vrclient.UnconfirmedError
+	if errors.As(err, &unconfirmed) { // nothing follows in this command
+		cmd.PrintErrf("warning: %s: %v\n", what, unconfirmed)
+		return nil
+	}
+	return err
+}
+
+// sendIncluded is send for a command with further steps: it returns the block of the receipt, and a mined transaction the node did not
+// confirm is an error.
+func (e *txEnv) sendIncluded(cmd *cobra.Command, key *ecdsa.PrivateKey, to [20]byte, value *big.Int, data []byte, what string) (uint64, error) {
 	ctx, cancel := context.WithTimeout(cmd.Context(), 3*time.Minute)
 	defer cancel()
-	h, err := e.sender(key).Send(ctx, to, value, data)
-	if err != nil {
-		return fmt.Errorf("%w: %s: %v", ErrPosRelayer, what, err)
+	h, block, err := e.sender(key).SendIncluded(ctx, to, value, data)
+	if block != 0 { // mined: the line with its hash, whatever follows
+		cmd.PrintErrf("%s: %s\n", what, h)
 	}
-	cmd.PrintErrf("%s: %s\n", what, h)
-	return nil
+	if err != nil {
+		return block, fmt.Errorf("%w: %s: %w", ErrPosRelayer, what, err)
+	}
+	return block, nil
 }
 
 // newPosTxCmd is `ubft pos-relayer tx`: the relayer's transactions on the election and custody modules. None of them needs authority: the
@@ -343,6 +358,53 @@ func newPosTxCmd() *cobra.Command {
 	return root
 }
 
+// settleRewards sends the pool's due steps one at a time, each chosen on a state that includes the transactions before it. Anyone may
+// settle the pool: a step that someone else did first is chosen again.
+func settleRewards(cmd *cobra.Command, env *txEnv, key *ecdsa.PrivateKey, pool [20]byte, maxSteps int) error {
+	var after uint64 // the block of the last transaction seen
+	sent := 0
+	for range maxSteps {
+		ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Second)
+		rd, err := posrelayer.RPCReader{Client: env.client}.Pin(ctx)
+		var step posrelayer.RewardStep
+		if err == nil {
+			if block, derr := hexutil.DecodeUint64(rd.Block); derr == nil && block < after {
+				rd.Block = hexutil.EncodeUint64(after)
+			}
+			step, err = posrelayer.NextRewardStep(ctx, rd, pool)
+		}
+		cancel()
+		if err != nil {
+			return fmt.Errorf("%w: the reward pool: %v", ErrPosRelayer, err)
+		}
+		if step.Kind == "" {
+			cmd.PrintErrf("reward pool idle after %d step(s)\n", sent)
+			return nil
+		}
+		block, err := env.sendIncluded(cmd, key, pool, nil, step.Data, step.Kind)
+		var unconfirmed *vrclient.UnconfirmedError
+		if errors.As(err, &unconfirmed) {
+			return fmt.Errorf("%w. It is mined; run again to continue", err)
+		}
+		after = max(after, block)
+		if err == nil {
+			sent++
+			continue
+		}
+		if !posrelayer.NotDue(err) {
+			return err
+		}
+		cmd.PrintErrf("%s: no longer due, choosing again (%v)\n", step.Kind, err)
+		select {
+		case <-cmd.Context().Done():
+			return cmd.Context().Err()
+		case <-time.After(time.Second):
+		}
+	}
+	cmd.PrintErrf("reward pool: stopped after %d step(s); run again to continue\n", sent)
+	return nil
+}
+
 // newPosRewardCmd is `ubft pos-relayer tx reward`: the funded reward pool's permissionless work (read the authenticated records, close the next
 // interval), funding, and a payee's claim. The relayer chooses no endpoint or length; the pool decides from the authenticated root records.
 func newPosRewardCmd() *cobra.Command {
@@ -367,28 +429,11 @@ func newPosRewardCmd() *cobra.Command {
 				return err
 			}
 			defer senv.client.Close()
-			rd := posrelayer.RPCReader{Client: senv.client}
-			for i := 0; i < maxSteps; i++ {
-				ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Second)
-				step, err := posrelayer.NextRewardStep(ctx, rd, addr)
-				cancel()
-				if err != nil {
-					return fmt.Errorf("%w: the reward pool: %v", ErrPosRelayer, err)
-				}
-				if step.Kind == "" {
-					cmd.PrintErrf("reward pool idle after %d step(s)\n", i)
-					return nil
-				}
-				if err := senv.send(cmd, key, addr, nil, step.Data, step.Kind); err != nil {
-					return err
-				}
-			}
-			cmd.PrintErrf("reward pool: stopped after %d step(s); run again to continue\n", maxSteps)
-			return nil
+			return settleRewards(cmd, &senv, key, addr, maxSteps)
 		},
 	}
 	senv.flags(settle, true)
-	settle.Flags().IntVar(&maxSteps, "max-steps", 64, "at most this many transactions in one run")
+	settle.Flags().IntVar(&maxSteps, "max-steps", 64, "at most this many steps (transactions sent or refused as no longer due) in one run")
 
 	var cenv txEnv
 	var amountWei, toHex string

@@ -5,19 +5,31 @@ name: 976-live
 # The same-host load of a shared runner is part of the profile; failures are kept as artifacts.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
     paths:
+      - 'core/rootchain/consensus/**/*.go'
+      - 'core/shardnode/**/*.go'
+      - 'core/network/**/*.go'
+      - '!**/*_test.go'
+      # Keep the tests that exercise the live harness and its transport.
       - 'core/rootchain/consensus/ingress_loss_shard_test.go'
       - 'core/rootchain/consensus/leader_transport*_test.go'
-      - 'core/shardnode/executortest/**'
+      - 'core/shardnode/*dissemination*_test.go'
+      - 'core/shardnode/executortest/**/*_test.go'
       - '.github/workflows/976-live.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: 976-live-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   # Gating: the window tests (T2 repeat, duplicate re-send, exhausted budget) and the no-loss control.
   live:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: live run ${{ matrix.run }} (${{ matrix.roots }} roots)
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -58,6 +70,7 @@ jobs:
   # Non-gating diagnostics: the loss-cycle probes (paused next leader, first-attempt rate). They report distributions, are exposed to the harness's own
   # executor wedge, and a red here is information for #998, not a verdict on the loss path.
   diagnostics:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: cycle diagnostics (${{ matrix.roots }} roots, non-gating)
     runs-on: ubuntu-latest
     timeout-minutes: 45

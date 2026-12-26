@@ -1,17 +1,15 @@
 #!/usr/bin/env python3
 """Reference and shared cases for the decision to pause committee changes.
 
-counted() states the rule with sets and exact fractions on top of the pinned
-reference model. Each case holds the encoded service state, from which a
+generate.counted() states the rule with sets and exact fractions on top of the
+pinned reference model. Each case holds the encoded service state, from which a
 consumer derives the summary, and the mask of the counted members. Constructed
-cases also state here whether changes go on, independently of counted().
+cases also state here whether changes go on, independently of that function.
 
 Without options pause.json is written anew; --check compares it. --random N
 writes N further cases to --out, for longer comparisons outside the repository.
 """
 import argparse
-from fractions import Fraction as Q
-import itertools
 import json
 from pathlib import Path
 import random
@@ -22,53 +20,12 @@ HERE = Path(__file__).resolve().parent
 SCHEMA = "validator-quality-pause/1"
 
 
-def counted(seats, evidence, roots, root_slot, p):
-    """Return (healthy, counted). An empty second set leaves the decision to healthy."""
-    m = g.model
-    w, f = m.total(seats), m.fault(seats)
-    classes = m.classify(seats, evidence, p)
-    if 2 * m.weight(seats, classes.healthy) > w:
-        return classes.healthy, frozenset()
-    serving = {s.identity for s in seats
-               if s.identity not in classes.poor | classes.unmeasured
-               and evidence.samples == len(seats) * p.window
-               and evidence.rows[s.identity].lower >= p.healthy
-               and evidence.rows[s.identity].evm_successes >= p.healthy * evidence.rows[s.identity].evm_attempts}
-    horizon = root_slot - 2 * len(seats) * p.window
-    history = {i: [t for t in reversed(roots) if t.member == i and t.slot > horizon][:2 * p.window] for i in serving}
-    ids = [s.identity for s in seats]
-    for mask in range(1, 2 ** len(ids)):
-        group = {i for k, i in enumerate(ids) if mask >> k & 1}
-        if m.weight(seats, group) > f:
-            continue
-        names, inside, outside = set(), [], []
-        for i in serving - group:
-            newest, older = history[i][:p.window], history[i][p.window:]
-            chosen = [t for t in newest if t.next_collector not in group]
-            missing = max(0, p.turn_min - len(chosen))
-            chosen += [t for t in older if t.next_collector not in group][:missing]
-            if len(chosen) < p.turn_min or Q(sum(t.success for t in chosen), len(chosen)) < p.healthy:
-                continue
-            names.add(i)
-            if i not in classes.healthy:
-                inside += [t for t in newest if t.next_collector in group]
-                outside += chosen
-        if 2 * m.weight(seats, names) <= w:
-            continue
-        rate = lambda turns: Q(sum(not t.success for t in turns), len(turns)) if turns else Q(0)
-        if rate(inside) >= 3 * rate(outside):
-            return classes.healthy, frozenset(names)
-    return classes.healthy, frozenset()
-
-
 def build(name, network, weights, turns, misses_of=None, evm=None, samples=None):
     """turns: per member its (collector index, success), oldest first."""
     n = len(weights)
     seats, bindings = g.fixtures(n, weights)
     case = dict(network=network, bindings=bindings)
     trace = g.Trace(case, seats, g.event("genesis", 0))
-    # The generator sets the windows only; here the turn minimum decides too.
-    trace.p = g.replace(trace.p, turn_min=trace.p.collector_min)
     l = trace.p.window
     assert all(len(t) <= 2 * l for t in turns)
     # Interleave the members' turns, each in its own slot. The newest slot of
@@ -103,7 +60,7 @@ def build(name, network, weights, turns, misses_of=None, evm=None, samples=None)
         samples = [(k % n, range(n)) for k in range(n * l)]
     trace.samples = [g.model.Sample(trace.ids[c], frozenset(trace.ids[i] for i in v)) for c, v in samples]
     evidence = g.model.summarize(trace.roster, trace.samples, trace.roots, trace.evms, trace.root_slot, trace.evm_slot, trace.p)
-    healthy, names = counted(trace.roster, evidence, trace.roots, trace.root_slot, trace.p)
+    healthy, names = g.counted(trace.roster, evidence, trace.roots, trace.root_slot, trace.p)
     mask = lambda s: str(sum(1 << i for i, identity in enumerate(trace.ids) if identity in s))
     continues = bool(names) or 2 * g.model.weight(trace.roster, healthy) > sum(weights)
     return dict(id=name, profile=str(trace.profile), assignment=g.hx(trace.preimage), service=g.hx(trace.service()),

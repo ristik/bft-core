@@ -52,7 +52,7 @@ type posFlags struct {
 }
 
 func (p *posFlags) add(cmd *cobra.Command) {
-	cmd.Flags().StringVar(&p.Bond, "bond", "", "PoS: the stake to bond in base units (decimal; default: one bond unit of the generation)")
+	cmd.Flags().StringVar(&p.Bond, "bond", "", "PoS: stake to bond in decimal base units (defaults to the custody minimum)")
 	cmd.Flags().StringVar(&p.Withdrawal, "withdrawal", "", "PoS: the address that receives the matured principal (default: the operator account)")
 	cmd.Flags().StringVar(&p.PosPolicy, "pin-pos-policy", "", "PoS with a signing authority that accepts a late P85 pin: a pin file without ids "+
 		"({\"network\":\"0x..\",\"chainId\":N,\"election\":\"0x..\"}); apply pins it on the authority for the identity it registers, just before the "+
@@ -103,11 +103,10 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 		}
 		withdrawal = common.HexToAddress(pf.Withdrawal)
 	}
-	var unit *big.Int
-	if err := ch.vr.CallPos(ctx, custody, vrclient.CustodyABI, "bondUnit", &unit); err != nil {
+	var bond *big.Int
+	if err := ch.vr.CallPos(ctx, custody, vrclient.CustodyABI, "minBond", &bond); err != nil {
 		return err
 	}
-	bond := new(big.Int).Set(unit)
 	if pf.Bond != "" {
 		var ok bool
 		if bond, ok = new(big.Int).SetString(pf.Bond, 10); !ok || bond.Sign() <= 0 {
@@ -961,6 +960,10 @@ func anchorTerms(ctx context.Context, w io.Writer, ch *validatorChain, s vrclien
 			continue
 		}
 		h, r, err := s.Send(ctx, p)
+		var unconfirmed *vrclient.UnconfirmedError
+		if errors.As(err, &unconfirmed) {
+			return false, fmt.Errorf("%w: %s: %w. It is mined; run again to continue", ErrValidator, what, err)
+		}
 		if err != nil {
 			if done, cerr := ch.vr.TermAnchored(ctx, custody, t.AssignmentID); cerr == nil && done {
 				fmt.Fprintf(w, "  anchored meanwhile by another party\n")
@@ -997,7 +1000,7 @@ func claimStep(ctx context.Context, ch *validatorChain, custody common.Address, 
 	if err != nil {
 		return nil, err
 	}
-	return []step{{what: fmt.Sprintf("claim %s base units to %s", credit, s.From().Hex()), tx: vrclient.Tx{To: custody, Data: data}}}, nil
+	return []step{{what: fmt.Sprintf("claim %s base units to %s", credit, s.From().Hex()), tx: vrclient.Tx{To: custody, Data: data}, receiptOnly: true}}, nil
 }
 
 var _ = ethcrypto.Keccak256

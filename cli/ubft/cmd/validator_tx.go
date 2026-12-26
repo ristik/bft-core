@@ -19,6 +19,9 @@ import (
 	"github.com/unicitynetwork/bft-core/evm/registry/client"
 )
 
+// txWaitContext, when set (tests), supplies the bounded wait context of Sender commands instead of a wall-clock deadline.
+var txWaitContext func(context.Context, time.Duration) (context.Context, context.CancelFunc)
+
 // validatorChain is an open connection to the public RPC with VR's domain read from it.
 type validatorChain struct {
 	rpc     *rpc.Client
@@ -103,6 +106,8 @@ func (ch *validatorChain) domain() vrclient.Domain {
 
 // txFlags are the state-changing commands' flags.
 type txFlags struct {
+	// RootRPC is this validator's own root (apply's connection test)
+	RootRPC string
 	validatorFlags
 	DryRun bool
 	Wait   time.Duration
@@ -183,6 +188,8 @@ type step struct {
 	// guard, when set, is checked once more right before the step is sent: a rule that a contract does not enforce itself (a frozen result the
 	// replacement must not overwrite) is read again at the latest state the CLI can see, not only when the plan was made.
 	guard func(context.Context) error
+	// receiptOnly: what follows the step reads only its receipt and adds no steps, so an unconfirmed node state does not matter to it.
+	receiptOnly bool
 }
 
 // runSteps previews each step and, unless dry, sends it. after is called with each receipt (apply reads the new id from it) and may
@@ -222,10 +229,18 @@ func runStepsAs(ctx context.Context, base error, w io.Writer, s vrclient.Sender,
 			}
 		}
 		h, r, err := s.Send(ctx, p)
-		if err != nil {
+		var unconfirmed *vrclient.UnconfirmedError
+		if err != nil && !errors.As(err, &unconfirmed) {
 			return fmt.Errorf("%w: %s: %w", base, st.what, err)
 		}
 		fmt.Fprintf(w, "  sent: %s, included in block %d (gas used %d)\n", h.Hex(), r.BlockNumber, r.GasUsed)
+		if unconfirmed != nil {
+			// whatever follows reads the node's state: only a last step that nothing follows goes on
+			if i != len(steps)-1 || (after != nil && !st.receiptOnly) {
+				return fmt.Errorf("%w: %s: %w. It is mined; run again to continue", base, st.what, err)
+			}
+			fmt.Fprintf(w, "  warning: %v\n", unconfirmed)
+		}
 		if after != nil {
 			more, err := after(i, r)
 			if err != nil {
@@ -285,7 +300,7 @@ func openTx(cmd *cobra.Command, f *txFlags) (*loadedValidator, *validatorKeys, *
 	if err != nil {
 		return nil, nil, nil, vrclient.Sender{}, err
 	}
-	s := vrclient.Sender{RPC: ch.rpc, Key: keys.Operator, ChainID: ch.chainID, Wait: f.Wait}
+	s := vrclient.Sender{RPC: ch.rpc, Key: keys.Operator, ChainID: ch.chainID, Wait: f.Wait, WaitContext: txWaitContext}
 	if !f.DryRun {
 		dataDir := v.abs(v.cfg.DataDir)
 		if dataDir == "" {
@@ -411,6 +426,36 @@ func rememberRegistration(ctx context.Context, v *loadedValidator, s vrclient.Se
 	return s.Confirm(ctx, tx)
 }
 
+// warnUnreachable tests the direct connections to the current committee before anything is bonded, and warns. It never stops the command.
+func warnUnreachable(ctx context.Context, w io.Writer, src linkSources, ch *validatorChain) {
+	committee, err := ch.vr.Committee(ctx)
+	if err != nil {
+		fmt.Fprintln(w, "note: the connections to the committee were not tested: the registry cannot be read")
+		return
+	}
+	r := readLinks(ctx, src, ch.vr, committee)
+	if r == nil {
+		return
+	}
+	for _, n := range r.NotChecked {
+		fmt.Fprintf(w, "note: direct connections not tested, %s\n", n)
+	}
+	warned := false
+	for _, l := range r.Missing {
+		now := time.Now()
+		if !l.warns(now) {
+			fmt.Fprintf(w, "note: %s\n", l.message(now))
+			continue
+		}
+		warned = true
+		fmt.Fprintf(w, "WARNING: %s\n", l.message(now))
+	}
+	if warned {
+		fmt.Fprintln(w, "WARNING: a validator that cannot reach a member directly slows the network down. Applying goes on; fix the connection "+
+			"(`ubft validator doctor` repeats the test)")
+	}
+}
+
 // ---- apply ---------------------------------------------------------------------------------------------------------------------------
 
 func validatorApplyCmd(base *baseFlags) *cobra.Command {
@@ -433,6 +478,7 @@ when it can.`,
 	f.addShardRPC(cmd)
 	f.addRootProofs(cmd)
 	pf.add(cmd)
+	cmd.Flags().StringVar(&f.RootRPC, "root-rpc", "", "this validator's own root RPC (or the config's rootRpc), to test the connections to the committee before applying")
 	cmd.Flags().BoolVar(&f.FollowsUntilElected, "follower-until-elected", false, "a removed validator's return only: its shard node follows now, and is restarted as a validator once "+
 		"it is elected (the validator container does that)")
 	return cmd
@@ -446,6 +492,7 @@ func validatorApply(cmd *cobra.Command, f *txFlags, pf *posFlags) error {
 		return err
 	}
 	defer ch.close()
+	warnUnreachable(ctx, w, v.linkSources(f.RootRPC, ""), ch)
 	if ch.isPoS() { // the PoS adapter: register, bond and admit the delegation (design 3.5.6)
 		return validatorApplyPoS(cmd, f, pf, v, keys, ch, s)
 	}

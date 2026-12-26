@@ -21,21 +21,21 @@ func reviewedStack(d vrDeploymentFile, alloc map[common.Address]vrAllocAccount) 
 		nonce                                        uint64
 	}{
 		{"views", d.Views, d.ViewsCodeHash, "0xd1efb1bda9bb8a295029ed74b2552b5892f7d6fb", "0x7e31fc841f62b3d960ec65e2bbc6e78d7352b745327e6fb7e8a07790b056c1c0", 1},
-		{"qualityFacet0", d.QualityFacet0, d.QualityFacet0CodeHash, "0xff0000000000000000000000000000000000000b", "0x0a5a40ae2661ba5c5586b1640e09f82b50b634ad1a4d9d0262df666ff9b8f194", 0},
-		{"qualityFacet1", d.QualityFacet1, d.QualityFacet1CodeHash, "0xff0000000000000000000000000000000000000c", "0x25e82d6c6b1a61c7fe7747f728baf2f3e028b7cadbf39185ac39c7534a1d2e6c", 0},
-		{"qualityFacet2", d.QualityFacet2, d.QualityFacet2CodeHash, "0xff0000000000000000000000000000000000000d", "0x1b641eebb797b16c13a5ab1a8f00d16ce1903e36b1941df4bc165be8826dee6e", 0},
-		{"qualityFacet3", d.QualityFacet3, d.QualityFacet3CodeHash, "0xff0000000000000000000000000000000000000e", "0x7bddc7e8d94f9b649055281d66f6f40ba157e8163606f3a171f8070fd94662a5", 0},
-		{"module", d.Module, d.ModuleCodeHash, "0xff00000000000000000000000000000000000007", "0x96a49aba6700eee9fbd8d59d6d3a299caccb6bcca7e80f6f40297c75e41aa4d3", 0},
-		{"identityImpl", d.IdentityImpl, d.IdentityImplCodeHash, "0x6f80810fc87ccff980a5377ae13e3ba0bca796d0", "0x296b7ceb011c8978935c1eb4ebbd1a7667bedacf08c608b8f036b369a07d2d7a", 1},
-		{"custody", d.Custody, d.CustodyCodeHash, "0xc399a50da6437b10e26aef8db67eb7f79f8f1d93", "0x033f5bbb884b8cf7fc83f76ce122f03f72af10cdf4e31755511edb0d119cec22", 2},
-		{"genesisImpl", d.GenesisImpl, d.GenesisImplCodeHash, "0xcd220ea34a9d650f58317411a2be2733e4f0c46f", "0xd93b84b89c9600237dc388ef1be087281ba69ba8ce9b1d063d7bc7cc5c6d1f10", 1},
-		{"evidence", d.Evidence, d.EvidenceCodeHash, "0x0436ae1d18f43e988e79066835ada48804614b54", "0xb9f25e540c185bee10cec2a8b170e933c894daf5e046bce11453ac18e4b05366", 1},
-		{"selection", d.Selection, d.SelectionCodeHash, "0xd4650d6e4ee28e85749877bb7e589973a9c3a14d", "0x7535720928a695d8d491ba89be65d80de23fa824fde9f4a95ad6ba00fb5e2ac8", 1},
-		{"reader", d.Reader, d.ReaderCodeHash, "0x42bf584fd95bf48119f9fd1626efb9ea7ae11dad", "0x3a3143986935859d344c11ac86d9ed5cc39b9f2eed662d85f4cdce7645f35874", 1},
-		{"election", d.Election, d.ElectionCodeHash, "0x051a08c2e5262403690784a4ff712809d55a53c3", "0xe278a5c1837d4ce4e303aee8094d89b9d9d3eab9493fb0513f21bf2f6c5bfea8", 2},
+		{"qualityFacet0", d.QualityFacet0, d.QualityFacet0CodeHash, "0xff0000000000000000000000000000000000000b", "0x1a749552cbdf56cbf05bf88b7ccb897b99df88d3cdd58a0c7a52cb0e85d616d9", 0},
+		{"qualityFacet1", d.QualityFacet1, d.QualityFacet1CodeHash, "0xff0000000000000000000000000000000000000c", "0xe1cd1fb0537a3807e0abaeb0dc405ba0c018cdd9744adf490093e68da5f2938e", 0},
+		{"qualityFacet2", d.QualityFacet2, d.QualityFacet2CodeHash, "0xff0000000000000000000000000000000000000d", "0xf6bfe3a0569152154297b2683af7ff98dfe50e16bfd03f5359e5d7d0e7d03de9", 0},
+		{"qualityFacet3", d.QualityFacet3, d.QualityFacet3CodeHash, "0xff0000000000000000000000000000000000000e", "0x2707b7f2f2d458ec6f4c7bc673ef8f8658ec3134da034ea9068e67b4dd4e53c7", 0},
+		{"module", d.Module, d.ModuleCodeHash, "0xff00000000000000000000000000000000000007", "0xb71347140923caa2174ef394f62d4d2873f6728f9205105486c3767469176bf0", 0},
+		{"identityImpl", d.IdentityImpl, d.IdentityImplCodeHash, "0x6f80810fc87ccff980a5377ae13e3ba0bca796d0", "0x69855541fb7b8ed011dec405e6deace4f05100ced957ca0b63751c105874a833", 1},
+		{"custody", d.Custody, d.CustodyCodeHash, "0xc399a50da6437b10e26aef8db67eb7f79f8f1d93", "0x1cf3441e537128eb9cba58df23484a0df3eaabe7c91cb52f4e99062bb5c453c2", 2},
+		{"genesisImpl", d.GenesisImpl, d.GenesisImplCodeHash, "0xcd220ea34a9d650f58317411a2be2733e4f0c46f", "0x252b9765ddc18d0e3c85bc727929477a30e6c6bdc086b4ebf9d6e89da255733d", 1},
+		{"evidence", d.Evidence, d.EvidenceCodeHash, "0x0436ae1d18f43e988e79066835ada48804614b54", "0xe4e5ebd13c260e8a2f534b7a36e6045bd11e9baf86303d924f46df847f2a4625", 1},
+		{"selection", d.Selection, d.SelectionCodeHash, "0xd4650d6e4ee28e85749877bb7e589973a9c3a14d", "0x0c2d038fdaaa695d0ed89a47a09c7b5957344541ed842e0f0255574e90cd9ce0", 1},
+		{"reader", d.Reader, d.ReaderCodeHash, "0x42bf584fd95bf48119f9fd1626efb9ea7ae11dad", "0xd04fc1761910fe1853ed9acb5257a53a3b51249f51839cf2d5d42fbbc4a2e8b8", 1},
+		{"election", d.Election, d.ElectionCodeHash, "0x051a08c2e5262403690784a4ff712809d55a53c3", "0xc93106bee3ad6706fd25e88d3ab320e6cc5d411f29a60fdbe46e05d3952df01b", 2},
 		{"electionPublication", d.ElectionPublication, d.ElectionPublicationCodeHash, "0x08bdcce3b1c878e9162f118d47e826c782d521a3", "0xa0a57dc0f1a016a60c1b8faa179ca96d44f5c9246a38e148dcddaa741d2c153a", 1},
-		{"policy", d.Policy, d.PolicyCodeHash, "0x328e42012fbbf7c4f50fa303fbf802a90ff8db71", "0x068b24d9cbbc9d545a105f4969460590868926c42994218d994d27168fa440f9", 1},
-		{"rewardPool", d.RewardPool, d.RewardPoolCodeHash, "0x0b53591d38dcc0367938d4b2738a9bfc27ee7b48", "0x734a78be8a9dc8001c87d2147c33aa3a69052cd9739ed39c8190d98d48d661a8", 1},
+		{"policy", d.Policy, d.PolicyCodeHash, "0x328e42012fbbf7c4f50fa303fbf802a90ff8db71", "0x754454ad33c6e9e82fd98ed2251c55cce48cff8e814e2a9fae5b3979e1e0d55c", 1},
+		{"rewardPool", d.RewardPool, d.RewardPoolCodeHash, "0x0b53591d38dcc0367938d4b2738a9bfc27ee7b48", "0xb1007131c8ef1db6b1ba70478a4185ec53e80bbfc4264b63b44662a43d15e6a8", 1},
 		{"factory", d.Factory, d.FactoryCodeHash, "0x1e2f6dd5321bf5657c723f7b8bdf944b3d63f693", "0xabf4988326da68b8322babe11f9bb690fa2ebe6794e06bbe78294310ffd2257e", 3},
 	} {
 		if !d.Pos && pin.role != "views" && !strings.HasPrefix(pin.role, "qualityFacet") {
@@ -116,7 +116,10 @@ func vrQualityGenesis(in vrGenesisInput, d vrDeploymentFile, ids []assignment.Id
 		return err
 	}
 	snapshot, err := storageOf(alloc[policy])
-	if err != nil || snapshot[vrschema.SlotAdd(vrschema.MapSlot(u(1), u(0)), 4)] != digest {
+	snapshotSlot := vrschema.MapSlot(u(1), u(0))
+	floor, _, termsErr := in.Pos.retirementTerms()
+	if err != nil || termsErr != nil || snapshot[vrschema.SlotAdd(snapshotSlot, 4)] != digest ||
+		snapshot[vrschema.SlotAdd(snapshotSlot, 2)] != packed([3]uint64{0, 8, floor}, [3]uint64{8, 16, vrMinTopUp}) {
 		return fmt.Errorf("%w: governance snapshot", ErrVRGenesis)
 	}
 	set(28, digest)
@@ -131,7 +134,7 @@ func vrQualityGenesis(in vrGenesisInput, d vrDeploymentFile, ids []assignment.Id
 	put128(&seats, 4, unit)
 	set(32, seats)
 	var minimum vrword.Word
-	put128(&minimum, 0, unit)
+	put128(&minimum, 0, vrMinimumBond(in.QualityProfile, unit))
 	put128(&minimum, 16, assignment.QualityMaxVotingStake())
 	set(qualityMinimumSlot, minimum)
 	set(qualityMaxVotesSlot, u(65536))
@@ -164,6 +167,15 @@ func vrQualityGenesis(in vrGenesisInput, d vrDeploymentFile, ids []assignment.Id
 	return nil
 }
 
+const vrMinTopUp = 1_000_000_000_000_000_000
+
+func vrMinimumBond(profile uint8, unit *big.Int) *big.Int {
+	if profile == 0 {
+		return unit
+	}
+	return assignment.QualityMinBond(unit)
+}
+
 // genesisPolicyDigest mirrors GovernanceParams._snapshotHash for policy 1.
 // The genesis policy commits to the actual chain ID, address and reward rate.
 func genesisPolicyDigest(in vrGenesisInput, policy common.Address) (vrword.Word, error) {
@@ -178,5 +190,5 @@ func genesisPolicyDigest(in vrGenesisInput, policy common.Address) (vrword.Word,
 	u, k := vrword.U64, vrschema.Keccak
 	return k(wb(k([]byte("unicity.p85.governance.snapshot"))), wb(u(in.ChainID)), wb(vrword.AddrWord(policy)),
 		wb(u(vrCustodyPolicyID)), wb(u(0)), wb(u(100)), wb(u(vrCustodyLifetimeCapBps)), wb(u(1000)), wb(u(1_000_000_000_000_000_000)),
-		wb(u(1000)), wb(u(1000)), wb(u(2000)), wb(u(2000)), wb(u(vrCustodyHoldRetirement)), wb(u(floor)), wb(wordOfBig(rate))), nil
+		wb(u(1000)), wb(u(1000)), wb(u(2000)), wb(u(2000)), wb(u(vrCustodyHoldRetirement)), wb(u(floor)), wb(u(vrMinTopUp)), wb(wordOfBig(rate))), nil
 }

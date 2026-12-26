@@ -13,6 +13,7 @@ import (
 	"os"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -128,6 +129,8 @@ type vrGenesisInput struct {
 // pool's funding and rate, the election cadence, and the retirement report profile. Decimal strings for the amounts (forge parses them exactly).
 type vrInputPos struct {
 	BondUnit         string `json:"bondUnit"`
+	MinBond          string `json:"minBond"`
+	MinTopUp         string `json:"minTopUp"`
 	Treasury         string `json:"treasury"`
 	RootNetwork      uint64 `json:"rootNetwork"`
 	RootGenesis      string `json:"rootGenesis"`
@@ -287,6 +290,13 @@ type vrPlanInput struct {
 	authorQualityPin bool
 }
 
+func (l vrInputLimits) checkVotingCeiling(profile uint8) error {
+	if profile != 0 && l.VMax <= vrPosLegacyPool {
+		return fmt.Errorf("%w: governed genesis needs vMax above %d, got %d: the registry would set a voting stake ceiling the roots reject", ErrVRGenesis, vrPosLegacyPool, l.VMax)
+	}
+	return nil
+}
+
 // vrPlan builds the contracts input and the roots' genesis identity records. Ids are assigned 1..n in ascending root node id (the order
 // the bindings are read in); every genesis identity is a member with its trust-base stake as raw weight.
 func vrPlan(in vrPlanInput) (vrGenesisInput, []assignment.Identity, error) {
@@ -341,6 +351,13 @@ func vrPlan(in vrPlanInput) (vrGenesisInput, []assignment.Identity, error) {
 			return out, nil, fmt.Errorf("%w: a PoS generation's nMax is at most %d (the contracts' measured limit), got %d", ErrVRGenesis, vrPosMaxCommittee, l.NMax)
 		}
 	}
+	profile, err := assignment.QualityProfile(in.conf)
+	if err != nil {
+		return out, nil, err
+	}
+	if err := l.checkVotingCeiling(profile); err != nil {
+		return out, nil, err
+	}
 	if in.fees.BaseFeeFloor == 0 || in.fees.BaseFeeFloor > vrMaxBaseFee || in.fees.ChangeDenominator == 0 {
 		return out, nil, fmt.Errorf("%w: the base-fee floor must be in 1..2^62 and the change denominator positive", ErrVRGenesis)
 	}
@@ -379,10 +396,6 @@ func vrPlan(in vrPlanInput) (vrGenesisInput, []assignment.Identity, error) {
 			return out, nil, fmt.Errorf("%w: binding %q names no genesis root", ErrVRGenesis, b.RootNodeID)
 		}
 		raw[i] = r.Weight
-	}
-	profile, err := assignment.QualityProfile(in.conf)
-	if err != nil {
-		return out, nil, err
 	}
 	var q []uint64
 	var principals []*big.Int
@@ -431,6 +444,9 @@ func vrPlan(in vrPlanInput) (vrGenesisInput, []assignment.Identity, error) {
 		if err := vrCheckPos(&pos, in.tb); err != nil {
 			return out, nil, err
 		}
+		unit, _ := new(big.Int).SetString(pos.BondUnit, 10)
+		pos.MinBond = vrMinimumBond(profile, unit).String()
+		pos.MinTopUp = strconv.FormatUint(vrMinTopUp, 10)
 		out.Pos = &pos
 	}
 	for i, b := range bindings {
@@ -819,7 +835,7 @@ var vrGenesisCommitmentSlot = vrschema.Keccak([]byte("unicity.seal-registry/gene
 type urethArgs map[string]string
 
 // urethUnicityFlags are the flags of the vector verify certifies: ureth's --unicity.* options (bin/unicity-reth/src/main.rs UnicityArgs),
-// the two pool bounds the profile sets, and the two runtime flags every validator of a generation runs with (#1321): the block builder's
+// the pool and block bounds the profile sets, and the two runtime flags every validator of a generation runs with (#1321): the block builder's
 // gas limit, which must be the profile's maxGas (ureth refuses to build any other next-block gas limit), and the persistence threshold.
 // true marks a value-less switch. Any other argument is not part of the certified vector.
 var urethUnicityFlags = map[string]bool{
@@ -829,7 +845,7 @@ var urethUnicityFlags = map[string]bool{
 	"--unicity.records-custody": false, "--unicity.h-records": false, "--unicity.hook-record-gas": false, "--unicity.election": false,
 	"--unicity.elect-gas": false, "--unicity.max-gas": false, "--unicity.system-gas": false, "--unicity.base-fee-floor": false,
 	"--unicity.elasticity": false, "--unicity.base-fee-change-denominator": false, "--unicity.companion-retention-depth": false,
-	"--unicity.no-proof-source": true, "--unicity.accounting-repair-limit": false, "--txpool.max-tx-gas": false, "--txpool.max-tx-input-bytes": false,
+	"--unicity.no-proof-source": true, "--unicity.accounting-repair-limit": false, "--txpool.max-tx-gas": false, "--txpool.max-tx-input-bytes": false, "--unicity.max-block-bytes": false,
 	"--unicity.bridge-receipt-release": false, "--unicity.bridge-receipt-not-before": false, "--unicity.bridge-emitter-digest": false,
 }
 
@@ -937,6 +953,9 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 	// quality gate that this registry requires even for the first block.
 	if in.QualityProfile == 0 && (d.QualityProfile != 0 || d.QualityFacet0 != "" || d.Views != "") {
 		return fail("VR contracts with quality rules require governed genesis (for testnet use --governed-genesis --quality-profile 1)")
+	}
+	if err := in.Limits.checkVotingCeiling(in.QualityProfile); err != nil {
+		return out, err
 	}
 	if !v.partial && (v.urethFlags == "" || v.feeCollector == "") {
 		return fail("a complete check needs the ureth arguments and the shard nodes' fee collector")
@@ -1272,13 +1291,21 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 	if bridge != nil {
 		bridgeFlags = " " + strings.Join(bridge.UrethFlags(), " ")
 	}
-	pinned, err := parseUrethArgs(urethFlags(v.profile, hash) + " --unicity.genesis-commitment=" + lowerHex(commitment[:]) +
+	profileFlags, err := urethFlags(v.profile, hash)
+	if err != nil {
+		return out, errors.Join(ErrVRGenesis, err)
+	}
+	pinned, err := parseUrethArgs(profileFlags + " --unicity.genesis-commitment=" + lowerHex(commitment[:]) +
 		" --unicity.fee-collector=" + in.Fees.FeeCollector + bridgeFlags)
 	if err != nil {
 		return out, err
 	}
 	for flag, value := range pinned {
-		if got, ok := args[flag]; !ok || !strings.EqualFold(got, value) {
+		got, ok := args[flag]
+		if !ok {
+			return fail("ureth %s is missing, the generation pins %q", flag, value)
+		}
+		if !strings.EqualFold(got, value) {
 			return fail("ureth %s is %q, the generation pins %q", flag, got, value)
 		}
 	}

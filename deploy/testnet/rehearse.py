@@ -28,6 +28,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import generation_ports
 import handoff
 import docker_guard
 import handoff_ops
@@ -42,8 +43,6 @@ import pos_owner
 import pos_reject
 import pos_sample
 import utb_protocol
-
-PUBLIC_RPC = os.environ.get('TN_PUBLIC_RPC', '127.0.0.1:8545')   # a generation co-hosted beside another publishes its gateway elsewhere (its compose.yaml ports)
 
 # How long the survivors may take to mine a transaction while one validator is down (pod_restart). 240 s is what the PoA package (root epoch 1) needs many times over.
 # Rotated epochs (pos-restart, pos-restart-2) wait the design's one-stage ceiling for a fault transition (bft-core #886, briefs: 360 s), so a red there means that ceiling was
@@ -151,7 +150,6 @@ def next_open_result(open_result, done):
     return open_result if open_result != '0x' + '00' * 32 and open_result != done else None
 
 
-FAUCET = os.environ.get('TN_FAUCET', '127.0.0.1:8088')   # with TN_PUBLIC_RPC: a co-hosted generation's faucet port
 PROXY_IPS = ('203.0.113.', '198.51.100.')   # documentation ranges: the client addresses the nginx in front would have set in X-Forwarded-For
 
 
@@ -183,17 +181,12 @@ def repeated_certificates(log):
 
 
 class Rehearsal:
-    rpc_host = PUBLIC_RPC   # the gateway this instance reads and funds through: bound in __init__ from the generation, and a class default for a
-                            # subclass that replaces __init__ (the fake rehearsals in the tests)
+    rpc_host = None   # the gateway this instance reads and funds through, derived in __init__ from the generation
 
     def __init__(self, generation, evidence, cast):
         self.gen, self.evidence, self.cast = Path(generation).resolve(), Path(evidence), cast
-        # The gateway this rehearsal reads and funds through. It is the generation's own (the host port its compose file publishes for container
-        # 8545), and an instance attribute so the CLI — which runs this module as __main__, a different module object from an `import rehearse`
-        # — binds the gateway it checked to the instance it dispatches to, instead of to an imported copy that nothing reads.
-        self.rpc_host = PUBLIC_RPC
         self.adopt(self.gen)
-        self.rpc_host = self.published_gateway() or PUBLIC_RPC
+        self.bind_endpoints()
         self.evidence.mkdir(parents=True, exist_ok=True)
         self.log = (self.evidence / 'rehearsal.log').open('a')
         self.results = []
@@ -211,14 +204,21 @@ class Rehearsal:
         self.checkpoint_archive = None   # cp-returning: the checkpoint-archive helper binary
         self.recover_index = None   # vr-pos-recover: the validator whose authority is lost (default: the last)
 
+    def bind_endpoints(self):
+        """Bind this rehearsal to the gateway its generation publishes; refuse a missing port or an environment naming another network."""
+        self.rpc_host = generation_ports.resolve_port(self.gen, 'rpc')
+        self._faucet = None
+
+    @property
+    def faucet(self):
+        """The faucet guard this generation publishes, derived on first use and refused when its port or environment is wrong."""
+        if self._faucet is None:
+            self._faucet = generation_ports.resolve_port(self.gen, 'faucet')
+        return self._faucet
+
     def published_gateway(self):
-        """The host address this generation publishes its JSON-RPC gateway on, from its own compose file (None when it publishes none: an
-        offline-validation generation, or a rehearsal against an already-shared gateway)."""
-        compose = self.gen / 'compose.yaml'
-        if not compose.is_file():
-            return None
-        ports = sorted({int(m.group(1)) for m in re.finditer(r'127\.0\.0\.1:(\d+):8545(?![0-9])', compose.read_text())})
-        return f'127.0.0.1:{ports[0]}' if len(ports) == 1 else None
+        """The host address this generation publishes its JSON-RPC gateway on."""
+        return generation_ports.resolve_port(self.gen, 'rpc')
 
     def members(self):
         """The entities of the committee that certifies now: every entity but the joiners."""
@@ -556,15 +556,16 @@ class Rehearsal:
         self.expect(s == 200, 'the limited client is served again after the window')
 
     def faucet_guard(self):
+        faucet = self.faucet
         self.compose('up', '-d', '--no-deps', 'faucet')
         ip = {'X-Forwarded-For': PROXY_IPS[0] + '40', 'Content-Type': 'application/json'}
-        self.wait('the faucet guard answers', lambda: self.http(FAUCET, 'GET', '/api/network')[0] == 200, 120)
-        s, text = self.http(FAUCET, 'GET', '/api/network')
+        self.wait('the faucet guard answers', lambda: self.http(faucet, 'GET', '/api/network')[0] == 200, 120)
+        s, text = self.http(faucet, 'GET', '/api/network')
         pin = json.loads(text)
         self.expect(pin['chain_id'] == self.chain_id and pin['genesis_hash'].lower() == self.genesis, 'the faucet publishes the manifest network pin')
 
         def claim(body, headers=ip):
-            return self.http(FAUCET, 'POST', '/api/claim', body if isinstance(body, bytes) else json.dumps(body).encode(), headers)
+            return self.http(faucet, 'POST', '/api/claim', body if isinstance(body, bytes) else json.dumps(body).encode(), headers)
         good = {'address': '0x' + '11' * 20, 'chain_id': self.chain_id, 'genesis_hash': self.genesis}
         for what, body in (('an address that is not hex', dict(good, address='0xnot-an-address')), ('a short address', dict(good, address='0x1234')),
                            ('the zero address', dict(good, address='0x' + '00' * 20)), ('a missing address', {'chain_id': self.chain_id})):
@@ -668,6 +669,10 @@ class Rehearsal:
         import vr_recover
         vr_recover.vr_pos_publish(self)
 
+    def governed_raise(self):
+        import governed_rehearsal
+        governed_rehearsal.raise_stake(self)
+
     def governed_removal(self):
         import governed_rehearsal
         governed_rehearsal.run(self)
@@ -716,11 +721,6 @@ class Rehearsal:
         purpose (checkpoint_live_gate.py; expected to fail until the epoch-crossing backfill is fixed). Runs instead of cp-returning."""
         import checkpoint_live_gate
         checkpoint_live_gate.cp_returning_crossing(self)
-
-    def cp_returning_retry(self):
-        """Checkpoint live gate: cp-returning with the first backfill attempt failing (expected to fail until #1591's retry fix)."""
-        import checkpoint_live_gate
-        checkpoint_live_gate.cp_returning_retry(self)
 
     def cp_twin(self):
         """Checkpoint live gate: the original and a whole-home copy running with both gates on (checkpoint_live_gate.py)."""
@@ -1296,7 +1296,7 @@ class Rehearsal:
         try:
             with handoff_ops.logged_wrapper(self.gen, transport, output.append, intent_delay=1.5,
                                             readiness_grace=revision4,
-                                            incumbent_trust_base=self.previous_trust_base() if revision4 else None) as wrapper:
+                                            incumbent_trust_base=self.previous_trust_base(), tolerate_unavailable=revision4) as wrapper:
                 work, receipts, request, first_plan = self.pos_candidate(transport)
                 accepted = wrapper.propose(request, first_plan)
             output.append(f'submitted {accepted} root endorsements')
@@ -1347,7 +1347,7 @@ class Rehearsal:
         revision4 = utb_protocol.derived(utb_protocol.generation_rule(self.manifest.get('utb') or {}))
         try:
             with handoff_ops.logged_wrapper(self.gen, transport, readiness_grace=revision4,
-                                            incumbent_trust_base=self.previous_trust_base() if revision4 else None) as wrapper:
+                                            incumbent_trust_base=self.previous_trust_base(), tolerate_unavailable=revision4) as wrapper:
                 _, _, request, first_plan = self.pos_candidate(transport)
                 plan = wrapper.hold(request, first_plan)
                 weights, threshold = wrapper.weights, wrapper.threshold
@@ -2319,7 +2319,7 @@ class Rehearsal:
             r = self.wait(f'validator {i} has the pre-backup receipt', lambda i=i: self.ureth(i, 'eth_getTransactionReceipt', [marker['transactionHash']]), 120)
             self.expect(r['blockHash'] == marker['blockHash'], f'validator {i} has it in the same block after the restore')
         self.expect(int(self.call('eth_getTransactionCount', [sender, 'latest']), 16) == nonce_before, 'the funded account nonce is what it was at the backup')
-        s, text = self.http(FAUCET, 'GET', '/api/network')
+        s, text = self.http(self.faucet, 'GET', '/api/network')
         pin = json.loads(text) if s == 200 else {}
         self.expect(pin.get('genesis_hash', '').lower() == self.genesis, 'the faucet guard publishes the same network pin after the restore')
         after = json.loads(self.send_via_gateway('0x' + '55' * 20))
@@ -2356,6 +2356,7 @@ class Rehearsal:
         retired = old.with_suffix('.retired-manifest.json')
         self.expect(retired.is_file() and json.loads(retired.read_text())['genesis_hash'].lower() == old_genesis, 'the old public manifest was kept beside it')
         self.adopt(new)
+        self.bind_endpoints()
         self.lifecycle.check('new generation after reset')
         self.expect(self.genesis != old_genesis, 'the block-zero hash changed', f'{old_genesis[:12]}.. -> {self.genesis[:12]}..')
         self.expect(self.manifest['faucet_address'] != old_faucet and self.funder_address() != old_funder, 'the faucet and funder accounts are new ones')
@@ -2366,12 +2367,12 @@ class Rehearsal:
                 self.expect(self.ureth(i, 'eth_getTransactionReceipt', [old_tx['transactionHash']]) is None, f'validator {i} does not have the old network\'s transaction')
         ip = {'X-Forwarded-For': PROXY_IPS[0] + '50', 'Content-Type': 'application/json'}
         self.compose('up', '-d', '--no-deps', 'faucet')
-        self.wait('the faucet guard answers', lambda: self.http(FAUCET, 'GET', '/api/network')[0] == 200, 120)
-        s, text = self.http(FAUCET, 'POST', '/api/claim', json.dumps({'address': '0x' + '11' * 20, 'chain_id': self.chain_id, 'genesis_hash': old_genesis}).encode(), ip)
+        self.wait('the faucet guard answers', lambda: self.http(self.faucet, 'GET', '/api/network')[0] == 200, 120)
+        s, text = self.http(self.faucet, 'POST', '/api/claim', json.dumps({'address': '0x' + '11' * 20, 'chain_id': self.chain_id, 'genesis_hash': old_genesis}).encode(), ip)
         self.expect(s == 409, 'a wallet pinned to the old genesis gets the wrong-network answer', f'status {s}')
-        s, text = self.http(FAUCET, 'POST', '/api/claim', json.dumps({'address': '0x' + '11' * 20, 'chain_id': self.chain_id, 'genesis_hash': self.genesis}).encode(), ip)
+        s, text = self.http(self.faucet, 'POST', '/api/claim', json.dumps({'address': '0x' + '11' * 20, 'chain_id': self.chain_id, 'genesis_hash': self.genesis}).encode(), ip)
         self.expect(s == 400 and 'hCaptcha' in text, 'a wallet on the new pin passes the network check and stops at the captcha (the signer is not started)', f'status {s}')
-        pin = json.loads(self.http(FAUCET, 'GET', '/api/network')[1])
+        pin = json.loads(self.http(self.faucet, 'GET', '/api/network')[1])
         self.expect(pin['genesis_hash'].lower() == self.genesis, 'the faucet guard publishes the new pin')
         receipt = json.loads(self.send_via_gateway('0x' + '66' * 20))
         self.expect(receipt['status'] == '0x1', 'a paid transfer on the new network succeeds', receipt['transactionHash'])
@@ -2414,8 +2415,7 @@ UTB_STAGES = (('utb-live', 'utb_live'),)
 # generation's checkpoint-voting allowlist (checkpoint_live_gate.py, scripts/checkpoint-live-gate.sh). Every other package build permits none.
 # cp-returning takes the boundary the chain has just entered, so its first jump is a minute's rounds inside one epoch; cp-returning-crossing
 # takes the boundary one epoch back, so the first jump crosses one on purpose (the product gap run 5 found, expected to fail until fixed).
-CHECKPOINT_LIVE_STAGES = (('cp-returning', 'cp_returning'), ('cp-returning-retry', 'cp_returning_retry'),
-                          ('cp-returning-crossing', 'cp_returning_crossing'), ('cp-reference', 'cp_reference'), ('cp-late-seat', 'cp_late_seat'),
+CHECKPOINT_LIVE_STAGES = (('cp-returning', 'cp_returning'), ('cp-returning-crossing', 'cp_returning_crossing'), ('cp-reference', 'cp_reference'), ('cp-late-seat', 'cp_late_seat'),
                           ('cp-activation-crash', 'cp_activation_crash'), ('cp-twin', 'cp_twin'), ('cp-timing', 'cp_timing'),
                           ('cp-fresh-identity', 'cp_fresh_identity'), ('cp-gate-off', 'cp_gate_off'))
 # Run vr-reject alone on a running VR/P85 generation dedicated to that stage. It creates its own joiner and waits out the output lifetime.
@@ -2441,7 +2441,10 @@ def main():
     p.add_argument('--stages', default=','.join(s for s, _ in STAGES),
                    help='comma-separated stage names in catalogue order (defaults to the PoA stages). Run vr-reject alone on a clean VR/P85 generation and allow several hours.')
     a = p.parse_args()
-    r = Rehearsal(a.generation, a.evidence, a.cast)
+    try:
+        r = Rehearsal(a.generation, a.evidence, a.cast)
+    except RuntimeError as error:
+        p.error(str(error))
     r.ubft = a.ubft.resolve() if a.ubft else None
     r.restore_pin = a.restore_pin.resolve() if a.restore_pin else None
     r.restore_repeat_count = a.restore_repeat
@@ -2459,16 +2462,18 @@ def main():
         ('vr-wait-epoch', 'vr_wait_epoch'),
         ('vr-weighted-roster', 'vr_weighted_roster'),
         ('governed-removal', 'governed_removal'),
+        ('governed-raise', 'governed_raise'),
     )
     unknown = set(wanted) - {s for s, _ in ordered}
     if unknown:
         p.error(f'unknown stages {sorted(unknown)}')
-    if 'governed-removal' in wanted:
-        import governed_rehearsal
-        try:
-            governed_rehearsal.require_profile(r)
-        except (RuntimeError, ValueError) as error:
-            p.error(str(error))
+    for stage, clocks in (('governed-removal', 'CADENCE'), ('governed-raise', 'RAISE_CADENCE')):
+        if stage in wanted:
+            import governed_rehearsal
+            try:
+                governed_rehearsal.require_profile(r, getattr(governed_rehearsal, clocks))
+            except (RuntimeError, ValueError) as error:
+                p.error(str(error))
     if 'vr-weighted-roster' in wanted:
         import vr_weighted_roster
         try:
@@ -2487,9 +2492,8 @@ def main():
             checkpoint_live_gate.refuse_unless_private(r)
         except RuntimeError as error:
             p.error(f'the checkpoint-live stages need a private checkpoint-voting generation: {error}')
-    for instead in ('cp-returning-retry', 'cp-returning-crossing'):
-        if {'cp-returning', instead} <= set(wanted):
-            p.error(f'{instead} runs instead of cp-returning, not with it')
+    if {'cp-returning', 'cp-returning-crossing'} <= set(wanted):
+        p.error('cp-returning-crossing runs instead of cp-returning, not with it')
     if (r.manifest.get('pos') or {}).get('profile') == 'vr-pos16':
         unsupported = (set(wanted) & POS_STAGE_NAMES) - {'pos-smoke', 'pos-observe'}
         if unsupported:

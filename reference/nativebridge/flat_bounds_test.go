@@ -64,13 +64,13 @@ func TestFlatResourceBoundaryFixtures(t *testing.T) {
 		}
 		wire, err := p.Calldata()
 		require.NoError(t, err)
-		decoded, err := DecodeFlatRun(wire)
+		decoded, err := fixtureDecodeRun(wire)
 		require.NoError(t, err)
 		require.Len(t, decoded.Pages, FlatMaxPages)
 		raw, err := FlatRun.DecodeCalldata(wire)
 		require.NoError(t, err)
 		raw[43] = 33
-		_, err = DecodeFlatRun(wire)
+		_, err = fixtureDecodeRun(wire)
 		require.ErrorIs(t, err, ErrFlatPacket)
 		flatRecordRefusal(t, "page-count-33", wire, "BadPacket", nil, nil, nil)
 	})

@@ -3,6 +3,7 @@ package shardnode_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -51,7 +52,7 @@ func (e emptyRawSealExecutor) Seal(ctx context.Context, id shardnode.BuildID) (s
 }
 
 func (d followerProposal) Publish(context.Context, uint64, shardnode.Block) error { return nil }
-func (d followerProposal) Await(context.Context, uint64) (shardnode.Block, error) {
+func (d followerProposal) Await(context.Context, uint64, string) (shardnode.Block, error) {
 	return d.block, nil
 }
 
@@ -140,7 +141,7 @@ func (d *journalDisseminator) Publish(context.Context, uint64, shardnode.Block) 
 	d.published++
 	return nil
 }
-func (d *journalDisseminator) Await(context.Context, uint64) (shardnode.Block, error) {
+func (d *journalDisseminator) Await(context.Context, uint64, string) (shardnode.Block, error) {
 	return shardnode.Block{}, errors.New("unexpected Await")
 }
 
@@ -201,6 +202,75 @@ func TestJournaledDifferentLeaderProposalDeclinesWithoutStopping(t *testing.T) {
 	require.Contains(t, reasons(), "leader_candidate_conflict_declined")
 }
 
+// oneTooLargeJournal cannot retain the first proposal because of its size.
+type oneTooLargeJournal struct{ calls int }
+
+func (j *oneTooLargeJournal) RetainCandidate(context.Context, shardnode.Block, shardnode.RoundParams, bool) error {
+	j.calls++
+	if j.calls == 1 {
+		return fmt.Errorf("%w: test", shardnode.ErrBlockTooLarge)
+	}
+	return nil
+}
+
+type paramsRecordingExecutor struct {
+	shardnode.Executor
+	without []bool
+}
+
+func (e *paramsRecordingExecutor) Build(ctx context.Context, p shardnode.RoundParams) (shardnode.BuildID, error) {
+	e.without = append(e.without, p.WithoutTransactions)
+	return e.Executor.Build(ctx, p)
+}
+
+type countingDisseminator struct{ published int }
+
+func (d *countingDisseminator) Publish(context.Context, uint64, shardnode.Block) error {
+	d.published++
+	return nil
+}
+func (d *countingDisseminator) Await(context.Context, uint64, string) (shardnode.Block, error) {
+	return shardnode.Block{}, errors.New("unexpected Await")
+}
+
+// A leader whose own block is too large to retain gives up that attempt only: it neither publishes nor signs, asks for a block without
+// pool transactions the next time, and builds as usual again after that.
+func TestLeaderDeclinesAnOwnBlockTooLargeToRetain(t *testing.T) {
+	signer, err := abcrypto.NewInMemorySecp256K1Signer()
+	require.NoError(t, err)
+	fake := executortest.New()
+	genesis, err := fake.GenesisBlock(context.Background())
+	require.NoError(t, err)
+	exec, d, j, sub := &paramsRecordingExecutor{Executor: fake}, &countingDisseminator{}, &oneTooLargeJournal{}, &recordingSubmitter{}
+	r := shardnode.NewRound("journal-leader", 8, types.ShardID{}, exec, d, signer, sub, nil)
+	health := shardnode.NewHealth()
+	r.SetHealth(health)
+	r.SetProposalJournal(j)
+	r.SetFinalityGate(shardnode.NewFinalityGate())
+	r.SetJournalRecovery(&toggleJournalRecovery{head: genesis, ready: true})
+	metrics, reasons := reasonMetrics(t)
+	r.SetMetrics(metrics)
+	deliver := func(uc *types.UnicityCertificate, round uint64) {
+		fake.AddEntries([]byte("payload"))
+		require.NoError(t, r.HandleCertificate(context.Background(), uc, tr(round, 0, "journal-leader")))
+	}
+
+	deliver(genesisUC(1000), 1)
+	require.Zero(t, d.published)
+	require.Empty(t, sub.got, "nothing is signed for a block that is not retained")
+	require.Equal(t, "unready", health.Snapshot().ExecutionRecovery)
+	require.Contains(t, reasons(), "own_block_too_large_declined_leadership")
+
+	deliver(genesisUC(1001), 1)
+	require.Equal(t, 1, d.published, "the next attempt goes through")
+	require.Len(t, sub.got, 1)
+	require.NotEqual(t, "stopped", health.Snapshot().ExecutionRecovery)
+
+	r.SetJournalRecovery(nil) // the round then commits the certified block itself
+	deliver(certifyFrom(sub.last(t), 2, 1002), 2)
+	require.Equal(t, []bool{false, true, false}, exec.without)
+}
+
 type bindingRetries struct {
 	shardnode.Executor
 	bindingCalls int
@@ -217,6 +287,40 @@ func (e *bindingRetries) CheckBlockBinding(context.Context, shardnode.Block, sha
 
 func (e *bindingRetries) Verify(context.Context, shardnode.Block, shardnode.RoundParams) (shardnode.Status, error) {
 	return shardnode.StatusValid, nil
+}
+
+type sizingExecutor struct{ bindingRetries }
+
+func (sizingExecutor) BlockSizes(b shardnode.Block) (block, state uint64, err error) {
+	if len(b.Raw) == 1 {
+		return 0, 0, errors.New("no block")
+	}
+	return uint64(len(b.Raw)), 3, nil
+}
+
+// A follower signs the sizes it computes from the block, whatever the leader claims, and abstains if there are none.
+func TestFollowerSignsItsOwnSizes(t *testing.T) {
+	signer, err := abcrypto.NewInMemorySecp256K1Signer()
+	require.NoError(t, err)
+	for _, raw := range []string{"payload", "x"} {
+		exec := &sizingExecutor{bindingRetries{Executor: executortest.New()}}
+		genesis, err := exec.GenesisBlock(t.Context())
+		require.NoError(t, err)
+		proposal := followerProposal{shardnode.Block{
+			Number: 1, Hash: []byte("block hash"), ParentHash: genesis.Hash, StateRoot: []byte("state root"), Raw: []byte(raw), BlockSize: 1000, StateSize: 1000,
+		}}
+		sub := &recordingSubmitter{}
+		round := shardnode.NewRound("follower", 8, types.ShardID{}, exec, proposal, signer, sub, nil)
+		err = round.HandleCertificate(t.Context(), genesisUC(1000), tr(1, 0, "leader"))
+		if raw == "x" {
+			require.ErrorIs(t, err, shardnode.ErrProposalRejected)
+			require.Empty(t, sub.got)
+			continue
+		}
+		require.NoError(t, err)
+		require.EqualValues(t, len(raw), sub.last(t).BlockSize)
+		require.EqualValues(t, 3, sub.last(t).StateSize)
+	}
 }
 
 type countingFollowerJournal struct {

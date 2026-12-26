@@ -223,7 +223,7 @@ func (c *fakeChain) Call(_ context.Context, to [20]byte, data []byte) ([]byte, e
 	case "exposures":
 		out = []any{assignment, uint64(7), uint64(1), uint64(1), uint64(1), c.rootKeyH, [32]byte{}, ethcommon.Address{}, false, uint32(0)}
 	case "policyTerms":
-		out = []any{policyTerms{BountyCap: big.NewInt(0), EvidenceWindow: c.terms.EvidenceWindow, SuffixEvidenceWindow: c.terms.SuffixEvidenceWindow}}
+		out = []any{policyTerms{BountyCap: big.NewInt(0), MinTopUp: big.NewInt(1e18), EvidenceWindow: c.terms.EvidenceWindow, SuffixEvidenceWindow: c.terms.SuffixEvidenceWindow}}
 	case "exposureLots":
 		out = []any{c.lots}
 	case "caseInfo":

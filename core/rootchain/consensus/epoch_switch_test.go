@@ -98,10 +98,11 @@ func committedEpoch(r *q3Replica) (epoch, round uint64) {
 	return state.CommittedHead.Block.Epoch, state.CommittedHead.Block.Round
 }
 
-// awaitSuccessorCommit waits until every replica has committed a block of epoch 2 and returns how long that took.
+// awaitSuccessorCommit waits until every replica has committed a block of epoch 2 and returns how long that took. A positive within
+// bounds the wait; zero waits for the condition itself, with a five-minute guard that is only a guard against a hung test.
 func awaitSuccessorCommit(t *testing.T, c *q3Live, start time.Time, within time.Duration) time.Duration {
 	t.Helper()
-	require.Eventually(t, func() bool {
+	committed := func() bool {
 		for _, r := range c.replicas {
 			// past the synthetic anchor (which is the committed root of epoch 2 the install leaves): a block the successor certified
 			if e, round := committedEpoch(r); e != 2 || round <= anchorSlot(r) {
@@ -109,7 +110,24 @@ func awaitSuccessorCommit(t *testing.T, c *q3Live, start time.Time, within time.
 			}
 		}
 		return true
-	}, within, 10*time.Millisecond, "every member commits a block of the successor epoch")
+	}
+	if within > 0 {
+		require.Eventually(t, committed, within, 10*time.Millisecond, "every member commits a block of the successor epoch")
+		return time.Since(start)
+	}
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	guard := time.NewTimer(5 * time.Minute) // only a guard against a hung test, not a time limit this test checks
+	defer guard.Stop()
+	for !committed() {
+		select {
+		case <-t.Context().Done():
+			t.Fatal("every member commits a block of the successor epoch")
+		case <-guard.C:
+			t.Fatal("within 5 minutes every member commits a block of the successor epoch")
+		case <-ticker.C:
+		}
+	}
 	return time.Since(start)
 }
 
@@ -593,7 +611,9 @@ func TestInProcessSwitchParksTheNextEpochsMessagesWithinTheirSendersBounds(t *te
 		installed.Epoch = 2 // as if the switch had installed epoch 2
 		prev := m.trustBase.Swap(&installed)
 		defer m.trustBase.Store(prev)
-		require.Equal(t, []any{fresh}, m.replayable(now))
+		replayed := m.replayable(now)
+		require.Len(t, replayed, 1)
+		require.Equal(t, any(fresh), replayed[0].msg)
 		require.Zero(t, parked())
 	})
 	t.Run("nothing parked after a decline until it is reconsidered", func(t *testing.T) {
@@ -760,6 +780,9 @@ func TestInProcessSwitchAccountsForEveryManagerField(t *testing.T) {
 		// and its poll state: the in-flight request and its deadline expire within one checkpoint-state interval, and the next poll overwrites
 		// both (as the recovery request bookkeeping is kept)
 		"follow",
+		// and the open requests for the state of another root: they expire by themselves, only let the network read an answer, and the answer is
+		// checked against the installed epoch
+		"states",
 		// the duty report's guard and the certified custody proof: per-process state, derived from the store and re-derivable after a switch.
 		// The reader itself is a binding of the process (the CLI installs it once at startup), so the successor must keep it or the custody
 		// duty would go missing on every epoch switch; its cooldown clock is per-process and is reset by nothing.
@@ -769,7 +792,7 @@ func TestInProcessSwitchAccountsForEveryManagerField(t *testing.T) {
 		// keeps all of them. The worker runs under Run's context (backfillCtx), so it dies with the process, not with the epoch: a
 		// reconstruction in flight at a switch goes on (TestCheckpointFollowerBackfillInFlightSurvivesAnInProcessSwitch), and its item, gap
 		// and anchor are durable or fixed when named. backfillActivation is a test seam, nil in production.
-		"backfillMu", "backfillSources", "backfillErr", "backfillTries", "backfillNext", "backfillWork", "backfillCtx", "backfillRunning",
+		"backfillMu", "backfillSources", "backfillPeers", "backfillErr", "backfillTries", "backfillNext", "backfillWork", "backfillCtx", "backfillRunning",
 		"backfillActivation",
 		"approvalSink", "judgeHook", "handoffMu", "handoffIntentGen", "switcher", "ctxMu", "ctxGen", "switchCtx", "workerRunning", "future", "switchDeclined", "origins", "acq",
 		// the durable signing-conflict fence (#1611) reads the operator's append-only record and nothing about the epoch: it is a binding of the
@@ -779,10 +802,13 @@ func TestInProcessSwitchAccountsForEveryManagerField(t *testing.T) {
 		// and so does a resume cross-check that has not completed (#1611): it is the temporary fence of the process start, it compares with
 		// whatever epoch is installed when a peer answers, so an in-process switch moves it along instead of ending it
 		"resume",
-		"switchPublished", "rules", "upgrades", "log", "tracer", "deferredReady", "admitted", "vr", "vrRecordsForRound",
-		"mon", "votesMissed", "proposals", "roundTimeout", "handoffRefusedCnt", "handoffStallCnt", "stallNotes", "handoffTrial", "handoffSource", "memberOverride", "leaderCnt", "execMsgCnt", "execMsgDur", "voteCnt", "proposedCR", "qcSize", "qcVoters", "susVotes", "recoveryReq", "frontierFault", "addBlockDur",
+		"switchPublished", "rules", "step", "waited", "handover", "sends", "upgrades", "log", "tracer", "deferredReady", "admitted", "vr", "vrRecordsForRound",
+		// the clock measurements of other roots are per-process, keyed by author and dropped by age: a clock is not an epoch's
+		"clockOffsets",
+		"mon", "votesMissed", "proposals", "roundTimeout", "unheard", "handoffRefusedCnt", "handoffStallCnt", "stallNotes", "handoffTrial", "handoffSource", "memberOverride", "leaderCnt", "execMsgCnt", "execMsgDur", "voteCnt", "proposedCR", "qcSize", "qcVoters", "susVotes", "recoveryReq", "frontierFault", "addBlockDur", "withheldCerts",
 		"autoRecoveryAfter", "autoRecoveryEvery", "autoRecoveryBeforeInstall"} // T_ack is the process's configuration; the other two are test seams
-	reset := []string{"pacemaker", "voteBuffer", "recovery", "lockCerts", "irReqBuffer", "retained", "leaderCheckedRound", "activity", "switchCheckedRound", "posQueue", "refused",
+	// activity is reset too, and then takes over what this root heard from the members who stay (carryLeaderActivity)
+	reset := []string{"pacemaker", "voteBuffer", "voteVariants", "links", "recovery", "lockCerts", "irReqBuffer", "retained", "leaderCheckedRound", "activity", "switchCheckedRound", "posQueue", "refused",
 		"missedRun", "lastTimeoutRound", "primaryCache", "v3Planned", "q3Staged", "q3StagedEVM", "residence", "deferred", "heldBack", "proposers", "handoffReady", "autoRecovery"}
 	installed := []string{"leaderSelector", "trustBase", "irReqVerifier", "t2Timeouts", "epochAnchor", "handoffPlans", "handoffIntent", "handoffAborts"}
 	known := map[string]bool{}
@@ -841,11 +867,12 @@ func TestInProcessSwitchDefaultTriggerWithOldEpochWorkInFlight(t *testing.T) {
 	for i := range c.replicas {
 		c.start(i)
 	}
-	took := awaitSuccessorCommit(t, c, start, LocalTimeout*time.Millisecond)
+	// Wait for the successor commit itself: how long the host takes is not what this checks. A round of the successor that timed out
+	// is proven by the timeout vote it sent below, not by the wall clock.
+	took := awaitSuccessorCommit(t, c, start, 0)
 	stop()
 	work.Wait()
 	t.Logf("every member committed a successor block %v after the start; old-epoch requests handed to the workers: %v", took, admitted)
-	require.Less(t, took, LocalTimeout*time.Millisecond/2, "no round of the successor timed out on the way")
 	traffic.mu.Lock()
 	require.Empty(t, traffic.timeouts[2], "no timeout vote of the successor epoch")
 	for _, epochs := range traffic.byAuthor {

@@ -9,7 +9,7 @@ import (
 // returns the batch's false reason (nil when valid) or an infrastructure error, in the contract's precedence:
 //
 //  1. the common words (Registry/Host first); then phase 1 is false, with no epoch read;
-//  2. every requested epoch in [g, I], in first-use order, read and validated once with its keys parsed (Registry/Host first);
+//  2. every requested epoch in [lo, I] (lo is g, or with the fresh flag max(g, I-1)), in first-use order, read and validated once with its keys parsed (Registry/Host first);
 //  3. every distinct claim, in first-use order: binding and folds, and conflict with an earlier different claim for the same
 //     (partition, shard) under the same seal;
 //  4. every distinct complete seal, in first-use order: network, epoch admissibility, start <= r, r < end when closed, then
@@ -25,10 +25,14 @@ func evalBatch(pl *plan, claims []claim, st State, pins Pins) (error, error) {
 	if c.phase == 1 {
 		return ErrPhase, nil
 	}
+	lo := c.g
+	if pl.fresh && c.tip > c.g {
+		lo = c.tip - 1 // g <= I-1
+	}
 	epochs := make(map[uint64]*epochAuth, pl.e)
 	for i := uint64(0); i < pl.k; i++ {
 		e := pl.occ[i].epoch
-		if _, seen := epochs[e]; seen || e < c.g || e > c.tip {
+		if _, seen := epochs[e]; seen || e < lo || e > c.tip {
 			continue
 		}
 		auth, err := loadEpoch(st, c, e)
@@ -54,7 +58,7 @@ func evalBatch(pl *plan, claims []claim, st State, pins Pins) (error, error) {
 		if !pl.occ[i].newSeal {
 			continue
 		}
-		why := sealRelation(&claims[i], c, epochs)
+		why := sealRelation(&claims[i], c, lo, epochs)
 		if why != nil && sealWhy == nil {
 			sealWhy = fmt.Errorf("seal of claim %d: %w", i, why)
 		}
@@ -91,9 +95,9 @@ func conflicts(claims []claim, pl *plan, i uint64) bool {
 	return false
 }
 
-// sealRelation checks one complete seal against its epoch's authority. There is no certificate-age window: a seal of an admitted
-// epoch is valid while start_e <= r and, for a closed epoch, r < end_e.
-func sealRelation(c *claim, cm *common, epochs map[uint64]*epochAuth) error {
+// sealRelation checks one complete seal against its epoch's authority. A seal of an epoch in [lo, I] is valid while start_e <= r
+// and, for a closed epoch, r < end_e. Without the fresh flag lo is g and there is no certificate-age window.
+func sealRelation(c *claim, cm *common, lo uint64, epochs map[uint64]*epochAuth) error {
 	seal := c.uc.UnicitySeal
 	if uint64(seal.NetworkID) != uint64(cm.network) {
 		return ErrNetwork
@@ -103,6 +107,9 @@ func sealRelation(c *claim, cm *common, epochs map[uint64]*epochAuth) error {
 	}
 	if seal.Epoch > cm.tip {
 		return ErrEpochNotUsable
+	}
+	if seal.Epoch < lo {
+		return ErrEpochNotFresh
 	}
 	auth := epochs[seal.Epoch]
 	r := seal.RootChainRoundNumber

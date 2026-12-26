@@ -41,6 +41,7 @@ func (x *ConsensusManager) initUnicityMetrics() {
 		return 0
 	})
 	x.roundTimeout = m.Counter("unicity_root_round_timeouts_total", "Rounds in which this root's round timer fired (counted once per round; no QC or TC ended the round in time). A follower root also times out every round.")
+	x.unheard = m.Gauge("unicity_root_members_unheard", "Members of the epoch's committee whose messages do not reach this root directly: there is no connection, or nothing came over it for 12 s. A member that is down counts too. 0 on a follower.")
 	m.GaugeFunc("unicity_root_round", "The root round this node is in.", func() float64 { return float64(x.pacemaker.GetCurrentRound()) })
 	m.GaugeFunc("unicity_root_committed_round", "The round of the latest committed root block.", func() float64 {
 		if s := x.blockStore(); s != nil {
@@ -63,6 +64,8 @@ func (x *ConsensusManager) initUnicityMetrics() {
 		return 0, false
 	}})
 	m.Collector(&committeeMetrics{x})
+	x.clockOffsets = newClockOffsets()
+	m.Collector(x.clockOffsets)
 }
 
 // Report all membership values from one installed trust base, including during

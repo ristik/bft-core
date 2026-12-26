@@ -67,8 +67,10 @@ type Sender struct {
 	ExpectedSignerSet func(Tx) ([MultisigSignerCount]ethcommon.Address, error)
 	// RecoveryCommand names the journal command group in operator hints.
 	RecoveryCommand string
-	participating   bool
-	journal         *txJournal
+	// WaitContext, when set (tests), supplies the bounded context for WaitSent and receipt waits instead of context.WithTimeout.
+	WaitContext   func(context.Context, time.Duration) (context.Context, context.CancelFunc)
+	participating bool
+	journal       *txJournal
 }
 
 // From is the sender's address.
@@ -177,7 +179,16 @@ type Receipt struct {
 }
 
 // Send signs and sends a simulated plan as an EIP-1559 transaction and waits for its receipt; it fails unless the transaction succeeded.
+// A successful transaction is returned once the node's state includes it; otherwise it comes with an UnconfirmedError.
 func (s Sender) Send(ctx context.Context, p Plan) (ethcommon.Hash, *Receipt, error) {
+	h, r, err := s.send(ctx, p)
+	if err == nil && r != nil {
+		err = AwaitHead(ctx, s.RPC, h, uint64(r.BlockNumber), cmp.Or(s.Poll, 500*time.Millisecond))
+	}
+	return h, r, err
+}
+
+func (s Sender) send(ctx context.Context, p Plan) (ethcommon.Hash, *Receipt, error) {
 	if err := s.Reconcile(ctx); err != nil {
 		return ethcommon.Hash{}, nil, err
 	}
@@ -249,7 +260,7 @@ func (s Sender) Send(ctx context.Context, p Plan) (ethcommon.Hash, *Receipt, err
 // transaction the node does not hold is left to Send and to the explicit resolve.
 func (s Sender) WaitSent(ctx context.Context, w io.Writer) error {
 	wait, poll := cmp.Or(s.Wait, 2*time.Minute), cmp.Or(s.Poll, 500*time.Millisecond)
-	bounded, cancel := context.WithTimeout(ctx, wait)
+	bounded, cancel := s.waitContext(ctx, wait)
 	defer cancel()
 	var sent, mined hexutil.Uint64
 	err := s.RPC.CallContext(bounded, &sent, "eth_getTransactionCount", s.From(), "pending")
@@ -350,6 +361,13 @@ func (s Sender) minedReceipt(ctx context.Context, hashes []ethcommon.Hash) (ethc
 	return hashes[len(hashes)-1], nil, nil
 }
 
+func (s Sender) waitContext(ctx context.Context, wait time.Duration) (context.Context, context.CancelFunc) {
+	if s.WaitContext != nil {
+		return s.WaitContext(ctx, wait)
+	}
+	return context.WithTimeout(ctx, wait)
+}
+
 func (s Sender) waitForReceipt(ctx context.Context, hashes []ethcommon.Hash) (ethcommon.Hash, *Receipt, error) {
 	wait, poll := s.Wait, s.Poll
 	if wait == 0 {
@@ -358,7 +376,7 @@ func (s Sender) waitForReceipt(ctx context.Context, hashes []ethcommon.Hash) (et
 	if poll == 0 {
 		poll = 500 * time.Millisecond
 	}
-	bounded, cancel := context.WithTimeout(ctx, wait)
+	bounded, cancel := s.waitContext(ctx, wait)
 	defer cancel()
 	for {
 		hash, r, err := s.minedReceipt(bounded, hashes)

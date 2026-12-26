@@ -100,16 +100,16 @@ func TestRecordPairExactBoundsAndContextOrder(t *testing.T) {
 	big := Record{Counters: [7]uint64{math.MaxUint64, math.MaxUint64, math.MaxUint64, math.MaxUint64, math.MaxUint64, math.MaxUint64, math.MaxUint64}, Summary: s16.Summary(1, 0)}
 	minRaw, err := small.Encode()
 	require.NoError(t, err)
-	require.Len(t, minRaw, 150)
+	require.Len(t, minRaw, 152)
 	maxRaw, err := big.Encode()
 	require.NoError(t, err)
-	require.Len(t, maxRaw, 423)
+	require.Len(t, maxRaw, 425)
 	minPair, err := EncodePair(small, small)
 	require.NoError(t, err)
-	require.Len(t, minPair, 302)
+	require.Len(t, minPair, 306)
 	maxPair, err := EncodePair(big, big)
 	require.NoError(t, err)
-	require.Len(t, maxPair, 848)
+	require.Len(t, maxPair, 852)
 	raw, err := EncodePair(small, big)
 	require.NoError(t, err)
 	p, err := DecodePair(raw)
@@ -128,7 +128,7 @@ func TestRecordPairExactBoundsAndContextOrder(t *testing.T) {
 	raw[2] = 0
 	require.Equal(t, maxRaw, p.CurrentBytes())
 	require.NoError(t, p.ValidateContext(ctx))
-	for _, bad := range [][]byte{nil, append(maxPair, 0), append([]byte{0, 149}, minPair[2:]...), append([]byte{1, 168}, maxPair[2:]...), append([]byte{0, 151}, minPair[2:]...)} {
+	for _, bad := range [][]byte{nil, append(maxPair, 0), append([]byte{0, 151}, minPair[2:]...), append([]byte{1, 170}, maxPair[2:]...), append([]byte{0, 153}, minPair[2:]...)} {
 		_, err := DecodePair(bad)
 		require.ErrorIs(t, err, ErrLength)
 	}
@@ -212,7 +212,7 @@ func TestServiceRestoreRejectsInvalidQueues(t *testing.T) {
 	type B = canonicalcbor.Bytes
 	// Root turns: age in slots (two bytes), next collector, result.
 	fixture := func() A {
-		return A{U(epoch), B(a.digest[:]), U(4), U(1), A{A{U(1), B{0xf0}}}, A{A{B{0, 3, 1, 1, 0, 1, 1, 0}, A{A{U(1), U(0)}}}, A{B{0, 2, 0, 1, 0, 0, 2, 1}, A{}}, A{B{}, A{}}, A{B{}, A{}}, A{B{}, A{}}}}
+		return A{U(epoch), B(a.digest[:]), U(4), U(1), A{A{U(1), B{0xf0}}}, A{A{B{0, 3, 1, 1, 0, 1, 1, 0}, A{A{U(1), U(0)}}}, A{B{0, 2, 0, 1, 0, 0, 2, 1}, A{}}, A{B{}, A{}}, A{B{}, A{}}, A{B{}, A{}}}, append(B{0, 1, 0}, make(B, 12)...), U(0)}
 	}
 	root := func(a A, member int) B { return a[5].(A)[member].(A)[0].(B) }
 	valid := canonicalcbor.Marshal(fixture())
@@ -242,7 +242,23 @@ func TestServiceRestoreRejectsInvalidQueues(t *testing.T) {
 		"latest turn missed":          func(a A) { root(a, 1)[7] = 0 },
 		"collector on EVM miss":       func(a A) { a[5].(A)[0].(A)[1].(A)[0] = A{U(1), U(0), U(2)} },
 		"array of root turns":         func(a A) { a[5].(A)[0].(A)[0] = A{A{U(1), U(1)}, A{U(3), U(0), U(1)}} },
-		"empty array of root turns":   func(a A) { a[5].(A)[2].(A)[0] = A{} },
+		"EVM result out of range":     func(a A) { a[5].(A)[0].(A)[1].(A)[0] = A{U(1), U(3)} },
+		"latest EVM turn passed over": func(a A) { a[5].(A)[0].(A)[1].(A)[0] = A{U(1), U(2)} },
+		"passed over before success": func(a A) {
+			a[3] = U(3)
+			a[5].(A)[0].(A)[1] = A{A{U(2), U(2)}, A{U(3), U(1)}}
+		},
+		"two passed over in a slot": func(a A) {
+			a[5].(A)[1].(A)[1], a[5].(A)[2].(A)[1] = A{A{U(1), U(2)}}, A{A{U(1), U(2)}}
+		},
+		"short health":               func(a A) { a[6] = a[6].(B)[:14] },
+		"absence out of range":       func(a A) { a[6].(B)[0] = 2 },
+		"failures out of range":      func(a A) { a[6].(B)[1] = 5 },
+		"passed turns out of range":  func(a A) { a[6].(B)[2] = 9 },
+		"passed without failure":     func(a A) { a[6].(B)[5] = 1 },
+		"unknown member passed over": func(a A) { a[7] = U(32) },
+		"too many passed over":       func(a A) { a[7] = U(3) },
+		"empty array of root turns":  func(a A) { a[5].(A)[2].(A)[0] = A{} },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := fixture()
@@ -276,10 +292,10 @@ func TestInvalidEventsLeaveStateUntouchedAndOverflowRefused(t *testing.T) {
 		require.Equal(t, before, s.Encode())
 	}
 	for _, kind := range []Resolution{NoResolution, Cancelled, Recertified} {
-		require.NoError(t, s.ApplyEVMResolution(kind, 0))
+		require.NoError(t, s.ApplyEVMResolution(kind, 0, 0))
 		require.Equal(t, before, s.Encode())
 	}
-	require.ErrorIs(t, s.ApplyEVMResolution(Impossible, 99), ErrBounds)
+	require.ErrorIs(t, s.ApplyEVMResolution(Impossible, 99, 99), ErrBounds)
 	require.Equal(t, before, s.Encode())
 	m := uint64(math.MaxUint64)
 	// Authentic service may use the entire u64 counter range. Never wrap on
@@ -290,11 +306,11 @@ func TestInvalidEventsLeaveStateUntouchedAndOverflowRefused(t *testing.T) {
 	require.NoError(t, err)
 	before = s.Encode()
 	require.ErrorIs(t, s.ApplyOrdinary(OrdinaryChild{ParentRound: 1, ChildRound: 2, ChildEpoch: 1, Leader: 2, NextCollector: 3}), ErrBounds)
-	require.ErrorIs(t, s.ApplyEVMResolution(Block, 2), ErrBounds)
+	require.ErrorIs(t, s.ApplyEVMResolution(Block, 2, 2), ErrBounds)
 	require.Equal(t, before, s.Encode())
 }
 
-// The largest state: full windows of sixteen members, counters at the end of
+// The largest state: full windows of sixteen members and turns that wait for a trial, counters at the end of
 // their range.
 func TestServiceStateSizeLimit(t *testing.T) {
 	a := assignmentFor(t, MaxMembers)
@@ -308,12 +324,22 @@ func TestServiceStateSizeLimit(t *testing.T) {
 		age--
 		m := &s.turns[age%MaxMembers]
 		m.root = append(m.root, turn{slot: s.rootSlot - age, success: age%3 == 0, nextCollector: uint8(age / 16 % 16)})
-		if age < 1024 {
+		if age >= 128 && age < 1152 {
 			m.evm = append(m.evm, turn{slot: s.evmSlot - age, success: age%5 == 0})
 		}
 	}
+	// All but the leader of the last turn wait for a trial.
+	for age := uint64(120); age > 0; age-- {
+		m := &s.turns[1+age%15]
+		m.evm = append(m.evm, turn{slot: s.evmSlot - age, passed: true})
+	}
+	s.turns[0].evm = append(s.turns[0].evm[1:], turn{slot: s.evmSlot})
+	for i := range s.health {
+		s.health[i] = health{absent: true, failed: maxFailed, passed: maxPassed}
+	}
+	s.passedOver = 0xf800
 	raw := s.Encode()
-	require.Len(t, raw, 24_738)
+	require.Len(t, raw, 26_111)
 	require.Less(t, len(raw), MaxServiceBytes)
 	got, err := DecodeState(raw, MainProfile, math.MaxUint64, a)
 	require.NoError(t, err)

@@ -108,14 +108,7 @@ type Coordinator struct {
 	peers    func() []peer.ID
 	update   func() (vrschedule.Committed, error)
 	prefetch chan vrschedule.CertifiedEVM
-	wmu      sync.Mutex
-	witness  struct {
-		at      [32]byte
-		root    [32]byte
-		intent  [32]byte
-		payload []byte
-	}
-	fetching bool
+	proofs   witnessProofs
 
 	member *vrschedule.Member
 	// source sync (VT-09b): a root that never observed a result's publication asks the incumbents for its committed source
@@ -396,9 +389,7 @@ func (v *Coordinator) onExecuted(b *storage.ExecutedBlock) {
 	}
 	if p, ok := v.prepared(); ok && p.Body.Config.Derived() {
 		// a leader orders the Prepare with the witness at its parent's certified EVM state, so the witness is fetched as soon as that state is known
-		v.RunWorker(func(ctx context.Context) {
-			v.fetchWitness(ctx, [32]byte(si.IR.BlockHash), [32]byte(si.IR.Hash), p)
-		})
+		v.wantWitness([32]byte(si.IR.BlockHash), [32]byte(si.IR.Hash), p)
 	}
 	if _, ok := v.cfg.Intents.Outputs.At([32]byte(si.IR.Hash)); ok {
 		return
@@ -592,10 +583,8 @@ func (v *Coordinator) refresh(ctx context.Context) {
 	v.wake()
 	if c.Prepared && c.FrozenParent != ([32]byte{}) {
 		if p, ok := v.svc.Prepared(); ok && p.PreparedWitnessAt(c.FrozenParent, c.FrozenRoot) == nil {
-			// in the background: the commit worker never waits on the execution client (review #1188 B8); fetchWitness de-duplicates
-			v.startWorker(ctx, func(ctx context.Context) {
-				v.fetchWitness(ctx, c.FrozenParent, c.FrozenRoot, p)
-			})
+			// in the background: the commit worker never waits on the execution client (review #1188 B8)
+			v.wantWitness(c.FrozenParent, c.FrozenRoot, p)
 		}
 	}
 	v.pull(ctx)
@@ -983,54 +972,44 @@ func (v *Coordinator) vrCandidateCheck(parentRound, round uint64, plan vrschedul
 // witnessAt is the witness of a Freeze at the frozen parent, or of a Prepare (revision 4) at the state it binds, from the cache only: the proposal path never waits on the execution client. A miss
 // starts the fetch in the background (normally it is already done: refresh fetches it once the Prepare commits).
 func (v *Coordinator) witnessAt(p, root [32]byte, h vrschedule.PreparePlan) ([]byte, error) {
-	v.wmu.Lock()
-	if v.witness.payload != nil && v.witness.at == p && v.witness.root == root && v.witness.intent == h.Intent {
-		w := v.witness.payload
-		v.wmu.Unlock()
+	if w := v.proofs.get(witnessKey{at: p, root: root, intent: h.Intent}); w != nil {
 		return w, nil
 	}
-	v.wmu.Unlock()
-	v.RunWorker(func(ctx context.Context) { v.fetchWitness(ctx, p, root, h) })
+	v.wantWitness(p, root, h)
 	return nil, errors.New("the Freeze witness is being fetched")
 }
 
-// fetchWitness reads the Freeze witness at the frozen parent once (concurrent calls do not repeat it) and caches it.
-func (v *Coordinator) fetchWitness(ctx context.Context, p, root [32]byte, h vrschedule.PreparePlan) {
-	v.wmu.Lock()
-	if v.fetching || (v.witness.payload != nil && v.witness.at == p && v.witness.root == root && v.witness.intent == h.Intent) {
-		v.wmu.Unlock()
+// wantWitness has the registry's proof at a certified EVM state fetched in the background, unless it is held already. One fetch runs at a
+// time; the newest state asked for meanwhile is fetched next.
+func (v *Coordinator) wantWitness(p, root [32]byte, h vrschedule.PreparePlan) {
+	if !v.proofs.want(witnessWanted{key: witnessKey{at: p, root: root, intent: h.Intent}, plan: h}) {
 		return
 	}
-	v.fetching = true
-	v.wmu.Unlock()
-	defer func() {
-		v.wmu.Lock()
-		v.fetching = false
-		v.wmu.Unlock()
-	}()
+	v.RunWorker(func(ctx context.Context) {
+		for w, ok := v.proofs.next(); ok; w, ok = v.proofs.next() {
+			raw, err := v.fetchWitness(ctx, w)
+			if err != nil {
+				v.cfg.Log.Warn("VR handoff: the registry's proof at a certified EVM state is unavailable", "error", err)
+			}
+			v.proofs.done(w.key, raw)
+		}
+	})
+}
+
+func (v *Coordinator) fetchWitness(ctx context.Context, w witnessWanted) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	var w []byte
-	var err error
-	if v.cfg.Intents.Deployment.StandingConsent {
-		var c assignment.StandingCandidate
-		c, err = assignment.DecodeStandingCandidate(h.Certificate.Assembly.Candidate)
-		if err == nil && v.cfg.StandingWitness == nil {
-			err = errors.New("no standing-consent witness builder")
-		}
-		if err == nil {
-			w, err = v.cfg.StandingWitness(ctx, p, root, h.Result, c.Candidate.Identities)
-		}
-	} else {
-		w, err = v.cfg.Witness(ctx, p, root, h.Result)
+	if !v.cfg.Intents.Deployment.StandingConsent {
+		return v.cfg.Witness(ctx, w.key.at, w.key.root, w.plan.Result)
 	}
+	c, err := assignment.DecodeStandingCandidate(w.plan.Certificate.Assembly.Candidate)
 	if err != nil {
-		v.cfg.Log.Warn("VR handoff: the Freeze witness at the frozen parent is unavailable", "error", err)
-		return
+		return nil, err
 	}
-	v.wmu.Lock()
-	v.witness.at, v.witness.root, v.witness.intent, v.witness.payload = p, root, h.Intent, w
-	v.wmu.Unlock()
+	if v.cfg.StandingWitness == nil {
+		return nil, errors.New("no standing-consent witness builder")
+	}
+	return v.cfg.StandingWitness(ctx, w.key.at, w.key.root, w.plan.Result, c.Candidate.Identities)
 }
 
 // stageVRCandidate stages the candidate of a verified assembly of the current intent on this node (VT-09): the successor body, its candidate

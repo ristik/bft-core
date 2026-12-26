@@ -387,12 +387,37 @@ func TestGovernedValidatorStatusUsesDualClockOffer(t *testing.T) {
 		require.Equal(t, "90", report.Quality.IdentityOffer.EligibleProgress)
 		require.Equal(t, "180", report.Quality.IdentityOffer.EligibleTime)
 		require.True(t, report.Quality.IdentityOffer.DeferNext)
+		require.NotNil(t, report.Stake)
+		require.Equal(t, "0", report.Stake.Live)
+		require.True(t, report.Stake.ReservedKnown)
+		require.Nil(t, report.Stake.Reserved)
+		require.Contains(t, report.Stake.Reason, "service wait")
+		var text bytes.Buffer
+		report.text(&text)
+		require.Contains(t, text.String(), "live 0, reserved none")
 		require.EqualValues(t, 2, report.Quality.IdentityOffer.Removals)
 		require.Zero(t, report.ParkedUntil)
 	}
 	f.chain.With(func(_ *vrfake.Chain) {
 		require.Zero(t, parkedCalls, "the governed registry must not call the legacy parkedUntil selector")
 	})
+
+	// Ack has cleared openOutput. The pair still identifies the reservation.
+	// If that result is unavailable, report unknown rather than no reservation.
+	rid := u(42)
+	f.chain.With(func(c *vrfake.Chain) {
+		c.Pair = rid
+		c.Outputs[rid] = vrclient.OutputView{OutputCommit: u(1), State: 2, Attempt: 1}
+	})
+	out, err := runValidator(t, f.home, "status", "--id", fmt.Sprint(f.id), "--no-keys", "--sample", "0", "--json")
+	require.ErrorContains(t, err, "status is incomplete: reserved stake", out)
+	var report validatorStatusReport
+	require.NoError(t, json.Unmarshal([]byte(out), &report))
+	require.True(t, report.PendingBoundary)
+	require.NotNil(t, report.Stake)
+	require.NotNil(t, report.Stake.ResultID)
+	require.Equal(t, ethcommon.Hash(rid), *report.Stake.ResultID)
+	require.False(t, report.Stake.ReservedKnown)
 }
 
 // chainPosSource is the fresh authority's execution client over the fake chain (#1222): an id is bound once VR's current or staged binding

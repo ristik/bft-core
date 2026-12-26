@@ -196,7 +196,7 @@ func (s *LeaderState) Valid() error {
 	if s == nil || len(s.Genesis) != sha256.Size || s.Start == 0 || len(s.Records) == 0 {
 		return ErrLeaderState
 	}
-	if s.Service != nil && (len(s.Service) == 0 || len(s.Service) > quality.MaxServiceBytes || s.Service[0] != 0x86) {
+	if s.Service != nil && (len(s.Service) == 0 || len(s.Service) > quality.MaxServiceBytes || s.Service[0] != 0x88) {
 		return ErrLeaderState
 	}
 	lag, err := LeaderLag(s.Members)

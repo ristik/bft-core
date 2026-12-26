@@ -166,6 +166,9 @@ func newRootBlock(block *abdrc.CommittedBlock, hash crypto.Hash, orchestration O
 			}
 		}
 		if d.UC != nil {
+			if d.TR == nil {
+				return nil, fmt.Errorf("recovered shard %s - %s: a certificate without its technical record", d.Partition, d.Shard)
+			}
 			si.LastCR = &certification.CertificationResponse{
 				Partition:   d.Partition,
 				Shard:       d.Shard,
@@ -583,6 +586,7 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 			return nil, fmt.Errorf("verifying change request: %w", err)
 		}
 
+		t2 := si.T2Timeout
 		if vv := viewDispatch(verifier); vv != nil {
 			// View-aware branch: the request is judged under the view resolved from the state this block executes on and the
 			// committed history, so the committed anchor lagging behind the activation cannot select another assignment.
@@ -605,6 +609,7 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 			if !bytes.Equal(res.ViewKey, view.ViewKey()) {
 				return nil, fmt.Errorf("%w: verifier judged another view than the one resolved", quorumweight.ErrRequestContext)
 			}
+			t2 = view.T2Timeout()
 			si.IR = res.IR
 		} else {
 			// Every signer must belong to the configuration ACTIVE for this block, the state executed here; a retired key's request is
@@ -617,6 +622,13 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 			if si.IR, err = verifier.VerifyIRChangeReq(newBlock.Round, si, irChReq); err != nil {
 				return nil, fmt.Errorf("verifying change request: %w", err)
 			}
+		}
+
+		// Both verifiers check round age. Live execution and replay also
+		// require elapsed time on this exact parent, before scoring or advancing.
+		if irChReq.CertReason == rctypes.T2Timeout && !si.Reference.T2TimeElapsed(x.BlockData.Timestamp, t2) {
+			return nil, fmt.Errorf("%w: shard %s T2 %s has not elapsed from reference %d at parent time %d",
+				rctypes.ErrInvalidRequest, shardKey, t2, si.Reference.Time, x.BlockData.Timestamp)
 		}
 
 		if awaiting && si.IR.Epoch == si.TR.Epoch {
@@ -649,6 +661,14 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 		}
 		if err = si.nextRound(req); err != nil {
 			return nil, fmt.Errorf("updating shard info for the next round: %w", err)
+		}
+		if quality != nil && quality.key == shardKey {
+			if err = si.authorizeEVMLeader(quality.state); err != nil {
+				return nil, fmt.Errorf("selecting the next EVM leader: %w", err)
+			}
+			if owner, err := si.selectLeader(si.TR.Round); err == nil && owner != si.TR.Leader {
+				log.Info(fmt.Sprintf("EVM round %d: validator %s is passed over, %s leads", si.TR.Round, owner, si.TR.Leader))
+			}
 		}
 
 		nextShardState.Changed[shardKey] = struct{}{}

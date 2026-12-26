@@ -52,10 +52,13 @@ type Intents struct {
 
 func (p *Intents) Intent(q storage.VRIntentQuery) (storage.VRIntent, bool, error) {
 	d, ok, err := p.Derive(q)
-	if err != nil || !ok {
-		return storage.VRIntent{}, ok, err
-	}
-	return d.VRIntent, true, nil
+	return d.VRIntent, ok, err
+}
+
+// IntentCached is Intent from the observer's cache only (DeriveCached).
+func (p *Intents) IntentCached(q storage.VRIntentQuery) (storage.VRIntent, bool, error) {
+	d, ok, err := p.DeriveCached(q)
+	return d.VRIntent, ok, err
 }
 
 type publicationCommitment struct {

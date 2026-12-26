@@ -1183,6 +1183,19 @@ class Aggregator(unittest.TestCase):
             with self.subTest(result=result), self.assertRaisesRegex(ValueError, 'get_block_height'):
                 probe.check_height({'result': result})
 
+    def test_live_validation_refuses_another_generation_before_a_request(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('validate_aggregator', generate.HERE/'validate-aggregator.py')
+        probe = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(probe)
+        with tempfile.TemporaryDirectory() as d:
+            gen = Path(d) / 'tn-x'
+            gen.mkdir()
+            (gen / 'compose.yaml').write_text(json.dumps({'name': 'tn-x', 'services': {'rpc': {'ports': ['127.0.0.1:9545:8545']}}}))
+            with patch.dict('os.environ', {}, clear=True), patch('urllib.request.urlopen', side_effect=AssertionError('a request was sent')):
+                with self.assertRaisesRegex(RuntimeError, 'own gateway'):
+                    probe.validate_live(gen, Path('/nonexistent/ubft'), 'http://127.0.0.1:8545', Path(d) / 'evidence')
+
     def test_the_workflows_build_the_pinned_aggregator_go(self):
         for name in ('testnet-package.yml','testnet-rehearsal.yml','testnet-bridge.yml'):
             workflow=(generate.REPO/'.github/workflows'/name).read_text()
@@ -1214,7 +1227,7 @@ class GovernedRemoval(unittest.TestCase):
         self.assertTrue(callable(rehearse.Rehearsal.governed_removal))
         self.before = dict(acknowledged=True, caughtUp=True, operational=True, rootEpoch=1, shardEpoch=1,
                            assignmentId='old', assignmentDigest='digest', dueProgress='600', dueTime='1200',
-                           seats=[dict(id=i, weight=1) for i in range(1, 6)], profile=1,
+                           seats=[dict(id=i, weight=10) for i in range(1, 6)], profile=1,
                            regular=stage.CADENCE, emergencyMinimum=stage.CADENCE, lastAssessment=None)
         self.result = dict(mode='EmergencyRepair', resultId='0xab', assignmentId='old', assignmentDigest='digest',
                            evaluatedSeats=5, samples=40, evaluatedAt=dict(progress=600, ucTime=1200))
@@ -1258,13 +1271,17 @@ class GovernedRemoval(unittest.TestCase):
             r.wait.side_effect = lambda label, probe, *a, **k: next(v for _ in range(5) if (v := probe()))
             r.exec_in.side_effect = [json.dumps({'quality': q}) for q in (self.before, self.after)]
             rec = recovery.return_value
+            r.gen = Path(work) / 'tn-rehearsal-pos'   # its plan, as the generator states it: one 100 UCT bond each in its own vote unit
+            (r.gen / 'network').mkdir(parents=True)
+            (r.gen / 'network/vr-input.json').write_text(json.dumps({'pos': {'bondUnit': str(vr_genesis.QUALITY_VOTE_UNIT)},
+                'identities': [dict(rootNodeID=f'root{i}', principal=str(vr_genesis.POS_BOND_UNIT)) for i in range(1, 6)]}))
             rec.gen = r.gen
             parts = ('participant5', 'root5', 'shard5', 'ureth5')
             rows = [dict(service=name, id=name, startedAt='start', restarts=0, project=r.gen.name,
                          paused=False, restarting=False, running=True) for name in parts]
             snapshot.side_effect = [rows] + [[dict(x, running=False) for x in rows]] * 2
             def roster(prefix):
-                return [dict(nodeId=f'{prefix}{i}', stake=1) for i in range(1, 5)]
+                return [dict(nodeId=f'{prefix}{i}', stake=10) for i in range(1, 5)]
             rec.fetch.side_effect = [json.dumps({'rootNodes': roster('root')}), json.dumps({'validators': roster('evm')})]
             rec.verified_uc.side_effect = [dict(rootRound=3)] + [dict(rootRound=i, shardEpoch=2, blockHash=str(i)) for i in (10, 11, 12)]
             rec.transport.post.side_effect = [(200, json.dumps(dict(epoch=2, quorum=True, round=i))) for i in (10, 10, 12)]
@@ -1275,6 +1292,75 @@ class GovernedRemoval(unittest.TestCase):
             rec.dc.assert_called_once_with('stop', *parts, timeout=180)
             proof = json.loads((Path(work) / 'removal.json').read_text())
             self.assertEqual(16, proof['later']['height'])  # 15 had no root progress
+
+
+class GovernedGenesisWeights(unittest.TestCase):
+    def plan(self, *bonds, unit=None):
+        return {'pos': {'bondUnit': str(unit or vr_genesis.QUALITY_VOTE_UNIT)},
+                'identities': [dict(rootNodeID=f'root{i}', principal=str(n * vr_genesis.POS_BOND_UNIT)) for i, n in enumerate(bonds, 1)]}
+
+    def test_weights_follow_the_vote_unit_and_the_stake(self):
+        self.assertEqual({10}, set(vr_genesis.genesis_weights(self.plan(1, 1, 1, 1, 1)).values()))
+        self.assertEqual({1}, set(vr_genesis.genesis_weights(self.plan(1, 1, 1, 1, 1, unit=vr_genesis.POS_BOND_UNIT)).values()))
+        # the release's five seats (validate-generation.py), and a stake above the voting ceiling
+        self.assertEqual([10, 10, 20, 20, 20], list(vr_genesis.genesis_weights(self.plan(1, 1, 2, 2, 20000)).values()))
+        # no seat above a quarter of the total
+        self.assertEqual([10, 10, 10, 10], list(vr_genesis.genesis_weights(self.plan(2, 1, 1, 1)).values()))
+
+
+class GovernedRaise(unittest.TestCase):
+    def test_the_raise_has_its_own_profile_with_the_clocks_the_stage_requires(self):
+        import governed_rehearsal as stage
+        import rehearse
+        workflow = (generate.REPO / '.github/workflows/testnet-rehearsal.yml').read_text()
+        self.assertTrue(callable(rehearse.Rehearsal.governed_raise))
+        self.assertIn('["pos","governed","raise"]', workflow)
+        self.assertIn('--stages up,governed-raise\n', workflow)
+        for name, key in (('ROUNDS', 'rounds'), ('SECONDS_UC', 'ucSeconds')):
+            self.assertIn(f"{name}: ${{{{ matrix.profile == 'raise' && '{stage.RAISE_CADENCE[key]}' || '{stage.CADENCE[key]}' }}}}", workflow)
+
+
+class GovernedRaiseBoundary(unittest.TestCase):
+    def test_a_weight_that_changes_before_the_boundary_fails_the_stage(self):
+        import governed_rehearsal as stage
+        unit, bond = vr_genesis.QUALITY_VOTE_UNIT, vr_genesis.POS_BOND_UNIT
+        plan = {'pos': {'bondUnit': str(unit)}, 'identities': [dict(rootNodeID=f'root{i}', principal=str(bond)) for i in range(1, 6)]}
+        seats = [dict(id=i, weight=10) for i in range(1, 6)]
+        q = dict(acknowledged=True, caughtUp=True, profile=1, regular=stage.RAISE_CADENCE, rootEpoch=1, seats=seats)
+
+        def report(live, principal, weight, reserved=None, acknowledged=True):
+            return {'quality': dict(q, acknowledged=acknowledged, seats=[dict(seats[0], weight=weight), *seats[1:]]),
+                    'stake': dict(live=str(live), installed=dict(principal=str(principal), weight=weight), reserved=reserved,
+                                  reservedKnown=True, reason='')}
+
+        new = bond + unit
+        held = dict(principal=str(new), weight=11)
+        # the weight takes effect at the reservation instead of at the boundary, with the old or the new (unacknowledged) principal
+        for principal, acknowledged in ((bond, True), (new, False)):
+            with self.subTest(principal=principal), tempfile.TemporaryDirectory() as work:
+                def wait(_what, probe, _seconds, every=1):
+                    for _ in range(3):
+                        try:
+                            if value := probe():
+                                return value
+                        except Exception:   # as Rehearsal.wait: what a probe raises means "not yet"
+                            pass
+                    return report(new, new, 11)
+
+                def expect(ok, what, detail=''):
+                    self.assertTrue(ok, what)
+
+                r = Mock(members=lambda: range(1, 6), evh=lambda: Path(work), wait=wait, expect=expect, gen=Path(work))
+                rec = Mock()
+                rec.status.side_effect = [report(bond, bond, 10), report(new, bond, 10), report(new, bond, 10, held),
+                                          report(new, principal, 11, held, acknowledged), report(new, new, 11)]
+                rec.cli.side_effect = [Mock(stdout='dry run: nothing sent', stderr=''), Mock(stdout='sent: 0x1', stderr='')]
+                with patch.object(stage, 'require_profile'), patch.object(stage, 'quality', return_value=q), \
+                     patch.object(stage.vr_genesis, 'genesis_plan', return_value=plan), \
+                     patch.object(stage.vr_recover, 'Recovery', return_value=rec), patch.object(stage.vr_recover, 'authority_dir'), \
+                     patch.object(stage.vr_recover, 'genesis_identity', side_effect=lambda _gen, i: (i, 'payee', f'root{i}', f'evm{i}')):
+                    with self.assertRaisesRegex(AssertionError, 'before the epoch boundary'):
+                        stage.raise_stake(r)
 
 
 class RehearsalFinalLifecycle(unittest.TestCase):
@@ -2364,7 +2450,7 @@ class HandoffWrapper(unittest.TestCase):
                                     'quorumThreshold': threshold}))
         return base
 
-    def test_revision4_selects_the_preceding_trust_base_for_the_wrapper(self):
+    def test_a_proposal_selects_the_preceding_trust_base_for_the_wrapper(self):
         with tempfile.TemporaryDirectory() as tmp:
             generation = Path(tmp)
             (generation / 'manifest.json').write_text(json.dumps({'utb': {'protocol_revision': 4, 'protocol_config_id': 'selected'}}))
@@ -2374,9 +2460,26 @@ class HandoffWrapper(unittest.TestCase):
             old.write_text('{"epoch":2}')
             next_base = network / 'handoff' / 'trust-base-epoch3.json'
             next_base.write_text('{"epoch":3}')
-            self.assertEqual(handoff_ops.revision4_incumbent_base(generation, next_base, None), old)
+            self.assertEqual(handoff_ops.proposal_incumbent_base(generation, next_base, None), old)
             with self.assertRaisesRegex(handoff_ops.HandoffError, 'does not name incumbent epoch 2'):
-                handoff_ops.revision4_incumbent_base(generation, next_base, next_base)
+                handoff_ops.proposal_incumbent_base(generation, next_base, next_base)
+
+    def test_the_quorum_is_the_incumbent_weight_not_a_count_of_roots(self):
+        refused = [(422, b'refused')]
+        for weights, threshold, refusing, accepted in (
+                ([2, 1, 1, 1], 4, [4], 3),      # the heavy root and two others
+                ([2, 1, 1, 1], 4, [1], None),   # three of four roots, weight 3: too light
+                ([1, 1, 1, 1], 3, [4], 3),
+                ([1, 1, 1, 1], 3, [3, 4], None),
+                ([6, 1, 1, 1], 7, [3, 4], 2)):  # two of four roots are a quorum
+            with self.subTest(weights=weights, refusing=refusing), tempfile.TemporaryDirectory() as tmp:
+                fake = self.Fake([1, 2, 3, 4], endorse_script={entity: refused for entity in refusing})
+                wrapper = self.wrapper(fake, [], incumbent_trust_base=self.incumbent_base(tmp, weights, threshold), tolerate_unavailable=False)
+                if accepted:
+                    self.assertEqual(wrapper.propose(b'REQUEST'), accepted)
+                else:
+                    with self.assertRaisesRegex(handoff_ops.HandoffError, f'need {threshold}'):
+                        wrapper.propose(b'REQUEST')
 
     def test_revision4_intents_must_cover_the_full_incumbent_weight_threshold(self):
         fake = self.Fake([1, 2, 3, 4])
@@ -2780,6 +2883,25 @@ class PublicRPC(unittest.TestCase):
             (method, [registry, slot, {**block, 'blockNumber': '0x1'}]),
             (method, [registry, slot, {**block, 'blockHash': '0x0'}]),
         ])
+
+    def test_block_history_reads_are_public_and_exact(self):
+        self.server.rpc_limit = self.server.heavy_limit = gateway.Limiter(1000, 1000, 1000)
+        path, proof = 'unicity_getBlockHistoryProofV1', 'eth_getProof'
+        block = {'blockHash': '0x' + 'ab' * 32, 'requireCanonical': True}
+        words = ['0x' + '11' * 32, '0x' + '22' * 32]
+        for case in [(path, ['0x0']), (path, ['0x1f']), (path, ['0x1f', '0x2']), (proof, [gateway.B1_REGISTRY, words, block])]:
+            self.assertEqual(self.call(*case)[0], 200, case)
+            self.assertEqual(self.relay.calls[-1], case)
+        self.refused([(path, []), (path, [31]), (path, ['latest']), (path, ['0x01']), (path, ['0x1', None]), (path, ['0x1', 2]),
+                      (path, ['0x1', '0x2', '0x3']), (path, [block['blockHash']]),
+                      (proof, [gateway.B1_REGISTRY, words[:1], block]), (proof, [gateway.B1_REGISTRY, [words[0]] * 2, block]),
+                      (proof, [gateway.B1_REGISTRY, [*words, '0x' + '33' * 32], block]), (proof, [gateway.B1_REGISTRY, ['0x1', '0x2'], block]),
+                      (proof, [gateway.B1_REGISTRY, words, 'latest']), (proof, [gateway.B1_REGISTRY, words, block, words]),
+                      (proof, ['0x' + '44' * 20, words, block])])
+        self.assertEqual(self.call(path, ['0x1f', 'latest'])[1]['error'],
+                         f'{path}: params must be exactly [hex block number] or [hex block number, hex root epoch]')
+        self.server.heavy_limit = gateway.Limiter(0, 1, 0, 1)
+        self.assertEqual([self.call(path, ['0x1f'])[0] for _ in range(2)], [200, 429])
 
     def test_log_filter_edges_are_refused_before_any_upstream_call(self):
         self.server.rpc_limit=self.server.heavy_limit=gateway.Limiter(1000,1000,1000)
@@ -3338,7 +3460,7 @@ class NB2Release(unittest.TestCase):
                 'descriptors':{'semantic-profile':'0x'+'a9'*32},
                 'salt':'0x'+'a8'*32,'pins':'0x'+'a7'*32,'trustPin':'0x'+'99'*32}
         return gen,art,record
-    POOL_FLAGS=['--txpool.max-tx-gas=60000000','--txpool.max-tx-input-bytes=4194304']   # the B1 profile's ureth flags (ubft engine-api b1-profile)
+    POOL_FLAGS=['--txpool.max-tx-gas=60000000','--txpool.max-tx-input-bytes=3110912']   # the B1 profile's ureth flags (ubft engine-api b1-profile)
     URETH=['unicity-reth','node','--http',*POOL_FLAGS]
     def svc(self,entrypoint=None,**extra):
         """One execution-client service in generate.py's form (every key topology() writes), with ENTRYPOINT and EXTRA keys."""
@@ -3361,7 +3483,7 @@ class NB2Release(unittest.TestCase):
             gen, art, graph = self.generation(tmp)
             plan = json.loads((gen / 'manifest.json').read_text())['bridge_receipts']['native']
             r=self.build(gen, art, graph)
-        self.assertEqual(r['limits']['poolMaxTxInputBytes']['value'],4194304);self.assertEqual(r['limits']['poolMaxTxGas']['value'],60000000)
+        self.assertEqual(r['limits']['poolMaxTxInputBytes']['value'],3110912);self.assertEqual(r['limits']['poolMaxTxGas']['value'],60000000)
         self.assertIn('ureth1, ureth2, ureth3, ureth4',r['limits']['poolMaxTxInputBytes']['source'])
         self.assertEqual(r['pins'],{'gamma':'0x9301','build':'production','vaultRuntimeCodeHash':'0x'+'a1'*32,
                                     'executionGenesis':'0x'+'ab'*32,'vaultAddress':plan['addresses']['NativeBridgeVault11'],
@@ -3445,9 +3567,8 @@ class NB2Release(unittest.TestCase):
             graph['readbackCheckpoints'] = [{'validator': i, 'blockHash': block, 'blockNumber': 14} for i in range(1, 5)]
             manifest.write_text(json.dumps(package))
             (gen / 'compose.yaml').write_text(json.dumps({'services': self.services()}))
-            premerge = '5bf66e3b34089542fb50321abdf1f75c15bc4d78'
             image = json.loads((art / 'bridge-images.json').read_bytes())
-            image['sources']['contracts'] = premerge
+            image['sources']['contracts'] = publish_admission.ISSUER_CONTRACTS
             (art / 'bridge-images.json').write_text(json.dumps(image))
             native = self.build(gen, art, graph)
             profile_hash = '0x' + '33' * 32
@@ -3684,7 +3805,7 @@ class NB2Release(unittest.TestCase):
             'proof source ':dict(ureth4=u+['--prune.receipts.distance=64']),                                  # the NAME=VALUE form
             'max-tx-input-bytes':dict(ureth3=['unicity-reth','node','--http','--txpool.max-tx-gas=60000000']),           # no pool byte pin
             'below L_max':dict(ureth4=['unicity-reth','node','--http','--txpool.max-tx-gas=60000000','--txpool.max-tx-input-bytes=131072']),
-            'max-tx-gas':dict(ureth2=['unicity-reth','node','--http','--txpool.max-tx-gas=50000000','--txpool.max-tx-input-bytes=4194304']),
+            'max-tx-gas':dict(ureth2=['unicity-reth','node','--http','--txpool.max-tx-gas=50000000','--txpool.max-tx-input-bytes=3110912']),
             'no ureth4':dict(ureth4=None),                                                                    # a missing validator
             'differ':dict(ureth3=['unicity-reth','node','--http','--txpool.max-tx-gas=60000000','--txpool.max-tx-input-bytes=8388608']),
         }
@@ -3713,7 +3834,7 @@ class NB2Release(unittest.TestCase):
             # a joiner's execution client (ureth5, cloned by joiner.py) is a validator too: judged like the genesis ones
             with self.assertRaisesRegex(SystemExit,'ureth5 is not a full proof source'): self.build(*g,services={**self.services(),'ureth5':self.svc(u+['--unicity.no-proof-source'])})
             # ureth1 alone being healthy is not enough, and every validator healthy passes
-            self.assertEqual(self.build(*g)['limits']['poolMaxTxInputBytes']['value'],4194304)
+            self.assertEqual(self.build(*g)['limits']['poolMaxTxInputBytes']['value'],3110912)
     def write_compose(self,gen,base,joiner=None,restore=None):
         (gen/'compose.yaml').write_text(json.dumps({'services':base}))
         for name,doc in (('compose.joiner.json',joiner),('compose.joiner-restore.json',restore)):
@@ -3776,7 +3897,7 @@ class NB2Release(unittest.TestCase):
                     self.assertEqual(ep[4:6], ['unicity-reth', 'node'])
                 with patch.object(m, 'ARTIFACTS', art):
                     limits = m.admission(gen, manifest, self.IMAGE, services)
-                    self.assertEqual(limits[3:5], (4194304, 60000000))
+                    self.assertEqual(limits[3:5], (3110912, 60000000))
                     self.assertEqual(limits[-1], 'ureth1, ureth2, ureth3, ureth4, ureth5')
 
     @classmethod
@@ -3905,6 +4026,8 @@ class NB2DriverKeys(unittest.TestCase):
         gen=Path(tmp)/'gen';(gen/'faucet-secrets').mkdir(parents=True)
         (gen/'faucet-secrets/password').write_text('not-a-real-faucet-password\n')
         (gen/'manifest.json').write_text(json.dumps({'generation':'tn-x','chain_id':31337,'genesis_hash':'0x'+'ab'*32,'validators':4}))
+        (gen/'compose.yaml').write_text(json.dumps({'name':'tn-x','services':{'rpc':{'ports':['127.0.0.1:9545:8545']},
+                                                                         'faucet':{'ports':['127.0.0.1:9088:8080']}}}))
         return gen
     def run_main(self,m,gen,evidence,*extra):
         out=__import__('io').StringIO()
@@ -4190,16 +4313,22 @@ class NB2DriverKeys(unittest.TestCase):
         spec.loader.exec_module(module)
         return module
 
-    def test_nb2_checks_the_registry_for_the_exact_revision_four_profile(self):
+    def test_nb2_deploys_only_on_the_registry_with_the_block_history(self):
         m = self.deploy_module()
         ordinary = {'protocol_revision': 4, 'protocol_config_id': '0x' + '11' * 32}
         governed = dict(ordinary, quorum_profile=m.utb_protocol.PROFILES[m.utb_protocol.GOVERNED_GENESIS])
-        legacy = json.loads((m.REPO / 'scripts/nb2-t7/pins.json').read_bytes())['registryRuntimeKeccak']
-        quality = json.loads((m.REPO / 'evm/registry/artifact/quality-seal-registry.json').read_bytes())['codeHash']
-        for utb, expected, wrong in ((ordinary, legacy, quality), (governed, quality, legacy)):
-            m.check_registry(utb, expected)
-            with self.assertRaisesRegex(SystemExit, 'native seal registry runtime'):
-                m.check_registry(utb, wrong)
+        older = json.loads((m.REPO / 'evm/registry/artifact/seal-registry.json').read_bytes())
+        quality = json.loads((m.REPO / 'evm/registry/artifact/quality-seal-registry.json').read_bytes())
+        functions = lambda artifact: {entry.get('name') for entry in artifact['abi']}
+        self.assertIn('blockInHistory', functions(quality))
+        self.assertNotIn('blockInHistory', functions(older))
+        self.assertEqual(json.loads((m.REPO / 'scripts/nb2-t7/pins.json').read_bytes())['registryRuntimeKeccak'], quality['codeHash'])
+        m.check_registry(governed, quality['codeHash'])
+        with self.assertRaisesRegex(SystemExit, 'native seal registry runtime'):
+            m.check_registry(governed, older['codeHash'])
+        for artifact in (older, quality):
+            with self.assertRaisesRegex(SystemExit, 'registry with the block history'):
+                m.check_registry(ordinary, artifact['codeHash'])
 
     def test_nb2_deployment_pins_the_verified_vault_for_the_gateway_and_guards(self):
         m = self.deploy_module()
@@ -4234,7 +4363,7 @@ class NB2DriverKeys(unittest.TestCase):
             self.assertEqual(cert['ureth'], pins['ureth'])
             self.assertEqual(hashes['semantic-profile'], '0x' + hashlib.sha256(profile).hexdigest())
             # The deployed configuration and the paired wallets pin these exact bytes.
-            self.assertEqual(hashes['semantic-profile'], '0x63158aeb61ee273e6c319c19f1663ec3910d6b5403b7affc90dec31813514e7e')
+            self.assertEqual(hashes['semantic-profile'], '0xf6429a83c08cf153557cd90d89e425ead2c5565ce933eb644ddeee5eaf63ca6d')
             self.assertEqual(json.loads(profile)['b1ExecutionRevision'], 2)
             index = (gen / 'public/descriptors/build-index.json').read_bytes()
             self.assertEqual(hashes['build-index'], '0x' + hashlib.sha256(index).hexdigest())
@@ -4402,7 +4531,6 @@ class NB2DriverKeys(unittest.TestCase):
         pins = json.loads((m.REPO / 'deploy/testnet/pins.json').read_bytes())
         bft = (os.getenv('TN_PINNED_BFT', m.REPO), pins['bft'])
         ureth = (os.environ['TN_PINNED_URETH'], pins['ureth'])
-        historical = m.REPO / 'testvectors/nb2-continuation-v1.1-supplement/descriptors'
         manifest = {'artifacts': {'sources': {'bft': pins['bft'], 'ureth': pins['ureth']},
                                   'binary_sha256': {}, 'images': {}}}
         with tempfile.TemporaryDirectory() as tmp:
@@ -4412,8 +4540,8 @@ class NB2DriverKeys(unittest.TestCase):
             release = m.HERE
             for name, template, sections in (
                 ('cert-batch-v2', release / 'cert-batch-v2-tip.json', {'sources': ureth}),
-                ('rsmt-member-v1', historical / 'rsmt-member-v1.json', {'sources': ureth}),
-                ('execution', historical / 'execution.json', {'rules': ureth}),
+                ('rsmt-member-v1', release / 'rsmt-member-v1-tip.json', {'sources': ureth}),
+                ('execution', release / 'execution-tip.json', {'rules': ureth}),
                 ('primitive-vectors', release / 'primitive-vectors-tip.json', {'artifacts': bft}),
                 ('registry-layout', release / 'registry-layout-tip.json', {'sources': bft, 'native': ureth}),
                 ('semantic-profile', release / 'semantic-profile-tip.json', {}),
@@ -5076,12 +5204,13 @@ class Observe(unittest.TestCase):
     def test_the_block_request_carries_the_forwarded_address_the_gateway_requires(self):
         seen={}
         def fake(host,path,body=None,timeout=10,headers=None):
-            seen['headers']=headers;return 200,'{"result":"0x7"}'
+            seen['headers']=headers;seen['host']=host;return 200,'{"result":"0x7"}'
         with patch.object(observe,'get',fake), patch.object(observe.shutil,'disk_usage',lambda p:type('U',(),{'used':1,'total':10})()), patch.object(observe.subprocess,'run',lambda *a,**k:type('R',(),{'stdout':''})()):
             with tempfile.TemporaryDirectory() as d:
-                g=Path(d).resolve()/'tn-p';g.mkdir();(g/'compose.yaml').write_text(json.dumps({'name':'tn-p','services':{}}))
+                g=Path(d).resolve()/'tn-p';g.mkdir()
+                (g/'compose.yaml').write_text(json.dumps({'name':'tn-p','services':{'rpc':{'ports':['127.0.0.1:9545:8545']},'faucet':{'ports':['127.0.0.1:9088:8080']}}}))
                 sample=observe.collect(g,type('T',(),{'entities':[]})(),faucet=False)
-        self.assertEqual(seen['headers'],{'X-Forwarded-For':observe.CLIENT_IP});self.assertEqual(sample['gateway']['block'],7)
+        self.assertEqual(seen['headers'],{'X-Forwarded-For':observe.CLIENT_IP});self.assertEqual(seen['host'],'127.0.0.1:9545');self.assertEqual(sample['gateway']['block'],7)
     def test_a_service_with_no_container_is_an_alert_and_ps_is_read_in_both_forms(self):
         self.assertTrue(any('signer has no container' in a for a in observe.Watch().step(self.sample([1],missing=['signer']),0)))
         row={'Service':'root1','State':'running','ID':'x'}
@@ -5183,14 +5312,16 @@ class PosSample(unittest.TestCase):
                      pos_sample.SELECTORS['recordCursor']:word(4),pos_sample.SELECTORS['liveCount']:word(4),pos_sample.SELECTORS['thresholds']:word(500)+word(300)[2:],
                      pos_sample.SELECTORS['openResult']:word(0),pos_sample.SELECTORS['available']:word(10**18),pos_sample.SELECTORS['totalCredits']:word(2),
                      pos_sample.SELECTORS['accounted']:word(10**18+2),pos_sample.SELECTORS['nextStart']:word(1000)}
-        refuse=set()
-        def fake(method,params):
+        refuse=set();hosts=[]
+        def fake(host,method,params):
+            hosts.append(host)
             if method=='eth_getBalance': return hex(10**18+2)
             data=params[0]['data']
             if data in refuse: raise ValueError('eth_call: 403 forbidden')
             return by_selector[data]
         with tempfile.TemporaryDirectory() as d:
             Path(d,'network').mkdir();Path(d,'network','pos-deployment.json').write_text(json.dumps({'custody':'0xc','election':'0xe','rewardPool':'0xp'}))
+            Path(d,'compose.yaml').write_text(json.dumps({'services':{'rpc':{'ports':['127.0.0.1:9545:8545']},'faucet':{'ports':['127.0.0.1:9088:8080']}}}))
             with patch.object(pos_sample,'eth',fake):
                 got=pos_sample.pos_collect(d)
                 refuse.add(pos_sample.SELECTORS['recordCursor'])
@@ -5198,17 +5329,18 @@ class PosSample(unittest.TestCase):
         self.assertEqual((got['progress'],got['recordCount'],got['recordCursor'],got['openResult'],got['thresholds']),(7,4,4,None,['500','300']))
         self.assertEqual(got['pool'],{'available':str(10**18),'totalCredits':'2','accounted':str(10**18+2),'nextStart':'1000','balance':str(10**18+2)},'wei amounts are decimal strings')
         self.assertEqual(got['errors'],[])
+        self.assertTrue(hosts and set(hosts)=={'127.0.0.1:9545'},hosts)
         self.assertNotIn('recordCursor',bad);self.assertEqual(bad['errors'],['recordCursor: eth_call: 403 forbidden'])
     def test_a_rate_limited_call_is_retried_and_a_persistent_refusal_is_named(self):
         answers=[(429,'{"error":"rate limit"}'),(429,'{"error":"rate limit"}'),(200,'{"result":"0x01"}')]
         sleeps=[]
         with patch.object(observe,'get',lambda *a,**k:answers.pop(0)), patch.object(pos_sample.time,'sleep',sleeps.append):
-            self.assertEqual(pos_sample.eth('eth_blockNumber',[]),'0x01')
+            self.assertEqual(pos_sample.eth('127.0.0.1:9545','eth_blockNumber',[]),'0x01')
         self.assertEqual(len(answers),0);self.assertGreaterEqual(sleeps.count(1),2,'a 429 waits a second before the retry')
         calls=[]
         def refuse(*a,**k): calls.append(1);return 429,'{"error":"rate limit"}'
         with patch.object(observe,'get',refuse), patch.object(pos_sample.time,'sleep',lambda s:None):
-            with self.assertRaises(ValueError) as e: pos_sample.eth('eth_blockNumber',[])
+            with self.assertRaises(ValueError) as e: pos_sample.eth('127.0.0.1:9545','eth_blockNumber',[])
         self.assertIn('429',str(e.exception));self.assertEqual(len(calls),pos_sample.RETRIES+1,'bounded retries')
     def test_not_healthy_lists_services_whose_healthcheck_has_not_reported_healthy(self):
         rows=[{'Service':'rpc','Health':'starting'},{'Service':'root1','Health':'healthy'},{'Service':'shard1','Health':''},{'Service':'x'},{'Service':'ureth1','Health':'unhealthy'}]

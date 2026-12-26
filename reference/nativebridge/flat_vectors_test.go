@@ -20,6 +20,37 @@ import (
 
 const flatVectorDir = "../../testvectors/nb2-continuation-v1.1"
 
+// flatFresh makes the fixtures of this package those of protocol 11: the same cases with evidence and packet version 0x0102. All
+// their seals are of the two newest epochs and every receipt is by certificate, so the outcomes are the same.
+var flatFresh bool
+
+func fixtureVersion() uint16 {
+	if flatFresh {
+		return 0x0102
+	}
+	return 0x0101
+}
+
+func fixtureVerifier(gamma []byte, deployment FlatDeployment, authority FlatAuthority) (*FlatVerifier, error) {
+	if flatFresh {
+		return NewFreshVerifier(gamma, deployment, authority)
+	}
+	return NewFlatVerifier(gamma, deployment, authority)
+}
+
+func fixtureEvidence(raw []byte) (*FlatEvidence, error) {
+	if flatFresh {
+		return NewFreshEvidence(raw)
+	}
+	return NewFlatEvidence(raw)
+}
+
+func fixtureDecodeRun(data []byte) (FlatRunPacket, error) { return decodeFlatRun(data, flatFresh) }
+
+func fixtureDecodeGap(data []byte, entry FlatEntry, k uint64) (FlatGapPacket, error) {
+	return decodeFlatGap(data, entry, k, flatFresh)
+}
+
 func flatGolden(t *testing.T, name string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(flatVectorDir, name+".bin"))
@@ -70,7 +101,7 @@ func flatFixtureVerifierWithWorld(t *testing.T, w *World, gamma []byte, deployme
 	registry := b1ref.Model{GenesisCommitment: pins.GenesisCommitment, ProfileHash: pins.ProfileHash,
 		Phase: 2, Network: cfg.Network, GenesisEpoch: 1, ImportedTip: 2, OriginReady: true,
 		Origin: 2, RootRound: 10_000, Epochs: epochs}.Words()
-	v, err := NewFlatVerifier(gamma, deployment, FlatAuthority{registry, pins})
+	v, err := fixtureVerifier(gamma, deployment, FlatAuthority{registry, pins})
 	require.NoError(t, err)
 	return w, v, registry
 }
@@ -240,7 +271,12 @@ func flatFixtureLineage(t *testing.T, w *World, v *FlatVerifier, transfers, spli
 
 func flatFixtureEncode(t *testing.T, levels []flatFixtureLevel) ([]byte, []flatSourceFixture) {
 	t.Helper()
-	evidence := cat([]byte("NB2L"), flatU16(0x0101), flatU64(uint64(len(levels))))
+	return flatFixtureEncodeVersion(t, levels, fixtureVersion())
+}
+
+func flatFixtureEncodeVersion(t *testing.T, levels []flatFixtureLevel, version uint16) ([]byte, []flatSourceFixture) {
+	t.Helper()
+	evidence := cat([]byte("NB2L"), flatU16(version), flatU64(uint64(len(levels))))
 	var operations []flatSourceFixture
 	for i, level := range levels {
 		tok := level.token
@@ -253,9 +289,13 @@ func flatFixtureEncode(t *testing.T, levels []flatFixtureLevel) ([]byte, []flatS
 			sid: expectedSID(t, tok.MintProof.CD), token: tok}
 		if i == 0 {
 			op.code, op.start = FlatRootMint, 0
-			j, err := DecodeReceiptBacking(tok.Mint.Justification)
-			require.NoError(t, err)
-			op.claims = append(op.claims, expectedClaim(t, j.Proof.UC))
+			if len(level.allocation) != 0 {
+				op.code = 4 // by path: no claim for the deposit
+			} else {
+				j, err := DecodeReceiptBacking(tok.Mint.Justification)
+				require.NoError(t, err)
+				op.claims = append(op.claims, expectedClaim(t, j.Proof.UC))
+			}
 		}
 		op.claims = append(op.claims, expectedClaim(t, tok.MintProof.UC))
 		operations = append(operations, op)
@@ -323,7 +363,7 @@ type flatFixtureTrace struct {
 
 func flatFixtureRun(t *testing.T, w *World, v *FlatVerifier, evidence []byte, records []flatSourceFixture, cuts int) ([]flatFixtureTrace, FlatEvent) {
 	t.Helper()
-	e, err := NewFlatEvidence(evidence)
+	e, err := fixtureEvidence(evidence)
 	require.NoError(t, err)
 	wallet := newFlatFixtureWallet(e)
 	model := newExpectedLineage(v, evidence)
@@ -449,7 +489,7 @@ func writeFlatTrace(t *testing.T, p string, trace []flatFixtureTrace) {
 
 func mustFlatEvidence(t *testing.T, raw []byte) *FlatEvidence {
 	t.Helper()
-	e, err := NewFlatEvidence(raw)
+	e, err := fixtureEvidence(raw)
 	require.NoError(t, err)
 	return e
 }
@@ -479,7 +519,7 @@ func TestFlatSignedTranscripts(t *testing.T) {
 				child := records[len(records)-2]
 				require.Equal(t, FlatChildMint, child.code)
 				require.Greater(t, child.start/FlatPageBytes, uint64(32))
-				packet, err := DecodeFlatRun(trace[len(trace)-2].Payload)
+				packet, err := fixtureDecodeRun(trace[len(trace)-2].Payload)
 				require.NoError(t, err)
 				require.Len(t, packet.Operations, 1)
 				require.Equal(t, FlatChildMint, packet.Operations[0].Code)
@@ -542,7 +582,7 @@ func TestFlatRestartFromRebuiltScratchAndAlternateReceipt(t *testing.T) {
 	wallet := newFlatFixtureWallet(e)
 	i := 0
 	for _, old := range trace[:19] {
-		p, err := DecodeFlatRun(old.Payload)
+		p, err := fixtureDecodeRun(old.Payload)
 		require.NoError(t, err)
 		n := len(p.Operations)
 		wallet.packet(t, nil, nil, records[i:i+n])
@@ -553,7 +593,7 @@ func TestFlatRestartFromRebuiltScratchAndAlternateReceipt(t *testing.T) {
 	require.Equal(t, state.ClaimRoot, wallet.claims.lookup(256, [32]byte{}))
 	prior := &state
 	for _, next := range trace[19:] {
-		old, err := DecodeFlatRun(next.Payload)
+		old, err := fixtureDecodeRun(next.Payload)
 		require.NoError(t, err)
 		n := len(old.Operations)
 		raw, err := wallet.packet(t, prior, replacement, records[i:i+n]).Calldata()

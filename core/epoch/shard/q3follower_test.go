@@ -93,6 +93,23 @@ func TestQ3FollowerCatchUpWalksEveryEpochAndFailsOnTheFirstItCannotHave(t *testi
 	require.NoError(t, f.CatchUp(context.Background(), 3), "already there: nothing to fetch")
 }
 
+func TestQ3FollowerDropsAnEpochInstalledDuringDiscovery(t *testing.T) {
+	act := &fakeActivator{active: 1}
+	var asked []peer.ID
+	f := &Q3Follower{Runtime: act, AnchorEpoch: 1, CurrentRoots: ids(t, 2),
+		Fetch: func(ctx context.Context, id peer.ID, epoch uint64) (q3active.Bundle, error) {
+			asked = append(asked, id)
+			require.EqualValues(t, 2, epoch)
+			require.NoError(t, act.Activate(ctx, q3active.Bundle{}))
+			return q3active.Bundle{}, nil
+		}}
+	require.NoError(t, f.CatchUp(t.Context(), 2))
+	require.Equal(t, f.CurrentRoots[:1], asked)
+	require.Equal(t, []uint64{2}, act.activated, "the late reply must not be installed again")
+	require.NoError(t, f.CatchUp(t.Context(), 2))
+	require.Len(t, asked, 1)
+}
+
 func TestQ3FollowerCatchUpRetriesRefusingMirrorsUntilDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		mirrors := ids(t, 2)

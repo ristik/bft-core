@@ -11,8 +11,10 @@ import (
 	"github.com/libp2p/go-libp2p/core/peerstore"
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/handshake"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/internal/testutils/observability"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 func TestNewLibP2RootConsensusNetwork(t *testing.T) {
@@ -53,7 +55,7 @@ func TestRootConsensusNetworkOriginsAndVoteFrameLimit(t *testing.T) {
 	in.TrackOrigins()
 	received := in.ReceivedChannel()
 
-	vote := &abdrc.VoteMsg{Author: "forged-author", VoteInfo: &drctypes.RoundInfo{RoundNumber: 7, Epoch: 2}}
+	vote := &abdrc.VoteMsg{Author: "forged-author", VoteInfo: &drctypes.RoundInfo{RoundNumber: 7, Epoch: 2}, LedgerCommitInfo: &types.UnicitySeal{Version: 1}}
 	require.NoError(t, out.Send(context.Background(), vote, receiver.ID()))
 	var got any
 	select {
@@ -68,8 +70,10 @@ func TestRootConsensusNetworkOriginsAndVoteFrameLimit(t *testing.T) {
 	_, _, ok = in.TakeOrigin(got)
 	require.False(t, ok, "taken once")
 
-	big := &abdrc.VoteMsg{Author: "x", VoteInfo: &drctypes.RoundInfo{Epoch: 2}, Signature: make([]byte, MaxRootVoteFrame+1)}
+	big := &abdrc.VoteMsg{Author: "x", VoteInfo: &drctypes.RoundInfo{Epoch: 2}, LedgerCommitInfo: &types.UnicitySeal{Version: 1}, Signature: make([]byte, MaxRootVoteFrame+1)}
 	_ = out.Send(context.Background(), big, receiver.ID())
+	// and nothing is kept for a vote that is refused for its structure
+	_ = out.Send(context.Background(), &abdrc.VoteMsg{Author: "x", VoteInfo: &drctypes.RoundInfo{Epoch: 2}}, receiver.ID())
 	select {
 	case m := <-received:
 		t.Fatalf("an oversized vote frame was delivered: %T", m)
@@ -78,4 +82,12 @@ func TestRootConsensusNetworkOriginsAndVoteFrameLimit(t *testing.T) {
 	in.originsMu.Lock()
 	require.Empty(t, in.origins, "nothing is kept for a refused frame")
 	in.originsMu.Unlock()
+}
+
+// A node's message to itself can be a value of an unhashable type: it has no origin, and asking for one must not panic.
+func TestTakeOriginOfAValueMessage(t *testing.T) {
+	n := &LibP2PNetwork{}
+	n.TrackOrigins()
+	_, _, ok := n.TakeOrigin(handshake.Handshake{ShardID: types.ShardID{}})
+	require.False(t, ok)
 }

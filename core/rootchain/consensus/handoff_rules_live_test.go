@@ -42,6 +42,7 @@ import (
 // rulesRoot is one live root of epoch 1 with the V3 rules.
 type rulesRoot struct {
 	node                          *testutils.TestNode
+	path                          string // of db
 	db                            storage.BoltDB
 	orch                          *partitions.Orchestration
 	trustDB, historyDB, journalDB *memorydb.MemoryDB
@@ -77,6 +78,8 @@ type rulesCluster struct {
 	importUnfinished bool
 	// beforeEndorse, when set, runs in handoff after the plan's Prepare is committed and before the roots endorse it
 	beforeEndorse func(abdrc.HandoffApprovalMsg)
+	// rootSeats is the number of roots (four unless set before they open)
+	rootSeats int
 	// shardSeats is the number of the shard's validators (one unless set before the roots open), shardNodes are all of them
 	shardSeats int
 	shardNodes []*testutils.TestNode
@@ -177,7 +180,11 @@ func newRulesClusterWith(t *testing.T, tuple func(uint64, [32]byte) q3format.Pro
 	fromGenesis bool, set ...func(*rulesCluster),
 ) *rulesCluster {
 	t.Helper()
-	nodes, infos := testutils.CreateTestNodes(t, 4)
+	c := &rulesCluster{t: t, net: newSkewedNet(t), fromGenesis: fromGenesis, rootSeats: 4, shardSeats: 1, shardT2: time.Hour, localTimeout: 4 * time.Second}
+	for _, f := range set {
+		f(c)
+	}
+	nodes, infos := testutils.CreateTestNodes(t, c.rootSeats)
 	signers := make(map[string]abcrypto.Signer, len(nodes))
 	for _, n := range nodes {
 		signers[n.PeerConf.ID.String()] = n.Signer
@@ -187,18 +194,15 @@ func newRulesClusterWith(t *testing.T, tuple func(uint64, [32]byte) q3format.Pro
 	for id, s := range signers {
 		require.NoError(t, old.Sign(id, s))
 	}
-	c := &rulesCluster{t: t, net: newSkewedNet(t), old: old, fromGenesis: fromGenesis, shardSeats: 1, shardT2: time.Hour, localTimeout: 4 * time.Second}
-	for _, f := range set {
-		f(c)
-	}
+	c.old = old
 	shardSigners, shardNodes := testutils.CreateTestNodes(t, c.shardSeats)
 	c.shard, c.shardNodes = shardSigners[0], shardSigners
 	c.tuple, err = q3format.ConfigOf(old, tuple)
 	require.NoError(t, err)
 	for _, n := range nodes {
 		dir := t.TempDir()
-		r := &rulesRoot{node: n, trustDB: memorydb.New(), historyDB: memorydb.New(), journalDB: memorydb.New(), utbDB: memorydb.New()}
-		r.db, err = storage.NewBoltStorage(filepath.Join(dir, "root.db"), storage.WithNoSync())
+		r := &rulesRoot{node: n, path: filepath.Join(dir, "root.db"), trustDB: memorydb.New(), historyDB: memorydb.New(), journalDB: memorydb.New(), utbDB: memorydb.New()}
+		r.db, err = storage.NewBoltStorage(r.path, storage.WithNoSync())
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = r.db.Close() })
 		r.orch, err = partitions.NewOrchestration(5, filepath.Join(dir, "orchestration.db"), testobservability.Default(t).Logger(), partitions.WithNoSync())
@@ -556,7 +560,8 @@ func (c *rulesCluster) handoffAttempt(plan abdrc.HandoffApprovalMsg) error {
 	endorse := func(r *rulesRoot) error {
 		for deadline := time.Now().Add(60 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 			err := r.cm.EndorseHandoff(context.Background(), plan)
-			if !errors.Is(err, ErrEndorseBeforePrepare) || time.Now().After(deadline) {
+			// a root that is switching epochs refuses every operator call until the successor is published
+			if !errors.Is(err, ErrEndorseBeforePrepare) && !errors.Is(err, ErrSwitching) || time.Now().After(deadline) {
 				return err
 			}
 		}
@@ -636,6 +641,50 @@ func TestHandoffReplansALapsedPrepare(t *testing.T) {
 		require.ErrorContains(t, err, fmt.Sprintf("gave up after %d attempts", handoffAttempts))
 		require.EqualValues(t, 1, c.roots[0].cm.InstalledRootEpoch())
 	})
+}
+
+// An operator whose handover succeeded may reach a root that has already installed the new epoch: a quorum endorses, and the fourth root is
+// asked only after its own switch. It answers that the plan's epoch is installed, both before and after the new epoch has committed blocks of
+// its own. Any other plan is still refused as before.
+func TestEndorseAfterTheRootSwitched(t *testing.T) {
+	c := newRulesClusterOf(t, q3format.Q3ConfigCheckpointConsent)
+	c.run()
+	plan := c.plan(nil)
+	otherBody := c.plan(func(b *q3format.BodyV3) { b.EarliestActivation++ })
+	for _, r := range c.roots {
+		require.NoError(t, r.cm.AcceptHandoffIntent(plan))
+	}
+	for _, r := range c.roots[:3] {
+		require.Eventually(t, func() bool {
+			err := r.cm.EndorseHandoff(context.Background(), plan)
+			if errors.Is(err, ErrEndorseBeforePrepare) {
+				return false
+			}
+			require.NoError(t, err)
+			return true
+		}, 60*time.Second, 20*time.Millisecond)
+	}
+	late := c.roots[3]
+	require.Eventually(t, func() bool { return late.cm.InstalledRootEpoch() == 2 }, 60*time.Second, 20*time.Millisecond)
+
+	otherAttempt := plan
+	otherAttempt.Attempt++
+	otherCandidate := plan
+	otherCandidate.Candidate = bytes.Repeat([]byte{1}, len(plan.Candidate))
+	check := func() {
+		err := late.cm.EndorseHandoff(context.Background(), plan)
+		require.ErrorIs(t, err, ErrEndorseAfterFreeze)
+		require.NotErrorIs(t, err, ErrHandoffApproval)
+		require.ErrorContains(t, err, "this plan's epoch 2 is already installed")
+		for name, other := range map[string]abdrc.HandoffApprovalMsg{"body": otherBody, "attempt": otherAttempt, "candidate": otherCandidate} {
+			err := late.cm.EndorseHandoff(context.Background(), other)
+			require.ErrorIs(t, err, ErrHandoffApproval, name)
+			require.NotErrorIs(t, err, ErrEndorseAfterFreeze, name)
+		}
+	}
+	check()
+	require.True(t, c.commits(2, 3, 60*time.Second))
+	check()
 }
 
 // planV2 is the operators' plan of a version 2 successor body: the same four keys, unit weights.

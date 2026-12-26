@@ -15,6 +15,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/archive/frontier"
 	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
+	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/evm/rootinput"
 	"github.com/unicitynetwork/bft-go-base/types"
 	bolt "go.etcd.io/bbolt"
@@ -33,7 +34,7 @@ const (
 	journalCandidateKind   uint64 = 3
 	journalObservationKind uint64 = 4
 	journalMetaKind        uint64 = 5
-	MaxCandidateBytes             = 8 << 20
+	MaxCandidateBytes             = shardnode.MaxBlockBytes
 	MaxJournalCandidates          = 4096
 	MaxJournalObservations        = 8192
 	MaxJournalBytes               = 128 << 20
@@ -52,6 +53,29 @@ type JournalLimits struct {
 	Candidates   int
 	Observations int
 	Bytes        int64
+}
+
+const (
+	// pendingBodies is the number of largest bodies the smallest journal has room for: the last archived block, which stays as the
+	// journal's base; three certified blocks waiting to be archived; the proposal of the current round; and one to spare. It is a minimum
+	// to run with, not what a journal holds while it keeps up: a block leaves only after the local record, the replicas and the frontier,
+	// each done by a pass every two seconds, so with one block a second about six can wait. When the journal is full, the node declines
+	// rounds until the archive has caught up.
+	pendingBodies = 1 + 3 + 1 + 1
+	// certificateBytes is the allowance for the certificates retained with one body: about 10 KiB with 16 root signatures, 40 KiB with 100.
+	certificateBytes = 64 << 10
+	// MinValidatorJournalBytes is the smallest journal a validator may run with: bodies of the largest size in every place.
+	MinValidatorJournalBytes = pendingBodies * (MaxCandidateBytes + certificateBytes)
+)
+
+// CheckValidator refuses a journal in which blocks of the largest size would leave no room for the next one. Smaller limits stay possible
+// for the store itself.
+func (l JournalLimits) CheckValidator() error {
+	if l.Bytes < MinValidatorJournalBytes {
+		return fmt.Errorf("%w: a journal of %d bytes is too small: %d blocks of the largest size (%d bytes) with their certificates need %d",
+			ErrSettings, l.Bytes, pendingBodies, MaxCandidateBytes, MinValidatorJournalBytes)
+	}
+	return l.check()
 }
 
 func (l JournalLimits) check() error {
@@ -197,7 +221,10 @@ func (s *Store) EnableJournal(ctx context.Context, c Context, limits JournalLimi
 		old := b.Get(journalMetaKey)
 		if old != nil {
 			if !bytes.Equal(old, raw) {
-				return fmt.Errorf("%w: journal version, origin or limits changed", ErrContext)
+				if err := readJournalMeta(b, dd, limits); errors.Is(err, ErrContext) {
+					return err // another origin, or other limits: the error names both sets
+				}
+				return fmt.Errorf("%w: journal version changed or its record is damaged", ErrContext)
 			}
 			return nil
 		}
@@ -238,14 +265,19 @@ func readJournalMeta(b *bolt.Bucket, dd [32]byte, limits JournalLimits) error {
 	if m.Version != journalQualityVersion {
 		return ErrVersion
 	}
-	if !bytes.Equal(m.Descriptor, dd[:]) || m.Candidates != uint64(limits.Candidates) || m.Observations != uint64(limits.Observations) || m.Bytes != uint64(limits.Bytes) {
+	if !bytes.Equal(m.Descriptor, dd[:]) {
 		return ErrContext
+	}
+	if m.Candidates != uint64(limits.Candidates) || m.Observations != uint64(limits.Observations) || m.Bytes != uint64(limits.Bytes) {
+		return fmt.Errorf("%w: the journal was created for %d candidates, %d observations and %d bytes and cannot be opened with %d, %d and %d",
+			ErrContext, m.Candidates, m.Observations, m.Bytes, limits.Candidates, limits.Observations, limits.Bytes)
 	}
 	return nil
 }
 
 // journalFull classifies a refused insertion: an entry that would not fit an EMPTY journal (or a journal with no room for any entry of its
-// kind) can never be admitted, which is ErrBounds and stops the node; otherwise the journal is only full for now, ErrCapacity (back-pressure).
+// kind) can never be admitted, which is ErrBounds: it stops the node, unless the entry is the candidate of another leader, whose round the node
+// then sits out. Otherwise the journal is only full for now, ErrCapacity (back-pressure).
 func journalFull(limits JournalLimits, entry int64) error {
 	if entry > limits.Bytes || limits.Candidates <= 0 || limits.Observations <= 0 {
 		return fmt.Errorf("%w: the entry cannot fit the journal's limits", ErrBounds)
@@ -376,7 +408,10 @@ func (s *Store) putJournalCandidate(ctx context.Context, c Context, limits Journ
 	if err != nil {
 		return err
 	}
-	if len(v.Hash) != sha256.Size || len(v.StateRoot) != sha256.Size || len(v.ParentHash) != sha256.Size || len(v.ParentState) != sha256.Size || len(v.Raw) == 0 || len(v.Raw) > MaxCandidateBytes || v.Number == 0 || v.Round == 0 || v.Number != v.ParentNumber+1 {
+	if len(v.Raw) > MaxCandidateBytes {
+		return fmt.Errorf("%w: %d bytes, limit %d", ErrCandidateTooLarge, len(v.Raw), MaxCandidateBytes)
+	}
+	if len(v.Hash) != sha256.Size || len(v.StateRoot) != sha256.Size || len(v.ParentHash) != sha256.Size || len(v.ParentState) != sha256.Size || len(v.Raw) == 0 || v.Number == 0 || v.Round == 0 || v.Number != v.ParentNumber+1 {
 		return ErrBounds
 	}
 	if v.AuthorizingUC == nil || v.AuthorizingTR == nil {
@@ -628,6 +663,9 @@ func (s *Store) putJournalCandidate(ctx context.Context, c Context, limits Journ
 					return err
 				}
 			}
+		}
+		if int64(len(key)+len(raw)) > limits.Bytes {
+			return fmt.Errorf("%w: the entry has %d bytes, the whole journal %d", ErrCandidateTooLarge, len(key)+len(raw), limits.Bytes)
 		}
 		if count >= limits.Candidates || observed > limits.Observations || n+int64(len(key)+len(raw)) > limits.Bytes {
 			return journalFull(limits, int64(len(key)+len(raw)))

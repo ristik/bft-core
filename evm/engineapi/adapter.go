@@ -799,6 +799,7 @@ func (a *Adapter) buildDerived(ctx context.Context, p shardnode.RoundParams, der
 	sealAttrs := UnicityPayloadAttributes{
 		PayloadAttributesV3: attrs,
 		Commitment:          data32(derived.Commitment),
+		WithoutTransactions: p.WithoutTransactions,
 	}
 
 	state := ForkchoiceStateV1{HeadBlockHash: parentHash32, SafeBlockHash: parentHash32, FinalizedBlockHash: parentHash32}
@@ -959,6 +960,12 @@ func (a *Adapter) Seal(ctx context.Context, id shardnode.BuildID) (shardnode.Blo
 		Provenance:   resp.SealCompanion.Provenance,
 		QualityProof: resp.SealCompanion.QualityProof,
 	})
+}
+
+// BlockSizes implements shardnode.BlockSizer. The state size is zero for every block, as in EncodeBlock.
+func (a *Adapter) BlockSizes(b shardnode.Block) (block, state uint64, err error) {
+	block, err = BlockSize(b)
+	return block, 0, err
 }
 
 // CheckBlockBinding computes the Cancun header hash from the raw envelope and
@@ -1333,7 +1340,10 @@ func errString(s *string) string {
 	return *s
 }
 
-var _ shardnode.Executor = (*Adapter)(nil)
+var (
+	_ shardnode.Executor   = (*Adapter)(nil)
+	_ shardnode.BlockSizer = (*Adapter)(nil)
+)
 
 // verifyEnvelopePayloadFields compares the timestamp, randomness, fee recipient and withdrawals the payload commits to with what the
 // authenticated input derives locally. Import (Verify) and the binding check that a skipped block gets both use it.

@@ -237,16 +237,12 @@ def pin_proof_vault(gen, release, erc20=None):
 
 def descriptors(gen, manifest, bridge, work):
     """Bind the reviewed rules and the actual immutable node artifacts into P."""
-    corpus = REPO / 'testvectors/nb2-continuation-v1.1-supplement/descriptors'
     dest = work / 'public/descriptors'
     dest.mkdir(exist_ok=True)
     native = manifest['artifacts']
     hashes = {}
-    tip_descriptors = {'cert-batch-v2', 'primitive-vectors', 'registry-layout', 'semantic-profile'}
     for name in (*DESCRIPTORS, 'semantic-profile'):
-        if name in tip_descriptors:
-            data = (HERE / f'{name}-tip.json').read_bytes()
-        elif name == 'build-index':
+        if name == 'build-index':
             # The exact semantic-profile bytes identify the wallet's wire profile.
             # Bind the pinned source digests separately in the release's build index.
             profile_sources = json.loads((HERE / 'semantic-profile-sources-tip.json').read_bytes())
@@ -257,7 +253,7 @@ def descriptors(gen, manifest, bridge, work):
                                 'nodeImages': native['images'], 'bridgeImage': bridge,
                                 'semanticProfileSources': profile_sources}, sort_keys=True) + '\n').encode()
         else:
-            data = (corpus / f'{name}.json').read_bytes()
+            data = (HERE / f'{name}-tip.json').read_bytes()
         if name in ('cert-batch-v2', 'rsmt-member-v1', 'execution'):
             descriptor = json.loads(data)
             source = native['sources']['ureth']
@@ -280,10 +276,11 @@ def require_nonce(gen, target, deployer, nonce, label):
 
 
 def check_registry(utb, runtime_hash):
-    # Both profiles use revision 4. Only the governed tuple installs the quality registry.
-    governed = utb_protocol.generation_rule(utb) == utb_protocol.GOVERNED_GENESIS
-    name = 'quality-seal-registry.json' if governed else 'seal-registry.json'
-    path = 'evm/registry/artifact/' + name
+    # A certificate counts for the current and the previous epoch only. Later a deposit is proven by its block hash from the registry's
+    # history, so on the older registry without that history its value could not be returned.
+    if utb_protocol.generation_rule(utb) != utb_protocol.GOVERNED_GENESIS:
+        raise SystemExit(f'the bridge needs the registry with the block history: generate the network with {utb_protocol.GOVERNED_GENESIS}')
+    path = 'evm/registry/artifact/quality-seal-registry.json'
     layout = json.loads((HERE / 'registry-layout-tip.json').read_bytes())
     data = (REPO / path).read_bytes()
     same('registry artifact digest', hashlib.sha256(data).hexdigest(), layout['sources'][path])

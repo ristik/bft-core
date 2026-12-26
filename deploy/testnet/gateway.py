@@ -33,15 +33,16 @@ from evm_keys import keccak256
 from public_relay import BroadcastBusy, Relay, ResponseTooLarge
 
 # The reads a native bridge v2 wallet builds its evidence from (bft-core#1102): certified header evidence (the companion of the child block
-# carries the certificate of its parent), the block's receipts for the receipt-trie path, vault logs, and the companion retention horizon.
-WALLET_EVIDENCE = frozenset('eth_getStorageAt eth_getProof eth_getBlockByHash eth_getBlockReceipts eth_getLogs eth_getRawTransactionByBlockHashAndIndex unicity_getSealCompanionV1 unicity_sealCompanionHorizonV1'.split())
+# carries the certificate of its parent), the block's receipts for the receipt-trie path, vault logs, the companion retention horizon, and a
+# block's path in the registry's block history for a receipt whose certificate no longer counts (docs/design/nb2-fresh-seals-block-history.md).
+WALLET_EVIDENCE = frozenset('eth_getStorageAt eth_getProof eth_getBlockByHash eth_getBlockReceipts eth_getLogs eth_getRawTransactionByBlockHashAndIndex unicity_getSealCompanionV1 unicity_sealCompanionHorizonV1 unicity_getBlockHistoryProofV1'.split())
 PUBLIC = frozenset('eth_chainId eth_blockNumber eth_syncing eth_getBlockByNumber eth_getBalance eth_getTransactionCount eth_gasPrice eth_maxPriorityFeePerGas eth_estimateGas eth_call eth_getCode eth_getTransactionReceipt eth_getTransactionByHash eth_sendRawTransaction net_version web3_clientVersion'.split()) | WALLET_EVIDENCE
 LOG_BLOCK_RANGE = 10000     # the most blocks one eth_getLogs may span (toBlock - fromBlock + 1)
 LOG_FILTER_KEYS = frozenset({'address', 'topics', 'fromBlock', 'toBlock', 'blockHash'})
 LOG_TOPICS = 4              # topic positions an EVM log has
 LOG_TOPIC_ALTERNATIVES = 64 # hashes one topic position may list (for example the wanted segment indices)
 # the reads whose upstream work and answer grow with the chain: their own, tighter per-client and total rate, on top of the general one
-HEAVY_METHODS = frozenset({'eth_getLogs', 'eth_getBlockReceipts', 'eth_getProof'})
+HEAVY_METHODS = frozenset({'eth_getLogs', 'eth_getBlockReceipts', 'eth_getProof', 'unicity_getBlockHistoryProofV1'})
 MAX_RESULT_BYTES = 8 << 20  # the most bytes of one upstream answer the gateway reads and relays; above it the wallet pages (413)
 MAX_BODY = 16384
 MAX_RAW_TX_BODY = 4718592   # 4.5 MiB: the 2 MiB envelope as hex in a redeem transaction, with its ABI and JSON framing
@@ -99,6 +100,13 @@ def _canonical_hash_selector(block):
 def _b1_tip_read(params):
     return (len(params) == 3 and params[0] == B1_REGISTRY and params[1] == B1_IMPORTED_TIP_SLOT
             and _canonical_hash_selector(params[2]))
+
+
+def _history_record_proof(params):
+    # The registry's record of one epoch: the history root and the number of blocks under it. The keys are hashes of the epoch, so only the
+    # number of words is checked. All of the registry is public consensus state.
+    return (len(params) == 3 and params[0] == B1_REGISTRY and isinstance(params[1], list) and len(params[1]) == 2
+            and all(_hash(key) for key in params[1]) and params[1][0] != params[1][1] and _canonical_hash_selector(params[2]))
 
 
 # NB2 continuation preflight opens the packed accounting word and the two alternating head slots.
@@ -172,14 +180,17 @@ EVIDENCE_PARAMS = {
     'eth_getStorageAt': ('[B1 registry, imported tip slot, {blockHash, requireCanonical: true}]', _b1_tip_read),
     'eth_getProof': ('[payer, [], {blockHash, requireCanonical: true}] or [pinned NB2 vault, accounting slots '
                      'or a live ID slot prefix, {blockHash, requireCanonical: true}] or [pinned factory, child role keys, '
-                     '{blockHash, requireCanonical: true}, corresponding child addresses]',
-                     lambda p: _vault_proof_read(p) or _issuer_role_proof(p)),
+                     '{blockHash, requireCanonical: true}, corresponding child addresses] or [B1 registry, the two words of an '
+                     'epoch\'s block history record, {blockHash, requireCanonical: true}]',
+                     lambda p: _history_record_proof(p) or _vault_proof_read(p) or _issuer_role_proof(p)),
     'eth_getBlockByHash': ('[blockHash, false]', lambda p: len(p) == 2 and _hash(p[0]) and p[1] is False),
     'eth_getBlockReceipts': ('[blockHash] or [hex block number]', lambda p: len(p) == 1 and (_hash(p[0]) or _quantity(p[0]) is not None)),
     'eth_getRawTransactionByBlockHashAndIndex': ('[blockHash, hex transaction index]',
                                                lambda p: len(p) == 2 and _hash(p[0]) and _quantity(p[1]) is not None),
     'unicity_getSealCompanionV1': ('[blockHash]', lambda p: len(p) == 1 and _hash(p[0])),
     'unicity_sealCompanionHorizonV1': ('[]', lambda p: len(p) == 0),
+    'unicity_getBlockHistoryProofV1': ('[hex block number] or [hex block number, hex root epoch]',
+                                       lambda p: len(p) in (1, 2) and all(_quantity(v) is not None for v in p)),
 }
 
 
@@ -424,7 +435,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if method in HEAVY_METHODS and not self.server.heavy_limit.allowed(ip):
                 return self.reply(429, {'error': f'rate limit ({method})'})
             try:
-                if method == 'eth_getProof' and params[1]:
+                if method == 'eth_getProof' and params[1] and not _history_record_proof(params):
                     if len(params) == 4:
                         if params[0].lower() != self.server.proof_config()[1]:
                             return self.reply(400, {'error': 'issuer factory is not pinned for this generation'})

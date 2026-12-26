@@ -646,14 +646,14 @@ def build_parser(require_all=True):
     p.add_argument('--checkpoint-voting-generation',metavar='0xUTBGENESIS',help='the generation this package build admits checkpoint-started voting in (the UTB genesis entry ID the build allowlist names): the generation being made must be exactly it, and the pinned ubft must permit exactly it and no other')
     p.add_argument('--pos',action='store_true',help='the proof-of-stake profile: the contracts genesis (custody, election, evidence) in the EVM genesis, the roots on the P85 flags')
     p.add_argument('--quality-profile',type=int,choices=(1,2),help='governed validator quality profile (testnet or production)')
-    p.add_argument('--quality-genesis-units',help='governed genesis full stake in whole bond units per validator, comma separated')
+    p.add_argument('--quality-genesis-units',help='governed genesis full stake in multiples of 100 UCT per validator, comma separated')
     p.add_argument('--vr-pos',action='store_true',help='governed VR/P85 with 4..16 genesis validators and UTB')
     p.add_argument('--vr-weighted-rehearsal',action='store_true',help='select target seven for a private standing-consent rehearsal, with four genesis validators and one lot per identity')
     p.add_argument('--vr-recovery-after',type=int,default=TESTNET_VR_RECOVERY_AFTER,help=f'VR: the generation\'s T_ack, every root\'s `--vr-recovery-after` and the '
                    f'release manifest\'s vr_recovery_after (default {TESTNET_VR_RECOVERY_AFTER}, a trial value; 0 turns the automatic exact recovery off, as the '
                    'manual vr-exactk-recover stage requires: its operator request must find the one recovery unused)')
     p.add_argument('--vr-fresh-measurement',dest='fresh_measurement',type=Path,help='independent #1215 hook measurement for the pinned release')
-    p.add_argument('--vr-freeze-commit-release-digest',help='genesis release digest for root Freeze/Commit expiry (epoch 1)')
+    p.add_argument('--vr-freeze-commit-release-digest',help='genesis release digest for root Freeze/Commit expiry (epoch 1). A --governed-genesis always has the rule; default: SHA-256 of --ubft')
     p.add_argument('--pos-contracts',type=Path,help='a clean unicity-pos-contracts checkout at the pinned commit (needs forge on PATH)')
     p.add_argument('--rpc-bind',default=operator_rpc.DEFAULT_BIND,help='bind address of the root and shard operator RPC listeners; loopback only (default 127.0.0.1): they have no authentication')
     p.add_argument('--pos-weights',default=None,help='proof-of-stake genesis weights, comma separated, one per validator (default all 1; the genesis rules accept only 1, see pos.genesis_weights)')
@@ -666,7 +666,7 @@ def build_parser(require_all=True):
     p.add_argument('--utb',action=argparse.BooleanOptionalAction,default=True,help='the signed trust-base entry (UTB) profile, ON by default: the roots produce and serve the signed history, shard nodes and the aggregator verify it from the genesis entry pinned in the manifest. --no-utb is the escape hatch for the package without it (old tests)')
     utb_protocol.add_rule_args(p)
     p.add_argument('--utb-aggregator',choices=UTB_AGGREGATORS,default='integration',help='with --utb: which aggregator the images carry (build-images.py --aggregator-variant): the integration aggregator (genesis entry file, own store) or the upstream-facing one (one-entry bundle, expected network, history in its MongoDB)')
-    p.add_argument('--port-offset',type=int,default=0,help='added to every host-published port (RPC 8545, faucet 8088, Prometheus 9090) so a second generation can run on the same host; default 0: unchanged. Lane slot N uses 1000*N (scripts/lane-slot.sh); tooling then needs TN_PUBLIC_RPC and TN_FAUCET set to the shifted ports')
+    p.add_argument('--port-offset',type=int,default=0,help='added to every host-published port (RPC 8545, faucet 8088, Prometheus 9090) so a second generation can run on the same host; default 0: unchanged. Lane slot N uses 1000*N (scripts/lane-slot.sh); tooling derives the shifted ports from the generation\'s compose.yaml; TN_PUBLIC_RPC and TN_FAUCET, if set, must name the same addresses')
     p.add_argument('--prior-generation',action='append',default=[],type=Path,metavar='PATH',
                    help='an earlier root history this generation must not share a root key with (#1297, D5 section 2.1), repeatable: the verified UTB '
                         'history keys of the prior generation (`ubft trust-base utb-verify --keys-out`, every epoch, joins and rotations included; '
@@ -740,7 +740,7 @@ def main():
         unit_text = a.quality_genesis_units or ','.join(['1'] * a.validators)
         units = unit_text.split(',')
         if len(units) != a.validators or any(not re.fullmatch(r'[1-9][0-9]{0,38}', u) for u in units):
-            p.error('--quality-genesis-units needs one positive whole bond-unit amount per validator')
+            p.error('--quality-genesis-units needs a positive multiple of 100 UCT per validator')
         a.quality_principals = [int(u) * vr_genesis.POS_BOND_UNIT for u in units]
         if any(principal >= 2**128 for principal in a.quality_principals):
             p.error('each governed genesis principal must fit one custody lot')
@@ -784,7 +784,7 @@ def main():
         if not a.prepare_for: p.error('--prepare-only needs --prepare-for with the final generation path')
     elif a.prepare_for:
         p.error('--prepare-for is only for --prepare-only')
-    if a.vr_freeze_commit_release_digest is not None:
+    if governed or a.vr_freeze_commit_release_digest is not None:
         try:
             vr_genesis.check_freeze_commit_ureth(PINS['ureth'])
         except vr_genesis.VRGenesisError as e:
@@ -881,12 +881,18 @@ def main():
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         p.error(str(error))
     quality_weights = []
+    if governed and a.vr_freeze_commit_release_digest is None:
+        # a governed genesis always ends a handover that was frozen and not committed by itself
+        try:
+            a.vr_freeze_commit_release_digest = vr_genesis.freeze_commit_release_digest(ubft)
+        except OSError as error:
+            p.error(f'Freeze/Commit expiry release digest: {error}')
     if governed:
         import governed_artifacts as artifacts
         try:
             artifacts.checked_inputs(PINS)
             conversion = json.loads(subprocess.check_output([ubft, 'vr-genesis', 'quality-votes',
-                '--principals', ','.join(map(str, a.quality_principals)), '--bond-unit', str(vr_genesis.POS_BOND_UNIT)], text=True, timeout=30))
+                '--principals', ','.join(map(str, a.quality_principals)), '--bond-unit', str(vr_genesis.QUALITY_VOTE_UNIT)], text=True, timeout=30))
             quality_weights = conversion['votes']
         except (ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
             p.error(f'governed genesis weights: {error}')
@@ -1143,7 +1149,7 @@ def main():
                         'keys':'bridge-deployer-secrets','alloc':deployer_alloc}
                 partition_params=','.join([partition_params,*bridge_receipts.partition_params(pins)])
             if governed:
-                partition_params += f',validator_coupling=true,validator_quality_profile={a.quality_profile},validator_quality_bond_unit={vr_genesis.POS_BOND_UNIT}'
+                partition_params += f',validator_coupling=true,validator_quality_profile={a.quality_profile},validator_quality_bond_unit={vr_genesis.QUALITY_VOTE_UNIT}'
             cli('shard-conf','generate','--home',home,'--network-id',str(network_id),'--partition-id','8','--partition-type-id','8',
                 '--shard-id','0x80','--epoch-start','1','--t2-timeout',str(shard_t2_ms),'--partition-params',partition_params,
                 *certified_interval_flags, *shard_conf_protocol,
