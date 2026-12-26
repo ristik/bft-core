@@ -41,7 +41,8 @@ def retire(rec):
     r.wait_receipt_block(r.funder_send(owner, 10 ** 18))
     request = 'requestRetirement(uint64)'
     expect_reverts(r, 'NotOwner()', STRANGER, custody, request, ident)
-    done = rec.cli(2, home, 'validator', 'exit')
+    auth = vr_recover.authority_dir(r.gen, rec.compose, 2)
+    done = rec.cli(2, home, 'validator', 'exit', mounts=[(auth, '/home/authority:ro')])
     r.keep_redacted(r.evh() / 'retirement.log', done.stdout + done.stderr)
     tx, = re.findall(r' sent: (0x[0-9a-fA-F]{64}), included in block', done.stdout)
     receipt = r.wait('the retirement receipt', lambda: r.call('eth_getTransactionReceipt', [tx]), 120)
