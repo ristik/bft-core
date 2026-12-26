@@ -30,9 +30,7 @@ func runValidator(t *testing.T, home string, args ...string) (string, error) {
 	app.baseCmd.SetOut(&out)
 	app.baseCmd.SetErr(&out)
 	app.baseCmd.SetArgs(append(append([]string{"validator"}, args...), "--home", home))
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	err := app.Execute(ctx)
+	err := app.Execute(t.Context())
 	return out.String(), err
 }
 

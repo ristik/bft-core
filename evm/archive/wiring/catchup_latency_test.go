@@ -25,33 +25,47 @@ import (
 )
 
 // latencyHost delays a client's archive exchanges in process, as a WAN link would: one round trip to open a stream (protocol negotiation)
-// and one from the request to the first byte of its answer. Bandwidth is not limited. exchanges counts the archive streams opened.
+// and one from the request to the first byte of its answer. Bandwidth is not limited. exchanges counts the archive streams opened;
+// simulated accumulates the link delay it waited (not the machine's own CPU time), for checks that must not depend on machine speed.
 type latencyHost struct {
 	shardnode.EvidenceHost
 	rtt       time.Duration
 	exchanges *atomic.Int64
+	simulated *atomic.Int64
+	stall     func(protocolID string, exchange int64) time.Duration
 }
 
 func (h latencyHost) CreateStream(ctx context.Context, id peer.ID, protocolID string) (libp2pnetwork.Stream, error) {
+	var exchange int64
 	if protocolID == ProtocolArchive && h.exchanges != nil {
-		h.exchanges.Add(1)
+		exchange = h.exchanges.Add(1)
+	}
+	var stall time.Duration
+	if h.stall != nil {
+		stall = h.stall(protocolID, exchange)
 	}
 	if err := sleepCtx(ctx, h.rtt); err != nil {
 		return nil, err
+	}
+	if h.simulated != nil {
+		h.simulated.Add(int64(h.rtt))
 	}
 	s, err := h.EvidenceHost.CreateStream(ctx, id, protocolID)
 	if err != nil {
 		return nil, err
 	}
-	return &latencyStream{Stream: s, rtt: h.rtt}, nil
+	return &latencyStream{Stream: s, ctx: ctx, rtt: h.rtt, stall: stall, simulated: h.simulated}, nil
 }
 
 type latencyStream struct {
 	libp2pnetwork.Stream
-	rtt      time.Duration
-	mu       sync.Mutex
-	written  bool
-	deadline time.Time
+	ctx       context.Context
+	rtt       time.Duration
+	stall     time.Duration
+	simulated *atomic.Int64
+	mu        sync.Mutex
+	written   bool
+	deadline  time.Time
 }
 
 func (s *latencyStream) SetDeadline(t time.Time) error {
@@ -68,18 +82,34 @@ func (s *latencyStream) Write(p []byte) (int, error) {
 	return s.Stream.Write(p)
 }
 
+func (s *latencyStream) wait(wait time.Duration) {
+	if wait <= 0 {
+		return
+	}
+	time.Sleep(wait)
+	if s.simulated != nil {
+		s.simulated.Add(int64(wait))
+	}
+}
+
 func (s *latencyStream) Read(p []byte) (int, error) {
 	s.mu.Lock()
 	wait, deadline := s.written, s.deadline
 	s.written = false
 	s.mu.Unlock()
-	if wait && s.rtt > 0 {
-		if !deadline.IsZero() && time.Until(deadline) < s.rtt {
-			// the answer would arrive after the stream's deadline, as on a real link
-			time.Sleep(time.Until(deadline))
+	if wait && (s.rtt > 0 || s.stall > 0) {
+		delay := s.rtt + s.stall
+		if !deadline.IsZero() && time.Until(deadline) < delay {
+			// The answer would arrive after the stream's deadline, as on a real link. Wait for the
+			// request context, which carries that deadline, so the caller observes its expiry too.
+			if s.ctx != nil && s.ctx.Done() != nil {
+				<-s.ctx.Done()
+			} else {
+				time.Sleep(time.Until(deadline))
+			}
 			return 0, os.ErrDeadlineExceeded
 		}
-		time.Sleep(s.rtt)
+		s.wait(delay)
 	}
 	return s.Stream.Read(p)
 }
@@ -145,9 +175,13 @@ func (l *latencyFixture) source(t *testing.T, rtt time.Duration) *RecoverySource
 
 // countedSource is source with the count of its archive exchanges.
 func (l *latencyFixture) countedSource(t *testing.T, rtt time.Duration) (*RecoverySource, *atomic.Int64) {
+	return l.countedSourceWith(t, rtt, nil)
+}
+
+func (l *latencyFixture) countedSourceWith(t *testing.T, rtt time.Duration, stall func(protocolID string, exchange int64) time.Duration) (*RecoverySource, *atomic.Int64) {
 	t.Helper()
 	exchanges := new(atomic.Int64)
-	gated, err := NewPeerGatedHost(latencyHost{EvidenceHost: l.sender, rtt: rtt, exchanges: exchanges}, DefaultLimits().PerPeer)
+	gated, err := NewPeerGatedHost(latencyHost{EvidenceHost: l.sender, rtt: rtt, exchanges: exchanges, stall: stall}, DefaultLimits().PerPeer)
 	require.NoError(t, err)
 	local, err := archive.Open(t.TempDir())
 	require.NoError(t, err)
@@ -204,18 +238,24 @@ func TestArchiveCatchUpExchangesUnderLatency(t *testing.T) {
 	require.Empty(t, errs)
 	require.EqualValues(t, blocks/MaxChainRecords, exchanges.Load(), "round trips per block: one exchange per chain read of %d records", MaxChainRecords)
 
-	// short walk budgets (production: a third of the recovery call) that run out mid-read: each costs at most the exchange it cut
-	source, exchanges = l.countedSource(t, 50*time.Millisecond)
+	// A walk cut by its budget mid-read is progress, not a failure, and costs at most the exchange it cut. Hold the first
+	// exchange's answer past the walk budget so the cut is deterministic at 50 ms RTT and does not depend on machine speed.
+	source, exchanges = l.countedSourceWith(t, 50*time.Millisecond, func(protocolID string, exchange int64) time.Duration {
+		if protocolID == ProtocolArchive && exchange == 1 {
+			return 5 * time.Second
+		}
+		return 0
+	})
 	walks := 0
 	top := l.f.entries[blocks-1].Candidate.Hash
 	c := &CatchUp{Source: source}
 	for joined := false; !joined; walks++ {
 		require.Less(t, walks, 200, "the walk stalls")
 		var err error
-		joined, _, err = c.Walk(context.Background(), l.genesis, top, time.Now().Add(120*time.Millisecond))
+		joined, _, err = c.Walk(context.Background(), l.genesis, top, time.Now().Add(2*time.Second))
 		require.NoError(t, err, "a spent walk budget is progress, not a failure")
 	}
-	t.Logf("%d walks of 120 ms at 50 ms RTT, %d exchanges for %d blocks", walks, exchanges.Load(), blocks)
+	t.Logf("%d walks at 50 ms RTT with the first answer held past a 2 s budget, %d exchanges for %d blocks", walks, exchanges.Load(), blocks)
 	require.LessOrEqual(t, exchanges.Load(), int64(blocks/MaxChainRecords+walks))
 }
 
