@@ -26,7 +26,8 @@ import (
 //  7. the block certifies nothing of the EVM shard and orders no handoff view.
 //
 // Check 2 is the condition for a request of the EVM shard, so the handoff can take the place of one, however often the shard is certified. A root
-// takes in the certificate before it executes the block. So it has committed the certification of P, and sent out its certificate, before it votes.
+// takes in the certificate before it executes the block. So it has committed the certification of P, and queued its
+// certificate for delivery, before it votes.
 //
 // A block that is abandoned changes nothing. After it, its branch carries empty blocks only, so the EVM stays at P.
 //
