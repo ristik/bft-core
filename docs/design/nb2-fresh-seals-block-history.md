@@ -228,11 +228,11 @@ unicity_getBlockHistoryProofV1(blockNumber, epoch?) →
   { epoch, count, root, blockHash, siblings: [32 × DATA32] }
 ```
 
-Without `epoch` the node picks the earliest recorded epoch whose count exceeds the block number. An unknown block or no covering record is an error. `blockNumber` and `epoch` are JSON numbers or hex quantities; `epoch` and `count` in the answer are JSON numbers. The answer is untrusted: the caller checks it against the registry.
+Without `epoch` the node picks the earliest recorded epoch whose count exceeds the block number. An unknown block or no covering record is an error (−32603). `blockNumber` and `epoch` are JSON numbers or hex quantities; `epoch` and `count` in the answer are JSON numbers. The answer is untrusted: the caller checks it against the registry.
 
 A path is made from the hashes of all blocks the record covers, back to block 0, and not only from those around the requested block. So a node that started from a checkpoint and lacks the earlier blocks can't answer, and says so with an error; asking it again doesn't help. The wallet needs a node or an archive with the full history. The registry doesn't depend on this: its frontier words are part of the checkpoint's state, so such a node executes and checks every `open` like any other.
 
-The first query after a node starts hashes the whole chain, which can take a while. The node does this in the background and meanwhile answers at once with an error of its own that means "not ready yet, retry". It is a temporary state, so the caller must be able to tell it from the lasting errors above; the wallet waits and asks again, or asks another node.
+The first query after a node starts hashes the whole chain, which can take a while. The node does this in the background and meanwhile answers at once with JSON-RPC error −32002, which means "not ready yet, retry". It is a temporary state, so the caller must be able to tell it from the lasting errors above; the wallet waits and asks again, or asks another node.
 
 ## 7. Wording for the yellowpaper
 

@@ -46,6 +46,9 @@ var (
 	// which stops the node, unless it is a follower's candidate: then the node abstains from the round): a full journal is back-pressure, the caller keeps the certificate and retries (bft-core#876).
 	ErrCapacity = errors.New("configuredprogress: full-history journal capacity reached")
 	ErrSettings = errors.New("configuredprogress: invalid settings")
+	// ErrCandidateTooLarge is the ErrBounds of a candidate whose body is larger than the journal can ever retain. The journal itself is
+	// intact and unchanged.
+	ErrCandidateTooLarge = fmt.Errorf("%w: candidate body too large", ErrBounds)
 )
 
 var outerDec, innerDec cbor.DecMode

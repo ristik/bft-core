@@ -199,9 +199,13 @@ func (b *IngressBudget) queue(msg any, c ingressCharge) {
 	b.queued[msg] = c
 }
 
+// fromStream reports whether msg can have come from another host: those are pointers. A message this node sent to itself may be a value,
+// which need not be a valid key of a map.
+func fromStream(msg any) bool { return reflect.ValueOf(msg).Kind() == reflect.Pointer }
+
 // delivered releases the reservation of a message the consumer took; it reports whether the message was one of the budget's.
 func (b *IngressBudget) delivered(msg any) bool {
-	if reflect.ValueOf(msg).Kind() != reflect.Pointer { // a message this node sent to itself as a value, which cannot be a key of the map
+	if !fromStream(msg) {
 		return false
 	}
 	b.mu.Lock()

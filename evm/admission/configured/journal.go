@@ -373,6 +373,9 @@ func (j ProposalJournal) RetainCandidate(ctx context.Context, b shardnode.Block,
 	if capErr := capacityRefusal(err, locallyBuilt); capErr != nil {
 		return capErr
 	}
+	if locallyBuilt && errors.Is(err, configuredprogress.ErrCandidateTooLarge) {
+		return fmt.Errorf("%w: %v", shardnode.ErrBlockTooLarge, err) // not wrapped: ErrBounds would end the admission for good
+	}
 	if locallyBuilt && errors.Is(err, configuredprogress.ErrLocalProposalConflict) {
 		return fmt.Errorf("%w: %v", shardnode.ErrLeaderProposalConflict, err)
 	}
