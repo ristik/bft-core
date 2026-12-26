@@ -30,11 +30,10 @@ from pathlib import Path
 
 import handoff_ops
 import utb_protocol
+from vr_contracts import SEAL_REGISTRY, VR_REGISTRY
 from vr_recover import Recovery, assert_ack_child, certified_freeze_parent, genesis_identity, utc
 
 PROFILE = utb_protocol.PROFILES[utb_protocol.GOVERNED_GENESIS]
-VR_REGISTRY = '0xff00000000000000000000000000000000000003'
-SEAL_REGISTRY = '0xff00000000000000000000000000000000000002'
 ZERO = '0x' + '00' * 32
 RESULT_RECOVERED = 4    # ElectionPolicy.ResultState
 VR_OUTPUT_RECOVERED = 6   # VR output state, word 1 of output(bytes32)

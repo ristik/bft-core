@@ -12,8 +12,8 @@ import (
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 )
 
-// The loop owns the active and waiting answers. Each job has its own channel,
-// so a completion from a cleared recovery cannot be selected by its successor.
+// The loop owns the active and waiting answers. A job without a state joins
+// one buffered proposal. A cleared recovery's channel is never reused.
 type recoveryAnswer struct {
 	state     *abdrc.StateMsg
 	localOnly bool
@@ -23,7 +23,7 @@ type recoveryAnswer struct {
 	cancel    context.CancelFunc
 	batch     witnessBatch
 	head      uint64
-	trigger   *drctypes.BlockData
+	proposal  *queuedProposal
 	evidence  storage.StagedEvidence
 	companion []byte
 }
@@ -41,10 +41,14 @@ func (x *ConsensusManager) finishFetch(ctx context.Context, err error) error {
 	a := r.active
 	if a.cancel != nil {
 		a.cancel()
-		r.cached = a.batch
+		if a.state != nil {
+			r.cached = a.batch
+		}
 	}
 	r.active = nil
-	if err == nil {
+	if a.state == nil {
+		err = x.join(ctx, a, err)
+	} else if err == nil {
 		err = x.acceptAnswer(ctx, a)
 	}
 	if r.active != nil || !r.InRecovery() || errors.Is(err, errRecoveryWrite) {
@@ -79,15 +83,26 @@ func (a *recoveryAnswer) ahead() uint64 {
 
 // Prepare the missing requests on the loop. The worker receives only
 // immutable inputs and its own batch. The loop reselects the replay on return.
-func (x *ConsensusManager) preparePull(a *recoveryAnswer, replay *storage.RecoveryReplay, trigger any) (func(context.Context) error, error) {
+func (x *ConsensusManager) preparePull(a *recoveryAnswer, replay *storage.RecoveryReplay) (func(context.Context) error, error) {
 	var pulls []func(context.Context) error
-	blocks := replay.State.Pending
-	if prop, ok := trigger.(*abdrc.ProposalMsg); ok {
-		blocks = append(slices.Clone(blocks), prop.Block)
+	var blocks []*drctypes.BlockData
+	var head *abdrc.CommittedBlock
+	if replay != nil {
+		blocks, head = replay.State.Pending, replay.State.CommittedHead
+	} else {
+		block := a.proposal.Block
+		blocks = []*drctypes.BlockData{block}
+		if control, _ := evidenceForBlock(x.blockStore(), block); control != nil {
+			if fetch := x.prepareEvidence(block, control, a.peers); fetch != nil {
+				pulls = append(pulls, func(ctx context.Context) error {
+					a.evidence = fetch(ctx)
+					return nil
+				})
+			}
+		}
 	}
 	fetch := x.witnesses
-	for i, block := range blocks {
-		optional := i >= len(replay.State.Pending)
+	for _, block := range blocks {
 		if fetch == nil || block == nil || block.Payload == nil || len(block.Payload.PosControls) == 0 {
 			continue
 		}
@@ -100,11 +115,8 @@ func (x *ConsensusManager) preparePull(a *recoveryAnswer, replay *storage.Recove
 				missing = append(missing, c)
 			}
 		}
-		if len(missing) == 0 || optional && a.trigger == block {
+		if len(missing) == 0 {
 			continue
-		}
-		if optional {
-			a.trigger = block
 		}
 		peers := a.peers(x.witnessPeers(block))
 		pulls = append(pulls, func(ctx context.Context) error {
@@ -115,17 +127,13 @@ func (x *ConsensusManager) preparePull(a *recoveryAnswer, replay *storage.Recove
 					continue
 				}
 				if err := pullWitness(ctx, fetch, &a.batch, c, peers); err != nil {
-					if optional {
-						return nil
-					}
 					return err
 				}
 			}
 			return nil
 		})
 	}
-	head := replay.State.CommittedHead
-	if head.Anchor == nil && a.head != head.GetRound() {
+	if head != nil && head.Anchor == nil && a.head != head.GetRound() {
 		a.head = head.GetRound()
 		a.evidence = storage.StagedEvidence{}
 		a.companion = nil

@@ -37,7 +37,7 @@ type recoveryState struct {
 	next            int
 	tried           int    // positions visited, including failed sends
 	requested       uint64 // last target successfully requested
-	contenders      map[string]*abdrc.ProposalMsg
+	proposals       []*queuedProposal
 
 	// A recovery towards this root's own lock that asked everybody in vain is tried again after a pause that doubles up to 16 times the first.
 	exhausted  bool // the last batch was sent, but an answer is still in flight
@@ -134,6 +134,19 @@ func (rs *recoveryState) InRecovery() bool {
 	return rs.currentTarget().qc != nil
 }
 
+// Proposals join a recovery, except one towards this root's own lock.
+func (rs *recoveryState) joins() bool {
+	target := rs.currentTarget()
+	return target.qc != nil && !target.lock
+}
+
+// startTimer arms the retry timer again after a join stopped it.
+func (rs *recoveryState) startTimer() {
+	rs.m.Lock()
+	defer rs.m.Unlock()
+	rs.timer = time.NewTimer(recoveryRequestInterval)
+}
+
 func (rs *recoveryState) ToRound() uint64 {
 	return rs.currentTarget().qc.GetRound()
 }
@@ -161,7 +174,7 @@ func (rs *recoveryState) clear() {
 	if rs.timer != nil {
 		rs.timer.Stop()
 	}
-	rs.contenders, rs.requested, rs.exhausted = nil, 0, false
+	rs.proposals, rs.requested, rs.exhausted = nil, 0, false
 	rs.target, rs.timer, rs.peers, rs.next, rs.tried = recoveryTarget{}, nil, nil, 0, 0
 }
 
@@ -182,7 +195,7 @@ func (rs *recoveryState) setTarget(target recoveryTarget) bool {
 		return false
 	}
 	start := rs.target.qc == nil || rs.target.poll || rs.exhausted
-	rs.contenders, rs.exhausted = nil, false
+	rs.exhausted = false
 	rs.target = target
 	return start
 }

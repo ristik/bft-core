@@ -21,7 +21,6 @@ import time
 from urllib.parse import urlsplit
 
 import operator_rpc
-import pos
 import network_ids
 import root_keys
 import bridge_receipts
@@ -78,8 +77,8 @@ MAX_EPOCHS, DELTA_EV, DELTA_HOLD = 2, 16, 17
 # The faucet (faucet/README.md): one claim pays FAUCET_PAYOUT UCT; the faucet account starts with FAUCET_BALANCE UCT (keygen's default too). 200 UCT covers a
 # demo wallet's 100 UCT bond plus gas (owner decision 2026-11-12); 50,000 UCT is 250 claims, five days at 50 a day.
 FAUCET_PAYOUT, FAUCET_BALANCE, FAUCET_DAILY_CLAIMS = '200', '50000', 50
-# The funder account (funder-secrets/, host-private like faucet-secrets/): every transfer the package's tools make (rehearse.py and its stages, handoff_drive.py and
-# remote_entity.py owner top-ups and joins, the bridge deployment and smoke). The faucet key belongs to the eth-faucet signer alone: a transaction from it
+# The funder account (funder-secrets/, host-private like faucet-secrets/): every transfer the package's tools make (rehearse.py and its stages,
+# operator funding, the bridge deployment and smoke). The faucet key belongs to the eth-faucet signer alone: a transaction from it
 # anywhere else leaves the signer's nonce stale (bft-core#1287). 5,000 UCT: a full rehearsal spends about 450 (the PoS joins bond 300, the owners' gas
 # top-ups about 20, the NB2 driver keys 75, the load and the deployments well under 1), a laptop join 102 (one bond unit and gas), so a public generation
 # has room for about 40 joins besides.
@@ -220,7 +219,7 @@ def genesis_commitment(genesis):
     client needs it as --unicity.genesis-commitment (the lanes pass it the same way, scripts/lib/reth-pin.sh urethB1GenesisCommitment): `b1-profile` does not print it."""
     slot = subprocess.run(['cast', 'keccak', 'unicity.seal-registry/genesisCommitment'], check=True, text=True, capture_output=True).stdout.strip().lower()
     alloc = {k.lower().removeprefix('0x'): v for k, v in genesis['alloc'].items()}
-    storage = {k.lower(): v for k, v in alloc[pos.REGISTRY.lower().removeprefix('0x')]['storage'].items()}
+    storage = {k.lower(): v for k, v in alloc['0xff00000000000000000000000000000000000002'.removeprefix('0x')]['storage'].items()}
     word = storage.get(slot)
     if not word or int(word, 16) == 0:
         raise ValueError('genesisCommitment is not set in the registry storage of the finalized genesis')
@@ -449,7 +448,7 @@ def check_shipped_ureth_flags(compose, path, n):
             raise RuntimeError(f'ureth{i} does not run the shipped ureth-flags.txt vector: {entry[-len(shipped):]} != {shipped}')
 
 
-def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, with_pos=False, rpc_bind=operator_rpc.DEFAULT_BIND, utb=None, utb_aggregator='integration', *, network_id=network_ids.PUBLIC_NETWORK_ID,
+def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, rpc_bind=operator_rpc.DEFAULT_BIND, utb=None, utb_aggregator='integration', *, network_id=network_ids.PUBLIC_NETWORK_ID,
              payout=FAUCET_PAYOUT, subnets=None, root_cpus=ROOT_CPUS, block_interval_ms=0, port_offset=0,
              vr_pos=False, vr_authority_follow=None, vr_paired_activation=None, captcha_secret_file='./faucet-secrets/hcaptcha-secret', public_p2p_ip=None,
              ureth_peers=None, require_certified_block_interval=False, utb_protocol_pin=None, vr_standing=False, vr_recovery_after=TESTNET_VR_RECOVERY_AFTER, governed_genesis=False):
@@ -482,7 +481,7 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, wit
         evm = './validator%d/evm:/state' % i
         common = ['--trust-base', '/network/trust-base.json']
         execution = '127.0.0.1' if vr_pos else f'ureth{i}'
-        root_flags = pos.root_flags(i) if with_pos else ['--genesis-identities','/network/genesis-identities.json']
+        root_flags = ['--genesis-identities','/network/genesis-identities.json']
         root_mounts = ['./validator%d/root:/state'%i, network, './validator%d/jwt:/jwt:ro'%i]
         authority_flags = []
         if vr_pos:
@@ -614,6 +613,25 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, wit
         'secrets':{'faucet_keystore':{'file':'./faucet-secrets/keystore.json'},'faucet_password':{'file':'./faucet-secrets/password'},
                    'hcaptcha_secret':{'file':str(captcha_secret_file)}}}
 
+# Earlier generation IDs in the operator guides, faucet reset evidence and
+# public route and validator fixtures. Add each published ID here at release.
+PREVIOUS_CHAIN_IDS = frozenset({31337, 31338, 496562270, 1418755918, 1451541132, 1480579750, 1634792822})
+
+
+def chain_id_option(value):
+    if value == 'random':
+        return value
+    return int(value)
+
+
+def random_chain_id():
+    # Keep the draw in the positive signed 32-bit range for wallet clients.
+    while True:
+        candidate = secrets.randbelow(2**31 - 1) + 1
+        if candidate not in PREVIOUS_CHAIN_IDS:
+            return candidate
+
+
 def wallet_rpc_url(url, chain_id):
     endpoint = urlsplit(url)
     path = f'/rpc/{chain_id}'
@@ -632,7 +650,7 @@ def build_parser(require_all=True):
     out=p.add_argument('--out',type=Path)
     p.add_argument('--public-project-name',action='store_true',help='allow a tn-public* --out: the published testnet is generated this way, on purpose. Every other caller must use a tn-cp-live* name, because the Compose project (-p) is the output directory\'s basename')
     p.add_argument('--validators',type=int,default=4)
-    p.add_argument('--chain-id',type=int,default=31337)
+    p.add_argument('--chain-id',type=chain_id_option,default=31337,help='EVM chain ID or random for a fresh draw excluding earlier generations')
     p.add_argument('--ubft',type=Path,default=REPO/'build/ubft')
     p.add_argument('--b1genesis',type=Path,default=REPO/'build/b1genesis',help='scripts/b1genesis built from the pinned BFT source: independent regeneration of the genesis registry')
     p.add_argument('--keygen',type=Path,default=REPO/'build/tn-keygen')
@@ -644,10 +662,11 @@ def build_parser(require_all=True):
     p.add_argument('--prepare-only',action='store_true',help='derive the node keys, the trust base and the UTB genesis id, write them under --out, and stop before the EVM genesis and any container. The pin pre-pass of a build-time allowlisted package: build the images for that pin, then generate for real with the same --keys-dir')
     p.add_argument('--prepare-for',type=Path,help='the final generation path whose keys --prepare-only is making. The final --out must resolve to this path')
     p.add_argument('--checkpoint-voting-generation',metavar='0xUTBGENESIS',help='the generation this package build admits checkpoint-started voting in (the UTB genesis entry ID the build allowlist names): the generation being made must be exactly it, and the pinned ubft must permit exactly it and no other')
-    p.add_argument('--pos',action='store_true',help='the proof-of-stake profile: the contracts genesis (custody, election, evidence) in the EVM genesis, the roots on the P85 flags')
     p.add_argument('--quality-profile',type=int,choices=(1,2),help='governed validator quality profile (testnet or production)')
     p.add_argument('--quality-genesis-units',help='governed genesis full stake in multiples of 100 UCT per validator, comma separated')
     p.add_argument('--vr-pos',action='store_true',help='governed VR/P85 with 4..16 genesis validators and UTB')
+    p.add_argument('--governor-signers', type=Path, help='file of five public FoundationMultisig addresses, separated by commas or whitespace')
+    p.add_argument('--governor-threshold', type=int, default=3, help='required approvals for the reviewed FoundationMultisig (fixed at 3 of 5)')
     p.add_argument('--vr-weighted-rehearsal',action='store_true',help='select target seven for a private standing-consent rehearsal, with four genesis validators and one lot per identity')
     p.add_argument('--vr-recovery-after',type=int,default=TESTNET_VR_RECOVERY_AFTER,help=f'VR: the generation\'s T_ack, every root\'s `--vr-recovery-after` and the '
                    f'release manifest\'s vr_recovery_after (default {TESTNET_VR_RECOVERY_AFTER}, a trial value; 0 turns the automatic exact recovery off, as the '
@@ -656,13 +675,10 @@ def build_parser(require_all=True):
     p.add_argument('--vr-freeze-commit-release-digest',help='genesis release digest for root Freeze/Commit expiry (epoch 1). A --governed-genesis always has the rule; default: SHA-256 of --ubft')
     p.add_argument('--pos-contracts',type=Path,help='a clean unicity-pos-contracts checkout at the pinned commit (needs forge on PATH)')
     p.add_argument('--rpc-bind',default=operator_rpc.DEFAULT_BIND,help='bind address of the root and shard operator RPC listeners; loopback only (default 127.0.0.1): they have no authentication')
-    p.add_argument('--pos-weights',default=None,help='proof-of-stake genesis weights, comma separated, one per validator (default all 1; the genesis rules accept only 1, see pos.genesis_weights)')
-    p.add_argument('--pos-lots',type=int,default=None,help='rehearsal only: the election\'s lMax (bond lots per identity; package default 1). Above 1 a seated identity can bond a second lot, which is the only way this profile reaches unequal weights through a real election; it changes the measured election and hook caps, so a generation made with it is not the release package profile')
-    p.add_argument('--hook-record-gas',type=int,default=None,help=f'the b1-profile per-record hook reservation (default {pos.HOOK_RECORD_GAS}, measured at the package caps). A higher lMax costs more per record: the cold recovery record grows with the lots, so a generation with --pos-lots above 1 must name the reservation its own measurement admits')
     p.add_argument('--pos-cadence-rounds',type=int,
-        help=f'election cadence in ordinary root rounds (default {VR_POS_CADENCE_ROUNDS} with --vr-pos, {pos.CADENCE_ROUNDS} with --pos)')
+        help=f'election cadence in ordinary root rounds (default {VR_POS_CADENCE_ROUNDS})')
     p.add_argument('--pos-cadence-seconds',type=int,
-        help=f'election cadence in certified UC seconds (default {VR_POS_CADENCE_SECONDS} with --vr-pos, {pos.CADENCE_SECONDS} with --pos)')
+        help=f'election cadence in certified UC seconds (default {VR_POS_CADENCE_SECONDS})')
     p.add_argument('--utb',action=argparse.BooleanOptionalAction,default=True,help='the signed trust-base entry (UTB) profile, ON by default: the roots produce and serve the signed history, shard nodes and the aggregator verify it from the genesis entry pinned in the manifest. --no-utb is the escape hatch for the package without it (old tests)')
     utb_protocol.add_rule_args(p)
     p.add_argument('--utb-aggregator',choices=UTB_AGGREGATORS,default='integration',help='with --utb: which aggregator the images carry (build-images.py --aggregator-variant): the integration aggregator (genesis entry file, own store) or the upstream-facing one (one-entry bundle, expected network, history in its MongoDB)')
@@ -705,9 +721,9 @@ def apply_timing_defaults(a):
     if a.block_interval_ms is None:
         a.block_interval_ms = GOVERNED_BLOCK_INTERVAL_MS[a.quality_profile] if governed else BLOCK_INTERVAL_MS
     if a.pos_cadence_rounds is None:
-        a.pos_cadence_rounds = (600 if a.quality_profile == 1 else 302400) if governed else (VR_POS_CADENCE_ROUNDS if a.vr_pos else pos.CADENCE_ROUNDS)
+        a.pos_cadence_rounds = (600 if a.quality_profile == 1 else 302400) if governed else (VR_POS_CADENCE_ROUNDS)
     if a.pos_cadence_seconds is None:
-        a.pos_cadence_seconds = (1200 if a.quality_profile == 1 else 604800) if governed else (VR_POS_CADENCE_SECONDS if a.vr_pos else pos.CADENCE_SECONDS)
+        a.pos_cadence_seconds = (1200 if a.quality_profile == 1 else 604800) if governed else (VR_POS_CADENCE_SECONDS)
 
 
 def check_vr_profile(vr_pos, rule, profile):
@@ -722,6 +738,8 @@ def main():
         check_vr_profile(a.vr_pos, a.utb_rule, a.quality_profile)
     except ValueError as error:
         p.error(str(error))
+    if a.governor_signers and not a.vr_pos:
+        p.error('--governor-signers requires --vr-pos')
     # sudo's secure_path can exclude the operator's installed Foundry.
     # Limit the override to the VR ceremony, after system programs.
     if a.vr_pos and os.environ.get('FOUNDRY_BIN'):
@@ -763,9 +781,14 @@ def main():
             p.error('--vr-weighted-rehearsal forbids --public-p2p-ip and --public-rpc-url')
         try: operator_rpc.check_bind(a.rpc_bind)
         except operator_rpc.BindError as e: p.error(str(e))
+    if a.vr_pos:
+        target = (a.prepare_for or a.out).resolve().name
+        try:
+            a.governor_signers = vr_genesis.governor_addresses(
+                a.governor_signers, a.governor_threshold, target, public=compose_guard.is_public(target))
+        except ValueError as error:
+            p.error(str(error))
     if a.vr_recovery_after<0: p.error('--vr-recovery-after must be >= 0')
-    if a.pos and utb_protocol.derived(a.utb_rule):
-        p.error('revision 5 requires --vr-pos for standing consent; standalone --pos is unsupported')
     apply_timing_defaults(a)
     if a.vr_pos:
         try:
@@ -791,6 +814,11 @@ def main():
             p.error(str(e))
     if not 0.25 <= a.root_cpus <= 8: p.error(f'--root-cpus must be 0.25..8, got {a.root_cpus}')
     if not 0 <= a.block_interval_ms <= 60000: p.error(f'--block-interval-ms must be 0..60000, got {a.block_interval_ms}')
+    if a.chain_id == 'random':
+        a.chain_id = random_chain_id()
+        print(f'EVM chain ID: {a.chain_id}', flush=True)
+    if not 0 < a.chain_id < 2**53:
+        p.error('chain ID must be 1..2^53-1')
     try:
         faucet=faucet_settings(a.faucet_payout,a.faucet_balance,a.faucet_daily_claims,a.faucet_per_ip_limit)
         funder_wei=uct_wei(a.funder_balance,'--funder-balance')
@@ -799,7 +827,6 @@ def main():
     except ValueError as e: p.error(str(e))
     if a.public_p2p_ip and (not a.vr_pos or not a.public_p2p_ip.is_global or a.public_p2p_ip.is_multicast):
         p.error('--public-p2p-ip requires --vr-pos and a globally routable unicast IPv4 address on the host')
-    if a.pos and a.pos_contracts is None: p.error('--pos needs --pos-contracts')
     if a.bridge_receipt_rule is None: a.bridge_receipt_rule = a.vr_pos
     if a.bridge_receipt_rule and not a.vr_pos: p.error('--bridge-receipt-rule needs --vr-pos: the rule is latched in VR')
     if a.bridge_receipt_rule and PINS['ureth'] not in bridge_receipts.RULE_URETH_RELEASES:
@@ -811,8 +838,8 @@ def main():
         except (OSError, ValueError, bridge_receipts.BridgeReceiptsError) as e:
             p.error(f'invalid pinned ERC20 factory build: {e}')
     if a.vr_pos:
-        if a.pos or a.pos_weights is not None or not a.pos_contracts or not a.fresh_measurement:
-            p.error('--vr-pos needs --pos-contracts and --vr-fresh-measurement and excludes --pos and --pos-weights')
+        if not a.pos_contracts or not a.fresh_measurement:
+            p.error('--vr-pos needs --pos-contracts and --vr-fresh-measurement')
         a.measurement = HERE / 'measurements/vr-hook-pos16-standing.json'
         if vr_genesis.git_commit(a.pos_contracts) != PINS['vr-contracts']:
             p.error('--pos-contracts must be a clean checkout at the package pin')
@@ -828,22 +855,8 @@ def main():
     if not a.vr_weighted_rehearsal:
         try: operator_rpc.check_bind(a.rpc_bind)
         except operator_rpc.BindError as e: p.error(str(e))
-    if a.pos_weights is not None and not a.pos: p.error('--pos-weights needs --pos')
-    weights=None
-    if a.pos:
-        try: weights=pos.genesis_weights(a.validators,None if a.pos_weights is None else a.pos_weights.split(','))   # refused before any key is generated
-        except (pos.PosError,ValueError) as e: p.error(str(e))
-    caps=(pos.CAPS[0],a.pos_lots or pos.CAPS[1],pos.CAPS[2])
-    if a.pos_lots is not None and not a.pos: p.error('--pos-lots needs --pos')
-    if a.pos_lots is not None and not 1 <= a.pos_lots <= 8: p.error(f'--pos-lots must be 1..8 (the contracts\' lot ceilings), got {a.pos_lots}')
-    if (a.pos_lots or 1) > 1 and a.hook_record_gas is None: p.error('--pos-lots above 1 changes the worst hook record (the cold recovery applies an exposure per incumbent member per lot): measure script/measure-hook-gas.sh 16 L 6 recovery at the new caps and pass --hook-record-gas, at least the measurement plus a quarter')
-    if a.hook_record_gas is not None and not a.pos: p.error('--hook-record-gas needs --pos')
-    if a.pos and a.validators > caps[2]:   # the hook gas and the election were measured for at most nMax members: more genesis identities are outside what the guard checked
-        p.error(f'--pos with {a.validators} validators: the caps (vMax,lMax,nMax = {",".join(map(str,caps))}) cover at most {caps[2]} genesis identities; the hook-gas guard measured nothing above that')
     if not 3 <= a.validators <= 16:
         p.error(f'validators must be 3..16, got {a.validators}: the registry admits at most 16 committee members and a genesis with more fails')
-    if not 0 < a.chain_id < 2**53:
-        p.error('chain ID must be 1..2^53-1')
     if not a.vr_weighted_rehearsal:
         try:
             out=output_target(a.out, public_project_name=a.public_project_name)
@@ -1157,20 +1170,9 @@ def main():
                 *sum((['--node-info',out/f'validator{i}/auth/node-info.json'] for i in range(1,a.validators+1)),[]))
             # One B1 profile, then a genesis allocated from it (permanent registry layout), funded with the package's random faucet and unique entropy.
             trust=home/'trust-base.json'
-            genesis=None
             vr_info=None
-            if a.pos:
-                # The first pass runs on the base configuration (the full one does not exist yet): provisional, its id is replaced after the reconciling finalization.
-                genesis=pos.Genesis(home,ubft,a.pos_contracts.resolve(),REPO,out.name,a.chain_id,tuple(map(int,EVM_CONTINUITY_MAX_DISTANCE.split('/'))),(a.pos_cadence_rounds,a.pos_cadence_seconds),caps)
-                genesis.check_tools(PINS['contracts'])
-                # Owner, withdrawal and payee keys for every genesis identity, generated here and never shipped in network/ (the addresses are in pos-plan.json).
-                owners=json.loads(subprocess.check_output([str(a.keygen.resolve()),'owners',str(home/'pos-owner-keys'),str(a.validators)],text=True))
-                genesis.plan(trust,home/'shard-conf-8_0.json',owners,weights)
-                genesis.prepare(home/'shard-conf-8_0.json',provisional=True)
-            profile_args=['--vr-hook-measurement',a.measurement] if a.vr_pos else (
-                pos.profile_args(genesis.deployment,{'election':genesis.dir/'elect-measurement.json','hook':genesis.dir/'hook-measurement.jsonl'},caps=caps,hook_record_gas=a.hook_record_gas or pos.HOOK_RECORD_GAS) if genesis else [])
+            profile_args=['--vr-hook-measurement',a.measurement] if a.vr_pos else []
             profile_out=cli('engine-api','b1-profile','--shard-conf',home/'shard-conf-8_0.json','--trust-base',trust,'--max-epochs-per-update',MAX_EPOCHS,'--delta-ev',DELTA_EV,'--delta-hold',DELTA_HOLD,'--out',home/'b1-profile.json',*profile_args)
-            if genesis: print(genesis.check_hook_gas(home/'b1-profile.json'))
             flags=ureth_flags_of(profile_out)
             profile=json.loads((home/'b1-profile.json').read_text())
             max_gas=int(profile['maxGas'])
@@ -1194,14 +1196,6 @@ def main():
                 shutil.copy2(HERE / 'vr_participant.py', out / 'network/vr-participant.py')
             funded=funded_base_genesis(a.chain_id,max_gas,alloc,secrets.token_hex(32))
             write(home/'funded.json',funded)
-            if genesis:
-                # The id of the custody genesis is the FULL configuration's: finalize once without the PoS accounts, take the id from that configuration, then add the accounts.
-                cli('engine-api','genesis','--shard-conf',home/'shard-conf-8_0.json','--trust-base',trust,'--b1-profile',home/'b1-profile.json',
-                    '--alloc-source',home/'funded.json','--out',genesis.dir/'reconcile-genesis.json','--full-shard-conf',genesis.dir/'reconcile-full-shard-conf.json',
-                    '--identities-out',genesis.dir/'reconcile-b1-identities.json')
-                genesis.reconcile(genesis.dir/'reconcile-full-shard-conf.json')
-                funded=json.loads((home/'funded.json').read_text())
-                write(home/'funded.json',pos.merge_alloc(funded,json.loads((genesis.dir/'genesis/alloc.json').read_text())))
             def standing_evm(requests):
                 """Each authority's EVM key signs the genesis statement of its own seat: the operator authorizes exactly that offer (a policy
                 reload), then asks for the signature with the typed request; the proof files are the authorities' answers."""
@@ -1230,8 +1224,6 @@ def main():
             print(identity)
             # The roots' committee identity records (a JSON array, what `root-node run --genesis-identities` takes): the PoA genesis committee, root i delegated
             # to EVM validator i, as scripts/lib/h3-lib.sh makes them. b1-identities.json is the B1 identity document (an object) the bridge deployment is checked against.
-            if genesis:
-                genesis.verify(home/'full-shard-conf.json',genesis.dir/'reconcile-full-shard-conf.json')
             if not a.vr_pos:
                 write(home/'genesis-bindings.json',[{'rootNodeId':roots[i],'evmNodeId':evms[i]} for i in range(a.validators)])
                 cli('genesis-identities','generate','--trust-base',trust,'--shard-conf',home/'full-shard-conf.json','--bindings',home/'genesis-bindings.json',
@@ -1278,16 +1270,8 @@ def main():
         # (docs/operations/dnb/stage2-live-round-trip.md finding 2). The root checks the aggregator's signature only, as in the DN-B lanes (README).
         cli('shard-conf','generate','--home',home/'agg-conf','--network-id',str(network_id),'--partition-id','7','--partition-type-id','7',
             '--shard-id','0x80','--epoch','0','--epoch-start','1','--t2-timeout','5000','--node-info',out/'aggregator/node-info.json')
-        # The PoS roots take pos-genesis-identities.json instead (the two flags exclude each other): the PoA records are not shipped beside them.
-        for name in ('trust-base.json','full-shard-conf.json','genesis.json','b1-profile.json','b1-identities.json')+(() if genesis else ('genesis-identities.json',)):
+        for name in ('trust-base.json','full-shard-conf.json','genesis.json','b1-profile.json','b1-identities.json','genesis-identities.json'):
             shutil.copy2(home/name,out/'network'/name)
-        if genesis:
-            # What the roots start with, and what an operator needs to run `pos-relayer verify-genesis` again on the shipped files.
-            write(out/'network/pos-deployment.json',pos.deployment_of(genesis.deployment,json.loads((home/'b1-profile.json').read_text())))
-            for name,src in (('pos-genesis-identities.json','genesis-identities.json'),('pos-plan.json','plan.json'),('pos-contracts-genesis.json','contracts-genesis.json')):
-                shutil.copy2(genesis.dir/src,out/'network'/name)
-            (out/'network/pos-genesis-assignment.txt').write_text(genesis.assignment+'\n')
-            genesis.alloc_code_hashes(json.loads((home/'genesis.json').read_text()))
         if vr_info:
             (out/'network/pos-genesis-assignment.txt').write_text(vr_info['genesis_assignment']+'\n')
         shutil.copy2(home/'agg-conf/shard-conf-7_0.json',out/'network/aggregator-conf.json')
@@ -1303,7 +1287,6 @@ def main():
         shutil.move(str(home/'faucet-secrets'),out/'faucet-secrets')
         shutil.move(str(home/'funder-secrets'),out/'funder-secrets')   # private host material like faucet-secrets, never mounted by a service
         if bridge: shutil.move(str(home/'bridge-deployer-secrets'),out/'bridge-deployer-secrets')   # private, like funder-secrets
-        if genesis: shutil.move(str(home/'pos-owner-keys'),out/'pos-owner-keys')   # private host material, like faucet-secrets: not mounted, not in network/
         if vr_info: shutil.move(str(home/'dev-keys'),out/'vr-owner-keys')
         else: shutil.copy2(a.captcha_secret_file,out/'faucet-secrets/hcaptcha-secret')
         (out/'claims').mkdir()
@@ -1317,7 +1300,7 @@ def main():
         if public_rpc: network['public_rpc_url']=public_rpc
         write(out/'network/network.json',network)
         if not vr_info: flags=[*flags,'--unicity.genesis-commitment='+genesis_commitment(json.loads((home/'genesis.json').read_text()))]
-        final=immutable(topology(out,a.validators,{'root':roots,'evm':evms},records['images'],a.captcha_sitekey,flags,max_gas,bool(genesis),a.rpc_bind,
+        final=immutable(topology(out,a.validators,{'root':roots,'evm':evms},records['images'],a.captcha_sitekey,flags,max_gas,a.rpc_bind,
                                  ureth_peers=ureth_key.node_ids(out,a.validators),**topology_options))
         check_authorities_unchanged(boot,final,a.validators)
         utb_protocol.check_compose(final, protocol_pin, a.validators)
@@ -1354,9 +1337,7 @@ def main():
                        if protocol_pin is not None else {}),
                     **({'bundle_file':'network/utb-bundle.cbor','bundle_sha256':hashlib.sha256((out/'network/utb-bundle.cbor').read_bytes()).hexdigest(),'expected_network':network_id}
                        if a.utb_aggregator == 'upstream' else {'aggregator_store':'aggregator-utb'})} if utb_pin else None),
-            'pos':vr_info or ({'genesis_assignment':genesis.assignment,'first_pass_assignment':genesis.first,'custody':genesis.deployment['custody'],'election':genesis.deployment['election'],
-                    'rewardPool':genesis.deployment['rewardPool'],
-                    'contracts':PINS['contracts'],'owner_keys':'pos-owner-keys','cadence_rounds':a.pos_cadence_rounds,'cadence_seconds':a.pos_cadence_seconds} if genesis else None),
+            'pos':vr_info,
             'authority_status':{str(i):json.loads(authority(i,'status','--operator-socket',out/f'validator{i}/auth/operator.sock','--operator-credential',out/f'validator{i}/auth/operator.cred')) for i in range(1,a.validators+1)} if not a.offline_validation else {},
             'root_signing_keys':root_identities,
             'config_sha256':{f.name:hashlib.sha256(f.read_bytes()).hexdigest() for f in network_files}}
