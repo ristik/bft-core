@@ -1,11 +1,15 @@
 package consensus
 
 import (
+	"context"
+	"sync"
 	"testing"
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	testnetwork "github.com/unicitynetwork/bft-core/internal/testutils/network"
 )
 
 func TestRecoveryStepWithMovingTarget(t *testing.T) {
@@ -151,4 +155,57 @@ func TestRecoveryStepKeepsTheNewerWaitingAnswer(t *testing.T) {
 	}
 	require.False(t, r.InRecovery())
 	require.NotNil(t, root.pacemaker.GetVoted())
+}
+
+func TestRecoveryStepRepeatsTheRecordedTimeoutAfterRestart(t *testing.T) {
+	replicas, anchor, _ := newAnchorReplicasWith(t, anchorOptions{splitDB: true}, 4)
+	c := startAnchorCluster(t, replicas, anchor)
+	ctx, cancel := context.WithCancel(t.Context())
+	var senders sync.WaitGroup
+	defer func() { cancel(); senders.Wait() }()
+	for _, r := range replicas {
+		senders.Go(func() { _ = r.manager.sendCertificates(ctx) })
+	}
+	source := firstReplica(replicas)
+	path := lockImage(t, source.dbPath)
+	root, db := startFrom(t, source, path, nil)
+	defer root.recovery.Clear()
+	require.NoError(t, restoreOnly(t, root))
+	require.NoError(t, root.startContext(ctx))
+	c.pastTheFirstSuccessor()
+	require.ErrorContains(t, root.onProposalMsg(ctx, c.advance()), "triggers recovery")
+	for range 8 {
+		state := clone(t, c.state())
+		for range 3 {
+			require.ErrorContains(t, root.onProposalMsg(ctx, c.advance()), "triggers recovery")
+		}
+		before := root.blockStore().CommittedRound()
+		require.NoError(t, root.onStateResponse(ctx, state))
+		require.Greater(t, root.blockStore().CommittedRound(), before)
+		require.True(t, root.recovery.InRecovery())
+		require.Nil(t, root.pacemaker.GetVoted())
+	}
+	root.onLocalTimeout(ctx)
+	require.True(t, root.recovery.InRecovery())
+	timeout := root.pacemaker.GetTimeoutVote()
+	require.NotNil(t, timeout)
+	round := timeout.Timeout.Round
+	last, err := db.ReadLastVote()
+	require.NoError(t, err)
+	recorded := revBytes(t, last)
+	require.Equal(t, revBytes(t, timeout), recorded)
+	root.pacemaker.Stop()
+	require.NoError(t, db.Close())
+
+	restarted, reopened := startFrom(t, source, path, nil)
+	require.NoError(t, restoreOnly(t, restarted))
+	require.NoError(t, restarted.startContext(ctx))
+	require.Equal(t, round, restarted.pacemaker.GetCurrentRound())
+	restarted.onLocalTimeout(ctx)
+	sent := restarted.net.(*testnetwork.MockNet).SentMessages(network.ProtocolRootTimeout)
+	require.NotEmpty(t, sent)
+	require.Equal(t, recorded, revBytes(t, sent[0].Message))
+	again, err := reopened.ReadLastVote()
+	require.NoError(t, err)
+	require.Equal(t, recorded, revBytes(t, again))
 }

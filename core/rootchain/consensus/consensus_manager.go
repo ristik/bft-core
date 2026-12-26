@@ -1259,6 +1259,9 @@ func (x *ConsensusManager) onLocalTimeout(ctx context.Context) {
 	x.sendTimeoutVote(ctx, "pacemaker")
 }
 
+// Recovery may participate in ordinary timeouts under the same lock,
+// last-vote and recorded-timeout checks. A proposal vote requires catch-up
+// or local execution of its certified parent, checked by onProposalMsg.
 // sendTimeoutVote signs, stores and broadcasts the node's timeout vote of the current round, or sends the one it holds.
 func (x *ConsensusManager) sendTimeoutVote(ctx context.Context, trigger string) {
 	if x.checkpointSilent() {
