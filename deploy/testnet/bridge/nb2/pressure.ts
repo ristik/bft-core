@@ -19,6 +19,16 @@ import type { PayerPolicy } from '../../../wallet/recovery.js';
 import { certifyBatch } from './lineage.js';
 import { packet } from './meter.js';
 
+// Preparing and sealing a large load outlasts the release's trust freshness window in one process.
+function trustKeeper(w: Wallet) {
+  let synced = Date.now();
+  return async () => {
+    if (Date.now() - synced < 5 * 60_000) return;
+    synced = Date.now();
+    await w.bridge.syncTrust();
+  };
+}
+
 // One split and two batches of independent requests, following the T7 load driver.
 export async function prepareLoad(w: Wallet, agg: GatewayAggregator, work: string, count: number) {
   const { cfg, domain } = w.bridge;
@@ -44,7 +54,10 @@ export async function prepareLoad(w: Wallet, agg: GatewayAggregator, work: strin
   const certified = await certifyBatch(agg, burns);
   const evidence = tokens.map((t, i) => appendTransfer(t, burns[i].tx, certified[i]));
   const ids = new Set<string>();
+  await w.bridge.syncTrust();
+  const keepTrust = trustKeeper(w);
   for (const token of evidence) {
+    await keepTrust();
     const v = await w.bridge.verifyWithTrust(t => verifyPart(cfg, domain, t, decodeToken(token)));
     assert.equal(v.amount, 1n);
     assert.equal(hx(v.recipient), hx(recipient));
@@ -71,8 +84,10 @@ export async function sealLoad(w: Wallet, evm: EvmReader, work: string, policy: 
   let lastSeal = a ? (await evm.newestSeal(cfg.vault, BigInt(from)))!.blockNumber : undefined;
   const deadline = Date.now() + (waitSeals > 1 ? 38 : 14) * 60_000;
   const stopped = () => existsSync(join(work, 'stop'));
+  const keepTrust = trustKeeper(w);
   while (!stopped() && next < evidence.length) {
     assert(Date.now() < deadline, 'seal load timed out');
+    await keepTrust();
     const state = await evm.vaultState(cfg.vault);
     const segment = a + BigInt(seals.length);
     assert.equal(state.segment, segment);
