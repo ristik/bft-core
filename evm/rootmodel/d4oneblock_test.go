@@ -17,7 +17,9 @@ func TestD4OneBlockHandoffExhaustively(t *testing.T) {
 	require.NoError(t, err)
 	require.NotZero(t, got.Committed)
 	require.NotZero(t, got.Abandoned)
-	t.Logf("%d states, %d ends with a committed handoff, %d abandoned handoffs", got.States, got.Committed, got.Abandoned)
+	require.NotZero(t, got.Next, "a handoff in the turn of the EVM's next request")
+	t.Logf("%d states, %d ends with a committed handoff (%d in the turn of the EVM's next request), %d abandoned handoffs", got.States, got.Committed,
+		got.Next, got.Abandoned)
 
 	_, err = ExploreD4OneBlock(rounds, D4OneBlockRules{Idle: true, Empty: true})
 	require.ErrorContains(t, err, "is not final")

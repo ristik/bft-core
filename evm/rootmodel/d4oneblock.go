@@ -3,19 +3,26 @@ package evmroot
 import (
 	"errors"
 	"fmt"
+
+	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 // The handoff of a registry result in one root block, explored exhaustively: every tree of certified blocks over a number of rounds that honest
 // voters can produce, with an empty payload, a certification of the EVM shard or the handoff in every block.
 //
-// Consensus is taken as DiemBFT gives it: at most one block of a round has a certificate; a block with a certified child in the next round is
-// committed; and because a quorum is locked on it, every later block extends it.
+// The model assumes the safety of the consensus and does not show it: at most one block of a round has a certificate; a block with a certified
+// child in the next round is committed with its ancestors; and because a quorum is locked on it, every later block extends it. When the EVM's
+// certification counts as committed is the rule of the code itself, rctypes.ShardReference.
+//
+// Not in the model: the other checks of the block (the open attempt, the record's contents, the registry admission, the first block of the next
+// epoch), a request or a view in the same block, the exact recovery beside it, and what the shard does with its certificates.
 
 // D4OneBlockRules are the voter's rules of the block that orders the handoff. The tests switch each one off to show that the model needs it.
 type D4OneBlockRules struct {
 	// Idle: no handoff is ordered on the branch.
 	Idle bool
-	// Committed: the last certification of the EVM shard is committed at the block's parent.
+	// Committed: the last certification of the EVM shard is committed, at the latest by the certificate the block carries for its parent.
 	Committed bool
 	// Empty: after the handoff the branch carries empty blocks only.
 	Empty bool
@@ -24,6 +31,7 @@ type D4OneBlockRules struct {
 // D4OneBlockResult counts what the exploration reached.
 type D4OneBlockResult struct {
 	States, Committed, Abandoned int
+	Next                         int // committed handoffs two rounds after the EVM's certification
 }
 
 type d4Payload uint8
@@ -41,6 +49,7 @@ type d4Block struct {
 	evm           int // index of the block that last certified the EVM shard
 	handoff       int // index of the block that ordered the handoff, or -1
 	bound         int // the EVM certification that handoff names
+	reference     rctypes.ShardReference
 }
 
 type d4Tree []d4Block
@@ -52,27 +61,31 @@ func (t d4Tree) extends(b, ancestor int) bool {
 	return b == ancestor
 }
 
-// committed says whether some certified block shows b committed.
+// commits is the block that the certificate for b commits, or -1.
+func (t d4Tree) commits(b int) int {
+	if b != 0 && t[b].round == t[t[b].parent].round+1 {
+		return t[b].parent
+	}
+	return -1
+}
+
+// committed says whether the certificate of some block commits b.
 func (t d4Tree) committed(b int) bool {
 	for i := range t {
-		if i != 0 && t[i].parent == b && t[i].round == t[b].round+1 {
+		if c := t.commits(i); c >= 0 && t.extends(c, b) {
 			return true
 		}
 	}
 	return b == 0
 }
 
-// committedAt says whether the branch of parent itself shows b committed: it has b, its child of the next round, and the certificate of that child.
-func (t d4Tree) committedAt(parent, b int) bool {
-	if b == 0 {
-		return true
+// child is the reference of the EVM shard in a child of parent, before the child changes anything.
+func (t d4Tree) child(parent int) rctypes.ShardReference {
+	qc := &rctypes.QuorumCert{LedgerCommitInfo: &types.UnicitySeal{}}
+	if c := t.commits(parent); c >= 0 {
+		qc.LedgerCommitInfo.RootChainRoundNumber = uint64(t[c].round)
 	}
-	for c := t[parent].parent; c != 0; c = t[c].parent {
-		if t[c].parent == b {
-			return t[c].round == t[b].round+1
-		}
-	}
-	return false
+	return t[parent].reference.Next(qc)
 }
 
 func (r D4OneBlockRules) admits(t d4Tree, parent int, p d4Payload) bool {
@@ -80,19 +93,19 @@ func (r D4OneBlockRules) admits(t d4Tree, parent int, p d4Payload) bool {
 	case p == d4Handoff && s.handoff >= 0:
 		return !r.Idle && !r.Empty
 	case p == d4Handoff:
-		return !r.Committed || t.committedAt(parent, s.evm)
+		return !r.Committed || t.child(parent).Committed()
 	case p == d4EVM:
-		return !r.Empty || s.handoff < 0
+		return (!r.Empty || s.handoff < 0) && !t.child(parent).Inherited // as for every request
 	}
 	return true
 }
 
 func (t d4Tree) add(round, parent int, p d4Payload) d4Tree {
 	b := t[parent]
-	b.round, b.parent, b.payload = round, parent, p
+	b.round, b.parent, b.payload, b.reference = round, parent, p, t.child(parent)
 	switch p {
 	case d4EVM:
-		b.evm = len(t)
+		b.evm, b.reference.Own = len(t), true
 	case d4Handoff:
 		b.handoff, b.bound = len(t), t[parent].evm
 	}
@@ -125,17 +138,20 @@ func (t d4Tree) check() error {
 	return nil
 }
 
-// ExploreD4OneBlock explores every tree over the given number of rounds. It returns the first violated invariant.
+// ExploreD4OneBlock explores every tree over the given number of rounds after a committed block. It returns the first violated invariant.
 func ExploreD4OneBlock(rounds int, rules D4OneBlockRules) (D4OneBlockResult, error) {
 	var result D4OneBlockResult
 	var walk func(t d4Tree, round int) error
 	walk = func(t d4Tree, round int) error {
 		result.States++
-		if round > rounds {
+		if round > rounds+1 {
 			for i := range t {
 				if t[i].payload == d4Handoff {
 					if t.committed(i) {
 						result.Committed++
+						if t[i].round == t[t[i].bound].round+2 {
+							result.Next++
+						}
 					} else {
 						result.Abandoned++
 					}
@@ -168,5 +184,5 @@ func ExploreD4OneBlock(rounds int, rules D4OneBlockRules) (D4OneBlockResult, err
 		}
 		return nil
 	}
-	return result, walk(d4Tree{{handoff: -1}}, 1)
+	return result, walk(d4Tree{{round: 1, handoff: -1, reference: rctypes.ShardReference{Round: 1}}}, 2)
 }
