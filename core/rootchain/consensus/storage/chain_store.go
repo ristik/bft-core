@@ -615,11 +615,16 @@ func (db BoltDB) updateCommittedReplica(update func(*bbolt.Tx, metadataBucket) e
 
 // Retain the local blocks and QCs needed to restart through the first
 // successor. A peer can replay that head only from the installed anchor.
-func (db BoltDB) writeReplicaBlock(key []byte, write func(*bbolt.Tx) error) error {
+func (db BoltDB) writeReplicaBlock(block *ExecutedBlock, write func(*bbolt.Tx) error) error {
 	if db.boundary == nil {
 		return db.updateChain(write)
 	}
 	return db.updateChain(func(tx *bbolt.Tx) error {
+		if len(block.witnesses) != 0 {
+			if _, err := tx.CreateBucketIfNotExists(bucketBoundaryChanges); err != nil {
+				return err
+			}
+		}
 		if err := write(tx); err != nil {
 			return err
 		}
@@ -627,7 +632,12 @@ func (db BoltDB) writeReplicaBlock(key []byte, write func(*bbolt.Tx) error) erro
 			return nil
 		}
 		return db.recordBoundary(tx, func(durable *bbolt.Tx) error {
-			return copyBoundaryValue(tx, durable, bucketBlocks, key)
+			for hash := range block.witnesses {
+				if err := copyBoundaryValue(tx, durable, bucketMetadata, witnessKey(hash)); err != nil {
+					return err
+				}
+			}
+			return copyBoundaryValue(tx, durable, bucketBlocks, binary.BigEndian.AppendUint64(nil, block.GetRound()))
 		})
 	})
 }

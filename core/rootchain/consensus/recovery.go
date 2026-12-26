@@ -21,20 +21,26 @@ const lockRecoveryPause = 5 * time.Second
 type recoveryTarget struct {
 	qc      *drctypes.QuorumCert
 	trigger any
+	poll    bool // a one-shot checkpoint answer, until a live message raises the target
 	// lock marks a recovery this root starts by itself, towards the certificate of its own lock (lock_recovery.go). Perhaps no other root
 	// can answer it, so it ends once all are asked, and yields to any recovery the network's messages ask for.
 	lock bool
 }
 
 type recoveryState struct {
-	m      sync.Mutex
-	target recoveryTarget
-	timer  *time.Timer
-	peers  []peer.ID
-	next   int
-	asked  int // requests sent
+	m               sync.Mutex
+	target          recoveryTarget
+	active, waiting *recoveryAnswer
+	cached          witnessBatch
+	timer           *time.Timer
+	peers           []peer.ID
+	next            int
+	tried           int    // positions visited, including failed sends
+	requested       uint64 // last target successfully requested
+	contenders      map[string]*abdrc.ProposalMsg
 
 	// A recovery towards this root's own lock that asked everybody in vain is tried again after a pause that doubles up to 16 times the first.
+	exhausted  bool // the last batch was sent, but an answer is still in flight
 	lockPasses int
 	lockAgain  time.Time
 }
@@ -111,8 +117,13 @@ func (r *stateRequests) answered(p peer.ID, now time.Time) bool {
 }
 
 func (x *ConsensusManager) askForState(ctx context.Context, peers []peer.ID) error {
+	req := &abdrc.StateRequestMsg{NodeId: x.id.String(), Round: x.recovery.ToRound()}
+	if err := x.net.Send(ctx, req, peers...); err != nil {
+		return err
+	}
 	x.states.ask(peers, time.Now())
-	return x.net.Send(ctx, &abdrc.StateRequestMsg{NodeId: x.id.String(), Round: x.recovery.currentTarget().qc.GetRound()}, peers...)
+	x.recovery.requested = req.Round
+	return nil
 }
 
 // AwaitsState reports whether this root has asked id for a state that has not begun to arrive, and uses the request up. The network asks when
@@ -143,10 +154,15 @@ func (rs *recoveryState) Clear() any {
 }
 
 func (rs *recoveryState) clear() {
+	if rs.active != nil && rs.active.cancel != nil {
+		rs.active.cancel()
+	}
+	rs.active, rs.waiting, rs.cached = nil, nil, witnessBatch{}
 	if rs.timer != nil {
 		rs.timer.Stop()
 	}
-	rs.target, rs.timer, rs.peers, rs.next, rs.asked = recoveryTarget{}, nil, nil, 0, 0
+	rs.contenders, rs.requested, rs.exhausted = nil, 0, false
+	rs.target, rs.timer, rs.peers, rs.next, rs.tried = recoveryTarget{}, nil, nil, 0, 0
 }
 
 // lockPass is the number of complete vain passes towards the root's own lock, and whether the next one may start.
@@ -156,16 +172,19 @@ func (rs *recoveryState) lockPass() (passes int, due bool) {
 	return rs.lockPasses, rs.target.qc == nil && !time.Now().Before(rs.lockAgain)
 }
 
-// setTarget takes a QC already authenticated by the consensus worker. It reports entry into recovery.
+// setTarget takes an authenticated QC. A live target starts requests on
+// entry or when it supersedes a one-shot poll, keeping any existing timer.
 func (rs *recoveryState) setTarget(target recoveryTarget) bool {
 	rs.m.Lock()
 	defer rs.m.Unlock()
 
-	entering := rs.target.qc == nil
-	if entering || rs.target.lock || target.qc.GetRound() > rs.target.qc.GetRound() {
-		rs.target = target
+	if rs.target.qc != nil && !rs.target.lock && target.qc.GetRound() <= rs.target.qc.GetRound() {
+		return false
 	}
-	return entering
+	start := rs.target.qc == nil || rs.target.poll || rs.exhausted
+	rs.contenders, rs.exhausted = nil, false
+	rs.target = target
+	return start
 }
 
 func recoveryQC(msg any) (*drctypes.QuorumCert, error) {
@@ -223,7 +242,7 @@ func (rs *recoveryState) startRequests(committee []peer.ID, self peer.ID) []peer
 	}
 	rs.peers = slices.DeleteFunc(eligible, func(id peer.ID) bool { return slices.Contains(first, id) })
 	rs.peers = append(rs.peers, first...)
-	rs.asked = len(first)
+	rs.tried = len(first)
 	rs.timer = time.NewTimer(recoveryRequestInterval)
 	return first
 }
@@ -255,24 +274,46 @@ func (rs *recoveryState) retry(tick <-chan time.Time) []peer.ID {
 	if rs.timer == nil || rs.timer.C != tick {
 		return nil
 	}
-	if rs.target.lock && rs.asked >= len(rs.peers) {
-		rs.clear() // a refused timeout after the pause starts it again
-		rs.lockAgain = time.Now().Add(lockRecoveryPause << min(rs.lockPasses, 4))
-		rs.lockPasses++
+	if rs.target.lock && rs.tried >= len(rs.peers) {
+		rs.timer.Stop()
+		rs.timer = nil
+		rs.exhausted = true
+		rs.finishRequestsLocked()
 		return nil
 	}
 	rs.timer.Reset(recoveryRequestInterval)
 	size := min(recoveryBatchSize, len(rs.peers))
 	if rs.target.lock {
-		size = min(size, len(rs.peers)-rs.asked)
+		size = min(size, len(rs.peers)-rs.tried)
 	}
 	batch := make([]peer.ID, 0, size)
 	for range size {
 		batch = append(batch, rs.peers[rs.next])
 		rs.next = (rs.next + 1) % len(rs.peers)
 	}
-	rs.asked += size
+	rs.tried += size
 	return batch
+}
+
+// A poll and an exhausted lock pass both finish after the last answer.
+// A live retarget takes over the exchange and starts its own timer.
+func (rs *recoveryState) finishRequests() {
+	rs.m.Lock()
+	defer rs.m.Unlock()
+	rs.finishRequestsLocked()
+}
+
+func (rs *recoveryState) finishRequestsLocked() {
+	if rs.active != nil || rs.waiting != nil {
+		return
+	}
+	if rs.exhausted {
+		rs.lockAgain = time.Now().Add(lockRecoveryPause << min(rs.lockPasses, 4))
+		rs.lockPasses++
+	}
+	if rs.exhausted || rs.target.poll {
+		rs.clear()
+	}
 }
 
 func (rs *recoveryState) String() string {

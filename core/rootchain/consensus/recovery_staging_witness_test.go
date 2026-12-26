@@ -1,6 +1,7 @@
 package consensus
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -43,8 +44,9 @@ func TestRecoveryFetchesThePendingWitnessesBeforeTheStaging(t *testing.T) {
 	}
 	errStop := errors.New("staging reached")
 	var heldAtStaging bool
-	cm.stageRecovery = func(*abdrc.StateMsg, *drctypes.QuorumCert) error {
-		heldAtStaging = cm.blockStore().HasWitness(hash)
+	cm.stageRecovery = func(replay *storage.RecoveryReplay, _ *drctypes.QuorumCert) error {
+		heldAtStaging = bytes.Equal(replay.Witnesses[hash], data)
+		require.False(t, cm.blockStore().HasWitness(hash))
 		return errStop
 	}
 	_, err := cm.recovery.Set(&drctypes.QuorumCert{VoteInfo: &drctypes.RoundInfo{RoundNumber: pending.Round, ParentRoundNumber: pending.Round - 1, Epoch: head.Epoch}})
@@ -65,7 +67,7 @@ func TestRecoveryFetchesThePendingWitnessesBeforeTheStaging(t *testing.T) {
 	other := sha256.Sum256([]byte("withheld"))
 	pending.Payload.PosControls[0].WitnessHash = other
 	staged := false
-	cm.stageRecovery = func(*abdrc.StateMsg, *drctypes.QuorumCert) error { staged = true; return nil }
+	cm.stageRecovery = func(*storage.RecoveryReplay, *drctypes.QuorumCert) error { staged = true; return nil }
 	cm.recovery.Clear() // the refused state left the root in recovery
 	_, err = cm.recovery.Set(&drctypes.QuorumCert{VoteInfo: &drctypes.RoundInfo{RoundNumber: pending.Round, ParentRoundNumber: pending.Round - 1, Epoch: head.Epoch}})
 	require.NoError(t, err)

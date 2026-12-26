@@ -2,6 +2,7 @@ package storage
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
 	"os"
@@ -339,7 +340,12 @@ func TestRootChainRetainsAnchorStartupBlocksAcrossCacheLoss(t *testing.T) {
 	first, second := makeBlock(15, nil), makeBlock(16, makeQC(15, 14))
 	first.BlockData.Anchor = anchor
 	second.Qc = makeQC(16, 15)
+	data := []byte("closure")
+	hash := sha256.Sum256(data)
+	first.witnesses = Witnesses{hash: data}
+	before := rootBoundarySequence(t, db.boundary)
 	require.NoError(t, db.WriteBlock(first, false))
+	require.Equal(t, before+1, rootBoundarySequence(t, db.boundary))
 	require.NoError(t, db.WriteBlock(second, false))
 
 	rebuild := func(t *testing.T, damage func(*testing.T), want ...uint64) []*ExecutedBlock {
@@ -349,6 +355,9 @@ func TestRootChainRetainsAnchorStartupBlocksAcrossCacheLoss(t *testing.T) {
 		reopened, err := OpenRootBoltStorageWithDurability(path, RootDurability{})
 		require.NoError(t, err)
 		db = reopened
+		got, err := db.Witness(hash)
+		require.NoError(t, err)
+		require.Equal(t, data, got)
 		blocks, err := db.LoadBlocks()
 		require.NoError(t, err)
 		require.Len(t, blocks, len(want))
