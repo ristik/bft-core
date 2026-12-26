@@ -85,6 +85,13 @@ func (x *BlockStore) blockServices(block *rctypes.BlockData, incoming Witnesses)
 		if data == nil {
 			data = x.OfferedWitness(c.WitnessHash)
 		}
+		// During local replay the signing store can be the only source.
+		// Copy its bytes into the block write before the vote row is pruned.
+		if data == nil && !x.HasCheckpointWitness(c.WitnessHash) {
+			if store, ok := x.storage.(WitnessStore); ok {
+				data, _ = store.Witness(c.WitnessHash)
+			}
+		}
 		if data != nil {
 			if selected == nil {
 				selected = make(Witnesses)

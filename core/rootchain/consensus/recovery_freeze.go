@@ -27,7 +27,7 @@ func (x *ConsensusManager) prepareFreeze(head *abdrc.CommittedBlock, order func(
 		return nil, storage.ErrHandoffRecord
 	}
 	hash := [sha256.Size]byte(digest)
-	if x.blockStore().HasWitness(hash) {
+	if x.blockStore().HasCheckpointWitness(hash) {
 		return nil, nil
 	}
 	if x.witnesses == nil {

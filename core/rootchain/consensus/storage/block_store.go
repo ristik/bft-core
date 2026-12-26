@@ -535,6 +535,23 @@ func (x *BlockStore) HasWitness(hash [32]byte) bool {
 	return err == nil && has
 }
 
+// HasCheckpointWitness checks the store that will survive the replacement
+// of this BlockStore and the eventual pruning of the vote rows.
+func (x *BlockStore) HasCheckpointWitness(hash [32]byte) bool {
+	if db, ok := x.storage.(interface {
+		HasReplicaWitness([32]byte) (bool, error)
+	}); ok {
+		has, err := db.HasReplicaWitness(hash)
+		return err == nil && has
+	}
+	db, ok := x.storage.(WitnessStore)
+	if !ok {
+		return false
+	}
+	has, err := db.HasWitness(hash)
+	return err == nil && has
+}
+
 // PosServices returns the installed control collaborators, nil when there are none. A store built by recovery inherits them from the one
 // it replaces.
 func (x *BlockStore) PosServices() *PosServices {

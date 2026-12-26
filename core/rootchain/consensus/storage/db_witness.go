@@ -67,7 +67,17 @@ func putWitness(b metadataBucket, hash [32]byte, data []byte) error {
 }
 
 // HasWitness reports whether a witness is retained under the hash.
-func (db BoltDB) HasWitness(hash [32]byte) (has bool, err error) {
+func (db BoltDB) HasWitness(hash [32]byte) (bool, error) {
+	has, err := db.HasReplicaWitness(hash)
+	if err == nil && !has && db.boundary != nil {
+		raw, err := db.voteWitness(hash)
+		return raw != nil, err
+	}
+	return has, err
+}
+
+// HasReplicaWitness checks the chain's metadata, independent of vote retention.
+func (db BoltDB) HasReplicaWitness(hash [32]byte) (has bool, err error) {
 	err = db.db.View(func(tx *bbolt.Tx) error {
 		b := tx.Bucket(bucketMetadata)
 		if b == nil {
@@ -76,10 +86,6 @@ func (db BoltDB) HasWitness(hash [32]byte) (has bool, err error) {
 		has = b.Get(witnessKey(hash)) != nil
 		return nil
 	})
-	if err == nil && !has && db.boundary != nil {
-		raw, err := db.voteWitness(hash)
-		return raw != nil, err
-	}
 	return has, err
 }
 

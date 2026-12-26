@@ -61,6 +61,10 @@ func TestVoteKeepsItsWitnessesWithTheBranch(t *testing.T) {
 			got, err := restored.Witness(hash)
 			require.NoError(t, err)
 			require.Equal(t, raw, got)
+			store := &BlockStore{storage: restored, pos: f.svc}
+			require.False(t, store.HasCheckpointWitness(hash))
+			_, selected := store.blockServices(keptBlocks(t, restored)[50], nil)
+			require.Equal(t, raw, selected[hash])
 			require.NoError(t, restored.signing.Update(func(tx *bbolt.Tx) error {
 				return tx.Bucket(bucketVoteWitnesses).Put(hash[:], []byte("other"))
 			}))
