@@ -26,7 +26,14 @@ def main():
     p.add_argument('--evidence', required=True, type=Path)
     p.add_argument('--phase', choices=('all', 'mint', 'return', 'issuer', 'restore', 'peak'), default='all')
     p.add_argument('--asset', choices=('native', 'issuer', 'both'), default='both')
+    p.add_argument('--transfers', type=int, default=48)
+    p.add_argument('--splits', type=int, default=0)
+    p.add_argument('--wait-seals', type=int, default=1)
     a = p.parse_args()
+    if not (0 <= a.transfers <= 600 and 0 <= a.splits <= 20 and a.transfers + 2 * a.splits <= 602):
+        p.error('lineage exceeds the wallet limits')
+    if a.wait_seals < 1 or (a.wait_seals != 1 and a.phase != 'peak'):
+        p.error('use a positive seal count with peak')
     gen = a.generation.resolve()
     output = a.evidence.resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -62,7 +69,7 @@ def main():
                     *command, '--name', name, *docker_guard.label_args('nb2-smoke'),
                     '-v', f'{staged}:{NBP}/tests/live/nb2lane:ro', tools_image, 'npx', '--no-install', 'tsx',
                     script, phase, f'/work/{directory.relative_to(gen / "bridge")}', rpc, authority.url, release_sha256, *args,
-                ], text=True, timeout=900).strip()
+                ], text=True, timeout=2400 if a.wait_seals > 1 or a.transfers > 48 else 900).strip()
             except subprocess.TimeoutExpired:
                 docker_guard.kill(name, owner='nb2-smoke', timeout=30)
                 raise
@@ -115,7 +122,7 @@ def main():
             profile = issuer_profile() if asset == 'issuer' else '-'
 
             def invoke(step, role):
-                return run(step, profile, asset, a.phase, role, directory=directory)
+                return run(step, profile, asset, a.phase, role, str(a.transfers), str(a.splits), str(a.wait_seals), directory=directory)
 
             def step(command, role):
                 started = time.monotonic()
@@ -137,13 +144,13 @@ def main():
                 with ThreadPoolExecutor(max_workers=1) as pool:
                     load = pool.submit(step, 'pressure', 'pressure')
                     try:
-                        deadline = time.monotonic() + 180
+                        deadline = time.monotonic() + 180 + 45 * (a.wait_seals - 1)
                         while not (directory / 'sealed').exists():
                             if load.done():
                                 load.result()
-                                raise RuntimeError('load finished before the first seal')
+                                raise RuntimeError('load finished before the requested seals')
                             if time.monotonic() > deadline:
-                                raise TimeoutError('no seal during the offline interval')
+                                raise TimeoutError('offline seal count not reached')
                             time.sleep(0.5)
                         checkpoint = step('checkpoint', 'checkpoint')
                         payout = step('relay', 'relay')
@@ -157,7 +164,12 @@ def main():
                 raise RuntimeError('expected multiple transactions and a certified Complete')
             if len({row['tx'] for row in rows}) != len(rows):
                 raise RuntimeError('duplicate transaction in the recovery report')
+            actual = sum(int(row['feeWei']) for row in rows)
+            if actual > int(burn['quotedFee']):
+                raise RuntimeError('recovery exceeded the quoted reserve')
             summary = {'stage': a.phase, 'asset': asset, 'amount': burn['amount'], 'paid': payout['paid'],
+                       'transfers': a.transfers, 'splits': a.splits, 'waitSeals': a.wait_seals,
+                       'reserveWei': burn['quotedFee'], 'actualFeeWei': str(actual),
                        'transactions': len(rows), 'signedBytes': sum(row['signedBytes'] for row in rows),
                        'gas': sum(int(row['gasUsed']) for row in rows), 'seals': len(payout['seals']),
                        'pressureTransactions': len(pressure['rows']) if pressure else 0,

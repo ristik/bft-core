@@ -21,7 +21,8 @@ import { Meter } from './meter.js';
 import { prepare, relay } from './proof.js';
 import { sealLoad } from './pressure.js';
 
-const [phase, work, rpc, authority, releaseSha256, profileSha256, asset, scenario, role] = process.argv.slice(2);
+const [phase, work, rpc, authority, releaseSha256, profileSha256, asset, scenario, role,
+  transfers = '48', splits = '0', waitSeals = '1'] = process.argv.slice(2);
 const hex = (bytes: Uint8Array) => '0x' + toHex(bytes);
 const key = join(work, role ? role + '-key' : 'test-key');
 const pub = '/work/nb2/public';
@@ -155,12 +156,12 @@ async function live(stage: string, reader: EvmReader, agg: GatewayAggregator, ag
       await retry(() => sendDeposit(wallet, 'coin'), undefined, 30, 2000, ['Unconfirmed'], false);
       assert.equal((await mint(wallet, 'coin')).amount, amount);
       const token = issuer ? JSON.parse(readFileSync(release, 'utf8')).token : undefined;
-      return await prepare(wallet, agg, reader, work, policy, scenario === 'peak', token);
+      return await prepare(wallet, agg, reader, work, policy, scenario === 'peak', Number(transfers), Number(splits), Number(waitSeals), token);
     }
     // Keep the wallet on the gateway. The load driver uses the package's local
     // execution RPC so unrelated public read throttling cannot pace the seals.
-    if (stage === 'pressure') return await sealLoad(wallet, new EvmReader(operator), work, policy);
-    return await relay(wallet, reader, work, policy, meter, scenario === 'peak', stage === 'checkpoint');
+    if (stage === 'pressure') return await sealLoad(wallet, new EvmReader(operator), work, policy, Number(waitSeals));
+    return await relay(wallet, reader, work, policy, meter, scenario === 'peak', stage === 'checkpoint', new EvmReader(operator));
   } finally {
     wallet.close();
   }

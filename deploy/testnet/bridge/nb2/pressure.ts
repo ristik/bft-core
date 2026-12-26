@@ -55,7 +55,7 @@ export async function prepareLoad(w: Wallet, agg: GatewayAggregator, work: strin
     from: String(seal?.receipt.blockNumber ?? w.pins.deploymentBlock), evidence: evidence.map(hx) }), { mode: 0o600, flag: 'wx' });
 }
 
-export async function sealLoad(w: Wallet, evm: EvmReader, work: string, policy: PayerPolicy) {
+export async function sealLoad(w: Wallet, evm: EvmReader, work: string, policy: PayerPolicy, waitSeals: number) {
   const { cfg, domain } = w.bridge;
   const { start, head, from, evidence } = JSON.parse(readFileSync(join(work, 'load.private.json'), 'utf8'));
   const a = BigInt(start);
@@ -65,10 +65,11 @@ export async function sealLoad(w: Wallet, evm: EvmReader, work: string, policy: 
   const rows = [];
   const spacing = BigInt(w.pins.sealSpacingBlocks ?? 0);
   let nonce = await evm.nonce(w.signer.address);
+  policy.maxNonce = nonce + BigInt(evidence.length) - 1n;
   let budget = policy.feeBudget;
   let next = 0;
   let lastSeal = a ? (await evm.newestSeal(cfg.vault, BigInt(from)))!.blockNumber : undefined;
-  const deadline = Date.now() + 14 * 60_000;
+  const deadline = Date.now() + (waitSeals > 1 ? 38 : 14) * 60_000;
   const stopped = () => existsSync(join(work, 'stop'));
   while (!stopped() && next < evidence.length) {
     assert(Date.now() < deadline, 'seal load timed out');
@@ -123,7 +124,7 @@ export async function sealLoad(w: Wallet, evm: EvmReader, work: string, policy: 
         const before = seals.at(-1)?.after ?? startHead;
         seals.push(checkSegmentLog(domain, cfg.K, segment, before, unhex(sealed.data)));
         blocks.push(block);
-        if (blocks.length === 1) writeFileSync(join(work, 'sealed'), String(block), { flag: 'wx' });
+        if (blocks.length === waitSeals) writeFileSync(join(work, 'sealed'), String(block), { flag: 'wx' });
       }
       rows.push({ ...offer, gasUsed, block });
     }
