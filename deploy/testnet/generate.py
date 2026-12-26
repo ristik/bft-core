@@ -736,14 +736,10 @@ def main():
     a=p.parse_args()
     try:
         check_vr_profile(a.vr_pos, a.utb_rule, a.quality_profile)
-        if a.governor_signers and not a.vr_pos:
-            p.error('--governor-signers requires --vr-pos')
-        if a.vr_pos:
-            target = (a.prepare_for or a.out).resolve().name
-            a.governor_signers = vr_genesis.governor_addresses(
-                a.governor_signers, a.governor_threshold, target, public=compose_guard.is_public(target))
     except ValueError as error:
         p.error(str(error))
+    if a.governor_signers and not a.vr_pos:
+        p.error('--governor-signers requires --vr-pos')
     # sudo's secure_path can exclude the operator's installed Foundry.
     # Limit the override to the VR ceremony, after system programs.
     if a.vr_pos and os.environ.get('FOUNDRY_BIN'):
@@ -785,6 +781,13 @@ def main():
             p.error('--vr-weighted-rehearsal forbids --public-p2p-ip and --public-rpc-url')
         try: operator_rpc.check_bind(a.rpc_bind)
         except operator_rpc.BindError as e: p.error(str(e))
+    if a.vr_pos:
+        target = (a.prepare_for or a.out).resolve().name
+        try:
+            a.governor_signers = vr_genesis.governor_addresses(
+                a.governor_signers, a.governor_threshold, target, public=compose_guard.is_public(target))
+        except ValueError as error:
+            p.error(str(error))
     if a.vr_recovery_after<0: p.error('--vr-recovery-after must be >= 0')
     apply_timing_defaults(a)
     if a.vr_pos:
