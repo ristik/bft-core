@@ -33,8 +33,9 @@ export async function prepare(w: Wallet, agg: GatewayAggregator, reader: EvmRead
   const start = await reader.blockNumber();
   const before = await balance(reader, recipient, start, token);
   const state = await reader.vaultState(vault);
-  assert.equal(state.outstanding, amount);
-  assert.equal(await balance(reader, vault, start, token), amount);
+  // A previous load may have stopped partway through a segment.
+  assert(state.outstanding >= amount);
+  assert.equal(await balance(reader, vault, start, token), state.outstanding);
   assert.equal(K, 64n);
   const load = peak ? K * 6n : 0n;
   if (peak) {
@@ -51,7 +52,7 @@ export async function prepare(w: Wallet, agg: GatewayAggregator, reader: EvmRead
   assert.equal(rec.eta, hx(signed.eta));
   const result = { token, vault: hx(vault), start, amount: rec.amount, load, recipient: hx(recipient), before,
     eta: rec.eta, transfers, evidenceBytes: signed.evidenceBytes, signedStart: rec.a, runCuts: rec.recovery.runCuts,
-    quotedFee: rec.recovery.totalFee, segment: state.segment, population: state.population };
+    quotedFee: rec.recovery.totalFee, outstanding: state.outstanding, segment: state.segment, population: state.population };
   save(join(work, 'burn.json'), result);
   return result;
 }
@@ -113,7 +114,7 @@ export async function relay(w: Wallet, reader: EvmReader, work: string, policy: 
     const paidRows = await reader.logs(vault, [hx(TOPIC.Paid)], BigInt(burn.start), block);
     assert.equal(new Set(paidRows.map(l => hx(l.topics[1]))).size, paidRows.length);
     const total = paidRows.reduce((n, l) => n + decodePaid(l)!.amount, 0n);
-    assert.equal(state.outstanding, BigInt(burn.amount) + BigInt(burn.load) - total);
+    assert.equal(state.outstanding, BigInt(burn.outstanding) - total);
     assert.equal(await balance(reader, vault, block, burn.token), state.outstanding);
     const seals = await reader.logs(vault, [hx(TOPIC.SegmentSealed)], BigInt(burn.start), block);
     assert.equal(BigInt(seals.length), state.segment - BigInt(burn.segment));

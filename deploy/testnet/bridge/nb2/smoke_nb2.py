@@ -10,7 +10,7 @@ import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, mkdtemp
 
 from deploy_nb2 import NBP, cast, cast_failure_reasons, execution_rpc
 from release_nb2 import HERE, TESTNET, active_services, is_vr_package
@@ -108,8 +108,7 @@ def main():
         assets = ('native', 'issuer') if a.asset == 'both' else (a.asset,)
         for asset in assets:
             name = f'{a.phase}-{asset}'
-            directory = work / name
-            directory.mkdir(mode=0o700)
+            directory = Path(mkdtemp(prefix=name + '-', dir=work))
             if os.getuid() == 0:
                 os.chown(directory, 10001, 10001)
             profile = issuer_profile() if asset == 'issuer' else '-'

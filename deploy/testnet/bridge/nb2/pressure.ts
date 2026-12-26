@@ -4,7 +4,8 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
-import { decodePaid, redeemCalldata } from '../../../packages/native-bridge-plugin/src/nb2/abi.js';
+import { redeemCalldata } from '../../../packages/native-bridge-plugin/src/nb2/abi.js';
+import type { EvmReader } from '../../../packages/native-bridge-plugin/src/nb2/rpc.js';
 import { HU } from '../../../packages/native-bridge-plugin/src/nb2/crypto.js';
 import { TOPIC } from '../../../packages/native-bridge-plugin/src/nb2/deposit.js';
 import { signTx } from '../../../packages/native-bridge-plugin/src/nb2/evm.js';
@@ -54,8 +55,8 @@ export async function prepareLoad(w: Wallet, agg: GatewayAggregator, work: strin
     from: String(seal?.receipt.blockNumber ?? w.pins.deploymentBlock), evidence: evidence.map(hx) }), { mode: 0o600, flag: 'wx' });
 }
 
-export async function sealLoad(w: Wallet, work: string, policy: PayerPolicy) {
-  const { cfg, domain, evm } = w.bridge;
+export async function sealLoad(w: Wallet, evm: EvmReader, work: string, policy: PayerPolicy) {
+  const { cfg, domain } = w.bridge;
   const { start, head, from, evidence } = JSON.parse(readFileSync(join(work, 'load.private.json'), 'utf8'));
   const a = BigInt(start);
   const startHead = unhex(head);
@@ -64,6 +65,7 @@ export async function sealLoad(w: Wallet, work: string, policy: PayerPolicy) {
   const rows = [];
   const spacing = BigInt(w.pins.sealSpacingBlocks ?? 0);
   let nonce = await evm.nonce(w.signer.address);
+  let budget = policy.feeBudget;
   let next = 0;
   let lastSeal = a ? (await evm.newestSeal(cfg.vault, BigInt(from)))!.blockNumber : undefined;
   const deadline = Date.now() + 14 * 60_000;
@@ -88,6 +90,8 @@ export async function sealLoad(w: Wallet, work: string, policy: PayerPolicy) {
         maxFeePerGas: 2n * baseFee + priority, maxPriorityFeePerGas: priority, to: cfg.vault, value: 0n,
         data: redeemCalldata(current, eta, a, history) });
       const offer = packet(tx.raw, policy);
+      budget -= offer.maxFee;
+      assert(budget >= 0n, 'load payer fee budget');
       if (closes && i === count - 1 && lastSeal !== undefined) {
         while (await evm.blockNumber() + 1n < lastSeal + spacing) {
           assert(Date.now() < deadline, 'seal spacing wait timed out');

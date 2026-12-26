@@ -157,7 +157,9 @@ async function live(stage: string, reader: EvmReader, agg: GatewayAggregator, ag
       const token = issuer ? JSON.parse(readFileSync(release, 'utf8')).token : undefined;
       return await prepare(wallet, agg, reader, work, policy, scenario === 'peak', token);
     }
-    if (stage === 'pressure') return await sealLoad(wallet, work, policy);
+    // Keep the wallet on the gateway. The load driver uses the package's local
+    // execution RPC so unrelated public read throttling cannot pace the seals.
+    if (stage === 'pressure') return await sealLoad(wallet, new EvmReader(operator), work, policy);
     return await relay(wallet, reader, work, policy, meter, scenario === 'peak', stage === 'checkpoint');
   } finally {
     wallet.close();
