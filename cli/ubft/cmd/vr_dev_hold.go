@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 )
 
-// devMemberHold is a development test hook of the vrdev build (scripts/vr-boundary-steps.sh): with UBFT_VR_MEMBER_HOLD=1 the member holds its
+// devMemberHold is a development test hook of the vrdev build: with UBFT_VR_MEMBER_HOLD=1 the member holds its
 // readiness back while <home>/vr-member.hold exists. A production build has no such hook.
 func devMemberHold(home string) func() bool {
 	if os.Getenv("UBFT_VR_MEMBER_HOLD") != "1" {
