@@ -463,7 +463,7 @@ func TestMoveSignerAfterVoteFollowingTimeout(t *testing.T) {
 			}
 			m := moved.manager
 			require.Equal(t, round, mustRound(t, m.safety.storage.GetHighestVotedRound))
-			require.Equal(t, proposal.LastRoundTc, m.pacemaker.LastRoundTC())
+			require.Equal(t, revBytes(t, proposal.LastRoundTc), revBytes(t, m.pacemaker.LastRoundTC()))
 			vote, err := m.safety.MakeVote(proposal.Block, make([]byte, 32), m.blockStore().GetHighQc(), m.pacemaker.LastRoundTC())
 			require.ErrorIs(t, err, ErrAlreadyVotedForRound)
 			require.Nil(t, vote)

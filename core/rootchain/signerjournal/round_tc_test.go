@@ -57,7 +57,10 @@ func TestTransferKeepsRoundTCAndRejectsVersionTwo(t *testing.T) {
 	tc := &drctypes.TimeoutCert{Timeout: &drctypes.Timeout{Epoch: 1, Round: 5, HighQc: testQC(t, 1, 3)}}
 	raw, err := types.Cbor.Marshal(tc)
 	require.NoError(t, err)
-	require.NoError(t, j.RaiseMarks(1, MarkRaise{Voted: 6, TC: raw}))
+	in := voteInput(t, 1, 6, false, nil)
+	in.LastTC = tc
+	_, _, err = j.DecideVote(allow(1), in)
+	require.NoError(t, err)
 	require.NoError(t, j.Close())
 	dest := t.TempDir()
 	home, err := prepareDest(dest)
@@ -78,7 +81,9 @@ func TestTransferKeepsRoundTCAndRejectsVersionTwo(t *testing.T) {
 	_, err = Import(dest, pkg, binding)
 	require.ErrorContains(t, err, "trusted verifier is required")
 	moved, err := ImportWithRoundTC(dest, pkg, binding, func(got *drctypes.TimeoutCert) error {
-		require.Equal(t, tc, got)
+		encoded, err := types.Cbor.Marshal(got)
+		require.NoError(t, err)
+		require.Equal(t, raw, encoded)
 		return nil
 	})
 	require.NoError(t, err)
