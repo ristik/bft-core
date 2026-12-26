@@ -822,11 +822,14 @@ func (s *custodySafetyStore) decide(kind storage.DecisionKind, epoch, round, qcR
 		if errors.Is(err, signerjournal.ErrDecisionConflict) {
 			return nil, fmt.Errorf("%w: %w", storage.ErrDecisionConflict, err)
 		}
+		if errors.Is(err, signerjournal.ErrWriteUncertain) {
+			return nil, storage.PersistenceUncertain(err)
+		}
 		return nil, err
 	}
 	if epoch != current {
 		if _, err := s.root.RecordSignedDecision(kind, epoch, round, statement, recorded); err != nil {
-			return nil, err
+			return nil, uncertainWrite("recording the journal decision", err)
 		}
 		return recorded, nil
 	}
@@ -842,19 +845,19 @@ type journalMirror interface {
 func (s *custodySafetyStore) mirrorDecision(kind storage.DecisionKind, epoch, round uint64, statement, recorded []byte, qcRound, votedRound uint64, prior bool) ([]byte, error) {
 	if m, ok := s.root.(journalMirror); prior && ok {
 		if err := m.MirrorJournalDecision(s.journal, kind, epoch, round, qcRound, votedRound); err != nil {
-			return nil, err
+			return nil, uncertainWrite("recording the journal decision", err)
 		}
 		return recorded, nil
 	}
 	var err error
 	if r, ok := s.root.(RoundsDecisionStorage); ok {
 		if _, err := r.RecordSignedDecisionWithRounds(kind, epoch, round, statement, recorded, qcRound, votedRound); err != nil {
-			return nil, err
+			return nil, uncertainWrite("recording the journal decision", err)
 		}
 		return recorded, nil
 	}
 	if _, err := s.root.RecordSignedDecision(kind, epoch, round, statement, recorded); err != nil {
-		return nil, err
+		return nil, uncertainWrite("recording the journal decision", err)
 	}
 	if kind == storage.DecisionVote {
 		err = s.root.SetHighestQcRound(qcRound, votedRound)
@@ -862,7 +865,7 @@ func (s *custodySafetyStore) mirrorDecision(kind storage.DecisionKind, epoch, ro
 		err = s.root.SetHighestVotedRound(votedRound)
 	}
 	if err != nil {
-		return nil, err
+		return nil, uncertainWrite("recording the journal decision", err)
 	}
 	return recorded, nil
 }

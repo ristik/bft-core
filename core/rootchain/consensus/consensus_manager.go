@@ -3067,8 +3067,7 @@ func (x *ConsensusManager) acceptAnswer(ctx context.Context, a *recoveryAnswer) 
 	// the recovered state and the updated selector can name other leaders for the same round: they are published afresh (#1113)
 	x.proposers.Store(nil)
 	defer x.resetLeaderActivity() // include any advance by the trigger and buffered votes
-	// Replay is complete. Ordinary live admission errors of the trigger below are not uncertain writes: the latch is armed again once the
-	// trigger is admitted (a proposal executed and signed after a recovery can fail after it has written).
+	// Replay is complete. From here on only a write marked as uncertain latches (finishInstalled).
 	recoveryWriteStarted = false
 	if len(x.recovery.proposals) != 0 && !target.lock {
 		return x.startJoin(ctx, a)
@@ -3092,7 +3091,8 @@ func (x *ConsensusManager) finishInstalled(ctx context.Context, triggerMsg any, 
 	// Once the validated state is installed, the buffer housekeeping is not skipped by whatever the trigger handling ends with (identity, leader,
 	// safety or send error): the error is returned, the votes are still replayed.
 	admitted, err := x.completeRecovery(ctx, triggerMsg, witnesses)
-	if admitted && err != nil {
+	// Only a write whose outcome isn't known is a fault: a proposal which is refused or does not execute is not.
+	if admitted && errors.Is(err, storage.ErrPersistenceUncertain) {
 		err = x.recoveryWriteError(err)
 	}
 	if x.recovery.InRecovery() {
@@ -3282,17 +3282,13 @@ func (x *ConsensusManager) voteAfterRecovery(ctx context.Context, prop *abdrc.Pr
 	voteMsg, err := x.safety.MakeVote(prop.Block, stateHash, x.blockStore().GetHighQc(), x.pacemaker.LastRoundTC())
 	if err != nil {
 		// wait for timeout, if others make progress this node will need to recover
-		err = fmt.Errorf("failed to sign vote: %w", err)
-		if errors.Is(err, ErrNotSafeToVote) { // a refusal by the safety rule, not a failed write
-			return admissionRefused(err)
-		}
-		return err
+		return fmt.Errorf("failed to sign vote: %w", err)
 	}
 	// the vote is stored like any other before it is sent (a vote that cannot be stored is not sent: the last vote restores the pacemaker after a
 	// restart, and the vote-store-before-send rule holds on the recovery path too). Upstream warns here and sends: MakeVote has advanced the voting
 	// rounds durably before it signed, so this node does not sign the round twice either way; ours keeps the stricter rule.
 	if err = x.blockStore().StoreLastVote(voteMsg); err != nil {
-		return fmt.Errorf("vote not sent after recovery: storing it failed: %w", err)
+		return storage.PersistenceUncertain(fmt.Errorf("vote not sent after recovery: storing it failed: %w", err))
 	}
 	x.pacemaker.SetVoted(voteMsg)
 	// send vote to the next leader

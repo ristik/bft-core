@@ -411,6 +411,14 @@ func TestRecoveryJoinTargetBeyondShare(t *testing.T) {
 	}
 }
 
+// refusedOnExecution adds a quorum change without the validators' requests.
+func refusedOnExecution(t *testing.T, f *followup, b *drctypes.BlockData) {
+	t.Helper()
+	require.NotEmpty(t, f.state.CommittedHead.ShardInfo)
+	si := f.state.CommittedHead.ShardInfo[0]
+	b.Payload.Requests = []*drctypes.IRChangeReq{{Partition: si.Partition, Shard: si.Shard, CertReason: drctypes.Quorum}}
+}
+
 // timedOutBlock is a proposal of round 3 which does not execute, and a state
 // which ends before the block of round 4.
 func timedOutBlock(t *testing.T) (*followup, *abdrc.ProposalMsg) {
@@ -420,10 +428,7 @@ func timedOutBlock(t *testing.T) (*followup, *abdrc.ProposalMsg) {
 	})
 	old := clone(t, f.block4)
 	old.Round--
-	// A quorum change without the validators' requests is refused on execution.
-	require.NotEmpty(t, f.state.CommittedHead.ShardInfo)
-	si := f.state.CommittedHead.ShardInfo[0]
-	old.Payload.Requests = []*drctypes.IRChangeReq{{Partition: si.Partition, Shard: si.Shard, CertReason: drctypes.Quorum}}
+	refusedOnExecution(t, f, old)
 	return f, f.signed(old, nil)
 }
 
@@ -468,6 +473,56 @@ func TestRecoveryJoinDoesNotRetryAFailedBlock(t *testing.T) {
 	require.Nil(t, root.recovery.active)
 	require.Len(t, net.SentMessages(network.ProtocolRootStateReq), requests)
 	require.Equal(t, tick, root.recovery.tick())
+}
+
+// liveProposal opens a recovery with a live proposal of round 4, to be joined
+// once the state, which ends before that block, is installed.
+func liveProposal(t *testing.T, change func(*followup, *drctypes.BlockData)) *followup {
+	t.Helper()
+	f := newFollowup(t, 3, func(state *abdrc.StateMsg, _ *drctypes.BlockData) {
+		state.Pending = state.Pending[:len(state.Pending)-1]
+	})
+	f.cm.frontier = &frontierSampler{}
+	block := clone(t, f.block4)
+	if change != nil {
+		change(f, block)
+	}
+	f.ingress(f.signed(block, f.tc))
+	return f
+}
+
+// installThenJoin installs the state, lets the caller arm a fault and runs the join.
+func installThenJoin(t *testing.T, f *followup, arm func()) error {
+	t.Helper()
+	require.NoError(t, f.cm.acceptAnswer(f.ctx, &recoveryAnswer{state: f.state, done: make(chan error, 1)}))
+	require.NotNil(t, f.cm.recovery.active)
+	arm()
+	return f.cm.finishFetch(f.ctx, <-f.cm.recovery.results())
+}
+
+func TestRecoveryJoinExecutionFailureIsARefusal(t *testing.T) {
+	f := liveProposal(t, func(f *followup, b *drctypes.BlockData) { refusedOnExecution(t, f, b) })
+	err := installThenJoin(t, f, func() {})
+	require.ErrorContains(t, err, "failed to execute proposal")
+	require.NotErrorIs(t, err, errRecoveryWrite)
+	require.False(t, f.cm.frontier.faulted.Load())
+	require.Empty(t, f.votes())
+}
+
+func TestRecoveryJoinUncertainWriteLatches(t *testing.T) {
+	for name, arm := range map[string]func(*spyDB){
+		"block":     func(db *spyDB) { db.failBlock = true },
+		"last vote": func(db *spyDB) { db.failWrite = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := liveProposal(t, nil)
+			err := installThenJoin(t, f, func() { arm(f.db) })
+			require.ErrorIs(t, err, errRecoveryWrite)
+			require.ErrorIs(t, err, storage.ErrPersistenceUncertain)
+			require.True(t, f.cm.frontier.faulted.Load())
+			require.Empty(t, f.votes())
+		})
+	}
 }
 
 // failCommits is a store whose commits fail once armed.

@@ -59,6 +59,14 @@ type spyDB struct {
 	m         sync.Mutex
 	votes     []any
 	failWrite bool
+	failBlock bool
+}
+
+func (s *spyDB) WriteBlock(b *storage.ExecutedBlock, root bool) error {
+	if s.failBlock {
+		return errors.New("block write failed")
+	}
+	return s.PersistentStore.WriteBlock(b, root)
 }
 
 func (s *spyDB) WriteVote(vote any) error {
