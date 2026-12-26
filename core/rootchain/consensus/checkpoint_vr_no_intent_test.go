@@ -37,6 +37,10 @@ type noIntent struct {
 func (noIntent) Intent(storage.VRIntentQuery) (storage.VRIntent, bool, error) {
 	return storage.VRIntent{}, false, nil
 }
+
+func (n noIntent) IntentCached(q storage.VRIntentQuery) (storage.VRIntent, bool, error) {
+	return n.Intent(q)
+}
 func (n noIntent) IntentAbsent(storage.VRIntentQuery) bool {
 	*n.asked++
 	return n.absent
@@ -49,11 +53,19 @@ func (intentsOnly) Intent(storage.VRIntentQuery) (storage.VRIntent, bool, error)
 	return storage.VRIntent{}, false, nil
 }
 
+func (i intentsOnly) IntentCached(q storage.VRIntentQuery) (storage.VRIntent, bool, error) {
+	return i.Intent(q)
+}
+
 // derivable derives an intent with a source. Like a standing-consent intent it carries no PoP request: the result is the source's.
 type derivable struct{ asked *int }
 
 func (derivable) Intent(storage.VRIntentQuery) (storage.VRIntent, bool, error) {
 	return storage.VRIntent{AnchorRound: 3230, Result: [32]byte{0x0c}}, true, nil
+}
+
+func (d derivable) IntentCached(q storage.VRIntentQuery) (storage.VRIntent, bool, error) {
+	return d.Intent(q)
 }
 func (d derivable) IntentAbsent(storage.VRIntentQuery) bool {
 	*d.asked++
