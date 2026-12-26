@@ -929,7 +929,7 @@ class UtbProfile(unittest.TestCase):
     def test_the_signed_history_is_on_by_default_and_no_utb_is_the_escape_hatch(self):
         source=(Path(generate.__file__)).read_text()
         self.assertRegex(source,r"add_argument\('--utb',action=argparse\.BooleanOptionalAction,default=True",'--utb defaults on; argparse adds --no-utb')
-        for wf, flag in (('testnet-rehearsal.yml','--no-utb'),('testnet-bridge.yml','--utb'),('testnet-bridge-pos.yml','--utb')):
+        for wf in ('testnet-rehearsal.yml','testnet-bridge.yml','testnet-bridge-pos.yml'):
             text=(Path(generate.__file__).resolve().parents[2]/'.github/workflows'/wf).read_text()
             calls = re.findall(r"deploy/testnet/generate\.py[ \t]+.*?(?=\n\s*- name:|\n\s*\n|\Z)",text,re.S)
             self.assertTrue(calls, wf)
@@ -939,8 +939,13 @@ class UtbProfile(unittest.TestCase):
                 if '--governed-genesis' in call:
                     self.assertIn('--vr-pos --utb', call)
                     self.assertNotIn('--no-utb', call)
+                elif '--pos ' in call:
+                    self.assertIn('--no-utb', call, wf)
                 else:
-                    self.assertIn(flag,call,wf)
+                    self.assertIn('--utb', call, wf)
+                    self.assertNotIn('--no-utb', call, wf)
+                    poa = text.split('  rehearse-poa:', 1)[1].split('  rehearse-pos:', 1)[0]
+                    self.assertIn('--ubft pinned-bft/build/ubft', poa.split('deploy/testnet/rehearse.py', 1)[1])
     def test_the_aggregator_gets_the_pin_and_a_writable_store_of_its_own(self):
         agg=self.topo(4,self.PIN)['services']['aggregator']
         env=agg['environment']
@@ -994,7 +999,7 @@ class UtbProfile(unittest.TestCase):
         import rehearse
         for name,method in rehearse.UTB_STAGES:
             self.assertTrue(callable(getattr(rehearse.Rehearsal,method)),name)
-            self.assertNotIn(name,[n for n,_ in rehearse.STAGES+rehearse.POS_STAGES],'the hosted rehearsal package has no signed history: its default run must not name them')
+            self.assertNotIn(name,[n for n,_ in rehearse.STAGES+rehearse.POS_STAGES],'the post-handoff check is opt-in')
     def utb_live_fixture(self,roots_epoch=3,served_tip=3,replay_tip=None,wrong_snapshot_answers_history=False,verifier_accepts_tampered=False,wrong_snapshot_answers_reserialised=False,genesis_epoch=None,first_epoch=1):
         """A Rehearsal whose gateway and offline verifier are fakes: the served history is a pure function of (tip, query). Returns (instance, calls)."""
         import rehearse
@@ -1033,6 +1038,20 @@ class UtbProfile(unittest.TestCase):
         fake,calls=self.utb_live_fixture(**kw)
         with patch('rehearse.handoff_ops.DockerTransport',lambda gen: None): fake.utb_live()
         return fake,calls
+    def test_poa_verifies_the_served_genesis_against_the_generation_pin(self):
+        import rehearse
+        fake, calls = self.utb_live_fixture(roots_epoch=1, served_tip=1)
+        fake.manifest['utb']['genesis_id'] = '0x' + '01' * 32
+        with patch.object(fake, 'utb_verify', wraps=fake.utb_verify) as verify:
+            fake.poa_history()
+            self.assertEqual(calls, ['from=1&maxEntries=64'])
+            self.assertEqual(verify.call_args.args[1], fake.manifest['utb']['genesis_id'])
+        fake.manifest['utb']['genesis_id'] = self.PIN
+        with self.assertRaisesRegex(rehearse.Failure, 'exactly the pinned genesis'):
+            fake.poa_history()
+        fake.ubft = None
+        with self.assertRaisesRegex(rehearse.Failure, 'needs --ubft'):
+            fake.poa_history()
     def test_utb_live_accepts_a_tip_ahead_of_the_roots_epoch_and_does_not_count_log_lines(self):
         fake,calls=self.run_utb_live(roots_epoch=3,served_tip=4)   # a finalized future entry: tip 4 while the roots certify at 3
         steps=json.loads((fake.evh()/'utb-live-steps.json').read_text())
