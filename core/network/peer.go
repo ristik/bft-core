@@ -399,7 +399,7 @@ func (p *Peer) retryBootstrapSlowly(ctx context.Context, log *slog.Logger, peerA
 			log.DebugContext(ctx, fmt.Sprintf("Bootstrap dial %s to %s: success", p.host.ID(), peerAddr.ID))
 			return
 		}
-		log.DebugContext(ctx, fmt.Sprintf("Bootstrap dial %s to %s failed: %s, retry in %s", p.host.ID(), peerAddr.ID, err, next()))
+		log.DebugContext(ctx, fmt.Sprintf("Bootstrap dial %s to %s failed: %s, will retry", p.host.ID(), peerAddr.ID, err))
 	}
 }
 

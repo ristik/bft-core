@@ -1121,7 +1121,8 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			if flags.CertifiedBase {
 				// checked completely first: a request that this node's own verification refuses must never take the journal's place
 				restoreCheckpoint, err = requestCertifiedBase(ctx, flags.ExecutionJournal, flags.SigningAuthoritySocket, journalCtx, restoreUC, restoreTR, restoreScope, func(ctx context.Context) error {
-					if err := peer.BootstrapConnect(ctx, flags.observe.Logger()); err != nil {
+					// all of them: the restore's catch-up asks each source only once and doesn't connect again
+					if err := peer.BootstrapConnectAll(ctx, flags.observe.Logger()); err != nil {
 						return fmt.Errorf("certified base bootstrap connect: %w", err)
 					}
 					bootstrapConnected = true

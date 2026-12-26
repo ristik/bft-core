@@ -234,6 +234,14 @@ func TestTheActivePeerSetIsHeldUntilThePersistedStepsAreReplayed(t *testing.T) {
 		}
 	}
 	require.Len(t, restoreConnect, 1, "the restore's catch-up waits for bootstrap peers")
+	var quick []site
+	for _, c := range bootstrapConnects {
+		if c.root == "BootstrapConnect" {
+			quick = append(quick, c)
+		}
+	}
+	require.Len(t, quick, 1, "only the ordinary start goes on with one bootstrap peer")
+	require.Greater(t, quick[0].pos, catchUpFunc.End(), "a restore waits for all of them, from a certified base too")
 	require.Equal(t, "BootstrapConnectAll", restoreConnect[0].root, "the single-pass catch-up needs every bootstrap peer tried before it runs")
 	require.Less(t, restoreConnect[0].pos, catchUps[0].pos, "bootstrap peers are awaited before CatchUp asks them")
 	var afterStartup, afterCatchUp bool
