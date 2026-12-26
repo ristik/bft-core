@@ -975,9 +975,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 		}
 		// PR 2: a root that does not hold the commit itself (a joiner, a follower, a member that lagged) asks a root peer for the bundle, as
 		// its install restart does; the manager authenticates it against this root's own history before anything is staged
-		epochSwitch.Fetch = func(ctx context.Context, from peer.ID, epoch uint64) (q3active.Bundle, error) {
-			return q3delivery.Request(ctx, host, from, epoch)
-		}
+		epochSwitch.Fetch = q3delivery.NewFetcher(host, log)
 		networkID := uint64(trustBase.GetNetworkID())
 		epochSwitch.After = func(ctx context.Context, epoch uint64) error {
 			if err := selectRootQ3RequestHistory(q3rt, cm, orchestration, networkID); err != nil {
