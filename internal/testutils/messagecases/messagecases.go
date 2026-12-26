@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 
+	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
 
@@ -114,6 +115,14 @@ func state() *abdrc.StateMsg {
 	}
 }
 
+func passOnVote() *abdrc.PassOnVoteMsg {
+	to, err := peer.Decode("16Uiu2HAm59YqkiFjss2DCsfuu9S73wuPeYLY5qz5KZVvCFQkWfpm")
+	if err != nil {
+		panic(err)
+	}
+	return &abdrc.PassOnVoteMsg{To: to, Vote: vote()}
+}
+
 func commitCert() *abdrc.CommitCertMsg { return &abdrc.CommitCertMsg{CommitQc: qc()} }
 
 func certificationResponse() *certification.CertificationResponse {
@@ -181,6 +190,11 @@ func RootConsensus() []Case {
 			malformed("with an oversized shard identifier in a payload entry of the head", state, func(m *abdrc.StateMsg) {
 				m.CommittedHead.Block.Payload.Requests[0].Shard = oversizedShard()
 			}),
+		}},
+		{Name: "vote to pass on", Complete: passOnVote(), Malformed: []Malformed{
+			malformed("without the vote", passOnVote, func(m *abdrc.PassOnVoteMsg) { m.Vote = nil }),
+			malformed("without the vote info", passOnVote, func(m *abdrc.PassOnVoteMsg) { m.Vote.VoteInfo = nil }),
+			malformed("without the commit info", passOnVote, func(m *abdrc.PassOnVoteMsg) { m.Vote.LedgerCommitInfo = nil }),
 		}},
 		{Name: "commit certificate", Complete: commitCert(), Malformed: []Malformed{
 			malformed("without the vote info", commitCert, func(m *abdrc.CommitCertMsg) { m.CommitQc.VoteInfo = nil }),

@@ -4492,7 +4492,6 @@ class NB2DriverKeys(unittest.TestCase):
         pins = json.loads((m.REPO / 'deploy/testnet/pins.json').read_bytes())
         bft = (os.getenv('TN_PINNED_BFT', m.REPO), pins['bft'])
         ureth = (os.environ['TN_PINNED_URETH'], pins['ureth'])
-        historical = m.REPO / 'testvectors/nb2-continuation-v1.1-supplement/descriptors'
         manifest = {'artifacts': {'sources': {'bft': pins['bft'], 'ureth': pins['ureth']},
                                   'binary_sha256': {}, 'images': {}}}
         with tempfile.TemporaryDirectory() as tmp:
@@ -4502,8 +4501,8 @@ class NB2DriverKeys(unittest.TestCase):
             release = m.HERE
             for name, template, sections in (
                 ('cert-batch-v2', release / 'cert-batch-v2-tip.json', {'sources': ureth}),
-                ('rsmt-member-v1', historical / 'rsmt-member-v1.json', {'sources': ureth}),
-                ('execution', historical / 'execution.json', {'rules': ureth}),
+                ('rsmt-member-v1', release / 'rsmt-member-v1-tip.json', {'sources': ureth}),
+                ('execution', release / 'execution-tip.json', {'rules': ureth}),
                 ('primitive-vectors', release / 'primitive-vectors-tip.json', {'artifacts': bft}),
                 ('registry-layout', release / 'registry-layout-tip.json', {'sources': bft, 'native': ureth}),
                 ('semantic-profile', release / 'semantic-profile-tip.json', {}),

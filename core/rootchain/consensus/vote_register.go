@@ -47,11 +47,21 @@ type (
 		// timeoutWeight is the weight of the signers in timeoutCert, summed as they are added (see InsertTimeoutVote)
 		timeoutWeight quorumweight.Tally
 		// Helper, to avoid duplicate votes
-		authorToVote map[string]voteID
+		authorToVote map[string]authorVote
 	}
 
 	// sha256 hash is used to create ID for a vote
 	voteID = [sha256.Size]byte
+
+	// authorVote is what an author voted for in the round, and the groups its vote is counted in. The endorsement of a trust-base entry has its
+	// own signature, so whoever passes a vote on (pass_on.go) can remove it, or add one the voter signed with an earlier vote. The same statement
+	// with and without an endorsement therefore is no equivocation: it counts in both groups, once in each, and the binding of the certificate
+	// (storage.UTBBinding) decides which one holds. Two endorsed entries are two statements.
+	authorVote struct {
+		statement voteID // the group of the statement without an endorsement
+		plain     bool
+		endorsed  voteID // the group with one, zero: none
+	}
 )
 
 type profile2QuorumInfo struct{ QuorumInfo }
@@ -71,7 +81,7 @@ func NewVoteRegister() *VoteRegister {
 	return &VoteRegister{
 		hashToSignatures: make(map[voteID]*ConsensusWithSignatures),
 		timeoutCert:      nil,
-		authorToVote:     make(map[string]voteID),
+		authorToVote:     make(map[string]authorVote),
 	}
 }
 
@@ -98,33 +108,44 @@ func (v *VoteRegister) InsertVote(vote *abdrc.VoteMsg, quorumInfo QuorumInfo) (*
 		}
 	}
 
+	statement := commitInfoHash // without an endorsement
 	if votesig.IsEnvelopeUTB(vote.Envelope) {
 		// a group of one envelope version never mixes with another one, and votes endorsing different entries (or one endorsing and one not) are different
-		// statements: the group key carries the envelope and the endorsed entry, so they are never counted together and a voter who changes its
-		// endorsement is an equivocator
-		mark := []byte{byte(vote.Envelope)}
+		// statements: the group key carries the envelope and the endorsed entry, so they are never counted together
+		group := func(mark ...byte) voteID {
+			return sha256.Sum256(append(append([]byte("utb-envelope"), mark...), commitInfoHash[:]...))
+		}
+		statement = group(byte(vote.Envelope), 0)
 		if vote.UTB != nil {
 			id := vote.UTB.EntryID()
-			mark = append(append(mark, 1), id[:]...)
+			commitInfoHash = group(append([]byte{byte(vote.Envelope), 1}, id[:]...)...)
 		} else {
-			mark = append(mark, 0)
+			commitInfoHash = statement
 		}
-		commitInfoHash = sha256.Sum256(append(append([]byte("utb-envelope"), mark...), commitInfoHash[:]...))
 	} else if vote.UTB != nil {
 		return nil, fmt.Errorf("%w: endorsement outside the endorsement envelope from %q", votesig.ErrEnvelope, vote.Author)
 	}
 
 	// has the author already voted in this round?
-	if prevVoteHash, voted := v.authorToVote[vote.Author]; voted {
+	prev, voted := v.authorToVote[vote.Author]
+	if voted {
 		// Check if vote has changed
-		if commitInfoHash != prevVoteHash {
+		if statement != prev.statement || vote.UTB != nil && prev.endorsed != (voteID{}) && prev.endorsed != commitInfoHash {
 			// new equivocating vote, this is a security event
-			return nil, fmt.Errorf("equivocating vote, previous %X, new %X", prevVoteHash, commitInfoHash)
+			return nil, fmt.Errorf("equivocating vote, previous %X, new %X", prev.statement, commitInfoHash)
 		}
-		return nil, fmt.Errorf("%w: duplicate vote from %q", quorumweight.ErrDuplicateSigner, vote.Author)
+		if vote.UTB == nil && prev.plain || vote.UTB != nil && prev.endorsed == commitInfoHash {
+			return nil, fmt.Errorf("%w: duplicate vote from %q", quorumweight.ErrDuplicateSigner, vote.Author)
+		}
 	}
 	// Store vote from author
-	v.authorToVote[vote.Author] = commitInfoHash
+	prev.statement = statement
+	if vote.UTB == nil {
+		prev.plain = true
+	} else {
+		prev.endorsed = commitInfoHash
+	}
+	v.authorToVote[vote.Author] = prev
 	// register commit hash
 	// Create new entry if not present
 	if _, present := v.hashToSignatures[commitInfoHash]; !present {
