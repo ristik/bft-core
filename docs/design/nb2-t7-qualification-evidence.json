@@ -310,6 +310,41 @@
       "result": "Native and ERC20 oversized seal receipts at index 0 or 2, forged or missing suffixes and bad state proofs. Native and WUCT closing payment certified by a later seal without a second send."
     }
   },
+  "pairedCampaign": {
+    "status": "blocked-before-workloads",
+    "pins": "scripts/nb2-t7/pins.json",
+    "harness": "9bd0d1b0cb02588f2ce07a25960787e6e0ff2c6d",
+    "bft": "f115a3f873f3fc9565cc05ea6eccc6abf41309a1",
+    "aggregator": "bfcce752cf931dfa3befd29c6213965c8aafc8bc",
+    "bridgeContracts": "1c7cfe078750a35908e9c5f39faed23839270b4a",
+    "wallet": "9eb91c4762a927391ee1858b382ea0f60c6b3395",
+    "ureth": "95eba8b6f0d3a1c7248ab8f68c62a6725a9a0616",
+    "bftPinChange": "The launcher requires a merge commit. The original b270202427cdeded7c8957ba1ee53f867f7509e2 has one parent and was refused before slot acquisition.",
+    "observations": {
+      "validators": 4,
+      "minimumCertifiedBlockIntervalMs": 1000,
+      "configuredSealSpacingBlocks": 11,
+      "certifiedBootstrapBlock": 1,
+      "deployedHelpers": ["FlatReceipts", "FlatLineage"],
+      "requiredRegistry": "0x0907f0e1f8657d243b055053d2200fd3703cb450900f9cbffe15ab32b3653257",
+      "observedRegistry": "0x93dae8b0e730c861e66468a0ff109395190b7f5292da4a19a6f9515fd15c1841"
+    },
+    "failure": "The paired B1 profile installs the older registry without blockInHistory. All four runs stopped in deployGraph at scripts/nb2-t7/driver.ts:224. No vault, deposit or burn was created.",
+    "runs": {
+      "costs": {
+        "result": "blocked",
+        "targets": {
+          "transfer-600": {"transactions": 44, "gas": 390000000},
+          "transfer-600-split-1": {"transactions": 46, "gas": 395000000},
+          "split-20": {"transactions": 8, "gas": 50000000}
+        }
+      },
+      "custody": {"result": "blocked", "workload": "Rotation, eviction, replay refusals and competing payouts"},
+      "offline": {"result": "blocked", "workload": "transfer-600-split-1", "requestedSegments": 1026},
+      "issuer": {"result": "blocked", "workload": "UCT control before the plain and fee ERC20 cases"}
+    },
+    "missing": "A governed generation with the pinned registry is required. No cost, custody or catch-up measurements were obtained from the paired runs. The separate package observations above remain applicable to their own pins."
+  },
   "provisionalInputs": "Only the historical generations below feed release_nb2.py disposable_recovery. They retain the existing test-only pricing inputs from contracts e159bea91db54834aae2ce70e512c33c7f57d743 and wallet ef0f995b36d3c02105fab64fbf4231ee968234e2. The live observations above are not admission limits.",
   "generations": {
     "qualification-archive-costs": {

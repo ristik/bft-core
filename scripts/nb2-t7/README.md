@@ -53,10 +53,14 @@ after the lane stops.
 On the shared dev server, use a free private slot 2 and set `NB2_LANE_SLOT=2`.
 Slot 0 serves the public testnet. Avoid `wait` there because it tries slot 0
 first. The launcher takes its claim before starting MongoDB. The driver
-authenticates UTB history under the
-deployed genesis pin and waits for finalized B1 import of every required signer
-epoch before broadcasting a return. The resulting descriptors bind the
-imported-tip verifier and the wallet build.
+authenticates UTB history under the deployed genesis pin and waits for finalized
+B1 import of every required signer epoch before broadcasting a return. The
+resulting descriptors bind the imported-tip verifier and the wallet build.
+
+The current campaign pins require the governed registry with block history.
+The paired launcher starts the older registry. With these pins the driver
+stops at the registry check before deploying the vault. The historical pins
+and the governed package exercise different deployments.
 
 The smoke lane deploys the full production graph at K=64/B=16. It checks the T3/T4
 artifact hashes and the registry runtime, then binds the deployed runtime hashes in
