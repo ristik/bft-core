@@ -1914,7 +1914,8 @@ func (x *ConsensusManager) onProposalMsg(ctx context.Context, proposal *abdrc.Pr
 	}()
 	endCheck := trace.Phase("check")
 	defer x.handover.arrivesFrom(certificateProposal)()
-	if !x.recovery.InRecovery() && proposal.Block.Round < x.pacemaker.GetCurrentRound() {
+	joins := x.recovery.joins()
+	if !joins && proposal.Block.Round < x.pacemaker.GetCurrentRound() {
 		return fmt.Errorf("stale proposal for round %d from %s", proposal.Block.Round, proposal.Block.Author)
 	}
 	// verify signature on proposal (does not verify partition request signatures)
@@ -1947,14 +1948,14 @@ func (x *ConsensusManager) onProposalMsg(ctx context.Context, proposal *abdrc.Pr
 		}
 	}
 	// Check current state against new QC
-	if proposal.Block.Qc == nil && x.recovery.InRecovery() {
+	if proposal.Block.Qc == nil && joins {
 		if err := x.recovery.buffer(proposal, len(x.Validators())); err != nil {
 			return err
 		}
 		return x.tryJoin(ctx)
 	}
 	if proposal.Block.Qc != nil {
-		if err := x.checkRecoveryNeeded(proposal.Block.Qc); err != nil || x.recovery.InRecovery() {
+		if err := x.checkRecoveryNeeded(proposal.Block.Qc); err != nil || joins {
 			// A fixed schedule can identify the leader even without the parent.
 			switch x.leaderSelector.(type) {
 			case *leader.Weighted, *leader.RoundRobin:
@@ -3281,7 +3282,11 @@ func (x *ConsensusManager) voteAfterRecovery(ctx context.Context, prop *abdrc.Pr
 	voteMsg, err := x.safety.MakeVote(prop.Block, stateHash, x.blockStore().GetHighQc(), x.pacemaker.LastRoundTC())
 	if err != nil {
 		// wait for timeout, if others make progress this node will need to recover
-		return fmt.Errorf("failed to sign vote: %w", err)
+		err = fmt.Errorf("failed to sign vote: %w", err)
+		if errors.Is(err, ErrNotSafeToVote) { // a refusal by the safety rule, not a failed write
+			return admissionRefused(err)
+		}
+		return err
 	}
 	// the vote is stored like any other before it is sent (a vote that cannot be stored is not sent: the last vote restores the pacemaker after a
 	// restart, and the vote-store-before-send rule holds on the recovery path too). Upstream warns here and sends: MakeVote has advanced the voting

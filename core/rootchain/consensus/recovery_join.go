@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"time"
 
+	"github.com/unicitynetwork/bft-core/core/logger"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -18,7 +20,8 @@ const proposalBytes = 128 << 20
 
 type queuedProposal struct {
 	*abdrc.ProposalMsg
-	size int
+	size   int
+	failed bool // did not execute, not tried again
 }
 
 // The loop owns the queue. An evicted proposal still in a fetch counts
@@ -46,9 +49,9 @@ func (r *recoveryState) buffer(p *abdrc.ProposalMsg, members int) error {
 		return err
 	}
 	if len(raw) > share {
-		return fmt.Errorf("recovery proposal exceeds author share")
+		return nil // not kept; its certificate still sets the target
 	}
-	r.proposals = append(r.proposals, &queuedProposal{p, len(raw)})
+	r.proposals = append(r.proposals, &queuedProposal{ProposalMsg: p, size: len(raw)})
 	slices.SortStableFunc(r.proposals, func(a, b *queuedProposal) int {
 		return cmp.Compare(a.Block.Round, b.Block.Round)
 	})
@@ -81,7 +84,7 @@ func (x *ConsensusManager) nextProposal() (*queuedProposal, error) {
 	var refused error
 	for _, q := range r.proposals {
 		b := q.Block
-		if b.Epoch != x.trustBase.Load().Epoch || b.GetParentRound() < high || b.Qc != nil && x.checkRecoveryNeeded(b.Qc) != nil {
+		if q.failed || b.Epoch != x.trustBase.Load().Epoch || b.GetParentRound() < high || b.Qc != nil && x.checkRecoveryNeeded(b.Qc) != nil {
 			continue
 		}
 		leader, err := x.proposalLeader(b.Round, b.Qc)
@@ -100,12 +103,16 @@ func (x *ConsensusManager) nextProposal() (*queuedProposal, error) {
 
 // A missed proposal can supply the body a timeout or vote needed before
 // the first reply arrives. Handle one ready block in this ingress turn.
+// Without one, the timer, the requests and the target stay as they are.
 func (x *ConsensusManager) tryJoin(ctx context.Context) error {
 	r := x.recovery
-	if r.active == nil && r.currentTarget().trigger != nil {
-		return x.startJoin(ctx, &recoveryAnswer{done: make(chan error, 1)})
+	if r.active != nil || !r.joins() {
+		return nil
 	}
-	return nil
+	if q, refused := x.nextProposal(); q == nil {
+		return refused
+	}
+	return x.startJoin(ctx, &recoveryAnswer{done: make(chan error, 1)})
 }
 
 func (x *ConsensusManager) startJoin(ctx context.Context, answer *recoveryAnswer) error {
@@ -125,17 +132,13 @@ func (x *ConsensusManager) startJoin(ctx context.Context, answer *recoveryAnswer
 // returns through the loop so other events can run between executions.
 func (x *ConsensusManager) join(ctx context.Context, a *recoveryAnswer, err error) error {
 	r := x.recovery
+	var refused error
 	for {
-		q, refused := x.nextProposal()
-		if refused != nil {
-			r.Clear()
-			x.replayVoteBuffer(ctx)
-			return admissionRefused(refused)
-		}
-		if q == nil {
-			target := r.currentTarget()
-			if a.rank != 0 && target.trigger != nil && x.checkRecoveryNeeded(target.qc) == nil {
-				return x.finishInstalled(ctx, target.trigger, nil)
+		var q *queuedProposal
+		if q, refused = x.nextProposal(); q == nil {
+			// With the target's block held there is nothing left to recover, whatever opened the recovery.
+			if target := r.currentTarget(); x.checkRecoveryNeeded(target.qc) == nil {
+				return errors.Join(refused, x.finishInstalled(ctx, target.trigger, nil))
 			}
 			break
 		}
@@ -184,15 +187,20 @@ func (x *ConsensusManager) join(ctx context.Context, a *recoveryAnswer, err erro
 		}
 		if err != nil {
 			if errors.Is(err, storage.ErrPersistenceUncertain) {
+				r.startTimer()
 				return x.recoveryWriteError(err)
 			}
-			break
+			// A later proposal may not need this block. One that does finds its parent missing.
+			x.log.WarnContext(ctx, "buffered proposal not executed", slog.Uint64("round", b.Round), logger.Error(err))
+			q.failed = true
+			continue
 		}
 		r.proposals = slices.DeleteFunc(r.proposals, func(p *queuedProposal) bool { return p.Block.Round == b.Round })
 	}
 	x.dropStaleBufferedVotes()
-	r.m.Lock()
-	r.timer = time.NewTimer(recoveryRequestInterval)
-	r.m.Unlock()
-	return x.sendRecoveryBatch(ctx, r.retry(r.tick()))
+	r.startTimer()
+	if x.states.arriving(time.Now()) { // the timer asks again after the pause
+		return refused
+	}
+	return errors.Join(refused, x.sendRecoveryBatch(ctx, r.retry(r.tick())))
 }

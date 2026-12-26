@@ -134,6 +134,19 @@ func (rs *recoveryState) InRecovery() bool {
 	return rs.currentTarget().qc != nil
 }
 
+// Proposals join a recovery, except one towards this root's own lock.
+func (rs *recoveryState) joins() bool {
+	target := rs.currentTarget()
+	return target.qc != nil && !target.lock
+}
+
+// startTimer arms the retry timer again after a join stopped it.
+func (rs *recoveryState) startTimer() {
+	rs.m.Lock()
+	defer rs.m.Unlock()
+	rs.timer = time.NewTimer(recoveryRequestInterval)
+}
+
 func (rs *recoveryState) ToRound() uint64 {
 	return rs.currentTarget().qc.GetRound()
 }

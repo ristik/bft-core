@@ -2,8 +2,11 @@ package consensus
 
 import (
 	"context"
+	"crypto"
 	"crypto/sha256"
+	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -11,7 +14,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	testnetwork "github.com/unicitynetwork/bft-core/internal/testutils/network"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 )
@@ -132,7 +137,12 @@ func joinAcrossGap(t *testing.T, delay int) {
 	for range delay {
 		require.ErrorContains(t, root.onProposalMsg(t.Context(), c.advance()), "triggers recovery")
 	}
+	// No further request while a large answer is arriving.
+	root.states.arrival = time.Now()
+	net := root.net.(*testnetwork.MockNet)
+	requests := len(net.SentMessages(network.ProtocolRootStateReq))
 	deliverDelayed(t, root, state)
+	require.Len(t, net.SentMessages(network.ProtocolRootStateReq), requests)
 	require.True(t, root.recovery.InRecovery())
 	require.NotNil(t, root.recovery.tick())
 	require.Nil(t, root.pacemaker.GetVoted())
@@ -160,7 +170,8 @@ func TestRecoveryJoinAuthorShare(t *testing.T) {
 	}
 	require.LessOrEqual(t, total, 256)
 	large := &abdrc.ProposalMsg{Block: &drctypes.BlockData{Round: 33, Author: "first", Payload: &drctypes.Payload{}}, Signature: make([]byte, 256)}
-	require.ErrorContains(t, r.buffer(large, proposalBytes/256), "exceeds author share")
+	require.NoError(t, r.buffer(large, proposalBytes/256))
+	require.Less(t, r.proposals[len(r.proposals)-1].Block.Round, large.Block.Round)
 	require.Equal(t, "other", r.proposals[0].Block.Author)
 	add("first", proposalWindow+1)
 	require.Greater(t, r.proposals[0].Block.Round, uint64(1))
@@ -288,4 +299,266 @@ func TestRecoveryJoinDiscardsCanceledWork(t *testing.T) {
 		t.Fatal("the queued step was lost")
 	}
 	require.Nil(t, root.pacemaker.GetVoted())
+}
+
+func joinReplica(t *testing.T) (*anchorCluster, *ConsensusManager) {
+	t.Helper()
+	c := newAnchorCluster(t)
+	for range 5 {
+		c.advance()
+	}
+	last := c.proposals[len(c.proposals)-1]
+	for id, r := range c.replicas {
+		if id.String() != last.Block.Author {
+			t.Cleanup(func() { r.manager.recovery.Clear() })
+			return c, r.manager
+		}
+	}
+	t.Fatal("no other replica")
+	return nil, nil
+}
+
+func TestRecoveryJoinKeepsLockSearch(t *testing.T) {
+	c, root := joinReplica(t)
+	n := len(c.proposals)
+	ctx := t.Context()
+	require.NoError(t, root.requestRecovery(ctx, c.proposals[n-1].Block.Qc, true))
+	target := root.recovery.currentTarget()
+	// Admission is the ordinary one: this root has already voted in the round.
+	require.ErrorIs(t, root.onProposalMsg(ctx, c.proposals[n-2]), ErrAlreadyVotedForRound)
+	require.Equal(t, target, root.recovery.currentTarget())
+	require.Empty(t, root.recovery.proposals)
+	for id := range c.replicas {
+		if id != root.id {
+			require.NoError(t, root.onStateReq(ctx, &abdrc.StateRequestMsg{NodeId: id.String()}))
+			break
+		}
+	}
+}
+
+func TestRecoveryJoinFinishesAfterTimeout(t *testing.T) {
+	c := newAnchorCluster(t)
+	state := clone(t, c.pastTheFirstSuccessor())
+	root := restartedRoot(t, firstReplica(c.replicas))
+	defer root.recovery.Clear()
+	ctx := t.Context()
+	require.ErrorContains(t, root.onProposalMsg(ctx, c.proposals[len(c.proposals)-1]), "triggers recovery")
+	var p *abdrc.ProposalMsg
+	for range 3 {
+		p = c.advance()
+		require.ErrorContains(t, root.onProposalMsg(ctx, p), "triggers recovery")
+	}
+	require.True(t, root.pacemaker.AdvanceRoundTC(ctx, &drctypes.TimeoutCert{Timeout: &drctypes.Timeout{
+		Epoch: p.Block.Epoch, Round: p.Block.Round, HighQc: p.Block.Qc,
+	}}))
+	deliverDelayed(t, root, state)
+	_, err := root.blockStore().Block(p.Block.Round)
+	require.NoError(t, err)
+	require.Nil(t, root.pacemaker.GetVoted())
+	require.False(t, root.recovery.InRecovery())
+	require.Nil(t, root.recovery.tick())
+	next := c.advance()
+	require.NoError(t, root.onProposalMsg(ctx, next))
+	requireCurrentVote(t, root, next)
+}
+
+func TestRecoveryJoinSafetyRefusal(t *testing.T) {
+	t.Run("live", func(t *testing.T) {
+		c, root := joinReplica(t)
+		p := c.proposals[len(c.proposals)-1]
+		ctx := t.Context()
+		require.NoError(t, root.sendRecoveryRequests(ctx, p.Block.Qc))
+		root.pacemaker.AdvanceRoundTC(ctx, &drctypes.TimeoutCert{Timeout: &drctypes.Timeout{
+			Epoch: p.Block.Epoch, Round: p.Block.Round - 1, HighQc: c.proposals[len(c.proposals)-2].Block.Qc,
+		}})
+		root.onLocalTimeout(ctx)
+		require.NotNil(t, root.pacemaker.GetTimeoutVote())
+		root.frontier = &frontierSampler{}
+		err := root.onProposalMsg(ctx, p)
+		require.ErrorIs(t, err, ErrNotSafeToVote)
+		require.NotErrorIs(t, err, errRecoveryWrite)
+		require.False(t, root.frontier.faulted.Load())
+	})
+	t.Run("after installation", func(t *testing.T) {
+		f := newFollowup(t, 4, nil)
+		f.cm.frontier = &frontierSampler{}
+		f.ingress(f.proposal4())
+		err := f.cm.onStateResponse(f.ctx, f.state)
+		require.ErrorIs(t, err, ErrNotSafeToVote)
+		require.NotErrorIs(t, err, errRecoveryWrite)
+		require.False(t, f.cm.frontier.faulted.Load())
+		require.Empty(t, f.votes())
+	})
+}
+
+func TestRecoveryJoinTargetBeyondShare(t *testing.T) {
+	c := newAnchorCluster(t)
+	c.pastTheFirstSuccessor()
+	root := restartedRoot(t, firstReplica(c.replicas))
+	defer root.recovery.Clear()
+	// Use a small share to exercise the size boundary without a large allocation.
+	tb := *root.trustBase.Load()
+	tb.RootNodes = slices.Repeat(tb.RootNodes, 1024)
+	root.trustBase.Store(&tb)
+	for range 2 {
+		p := clone(t, c.advance())
+		p.Block.Payload.HandoffRecords = [][]byte{make([]byte, proposalBytes/len(tb.RootNodes))}
+		require.NoError(t, p.Sign(c.replicas[c.leader(p.Block.Round)].manager.safety.signer))
+		require.ErrorContains(t, root.onProposalMsg(t.Context(), p), "triggers recovery")
+		require.Equal(t, p.Block.Qc.GetRound(), root.recovery.ToRound())
+		require.Empty(t, root.recovery.proposals)
+		require.NotNil(t, root.recovery.tick())
+	}
+}
+
+// timedOutBlock is a proposal of round 3 which does not execute, and a state
+// which ends before the block of round 4.
+func timedOutBlock(t *testing.T) (*followup, *abdrc.ProposalMsg) {
+	t.Helper()
+	f := newFollowup(t, 2, func(state *abdrc.StateMsg, _ *drctypes.BlockData) {
+		state.Pending = state.Pending[:len(state.Pending)-1]
+	})
+	old := clone(t, f.block4)
+	old.Round--
+	// A quorum change without the validators' requests is refused on execution.
+	require.NotEmpty(t, f.state.CommittedHead.ShardInfo)
+	si := f.state.CommittedHead.ShardInfo[0]
+	old.Payload.Requests = []*drctypes.IRChangeReq{{Partition: si.Partition, Shard: si.Shard, CertReason: drctypes.Quorum}}
+	return f, f.signed(old, nil)
+}
+
+func TestRecoveryJoinContinuesAfterTimedOutBlock(t *testing.T) {
+	f, old := timedOutBlock(t)
+	f.ingress(old)
+	f.ingress(f.proposal4())
+	require.NoError(t, f.cm.onStateResponse(f.ctx, f.state))
+	_, err := f.cm.blockStore().Block(old.Block.Round)
+	require.Error(t, err)
+	require.False(t, f.cm.recovery.InRecovery())
+	require.Len(t, f.votes(), 1)
+	require.EqualValues(t, 4, f.cm.pacemaker.GetVoted().VoteInfo.RoundNumber)
+}
+
+func TestRecoveryJoinDoesNotRetryAFailedBlock(t *testing.T) {
+	c := newAnchorCluster(t)
+	state := clone(t, c.pastTheFirstSuccessor())
+	root := restartedRoot(t, firstReplica(c.replicas))
+	defer root.recovery.Clear()
+	ctx := t.Context()
+	require.ErrorContains(t, root.onProposalMsg(ctx, c.proposals[len(c.proposals)-1]), "triggers recovery")
+	// The block of the next round cannot be executed, so the later ones lack their parent.
+	bad := clone(t, c.advance())
+	bad.Block.Payload.PosControls = []drctypes.PosControl{validControl(bad.Block, sha256.Sum256([]byte("unavailable")))}
+	require.NoError(t, bad.Sign(c.replicas[c.leader(bad.Block.Round)].manager.safety.signer))
+	require.ErrorContains(t, root.onProposalMsg(ctx, bad), "triggers recovery")
+	require.ErrorContains(t, root.onProposalMsg(ctx, c.advance()), "triggers recovery")
+	fetched := make(chan struct{}, 4)
+	root.witnesses = func(context.Context, [32]byte, []peer.ID, int) ([]byte, error) {
+		fetched <- struct{}{}
+		return nil, errors.New("unavailable")
+	}
+	deliverDelayed(t, root, state)
+	require.True(t, root.recovery.InRecovery())
+	require.Len(t, fetched, 1)
+	net := root.net.(*testnetwork.MockNet)
+	requests := len(net.SentMessages(network.ProtocolRootStateReq))
+	tick := root.recovery.tick()
+	require.NotNil(t, tick)
+	require.NoError(t, root.onProposalMsg(ctx, bad))
+	require.Nil(t, root.recovery.active)
+	require.Len(t, net.SentMessages(network.ProtocolRootStateReq), requests)
+	require.Equal(t, tick, root.recovery.tick())
+}
+
+// failCommits is a store whose commits fail once armed.
+type failCommits struct {
+	storage.BoltDB
+	armed *bool
+}
+
+func (f failCommits) CommitBlock(b *storage.ExecutedBlock, recs []rootrecords.Record, cut *storage.CutEntry, obs []storage.ObservationInput) error {
+	if *f.armed {
+		return errors.New("disk full")
+	}
+	return f.BoltDB.CommitBlock(b, recs, cut, obs)
+}
+
+func (f failCommits) CommitBlockWithFreezes(b *storage.ExecutedBlock, recs []rootrecords.Record, cut *storage.CutEntry, obs []storage.ObservationInput, freezes []storage.FreezeEvidenceRef) error {
+	if *f.armed {
+		return errors.New("disk full")
+	}
+	return f.BoltDB.CommitBlockWithFreezes(b, recs, cut, obs, freezes)
+}
+
+func (f failCommits) CommitBlockWithHandoffCheckpoint(b *storage.ExecutedBlock, recs []rootrecords.Record, cut *storage.CutEntry, obs []storage.ObservationInput, freezes []storage.FreezeEvidenceRef, checkpoint []byte) error {
+	if *f.armed {
+		return errors.New("disk full")
+	}
+	return f.BoltDB.CommitBlockWithHandoffCheckpoint(b, recs, cut, obs, freezes, checkpoint)
+}
+
+func TestRecoveryJoinKeepsTimerAfterUncertainWrite(t *testing.T) {
+	c := newAnchorCluster(t)
+	state := clone(t, c.pastTheFirstSuccessor())
+	source := firstReplica(c.replicas)
+	root := restartedRoot(t, source)
+	defer root.recovery.Clear()
+	armed := false
+	faulty := failCommits{root.blockStore().GetDB().(storage.BoltDB), &armed}
+	bs, err := storage.NewFromCheckpoint(crypto.SHA256, source.oldHead, faulty, root.orchestration, root.log, storage.GenesisPins{}, storage.ProfileHandoff)
+	require.NoError(t, err)
+	root.storeRef.Store(bs)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	require.ErrorContains(t, root.onProposalMsg(ctx, c.proposals[len(c.proposals)-1]), "triggers recovery")
+	for range 3 {
+		require.ErrorContains(t, root.onProposalMsg(ctx, c.advance()), "triggers recovery")
+	}
+	require.NoError(t, root.acceptAnswer(ctx, &recoveryAnswer{state: state, done: make(chan error, 1)}))
+	armed = true
+	for err == nil && root.recovery.active != nil {
+		select {
+		case result := <-root.recovery.results():
+			err = root.finishFetch(ctx, result)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	require.ErrorIs(t, err, errRecoveryWrite)
+	require.True(t, root.recovery.InRecovery())
+	require.NotNil(t, root.recovery.tick())
+}
+
+func TestRecoveryJoinKeepsRequestsUntilReady(t *testing.T) {
+	c, root := joinReplica(t)
+	n := len(c.proposals)
+	ctx := t.Context()
+	last := c.proposals[n-1]
+	require.NoError(t, root.sendRecoveryRequests(ctx, last.Block.Qc))
+	net := root.net.(*testnetwork.MockNet)
+	before := len(net.SentMessages(network.ProtocolRootStateReq))
+	tick := root.recovery.tick()
+	target := root.recovery.currentTarget()
+	for range 10 {
+		require.NoError(t, root.onProposalMsg(ctx, c.proposals[n-3]))
+	}
+	require.Len(t, net.SentMessages(network.ProtocolRootStateReq), before)
+	require.Equal(t, tick, root.recovery.tick())
+	require.Equal(t, target, root.recovery.currentTarget())
+
+	// The leader can only be selected on the executed parent.
+	root.leaderSelector = struct{ Leader }{root.leaderSelector}
+	other := clone(t, last)
+	for id, replica := range c.replicas {
+		if id != root.id && id.String() != last.Block.Author {
+			other.Block.Author = id.String()
+			require.NoError(t, other.Sign(replica.manager.safety.signer))
+			break
+		}
+	}
+	_ = root.onProposalMsg(ctx, other)
+	require.Equal(t, target, root.recovery.currentTarget())
+	require.Equal(t, tick, root.recovery.tick())
+	require.Len(t, net.SentMessages(network.ProtocolRootStateReq), before)
 }
