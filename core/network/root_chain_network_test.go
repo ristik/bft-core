@@ -3,12 +3,14 @@ package network
 import (
 	"context"
 	"encoding/binary"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/peerstore"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/metric"
 
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/handshake"
@@ -28,7 +30,30 @@ func newRootIntakeFixture(t *testing.T) *rootIntakeFixture {
 	f.root, err = NewLibP2PRootChainNetwork(f.self, 10, time.Second, observability.Default(t))
 	require.NoError(t, err)
 	t.Cleanup(f.root.Close)
+	countRefusals(f.root)
 	return f
+}
+
+// refusalCounter counts what a network refuses, so that a test need not take a slow message for a refused one.
+type refusalCounter struct {
+	metric.Int64Counter
+	n atomic.Int64
+}
+
+func (c *refusalCounter) Add(ctx context.Context, n int64, options ...metric.AddOption) {
+	c.n.Add(n)
+	c.Int64Counter.Add(ctx, n, options...)
+}
+
+// countRefusals is called before any other host is connected to nw.
+func countRefusals(nw *LibP2PNetwork) { nw.refused = &refusalCounter{Int64Counter: nw.refused} }
+
+func refusals(nw *LibP2PNetwork) int64 { return nw.refused.(*refusalCounter).n.Load() }
+
+// queuedOrRefused waits until nw has queued (true) or refused (false) one more message than the given counts.
+func queuedOrRefused(t *testing.T, nw *LibP2PNetwork, queued int, refused int64) bool {
+	require.Eventually(t, func() bool { return len(nw.receivedMsgs) > queued || refusals(nw) > refused }, 20*time.Second, time.Millisecond)
+	return len(nw.receivedMsgs) > queued
 }
 
 // host connects another host to the root. send reports whether the root queued the message.
@@ -42,16 +67,9 @@ func (f *rootIntakeFixture) host(t *testing.T) (p *Peer, send func(msg any) bool
 		return err == nil
 	}, 20*time.Second, 50*time.Millisecond)
 	return p, func(msg any) bool {
-		before := len(f.root.receivedMsgs)
+		before, refused := len(f.root.receivedMsgs), refusals(f.root)
 		require.NoError(t, nw.Send(context.Background(), msg, f.self.ID()))
-		deadline := time.Now().Add(400 * time.Millisecond)
-		for time.Now().Before(deadline) {
-			if len(f.root.receivedMsgs) > before {
-				return true
-			}
-			time.Sleep(time.Millisecond)
-		}
-		return false
+		return queuedOrRefused(t, f.root, before, refused)
 	}
 }
 
@@ -126,7 +144,13 @@ func TestAnnouncedRequestsKeepNoValidatorOut(t *testing.T) {
 			require.NoError(t, err)
 		}
 	}
-	time.Sleep(200 * time.Millisecond)
+	require.Eventually(t, func() bool { // each has taken its first step or was refused
+		held := int64(0)
+		for _, b := range f.root.ingress {
+			held += b.Used()
+		}
+		return held/chargeStep+refusals(f.root) == 15
+	}, 20*time.Second, time.Millisecond)
 	require.True(t, fromValidator(requestMessage()))
 	large := requestMessage()
 	large.ZkProof = make([]byte, requestBytesPerValidator+1<<20) // beyond its own bytes: from the validators' common part

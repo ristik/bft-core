@@ -21,6 +21,7 @@ func senderTestShard(t *testing.T) *ShardNetwork {
 	n, err := NewShardNetwork(createPeer(t), observability.Default(t), DefaultShardNetworkOptions)
 	require.NoError(t, err)
 	t.Cleanup(n.Close)
+	countRefusals(n.LibP2PNetwork)
 	return n
 }
 
@@ -38,16 +39,9 @@ func certificateHost(t *testing.T, shard *ShardNetwork) (id peer.ID, send func()
 		return err == nil
 	}, 20*time.Second, 50*time.Millisecond)
 	return p.ID(), func() bool {
-		before := len(shard.receivedMsgs)
+		before, refused := len(shard.receivedMsgs), refusals(shard.LibP2PNetwork)
 		require.NoError(t, nw.Send(context.Background(), testCertResponse(t, nil), shard.self.ID()))
-		deadline := time.Now().Add(400 * time.Millisecond)
-		for time.Now().Before(deadline) {
-			if len(shard.receivedMsgs) > before {
-				return true
-			}
-			time.Sleep(time.Millisecond)
-		}
-		return false
+		return queuedOrRefused(t, shard.LibP2PNetwork, before, refused)
 	}
 }
 
