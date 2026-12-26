@@ -374,7 +374,7 @@ func (s *Store) putJournalCandidate(ctx context.Context, c Context, limits Journ
 	if err := limits.check(); err != nil {
 		return err
 	}
-	state, _, err := s.Load(ctx, c)
+	state, err := s.loadState(ctx, c)
 	if err != nil {
 		return err
 	}
@@ -422,7 +422,7 @@ func (s *Store) putJournalCandidate(ctx context.Context, c Context, limits Journ
 		w.ResultingQuality = len(resultTR.QualityPair) != 0
 	}
 	key := journalCandidateKey(v.Hash)
-	return s.db.Update(func(tx *bolt.Tx) error {
+	update := func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketName)
 		if !imageMatches(b, state.i) {
 			return ErrStale
@@ -436,7 +436,7 @@ func (s *Store) putJournalCandidate(ctx context.Context, c Context, limits Journ
 		if err := retainQualityPair(b, resultUC, resultTR); err != nil {
 			return err
 		}
-		jx, err := s.journalTx(tx, b)
+		jx, err := s.journalTxFor(pageFrom(ctx), tx, b)
 		if err != nil {
 			return err
 		}
@@ -644,12 +644,13 @@ func (s *Store) putJournalCandidate(ctx context.Context, c Context, limits Journ
 			return err
 		}
 		return s.at("before-candidate-commit")
-	})
+	}
+	return s.updateTx(ctx, update)
 }
 
-func (s *Store) appendJournalObservation(tx *bolt.Tx, pair *verifiedPair, dd [32]byte) error {
+func (s *Store) appendJournalObservation(tx *bolt.Tx, pair *verifiedPair, dd [32]byte, page *pageTx) error {
 	b := tx.Bucket(bucketName)
-	jx, err := s.journalTx(tx, b)
+	jx, err := s.journalTxFor(page, tx, b)
 	if err != nil {
 		return err
 	}
@@ -800,7 +801,7 @@ func (s *Store) BackfillJournalObservation(ctx context.Context, c Context, limit
 	if err := limits.check(); err != nil {
 		return err
 	}
-	state, _, err := s.Load(ctx, c)
+	state, err := s.loadState(ctx, c)
 	if err != nil {
 		return err
 	}
@@ -827,7 +828,7 @@ func (s *Store) BackfillJournalObservation(ctx context.Context, c Context, limit
 		if err != nil {
 			return err
 		}
-		_, _, err = s.CommitObservation(prepared)
+		_, _, err = s.commitObservation(prepared, pageFrom(ctx))
 		return err
 	}
 	rel, err := compareCumulativeObservations(state.i.observed.observation, o)
@@ -854,7 +855,7 @@ func (s *Store) BackfillJournalObservation(ctx context.Context, c Context, limit
 	if err != nil {
 		return err
 	}
-	return s.db.Update(func(tx *bolt.Tx) error {
+	update := func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketName)
 		if !imageMatches(b, state.i) {
 			return ErrStale
@@ -893,14 +894,20 @@ func (s *Store) BackfillJournalObservation(ctx context.Context, c Context, limit
 				return err
 			}
 		}
-		if err := s.appendJournalObservation(tx, pair, state.i.descriptorDigest); err != nil {
+		if err := s.appendJournalObservation(tx, pair, state.i.descriptorDigest, pageFrom(ctx)); err != nil {
 			return err
 		}
 		if len(nextControl) != 0 {
-			return s.at("before-observation-commit")
+			if err := s.at("before-observation-commit"); err != nil {
+				return err
+			}
+			if p := pageFrom(ctx); p != nil {
+				p.observe(pair, nextControl)
+			}
 		}
 		return nil
-	})
+	}
+	return s.updateTx(ctx, update)
 }
 
 // LoadJournal verifies every retained byte against the caller's configured origin and root trust.

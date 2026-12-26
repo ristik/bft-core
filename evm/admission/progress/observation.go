@@ -265,7 +265,7 @@ func (s *Store) PrepareObservation(ctx context.Context, c Context, o rootinput.V
 		}
 		return PreparedObservation{}, 0, ErrContext
 	}
-	st, _, err := s.Load(ctx, c)
+	st, err := s.loadState(ctx, c)
 	if err != nil {
 		return PreparedObservation{}, 0, err
 	}
@@ -337,11 +337,26 @@ func imageMatches(b *bolt.Bucket, i *durableImage) bool {
 // CommitObservation rechecks exact CAS bytes even for duplicate/stale no-ops. It returns the current
 // durably accepted observation, never the stale incoming pair.
 func (s *Store) CommitObservation(p PreparedObservation) (rootinput.VerifiedObservationV2, ObservationOutcome, error) {
+	return s.commitObservation(p, nil)
+}
+
+func (s *Store) commitObservation(p PreparedObservation, page *pageTx) (rootinput.VerifiedObservationV2, ObservationOutcome, error) {
 	if p.p == nil || p.p.store != s {
 		return rootinput.VerifiedObservationV2{}, 0, ErrStale
 	}
 	pr := p.p
 	if !pr.mutates {
+		if page != nil {
+			if pr.quality != nil {
+				if err := retainQualityPair(page.b, pr.quality.observation.Certificate(), pr.quality.observation.TechnicalRecord()); err != nil {
+					return rootinput.VerifiedObservationV2{}, 0, err
+				}
+			}
+			if !imageMatches(page.b, pr.before) {
+				return rootinput.VerifiedObservationV2{}, 0, ErrStale
+			}
+			return pr.current.observation, pr.outcome, nil
+		}
 		// An equivalent or older authorization can repair an absent preimage
 		// without changing the observation cursor. Avoid writes for repeats.
 		if pr.quality != nil {
@@ -375,7 +390,7 @@ func (s *Store) CommitObservation(p PreparedObservation) (rootinput.VerifiedObse
 		}
 		return pr.current.observation, pr.outcome, nil
 	}
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.updatePage(page, func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketName)
 		if !imageMatches(b, pr.before) {
 			return ErrStale
@@ -390,7 +405,7 @@ func (s *Store) CommitObservation(p PreparedObservation) (rootinput.VerifiedObse
 		// reopening Store without calling EnableJournal. The marker, not process memory, governs
 		// the durable observation contract.
 		if b.Get(journalMetaKey) != nil {
-			if err := s.appendJournalObservation(tx, pr.current, pr.before.descriptorDigest); err != nil {
+			if err := s.appendJournalObservation(tx, pr.current, pr.before.descriptorDigest, page); err != nil {
 				return err
 			}
 		} else if s.journal {
@@ -400,6 +415,9 @@ func (s *Store) CommitObservation(p PreparedObservation) (rootinput.VerifiedObse
 	})
 	if err != nil {
 		return rootinput.VerifiedObservationV2{}, 0, err
+	}
+	if page != nil {
+		page.observe(pr.current, pr.next)
 	}
 	return pr.current.observation, pr.outcome, nil
 }
