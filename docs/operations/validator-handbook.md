@@ -10,6 +10,8 @@ Use disposable test keys and test UCT only. Confirm the pins below against the o
 
 [Network identity and RPC check](testnet/TESTER.md#public-testnet-current-generation) · [Release manifest](https://pos.staging.unicity.network/release/manifest.json) · [Signed history](https://pos.staging.unicity.network/api/v1/trustbases) · [Checkpoint catalog](https://pos.staging.unicity.network/release/checkpoints/index.json) · [Manual installation](#1-install-the-release)
 
+The next generation, regen13, is not live yet. The instructions and values on this page are for regen12 unless a paragraph says regen13. See [From regen12 to regen13](testnet/UPGRADE-REGEN13.md) and [Seats, stake and service on regen13](#seats-stake-and-service-on-regen13).
+
 ## Quick start with the validator container
 
 Use a Linux amd64 Docker host with Bash, Python 3.11 or later, curl, jq and GNU coreutils. Forward the root and shard P2P ports (TCP 27652 and 29252) if the host is behind a router. Keep the operator, execution and Engine API listeners on loopback. The image uses the host network. Check that the ports are free before starting.
@@ -670,6 +672,8 @@ Check the new local epoch with the same round-info request. Repeat only after on
 
 ## 4. Apply, stake and join
 
+On regen13 the application commands are the same, but seats are filled and vote weights are set differently. Read [Seats, stake and service on regen13](#seats-stake-and-service-on-regen13) before you bond.
+
 The public `vr-pos16` profile has minimum, target and maximum committee sizes of 4, 5 and 16. The [deployment](https://pos.staging.unicity.network/release/vr-deployment.json) sets `standingConsent` to `true`. Container operators use [join](#join-and-check-activation). The steps below describe what that command does and how to operate the components manually.
 
 Use a fresh root signing key for every root history. Never bring a root key from an earlier generation or reset, whether you enroll now, join later or rotate. Post-term evidence charges a quorum seal from its signed bytes, and those bytes bind the network but not the root genesis. A seal your old key signed in another history that shares the network would therefore be chargeable here ([D5 §2.1](../design/d5-accountability-retirement-inbox.md#21-post-term-seal-offence-1297)). The release ships the retired root key hashes as `retired-root-keys.json`. `apply` and `rotate` read `release/retired-root-keys.json` under the validator home by default and refuse a configured root key on the list. A release of a first generation has no list, and then there is nothing to check. `--retired-root-keys FILE` names another list, and `--no-retired-root-keys` skips the shipped one.
@@ -806,6 +810,8 @@ Wait for the local shard to activate the same root epoch. If the shard needs to 
 **PoA special case.** Use the same setup and `validator apply` without the bond, withdrawal or P85 steps. The Foundation multisig admits the application after both governance delays. Wait for the candidate to include you and follow the same certified handoff, enrollment and session procedure. Ask the Foundation about a parked application or use `ubft validator rejoin` if still eligible.
 
 ## 5. Validate, monitor and upgrade
+
+On regen13 the status output has additional fields. See [Status on regen13](#status-on-regen13).
 
 ```bash
 ubft validator status --custody "$CUSTODY"
@@ -980,6 +986,8 @@ if a local view cannot establish whether the chain is still advancing.
   a seat or trigger downtime slashing. If the proposed members cannot meet
   both readiness thresholds, the incumbent committee remains in force.
 
+The previous paragraph's statement about missed turns and signatures applies to regen12. On regen13 they can cost a seat, without slashing. See [Removal and return](#removal-and-return).
+
 For a healthy PoS election module, `thresholds()` reports both the certified
 progress and UC-time floors. Governance policy proposals leave that cadence
 fixed. The PoA governance flow can schedule `ForceRemove` for an unavailable
@@ -1055,6 +1063,8 @@ without an operator, once a progress deadline has passed.
   in the [event catalogue](monitoring/events.md).
 
 ## 6. Exit and retire
+
+On regen13 an exit can wait for several elections. See [Leaving](#leaving).
 
 ```bash
 ubft validator exit --dry-run
@@ -1215,6 +1225,144 @@ if [[ "$MATURITY_LOT" =~ ^[0-9]+$ && ${#RETIREMENT} -eq 192 && ${RETIREMENT:63:1
 fi
 ubft validator status --custody "$CUSTODY" --sample 0 | grep '^clock'
 ```
+
+## Seats, stake and service on regen13
+
+Regen13 is not live yet. These rules do not apply to regen12. Values written as `<regen13 ...>` are not yet known.
+
+### Seats and elections
+
+A regen13 committee has 4 to 16 seats.
+
+**When elections happen** (`<regen13 election cadence>`):
+
+1. Both a number of root rounds and an amount of certified time must have passed.
+2. Each is counted from the later of the last committee change that took effect and the last election evaluation.
+3. A handoff that is still open, or registry records still waiting to be applied, can delay it.
+
+**Who gets a seat:**
+
+1. Eligible applicants are ordered by their whole remaining stake, largest first. Equal stakes are ordered by how long the application, with its consent, has been complete, and then by the lower identity number.
+2. They are tried in that order. A change that the rules do not permit is skipped, so a free seat can stay empty.
+3. Changing your stake, keys or consent, or losing eligibility, puts you at the back.
+4. When all 16 seats are taken and no member is unreliable or leaving, an applicant with strictly more stake can replace the reliable member with the smallest stake (the highest identity number if several are equal). The replaced validator stays an applicant.
+
+**Limits:**
+
+- In a regular election at most a quarter of the seats can leave, and at most a quarter can arrive. The quarter is of the smaller of the old and new committee, rounded down: one seat for committees of 4 to 7. A change that moves too much voting weight at once is also refused.
+- A newcomer has no service record. If it would bring more unproven voting weight than the committee can tolerate, it is not admitted.
+- If a new committee expires because not enough of it got ready, all newcomers in it are skipped at the next election evaluation. One validator that is not ready does not cause this if the others are enough.
+- There are 20 places for seated members and complete applications together. When they are full, a new application with strictly more stake takes the place of the smallest unseated one (the latest first if equal). Otherwise it is refused. Seated members, and applications that are part of an election result still in progress, keep their places. Losing a place does not move your funds or change your exit duties. When you complete an application again, your waiting time starts anew.
+
+### Stake and votes
+
+- Stake must be at least `<regen13 minimum stake>` (100 UCT, one bond unit, in the current package).
+- All your stake stays locked and counts for the applicant order. Only whole 100 UCT units count as votes.
+- Votes count in both the root chain and the EVM chain. No validator holds more than a quarter of them, so with four seats all votes are equal. Large totals are scaled down to at most 65,536 votes, and the quarter limit is applied again.
+- You bond once, as one lot. You cannot top it up later, so choose the amount before you apply.
+- The container's `join` bonds 100 UCT. To bond more, add `--bond <UCT>`, a multiple of 100. This is for a new identity only, and you can change the amount only until `join` starts to apply. With a manual installation, add `--bond <amount in base units>` to the application commands of [section 4](#4-apply-stake-and-join) and use the same amount on every retry.
+
+**Planned change, not final:**
+
+- Only up to 200 UCT of a validator's stake would count as votes. The minimum bond stays 100 UCT.
+- Stake above that would still help to get and keep a seat, and all of it could still be slashed.
+- A new validator could start with one vote and get the second later.
+- A validator with two votes might have to wait before leaving, until there is enough other stake.
+
+### How service is measured
+
+The network uses only certified data. Nothing needs to be renewed or submitted. These are the test network's numbers.
+
+**Votes** (is your root vote included in certificates):
+
+1. A full window of 8 certificates per seat is needed (32 with four seats).
+2. Each validator that collected at least 4 of them has its own inclusion rate for you.
+3. Votes are reliable if collectors with more than half of all voting weight each show at least 7/8. They are unreliable if collectors with more than half show at most 1/2. A vote that arrives too late to be included counts as missing.
+
+**Leader turns** (root leader, and proposing EVM blocks; counted separately, up to the last 8 scored turns of each):
+
+- Reliable: at least 4 turns and at least 7/8 successful.
+- Unreliable: at least 4 **missed** turns and at most half successful. For example, 2 successes in 4 turns is neither.
+- An empty EVM block counts as success.
+- A missed root turn counts against you only if the validators who saw the misses together exceed the voting weight that may be faulty. When several turns in a row are skipped, only the last one is scored as missed, and none after a gap longer than four times the committee size plus four.
+
+Reliable service needs all three to be reliable. One unreliable duty is enough for poor service.
+
+### Removal and return
+
+At an election the first case that applies decides what can happen:
+
+1. **Hold.** If the reliably serving validators have half of the voting weight or less, for example during a network-wide slowdown, the membership is not changed.
+2. **Repair.** A validator is silent if it has poor service, none of its votes were included in a full window, it had no successful leader turn and at least 4 EVM turns. If the silent validators have used up so much of the fault margin that what is left is smaller than the smallest member's vote weight, only silent validators can be removed, with at most one replacement each. The committee does not grow, and it can stay unchanged if no permitted change exists.
+3. **Regular.** Removals that are mandatory or already scheduled come first. Then silent validators, largest vote weight first. Then at most one other validator with poor service. A removal that the limits do not permit waits.
+
+**What removal means:**
+
+- Your stake is not slashed. Your bond and earned rewards stay subject to the usual custody and waiting rules.
+- Your application and standing consent are cancelled when the removal takes effect.
+- You wait two election intervals after your first removal for poor service, four after the second and eight after each later one. The count never resets. The wait starts when the removal takes effect and must pass both in root rounds and in certified time.
+- Then you need a new application. Nothing restores it automatically.
+- A proposal that fails, a recovery, or being replaced by a larger stake starts no waiting period.
+
+**Returning with the same identity:** you keep your identity, keys and stake. Keep the authority running the whole time, because your EVM key exists only there.
+
+A validator excluded for proven double signing can never return. It can only [leave](#leaving): run `docker exec unicity-node ubft-validator exit --yes`, and after the waiting period `docker exec unicity-node ubft-validator exit --claim --yes` (manual installation: `ubft validator exit`, then `ubft validator claim`).
+
+1. Find and fix the cause of the poor service. Start the node again and let it catch up.
+2. Check the status. `nextStep` shows the root progress and the certified time from which you can return. Both must have passed.
+
+   ```bash
+   docker exec unicity-node ubft-validator status
+   ```
+
+3. Apply again.
+
+   ```bash
+   docker exec unicity-node ubft-validator join --yes
+   ```
+
+   With a manual installation, run `ubft validator apply` with the same options as when you joined. If it refuses because your shard node only follows, add `--follower-until-elected`, and restart the node as a validator once you are elected.
+
+   If you run it too early, it sends nothing and shows the same two values.
+4. The command offers your unchanged keys again and renews your application. You pay only gas, with no new bond. If it is interrupted, run it again.
+5. You are now an applicant like any other. In the container, the node starts signing again by itself when you are elected. `join` waits until your validator can vote again. You can stop it and run it again.
+
+The command can stop and ask for `--resume-paused`. It does so if you or a duty key paused the validator, or if it cannot read the full history of your consent. The second case is likely for a genesis validator at its first return. Add the option only if nobody paused the validator on purpose, or if you now want to end that pause:
+
+```bash
+docker exec unicity-node ubft-validator join --yes --resume-paused
+```
+
+If the authority was restarted or lost, its key is gone. Wait until the waiting period has passed; before that, recovery refuses and prepares nothing. Then follow [Authority loss](#authority-loss), use `ubft-validator recover --yes` instead of `join`, and follow the steps it prints. You keep the identity and stake and get a new EVM key.
+
+### Leaving
+
+The commands are the same as on regen12: see [Retire and stop](#retire-and-stop) and [section 6](#6-exit-and-retire).
+
+- Asking to exit does not remove a seated validator. Its duties, consent and locked stake stay until an election accepts the departure.
+- A regular election handles exits after removals for poor service, in the order requested. It can be delayed by Hold, by a repair election or by the limits, for example when a committee of four has no applicant to take your place.
+- A pending exit does not protect you from removal for poor service.
+- If you are not seated, asking to exit cancels your application at once.
+- Keep your nodes running and serving until `exit --check-stop` succeeds, and complete the usual retirement and claim steps.
+
+### Status on regen13
+
+```bash
+ubft validator status --custody "$CUSTODY" --quality-profile 1
+```
+
+The container's `ubft-validator status` includes the same data under `quality`, and adds `generation`, `rootProgress`, `rootCommitted`, `shardProgress` and `qualityPair`. In addition to the regen12 fields, the text output shows:
+
+| Line | Meaning |
+| --- | --- |
+| `quality profile 1, ... caught up, acknowledged` | Whether the registry is up to date and the installed committee is acknowledged. |
+| `seat N generation G: votes, raw, principal` | N is the member's identity number. `votes` is its final vote weight. `raw` is its whole bond units after the first quarter cap, before scaling. `principal` is its full locked stake in base units. |
+| `regular ... due progress, UC time` | The election interval and the earliest next election. |
+| `offer N generation G: eligible, removals, eligible progress, UC time, defer next, exit pending` | Your application: how often you were removed, when a waiting period ends, whether you are skipped once, and whether an exit is pending. `eligible true` alone is not enough: both waiting times must have passed, with no skip or pending exit, and the election must permit the change. A missing line does not mean zero removals. |
+| `last assessment N (current or historical): mode, outcome, reason` | The latest election evaluation; `current` means it concerns the committee and epochs installed now. Mode is `Hold`, `Routine` or `EmergencyRepair`. Outcome 2 means a new committee was reserved, not that it has taken over. Outcome 3 means the present committee stays. Reason: 0 reserved, 1 held, 2 no change needed, 3 no permitted change, 4 the reservation failed. |
+| `root epoch, shard epoch, assignment, origin, observation round, assessment age, seats, samples, collector weight` | The line below it: what was evaluated, the origin of the data and the round it was observed in, and how long ago the evaluation ran (not the age of the data). |
+
+In JSON these are `quality.seats`, `quality.identityOffer` and `quality.lastAssessment`. In the container, the top-level `seat` is your position in the committee, counted from 1, and the top-level `generation` describes the release. Your custody generation is `quality.identityOffer.generation`. Status does not show your own service counts. Watch your node's metrics, logs and `lastSignedUC`. The `parked` line of regen12 does not appear on regen13.
 
 ## Missed admission
 

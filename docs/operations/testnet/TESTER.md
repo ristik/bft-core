@@ -23,6 +23,8 @@ There is a single aggregator, and the root trusts its signature: it does not ver
 
 Compare the [validator announcement](https://pos.staging.unicity.network/release/validator-container/announcement.json), [public manifest](https://pos.staging.unicity.network/release/manifest.json) and [NB2 release digest](https://pos.staging.unicity.network/release/SHA256SUMS) with the operator’s authenticated announcement. Stop on any mismatch. After a reset, obtain fresh pins and add a new wallet profile with the generation-specific RPC above.
 
+The next generation, regen13, is not live yet. It will start from an empty chain with a new chain ID: see [From regen12 to regen13](UPGRADE-REGEN13.md#developers).
+
 ## 1. Check that the endpoint is the published network
 
 Run from the bft-core checkout.
