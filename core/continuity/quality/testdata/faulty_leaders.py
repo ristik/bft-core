@@ -87,8 +87,14 @@ class Epoch:
             if result:
                 kept = [x for x in kept if x[1] is not None]
             kept.append((k, result))
-            kept = kept[-self.window:]
+            # Up to eight turns that wait for a trial are kept besides the window.
+            last = max((j + 1 for j, x in enumerate(kept) if x[1] is not None), default=0)
+            kept = kept[:last][-self.window:] + kept[last:][-8:]
         kept = [x for x in kept if x[0] >= len(self.turns) - 2 * len(self.ids) * self.window]
+        if not self.health[i][0]:                       # it votes: only a failed trial confirms them
+            while kept and kept[-1][1] is None:
+                kept.pop()
+        kept = kept[-self.window:]
         return len(kept), sum(1 for x in kept if x[1])
 
 

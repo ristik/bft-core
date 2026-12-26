@@ -292,7 +292,11 @@ func (s *State) expire(root bool) {
 		if root {
 			s.turns[i].root = trimTurns(s.turns[i].root, lowerSlot(s.rootSlot, h), 2*l)
 		} else {
-			s.turns[i].evm = trimTurns(s.turns[i].evm, lowerSlot(s.evmSlot, h), l)
+			// The turns waiting for a trial mustn't push out results.
+			evm := trimTurns(s.turns[i].evm, lowerSlot(s.evmSlot, h), l+maxPassed)
+			k := scored(evm)
+			first, waiting := max(0, k-l), max(k, len(evm)-maxPassed)
+			s.turns[i].evm = append(evm[first:k:k], evm[waiting:]...)
 		}
 	}
 }
@@ -357,7 +361,8 @@ func (s *State) Summary(shardEpoch, observationRound uint64) Summary {
 		root := s.turns[i].root
 		root = root[max(0, len(root)-l):]
 		row.RootTurns = uint8(len(root))
-		row.EVMTurns = uint8(len(s.turns[i].evm))
+		evm := s.countedEVM(i, l)
+		row.EVMTurns = uint8(len(evm))
 		var seen [MaxMembers]bool
 		for _, t := range root {
 			if t.success {
@@ -367,7 +372,7 @@ func (s *State) Summary(shardEpoch, observationRound uint64) Summary {
 				row.NextCollectorWeight += uint32(a.weights[t.nextCollector])
 			}
 		}
-		for _, t := range s.turns[i].evm {
+		for _, t := range evm {
 			if t.success {
 				row.EVMSuccesses++
 			}
@@ -469,7 +474,7 @@ func readRootTurns(r *reader, n, l int, counter, horizon uint64, seen map[uint64
 }
 
 func readEVMTurns(r *reader, l int, counter, horizon uint64, seen, passed map[uint64]bool) []turn {
-	size := r.array(l)
+	size := r.array(l + maxPassed)
 	if r.err != nil {
 		return nil
 	}
@@ -494,6 +499,9 @@ func readEVMTurns(r *reader, l int, counter, horizon uint64, seen, passed map[ui
 		}
 		kind[t.slot] = true
 		out[i] = t
+	}
+	if k := scored(out); k > l || size-k > maxPassed {
+		r.fail(ErrBounds)
 	}
 	return out
 }

@@ -233,6 +233,77 @@ func TestDeadMemberIsJudgedInTheSameSlot(t *testing.T) {
 	}
 }
 
+// A member that votes and works again after two failures must not look like
+// poor service while it waits for its trial, although it got no turn to show it.
+func TestTurnsWaitingForATrialAreNotHeldAgainstAVoter(t *testing.T) {
+	s, err := NewState(TestProfile, 1, assignmentFor(t, 4))
+	require.NoError(t, err)
+	r := newTurnTrace(t, s)
+	row := func() [2]uint8 {
+		row := s.Summary(1, 1).Rows[1]
+		return [2]uint8{row.EVMTurns, row.EVMSuccesses}
+	}
+	until := func(done func() bool, kind Resolution) {
+		for !done() {
+			if r.leader == 2 {
+				r.resolve(kind)
+			} else {
+				r.resolve(Block)
+			}
+		}
+	}
+	until(func() bool { return row()[1] == 8 }, Block)
+	until(func() bool { return s.health[1].failed == 2 }, Timeout)
+	require.Equal(t, [2]uint8{8, 6}, row())
+	until(func() bool { return s.health[1].passed == 2 }, Timeout)
+	require.Equal(t, [2]uint8{8, 6}, row(), "nothing new is known about it")
+	for k := range 8 {
+		r.root(uint64(1+2*(k%2)), allBut(s.assignment, 2))
+	}
+	r.root(4, allBut(s.assignment, 2))
+	require.True(t, s.health[1].absent)
+	require.Equal(t, [2]uint8{8, 4}, row(), "without votes they count at once")
+	r.root(1, allBut(s.assignment))
+	require.Equal(t, [2]uint8{8, 6}, row(), "and no longer after its next vote")
+
+	s.health[1] = health{failed: 2, passed: 2}
+	until(func() bool { return s.health[1].failed == 3 }, Timeout)
+	require.Equal(t, [2]uint8{8, 3}, row(), "the failed trial confirms the two turns before it")
+	until(func() bool { return s.health[1].passed == 4 }, Timeout)
+	require.Equal(t, [2]uint8{8, 3}, row())
+	until(func() bool { return s.health[1].failed == 0 }, Block)
+	require.Equal(t, [2]uint8{7, 4}, row(), "a success deletes all of them")
+}
+
+// A member that votes but whose EVM is dead still gets enough evidence for its
+// removal: at its fifth own turn in the short window, at the 37th in the long one.
+func TestDeadEVMOfAVoterIsJudgedAfterAFailedTrial(t *testing.T) {
+	a := assignmentFor(t, 7)
+	for profile, want := range map[Profile]int{TestProfile: 5, MainProfile: 37} {
+		_, q, _ := profile.limits()
+		s, err := NewState(profile, 1, a)
+		require.NoError(t, err)
+		r := newTurnTrace(t, s)
+		reached := 0
+		for own := 0; own < want+20; {
+			if r.owner() == 3 {
+				own++
+			}
+			kind := Block
+			if r.leader == 3 {
+				kind = Timeout
+			}
+			r.resolve(kind)
+			if poor := int(s.Summary(1, 1).Rows[2].EVMTurns) >= q; poor && reached == 0 {
+				reached = own
+			} else {
+				require.Equal(t, reached != 0, poor, "own turn %d", own)
+			}
+		}
+		require.Equal(t, want, reached)
+	}
+}
+
 func TestSuccessDeletesPassedOverTurns(t *testing.T) {
 	s, err := NewState(TestProfile, 1, assignmentFor(t, 4))
 	require.NoError(t, err)
@@ -244,7 +315,8 @@ func TestSuccessDeletesPassedOverTurns(t *testing.T) {
 		}
 		r.resolve(kind)
 	}
-	require.EqualValues(t, 4, s.Summary(1, 1).Rows[1].EVMTurns, "two failures and two turns passed over")
+	require.EqualValues(t, 2, s.Summary(1, 1).Rows[1].EVMTurns, "two failures")
+	require.Len(t, s.turns[1].evm, 4, "and two turns passed over")
 	for r.leader != 2 {
 		r.resolve(Block)
 	}

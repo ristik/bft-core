@@ -128,7 +128,8 @@ passed over and the count of failures starts again.
 
 All roots decide this from the same agreed record, and it carries over to the next epoch for members with the same IDs and keys. The
 root logs `EVM round N: validator X is passed over, Y leads`. In the validator summary, turns passed over count as turns without
-success until the next success, so a dead validator is replaced as soon as if it had lost them all.
+success at once if the validator's root votes are missing, so a dead validator is replaced as soon as if it had lost them all. If it
+votes, they count only when its next trial has failed too. The next success deletes them.
 
 **Measured range.** In private four- and sixteen-root trials with 1,500 warm rounds per case, the 3 s timer
 had no false timeout at 0 or 150 ms one way, with one distant root or all links delayed, 10% normal jitter

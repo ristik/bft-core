@@ -310,7 +310,7 @@ func TestInvalidEventsLeaveStateUntouchedAndOverflowRefused(t *testing.T) {
 	require.Equal(t, before, s.Encode())
 }
 
-// The largest state: full windows of sixteen members, counters at the end of
+// The largest state: full windows of sixteen members and turns that wait for a trial, counters at the end of
 // their range.
 func TestServiceStateSizeLimit(t *testing.T) {
 	a := assignmentFor(t, MaxMembers)
@@ -324,16 +324,22 @@ func TestServiceStateSizeLimit(t *testing.T) {
 		age--
 		m := &s.turns[age%MaxMembers]
 		m.root = append(m.root, turn{slot: s.rootSlot - age, success: age%3 == 0, nextCollector: uint8(age / 16 % 16)})
-		if age < 1024 {
+		if age >= 128 && age < 1152 {
 			m.evm = append(m.evm, turn{slot: s.evmSlot - age, success: age%5 == 0})
 		}
 	}
+	// All but the leader of the last turn wait for a trial.
+	for age := uint64(120); age > 0; age-- {
+		m := &s.turns[1+age%15]
+		m.evm = append(m.evm, turn{slot: s.evmSlot - age, passed: true})
+	}
+	s.turns[0].evm = append(s.turns[0].evm[1:], turn{slot: s.evmSlot})
 	for i := range s.health {
 		s.health[i] = health{absent: true, failed: maxFailed, passed: maxPassed}
 	}
 	s.passedOver = 0xf800
 	raw := s.Encode()
-	require.Len(t, raw, 24_791)
+	require.Len(t, raw, 26_111)
 	require.Less(t, len(raw), MaxServiceBytes)
 	got, err := DecodeState(raw, MainProfile, math.MaxUint64, a)
 	require.NoError(t, err)

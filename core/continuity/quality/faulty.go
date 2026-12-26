@@ -80,6 +80,28 @@ func (s *State) scoreTurn(member uint8, success bool) {
 	s.turns[member].evm = kept
 }
 
+// scored is the number of entries up to the member's last own result. Those
+// after it are turns passed over that wait for the next trial.
+func scored(evm []turn) int {
+	k := len(evm)
+	for k > 0 && evm[k-1].passed {
+		k--
+	}
+	return k
+}
+
+// countedEVM returns the EVM turns that the election counts. Turns passed over
+// are not held against a member that votes until its next trial has failed too:
+// it may have recovered long ago. Without votes they count at once, so that a
+// dead member is replaced as soon as if it had lost them all.
+func (s *State) countedEVM(member, limit int) []turn {
+	evm := s.turns[member].evm
+	if !s.health[member].absent {
+		evm = evm[:scored(evm)]
+	}
+	return evm[max(0, len(evm)-limit):]
+}
+
 // PassOver decides who is passed over for the EVM turn that is authorized
 // next and belongs to the given member by the fixed order. The decision stays
 // in the state until the next one, so that a restored root can check the leader.
