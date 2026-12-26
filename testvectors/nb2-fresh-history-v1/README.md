@@ -10,6 +10,7 @@ The formats are in [the specification](../../docs/design/nb2-fresh-seals-block-h
 | `lineage.json` | Bridge evidence of protocol 11 for the ordinary verifier, and the same lineage as one `run` packet: each seal of a lineage made old in turn, and the deposit receipt by certificate and by path, native and ERC20. |
 | `recovery.json` | Sessions of `run` across epoch switches, single `run` calls (opcodes against the root allocation, missing pages, predecessor receipts, the largest root operation), `advanceGaps`, and `redeemRecovered` with the vault's state before and after. |
 | `wallet.json` | Section 5: epoch records proven from EVM state, tokens received, what a wallet does with a return around a switch, and replaced proofs in partitions of one, eight and nine shards. |
+| `trust-bases.json` | The signed trust-base history behind the registries of the three files above, one release bundle a tip. A wallet verifies the certificates of a case against the bundle of its tip. |
 | `transcripts/` | The cases of the [v1.1 transcripts](../nb2-continuation-v1.1/transcripts) once more, with version 0x0102 and in the same layout: long lineages, split siblings, shared claims, the refusals, gap runs and settlements. Every receipt is by certificate and every seal of the two newest epochs. |
 
 Hex has no `0x` prefix. Words are 32-byte storage words at the registry's address, and a word that isn't listed is zero.
