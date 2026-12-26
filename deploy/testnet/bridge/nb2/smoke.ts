@@ -169,7 +169,9 @@ async function issuerReturn(reader: EvmReader, gatewayAgg: GatewayAggregator, ag
   assert.equal((await mint(wallet, 'coin')).amount, amount);
   const recipient = randomBytes(20);
   const policy = payerPolicy(wallet);
-  await burn(wallet, 'coin', recipient, undefined, policy, join(work, 'issuer.private.json'));
+  await burn(wallet, 'coin', recipient, undefined, policy, join(work, 'issuer.private.json'), price => {
+    console.error(price.marketFeeDisclosure);
+  });
   const record = await wallet.returnRecord('coin');
   const ordinary = record.recovery?.ordinary;
   assert(ordinary, 'the immediate return must fit the batch profile');
