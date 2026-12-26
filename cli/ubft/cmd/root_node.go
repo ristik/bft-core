@@ -699,9 +699,8 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 	if flags.HandoffProfile || flags.PosDeploymentFile != "" || flags.VRDeploymentFile != "" {
 		// the witnesses of a block's controls, and the successor body and candidate a handoff's H needs (bft-core#1381), are fetched by hash
 		// from the other root nodes before the block is executed: every profile-3 deployment admits assignment Freezes
-		options = append(options, consensus.WithWitnessFetcher(func(ctx context.Context, hash [32]byte, peers []peer.ID, maxBytes int) ([]byte, error) {
-			return poswitness.Fetch(ctx, poswitness.FromLibp2p(host), peers, hash, maxBytes)
-		}))
+		fetcher := poswitness.NewFetcher(poswitness.FromLibp2p(host))
+		options = append(options, consensus.WithWitnessFetcher(fetcher.Fetch))
 	}
 	if flags.EvidenceJournalFile != "" {
 		evidenceDB, dbErr := boltdb.New(flags.EvidenceJournalFile)

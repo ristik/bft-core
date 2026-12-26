@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/unicitynetwork/bft-core/internal/sourcebudget"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -255,13 +256,15 @@ func (s *Source) pump() {
 		e.state, e.tried[pick.id] = prefetchRunning, true
 		p.running++
 		p.perSource[pick.id]++
-		go s.run(e, *pick)
+		go s.run(e, *pick, len(sources)-len(e.tried)+1)
 	}
 }
 
 // run fetches one prefetch from src and settles it: a success completes it, a failure queues it again for its next source.
-func (s *Source) run(e *prefetch, src cutSource) {
-	cut, err := src.fetch(e.ctx, e.key)
+func (s *Source) run(e *prefetch, src cutSource, remaining int) {
+	attempt, cancel := sourcebudget.Attempt(e.ctx, remaining, alternateDeadline)
+	cut, err := src.fetch(attempt, e.key)
+	cancel()
 	size := 0
 	if err == nil {
 		raw, merr := types.Cbor.Marshal(cut)
