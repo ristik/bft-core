@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"crypto"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -14,9 +15,11 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/boltdb"
+	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
+	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/signerjournal"
 	utbstore "github.com/unicitynetwork/bft-core/core/trustbase/store"
 	vrclient "github.com/unicitynetwork/bft-core/evm/registry/client"
@@ -34,6 +37,8 @@ type signerCustodyFlags struct {
 	keyConfFlags
 	base             *baseFlags
 	RootDBFile       string
+	protocolID       string
+	q3Journal        string
 	TrustBaseDB      string
 	UTBGenesisFile   string
 	UTBGenesisID     string
@@ -698,7 +703,9 @@ func signerCustodyImportCmd(base *baseFlags) *cobra.Command {
 				return err
 			}
 			defer release()
-			j, err := signerjournal.Import(f.dir(), raw, binding)
+			j, err := signerjournal.ImportWithRoundTC(f.dir(), raw, binding, func(tc *rctypes.TimeoutCert) error {
+				return f.verifyTransferRoundTC(tc, binding.Generation)
+			})
 			if err != nil {
 				return err
 			}
@@ -714,9 +721,85 @@ func signerCustodyImportCmd(base *baseFlags) *cobra.Command {
 		},
 	}
 	f.add(cmd, true, false)
+	cmd.Flags().StringVar(&f.protocolID, "utb-protocol-config-id", "", "the pinned protocolConfigId from the deployment's checked UTB manifest. Always supply it for import")
+	cmd.Flags().StringVar(&f.q3Journal, "q3-journal-db", "", "the verified epoch history (default: $UBFT_HOME/"+q3JournalDBFileName+")")
 	cmd.Flags().StringVar(&f.pkg, "package", "", "the transfer package")
 	_ = cmd.MarkFlagRequired("package")
 	return cmd
+}
+
+// Use the pinned protocol and the verified bundles, including epochs ahead of
+// the local root store, to select the committee and signing rules.
+func (f *signerCustodyFlags) verifyTransferRoundTC(tc *rctypes.TimeoutCert, generation [32]byte) error {
+	if f.protocolID == "" {
+		return errors.New("the package carries a timeout certificate. Add --utb-protocol-config-id with the protocolConfigId from the network's checked UTB manifest and retry the import.")
+	}
+	genesis, err := f.homeTrustBase(1)
+	if err != nil {
+		return err
+	}
+	protocol, err := pinnedProtocol(genesis, true, true, f.protocolID)
+	if err != nil {
+		return err
+	}
+	path := f.base.PathWithDefault(f.q3Journal, q3JournalDBFileName)
+	if _, err := os.Stat(path); err != nil {
+		return err
+	}
+	db, err := boltdb.New(path)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	rt, err := newRootQ3Runtime(db, genesis, protocol)
+	if err != nil {
+		return err
+	}
+	history := rt.History()
+	first, err := history.UTBEntry(history.FirstEpoch())
+	if err != nil {
+		return err
+	}
+	id, err := first.EntryID()
+	if err != nil || id != generation {
+		return errors.New("the verified history is of another generation")
+	}
+	entry, err := history.ForEpoch(tc.Timeout.Epoch)
+	if err != nil {
+		return err
+	}
+	trust, err := trustbase.NewTrustBaseStore(memorydb.New(), f.base.observe.Logger())
+	if err != nil {
+		return err
+	}
+	if err := trust.BindSigningAuthority(rt); err != nil {
+		return err
+	}
+	if err := trust.Store(genesis); err != nil {
+		return err
+	}
+	var anchor *rctypes.EpochAnchor
+	for epoch := history.FirstEpoch() + 1; epoch <= entry.Epoch(); epoch++ {
+		e, err := history.ForEpoch(epoch)
+		if err != nil {
+			return err
+		}
+		projection := e.Projection()
+		// The runtime store links projections by the hash of the previous
+		// trust base, as it does when installing a verified epoch.
+		projection.PreviousEntryHash, err = genesis.Hash(crypto.SHA256)
+		if err != nil {
+			return err
+		}
+		genesis, err = trust.InstallV2Projection(projection)
+		if err != nil {
+			return err
+		}
+	}
+	if v, g, ok := entry.Handoff(); ok {
+		anchor = &rctypes.EpochAnchor{GenesisID: g.ID(), Epoch: g.Epoch, Slot: g.Start - 1, StateRoot: v.Root}
+	}
+	return consensus.VerifyTransferRoundTC(tc, trust, anchor)
 }
 
 // admitCheckpointHome is the root store side of custody admission (import, first use): the home's store is a checkpoint-started store this binary

@@ -26,6 +26,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-core/core/rootchain/signerjournal"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/core/trustbase/checkpoint"
 	testobserve "github.com/unicitynetwork/bft-core/internal/testutils/observability"
@@ -95,6 +96,68 @@ func TestRootCheckpointImportPublishesOnlyVerifiedState(t *testing.T) {
 	require.NoError(t, c.importHome(t, target))
 	require.ErrorContains(t, c.importHome(t, target), "already exists")
 	c.requirePublishedHome(t, target)
+}
+
+func TestSignerCustodyVerifiesTimeoutAgainstCheckpointHistory(t *testing.T) {
+	c := newCheckpointImportFixture(t)
+	home := filepath.Join(c.dir, "follower")
+	c.export(t, c.bundle, []rootrecords.Record{c.record})
+	require.NoError(t, c.importHome(t, home))
+	f := c.fixture
+	history, err := f.NewHistory(t).VerifyEnvelope(f.Envelope)
+	require.NoError(t, err)
+	v, g, ok := history.Tip().Handoff()
+	require.True(t, ok)
+	anchor := &rctypes.EpochAnchor{GenesisID: g.ID(), Epoch: g.Epoch, Slot: g.Start - 1, StateRoot: v.Root}
+	cfg, err := history.Signing(g.Epoch)
+	require.NoError(t, err)
+	tc := &rctypes.TimeoutCert{Timeout: rctypes.NewAnchorTimeout(g.Start, anchor), Scheme: cfg.Scheme, Signatures: map[string]*rctypes.TimeoutVote{}}
+	for id, signer := range q3fixture.Signers(f.NewNodes) {
+		msg := abdrc.NewTimeoutMsg(tc.Timeout, id, nil)
+		require.NoError(t, msg.SignDomainBound(signer, cfg))
+		require.NoError(t, tc.Add(id, tc.Timeout, msg.Signature))
+	}
+	flags := &signerCustodyFlags{base: &baseFlags{HomeDir: home, observe: testobserve.Default(t)}, protocolID: c.configID}
+	genesis, err := history.UTBEntry(history.FirstEpoch())
+	require.NoError(t, err)
+	generation, err := genesis.EntryID()
+	require.NoError(t, err)
+	require.NoError(t, flags.verifyTransferRoundTC(tc, generation))
+	t.Run("retry with protocol ID", func(t *testing.T) {
+		node := f.NewNodes[0]
+		keys := &KeyConf{AuthKey: Key{Algorithm: KeyAlgorithmSecp256k1, PrivateKey: node.PeerConf.KeyPair.PrivateKey}}
+		// The checkpoint archive fixture has no validator registry. Use a
+		// registry-backed follower with the same genesis and verified history.
+		gen := custodyGen{tb: f.Old, id: "0x" + c.genesisID}
+		dst := newCustodyHome(t, keys, gen, custodyOpts{kind: homeFollower})
+		dest, err := parseCustodyHash("destination", custodyDest(t, dst))
+		require.NoError(t, err)
+		pub, err := node.Verifier.MarshalPublicKey()
+		require.NoError(t, err)
+		binding := signerjournal.Binding{Network: 5, Generation: generation, NodeID: node.PeerConf.ID.String(), Key: pub}
+		raw, err := types.Cbor.Marshal(tc)
+		require.NoError(t, err)
+		state := signerjournal.SigningState{Epoch: g.Epoch, Marks: signerjournal.Marks{Voted: tc.GetRound() + 1}, RoundTC: raw}
+		pkg, err := signerjournal.BuildTransfer(binding, node.Signer, state, dest)
+		require.NoError(t, err)
+		path := filepath.Join(t.TempDir(), "transfer.pkg")
+		require.NoError(t, os.WriteFile(path, pkg, 0600))
+		args := []string{"import", "--package", path, "--utb-genesis-id", gen.id,
+			"--q3-journal-db", filepath.Join(home, q3JournalDBFileName)}
+		_, err = custody(t, dst, args...)
+		require.ErrorContains(t, err, "--utb-protocol-config-id")
+		require.NoFileExists(t, filepath.Join(dst, signerjournal.FileName))
+		_, err = custody(t, dst, append(args, "--utb-protocol-config-id", c.configID)...)
+		require.NoError(t, err)
+		journal, err := signerjournal.Open(dst, binding)
+		require.NoError(t, err)
+		defer journal.Close()
+		kept, err := journal.RoundTC()
+		require.NoError(t, err)
+		require.Equal(t, raw, kept)
+	})
+	anchor.StateRoot[0] ^= 1
+	require.ErrorIs(t, flags.verifyTransferRoundTC(tc, generation), rctypes.ErrEpochAnchor)
 }
 
 // TestRootCheckpointImportSurvivesACrashAtEachStage kills the importer at each stage that must be safe to interrupt: while the private home is

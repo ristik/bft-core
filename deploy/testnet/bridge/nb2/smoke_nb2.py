@@ -10,15 +10,16 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from deploy_nb2 import NBP, cast, cast_failure_reasons, execution_rpc
-from release_nb2 import HERE, active_services, is_vr_package
+from release_nb2 import HERE, TESTNET, active_services, is_vr_package
 from deploy_bridge import image, validators_network
+from publish_admission import issuer_network
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('generation', type=Path)
     p.add_argument('--evidence', required=True, type=Path)
-    p.add_argument('--phase', choices=('all', 'mint', 'return'), default='all')
+    p.add_argument('--phase', choices=('all', 'mint', 'return', 'issuer'), default='all')
     a = p.parse_args()
     gen = a.generation.resolve()
     output = a.evidence.resolve()
@@ -41,7 +42,7 @@ def main():
     tools_image = image(gen)
     script = 'tests/live/nb2lane/smoke.ts'
 
-    def run(phase):
+    def run(phase, *args):
         # Stage only the smoke module so the unprivileged tools user can read it from a private checkout.
         with TemporaryDirectory(prefix='nb2-wallet-smoke-') as staged:
             fixture = Path(staged) / 'smoke.ts'
@@ -49,8 +50,22 @@ def main():
             fixture.chmod(0o644)
             return subprocess.check_output([
                 *command, '-v', f'{fixture}:{NBP}/{script}:ro', tools_image, 'npx', '--no-install', 'tsx',
-                script, phase, '/work/nb2/wallet-smoke-private', rpc, authority.url, release_sha256,
+                script, phase, '/work/nb2/wallet-smoke-private', rpc, authority.url, release_sha256, *args,
             ], text=True).strip()
+
+    if a.phase == 'issuer':
+        public = gen / 'bridge/nb2/public'
+        native = json.loads((public / 'nb2-release.json').read_bytes())
+        calibration = HERE / 'issuer-calibration-batches-v1.json'
+        inputs = json.loads((TESTNET / 'governed-inputs.json').read_bytes())
+        digest = inputs['sha256'][f'deploy/testnet/bridge/nb2/{calibration.name}']
+        profile = issuer_network(gen, native, calibration.read_bytes(), digest)
+        shutil.copyfile(gen / 'network/b1-profile.json', public / 'b1-profile.json')
+        raw = json.dumps(profile, sort_keys=True).encode()
+        (public / 'issuer-network-batches.json').write_bytes(raw)
+        result = run('issuer', hashlib.sha256(raw).hexdigest())
+        (output / 'issuer.json').write_text(result + '\n')
+        print(result, flush=True)
 
     if a.phase in ('all', 'mint'):
         key_address = run('key')
