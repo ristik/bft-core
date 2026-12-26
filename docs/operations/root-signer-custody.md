@@ -12,7 +12,7 @@ of its key signed in them. Such a home can still follow the chain without `--sig
 ## The two files
 
 - `signer-key.db`, the key fence, is the only place the consensus private key is kept. `keys.json` of a custody home holds the transport key only;
-  `root-node run`, `import` and `init-first-use` refuse a custody home whose `keys.json` carries a `sigKey`, and `vr-handoff drive` refuses
+  `root-node run`, `import` and `init-first-use` refuse a custody home whose `keys.json` carries a `sigKey`, and the VR member key loader refuses
   custody homes.
 - `signer-journal.db`, the journal, records every signed decision, proposal reservation, high-water mark, lock certificate and readiness view,
   and the gate.

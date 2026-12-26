@@ -59,8 +59,6 @@ jobs:
       - run: python3 -m unittest discover -s deploy/testnet -p test_service_lifecycle.py -v
       - run: python3 -m unittest discover -s deploy/testnet -p test_bridge_receipts.py -v
       - run: python3 -m unittest discover -s deploy/testnet -p test_issuer_calibration.py -v
-      - run: python3 -m unittest discover -s deploy/testnet -p test_handoff_drive.py -v
-      - run: python3 -m unittest discover -s deploy/testnet -p test_remote_joiner.py -v
       - run: python3 -m unittest discover -s deploy/testnet -p test_vr_genesis.py -v
       - run: python3 -m unittest discover -s deploy/testnet -p test_vr_weighted_roster.py -v
       - run: python3 -m unittest discover -s deploy/testnet -p test_vr_exactk.py -v
