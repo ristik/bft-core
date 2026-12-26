@@ -290,6 +290,13 @@ type vrPlanInput struct {
 	authorQualityPin bool
 }
 
+func (l vrInputLimits) checkVotingCeiling(profile uint8) error {
+	if profile != 0 && l.VMax <= vrPosLegacyPool {
+		return fmt.Errorf("%w: governed genesis needs vMax above %d, got %d: the registry would set a voting stake ceiling the roots reject", ErrVRGenesis, vrPosLegacyPool, l.VMax)
+	}
+	return nil
+}
+
 // vrPlan builds the contracts input and the roots' genesis identity records. Ids are assigned 1..n in ascending root node id (the order
 // the bindings are read in); every genesis identity is a member with its trust-base stake as raw weight.
 func vrPlan(in vrPlanInput) (vrGenesisInput, []assignment.Identity, error) {
@@ -344,6 +351,13 @@ func vrPlan(in vrPlanInput) (vrGenesisInput, []assignment.Identity, error) {
 			return out, nil, fmt.Errorf("%w: a PoS generation's nMax is at most %d (the contracts' measured limit), got %d", ErrVRGenesis, vrPosMaxCommittee, l.NMax)
 		}
 	}
+	profile, err := assignment.QualityProfile(in.conf)
+	if err != nil {
+		return out, nil, err
+	}
+	if err := l.checkVotingCeiling(profile); err != nil {
+		return out, nil, err
+	}
 	if in.fees.BaseFeeFloor == 0 || in.fees.BaseFeeFloor > vrMaxBaseFee || in.fees.ChangeDenominator == 0 {
 		return out, nil, fmt.Errorf("%w: the base-fee floor must be in 1..2^62 and the change denominator positive", ErrVRGenesis)
 	}
@@ -382,10 +396,6 @@ func vrPlan(in vrPlanInput) (vrGenesisInput, []assignment.Identity, error) {
 			return out, nil, fmt.Errorf("%w: binding %q names no genesis root", ErrVRGenesis, b.RootNodeID)
 		}
 		raw[i] = r.Weight
-	}
-	profile, err := assignment.QualityProfile(in.conf)
-	if err != nil {
-		return out, nil, err
 	}
 	var q []uint64
 	var principals []*big.Int
@@ -943,6 +953,9 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 	// quality gate that this registry requires even for the first block.
 	if in.QualityProfile == 0 && (d.QualityProfile != 0 || d.QualityFacet0 != "" || d.Views != "") {
 		return fail("VR contracts with quality rules require governed genesis (for testnet use --governed-genesis --quality-profile 1)")
+	}
+	if err := in.Limits.checkVotingCeiling(in.QualityProfile); err != nil {
+		return out, err
 	}
 	if !v.partial && (v.urethFlags == "" || v.feeCollector == "") {
 		return fail("a complete check needs the ureth arguments and the shard nodes' fee collector")
