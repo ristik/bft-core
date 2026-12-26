@@ -116,6 +116,9 @@ type Round struct {
 	// before this round is delivered; this hook only handles proposal bytes.
 	journal         ProposalJournal
 	journalRecovery JournalRecovery
+	// withoutTransactions is set when the journal could not retain this leader's block because of its size, and cleared once it has
+	// retained one again: the next block is built without pool transactions, so the same block is not tried twice in a row.
+	withoutTransactions bool
 
 	// childReadiness, when set, decides whether this node may lead or sign for the held certificate's
 	// child (#14 W3b-1). It is the round-facing half of recordwiring.Readiness, attached only with
@@ -916,6 +919,16 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 			r.health.updateVoting(false, err.Error())
 			if r.log != nil {
 				r.log.WarnContext(ctx, "declining round after executor build refusal", slog.Uint64("round", exp.Round), slog.String("reason", err.Error()))
+			}
+			return nil
+		}
+		if errors.Is(err, ErrBlockTooLarge) {
+			r.metrics.recordIRDivergence(ctx, "own_block_too_large_declined_leadership")
+			r.health.updateExecutionRecovery("unready", err.Error())
+			r.health.updateVoting(false, err.Error())
+			if r.log != nil {
+				r.log.WarnContext(ctx, "declining leader round: the block is too large to retain; the next one is built without pool transactions",
+					slog.Uint64("round", exp.Round), slog.String("reason", err.Error()))
 			}
 			return nil
 		}
@@ -1876,6 +1889,7 @@ func (r *Round) produceBlock(ctx context.Context, head BlockRef, exp Expectation
 		if r.leaseLost() {
 			return Block{}, params, ErrFollower
 		}
+		params.WithoutTransactions = r.withoutTransactions
 		buildStart := time.Now()
 		r.pacer.mark(buildStart)
 		r.traceRound(ctx, held, exp.Round, "leader build")
@@ -1905,10 +1919,15 @@ func (r *Round) produceBlock(ctx context.Context, head BlockRef, exp Expectation
 				if errors.Is(err, ErrLeaderProposalConflict) {
 					return Block{}, params, err
 				}
+				if errors.Is(err, ErrBlockTooLarge) {
+					r.withoutTransactions = true
+					return Block{}, params, err
+				}
 				r.health.updateExecutionRecovery("stopped", err.Error())
 				r.metrics.recordRecoveryStop(ctx)
 				return Block{}, params, fmt.Errorf("retaining leader candidate before publication: %w", err)
 			}
+			r.withoutTransactions = false
 		}
 		if r.disseminator != nil {
 			if r.leaseLost() {

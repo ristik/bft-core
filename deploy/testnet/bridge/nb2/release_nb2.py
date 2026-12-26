@@ -29,8 +29,8 @@ CALLDATA_BYTES = 393_216
 NBP = '/opt/bridge/native-bridge-plugins'
 
 # L_max, the wallets' pinned encoded-transaction limit (spec section 4.3; owner-question default 512 KiB, fallback 128 KiB). It must lie within
-# every limit of the path: each validator's pool (--txpool.max-tx-input-bytes, set by the B1 profile's ureth flags: 4 MiB at this bft pin, twice
-# the protocol 6/7 envelope) and the gateway's eth_sendRawTransaction body (2 L_max + 64 KiB, section 12.7).
+# every limit of the path: each validator's pool (--txpool.max-tx-input-bytes, set by the B1 profile's ureth flags: 3,110,912 bytes,
+# the largest transaction that fits into a block) and the gateway's eth_sendRawTransaction body (2 L_max + 64 KiB, section 12.7).
 L_MAX = 512 << 10
 GAS_RESERVE = 500_000   # spec section 12.4, fixed by #1098
 RETURN_RESERVE_SEGMENTS = 64   # spec section 12.5 default (PARAM, #1105)
