@@ -21,10 +21,11 @@ type Previous struct {
 }
 
 // Previous takes over the closing history of the epoch before e. It returns
-// nil if that history isn't old's own. A member under another signing key
-// counts as a new one.
-func (e *EpochReputation) Previous(old *EpochReputation, closing *rctypes.LeaderState, last uint64) *Previous {
-	if old == nil || old.epoch+1 != e.epoch || closing == nil || closing.Epoch != old.epoch || closing.Start != old.start ||
+// nil if that history isn't old's own, or if self wasn't a member of the closed
+// committee: a follower gets no votes, so it can't tell who was silent. A
+// member under another signing key counts as a new one.
+func (e *EpochReputation) Previous(old *EpochReputation, closing *rctypes.LeaderState, last uint64, self peer.ID) *Previous {
+	if old == nil || !slices.Contains(old.members, self) || old.epoch+1 != e.epoch || closing == nil || closing.Epoch != old.epoch || closing.Start != old.start ||
 		closing.Members != uint64(len(old.members)) || !bytes.Equal(closing.Genesis, old.genesis) || closing.Valid() != nil {
 		return nil
 	}
@@ -120,7 +121,13 @@ func (e *EpochReputation) ShouldTimeout(parent *rctypes.LeaderState, round uint6
 		}
 		i := slices.Index(e.members, id)
 		heard := signed[e.nodes[i].NodeID]
-		if heard >= round || round-heard <= window {
+		// A late member spoke last by the schedule of the closed epoch. If the
+		// committee shrinks, its silence is still judged by the longer window.
+		limit := window
+		if previous != nil && previous.position[i] >= 0 && heard < e.start {
+			limit = max(limit, 2*uint64(len(previous.members)))
+		}
+		if heard >= round || round-heard <= limit {
 			continue
 		}
 		need, voted := omitted(h, commit, i, max(8, n))

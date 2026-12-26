@@ -162,6 +162,7 @@ type LibP2PNetwork struct {
 type MessageOrigin struct {
 	Peer peer.ID
 	Size uint64
+	At   time.Time // when the message was queued for the consumer
 }
 
 // TrackOrigins makes the network keep the origin of every message it queues from now on, until the consumer takes it with TakeOrigin.
@@ -177,20 +178,27 @@ func (n *LibP2PNetwork) TrackOrigins() {
 
 // TakeOrigin returns and forgets the origin of a received message: its authenticated sender and frame payload size.
 func (n *LibP2PNetwork) TakeOrigin(msg any) (from peer.ID, size uint64, ok bool) {
+	o, ok := n.TakeOriginAt(msg)
+	return o.Peer, o.Size, ok
+}
+
+// TakeOriginAt is TakeOrigin with the time the message was queued.
+func (n *LibP2PNetwork) TakeOriginAt(msg any) (MessageOrigin, bool) {
 	if !n.originsOn.Load() || !fromStream(msg) {
-		return "", 0, false
+		return MessageOrigin{}, false
 	}
 	n.originsMu.Lock()
 	defer n.originsMu.Unlock()
 	o, ok := n.origins[msg]
 	delete(n.origins, msg)
-	return o.Peer, o.Size, ok
+	return o, ok
 }
 
 func (n *LibP2PNetwork) recordOrigin(msg any, o MessageOrigin) {
 	if !n.originsOn.Load() {
 		return
 	}
+	o.At = time.Now()
 	n.originsMu.Lock()
 	n.origins[msg] = o
 	n.originsMu.Unlock()
@@ -376,12 +384,14 @@ func (n *LibP2PNetwork) sendEncoded(ctx context.Context, protocol *sendProtocolD
 			continue
 		}
 		started = true
+		watched := watchSend(ctx)
 		go func(host *Peer, receiverID peer.ID) {
 			defer done.end()
 			ctx, span := n.tracer.Start(ctx, "LibP2PNetwork.sendAsync.func", trace.WithNewRoot(), trace.WithLinks(trace.LinkFromContext(ctx)), trace.WithAttributes(attribute.String("protocol", protocol.protocolID)))
 			defer span.End()
 			// network nodes
 			attempts, err := n.sendWithRetries(ctx, host, protocol, data, receiverID)
+			watched(err != nil && errors.Is(ctx.Err(), context.Canceled))
 			if err != nil {
 				n.log.WarnContext(ctx, fmt.Sprintf("sending %s to %v (%d attempts)", protocol.protocolID, receiverID, attempts), logger.Error(err))
 			}

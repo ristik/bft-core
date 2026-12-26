@@ -264,7 +264,7 @@ func TestSummaryRefusesBadMask(t *testing.T) {
 		require.NoError(t, err)
 		pair, err := DecodePair(raw)
 		require.NoError(t, err)
-		next, err := s.Reset(TestProfile, 2, s.assignment)
+		next, err := s.Reset(TestProfile, 2, s.assignment, true)
 		require.NoError(t, err)
 		start := next.Summary(2, 0)
 		_, err = pair.ResetSummary(start)

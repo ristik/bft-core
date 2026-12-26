@@ -90,7 +90,7 @@ func loadCorpus(t *testing.T) []vector {
 		return b
 	}
 	source, vectors, manifest := read("cases.json"), read("vectors.json"), read("manifest.json")
-	require.Equal(t, "0xe7264b143ee141016b6fb190b3a1d5e335ece0ac57391e5c1d461b72eff15069", hashString(manifest))
+	require.Equal(t, "0xab0a13f3110e362848aeb9c1b736f546a95afdeac5613e883c30f631b4fa928c", hashString(manifest))
 	var m struct{ Schema, Paper, ModelCommit, SourceSha256, VectorsSha256, Count string }
 	require.NoError(t, json.Unmarshal(manifest, &m))
 	require.Equal(t, "validator-quality/1", m.Schema)
@@ -206,7 +206,7 @@ func replayFixture(t *testing.T, f fixtureInput) replayed {
 			oldCounters := r.pair.Current().Counters
 			newEpoch, newShard := number(t, e.RootEpoch), number(t, e.ShardEpoch)
 			changed := newShard != r.current.ShardEpoch
-			r.state, err = r.state.Reset(profile, newEpoch, old)
+			r.state, err = r.state.Reset(profile, newEpoch, old, false)
 			require.NoError(t, err)
 			r.pair, err = r.pair.ResetSummary(r.state.Summary(newShard, 0))
 			require.NoError(t, err)
@@ -242,7 +242,7 @@ func applyFixtureEvent(t *testing.T, r *replayed, e fixtureEvent) {
 	t.Helper()
 	epoch := number(t, e.RootEpoch)
 	require.NoError(t, r.state.ApplyOrdinary(OrdinaryChild{ParentRound: r.lastRound, ChildRound: number(t, e.Round), ParentEpoch: r.state.rootEpoch, ChildEpoch: epoch, ParentOrdinary: r.ordinary, Leader: number(t, e.Leader), MissedLeader: number(t, e.MissedLeader), NextCollector: number(t, e.NextLeader), ParentVoters: intStrings(t, e.Voters)}))
-	require.NoError(t, r.state.ApplyEVMResolution(Resolution(e.Resolution), number(t, e.EVMLeader)))
+	require.NoError(t, r.state.ApplyEVMResolution(Resolution(e.Resolution), number(t, e.EVMLeader), number(t, e.EVMLeader)))
 	r.lastRound, r.ordinary = number(t, e.Round), true
 }
 

@@ -235,6 +235,17 @@ func (n *Net) TakeOrigin(msg any) (peer.ID, uint64, bool) {
 	return "", 0, false
 }
 
+// TakeOriginAt is TakeOrigin with the time the message was queued, when the wrapped network tells it.
+func (n *Net) TakeOriginAt(msg any) (network.MessageOrigin, bool) {
+	if inner, ok := n.inner.(interface {
+		TakeOriginAt(any) (network.MessageOrigin, bool)
+	}); ok {
+		return inner.TakeOriginAt(msg)
+	}
+	from, size, ok := n.TakeOrigin(msg)
+	return network.MessageOrigin{Peer: from, Size: size}, ok
+}
+
 // ConnectedTo is the wrapped network's answer. Without one every member counts as connected, and nothing is passed on.
 func (n *Net) ConnectedTo(id peer.ID) bool {
 	inner, ok := n.inner.(interface{ ConnectedTo(peer.ID) bool })

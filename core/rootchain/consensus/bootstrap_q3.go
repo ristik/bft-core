@@ -173,20 +173,30 @@ func (x *ConsensusManager) InstallVerifiedEpoch(entry q3format.Entry, proof hand
 	} else if existing != nil && existing.Epoch >= g.Epoch && (existing.Epoch != g.Epoch || !bytes.Equal(existing.GenesisID, g.ID())) {
 		return nil, rctypes.ErrEpochAnchor
 	}
-	if err := x.retainInstalledUTB(v.Epoch, oldSigning, proof, utb.FromProjection(projected), c.state); err != nil {
+	endEntry := x.step.Phase("trustBaseEntryStore")
+	err = x.retainInstalledUTB(v.Epoch, oldSigning, proof, utb.FromProjection(projected), c.state)
+	endEntry()
+	if err != nil {
 		return nil, fmt.Errorf("signed trust-base entry: %w", err)
 	}
+	endTrust := x.step.Phase("trustBaseStore")
 	newTrust, err := x.trustBaseStore.InstallVerified(projected, signing)
+	endTrust()
 	if err != nil {
 		return nil, err
 	}
 	if len(candidate) != 0 { // retained before the anchor, which derives the activated configuration from the retained pair
 		bodyID := entry.BodyID()
-		if err := x.blockStore().RetainHandoffArtifacts(bodyID[:], entry.BodyEncoding(), candidate); err != nil {
+		endArtifacts := x.step.Phase("handoffArtifactsStore")
+		err := x.blockStore().RetainHandoffArtifacts(bodyID[:], entry.BodyEncoding(), candidate)
+		endArtifacts()
+		if err != nil {
 			return nil, fmt.Errorf("retain handoff candidate: %w", err)
 		}
 	}
+	endAnchor := x.step.Phase("anchorStore")
 	a, err := x.blockStore().InstallEpochAnchor(head, v, g)
+	endAnchor()
 	if err != nil {
 		return nil, err
 	}

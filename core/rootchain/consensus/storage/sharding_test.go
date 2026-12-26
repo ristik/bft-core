@@ -649,9 +649,16 @@ type mockOrchestration struct {
 	shardConfig  func(partitionID types.PartitionID, shardID types.ShardID, rootRound uint64) (*types.PartitionDescriptionRecord, error)
 	// identities, when set, is the acknowledged incumbent baseline (the genesis committee of the shard).
 	identities func() ([]assignment.Identity, [32]byte)
+	// past, when set, is the configuration and committee of an earlier shard epoch.
+	past func(epoch uint64) (*types.PartitionDescriptionRecord, []assignment.Identity)
 }
 
-func (mo mockOrchestration) AcknowledgedIdentities(types.PartitionID, types.ShardID, uint64) ([]assignment.Identity, [32]byte, error) {
+func (mo mockOrchestration) AcknowledgedIdentities(_ types.PartitionID, _ types.ShardID, epoch uint64) ([]assignment.Identity, [32]byte, error) {
+	if mo.past != nil {
+		if conf, ids := mo.past(epoch); conf != nil {
+			return ids, [32]byte{}, nil
+		}
+	}
 	if mo.identities == nil {
 		return nil, [32]byte{}, ErrLifecycle
 	}
@@ -664,7 +671,11 @@ func (mo mockOrchestration) DerivedChain(types.PartitionID, types.ShardID, uint6
 	return nil, nil
 }
 
-func (mo mockOrchestration) ShardConfigByEpoch(types.PartitionID, types.ShardID, uint64) (*types.PartitionDescriptionRecord, error) {
+func (mo mockOrchestration) ShardConfigByEpoch(_ types.PartitionID, _ types.ShardID, epoch uint64) (*types.PartitionDescriptionRecord, error) {
+	if mo.past != nil {
+		conf, _ := mo.past(epoch)
+		return conf, nil
+	}
 	return nil, nil
 }
 

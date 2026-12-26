@@ -96,19 +96,38 @@ func (o *Order) ranked(cycle uint64) []Seat {
 // With two seats the boundary rule forces the same alternating order as cycle
 // zero forever; with one seat there is nothing to swap. No history walk is needed.
 func (o *Order) Leader(slot uint64) Seat {
+	return o.cycle(slot)[slot%uint64(len(o.seats))]
+}
+
+// cycle returns the order of the whole cycle that contains the slot.
+func (o *Order) cycle(slot uint64) []Seat {
 	n := uint64(len(o.seats))
 	if n == 1 {
-		return o.seats[0]
+		return o.seats
 	}
-	cycle, index := slot/n, slot%n
+	cycle := slot / n
 	if n == 2 {
-		return o.ranked(0)[index]
+		return o.ranked(0)
 	}
 	ranked := o.ranked(cycle)
 	if cycle > 0 && ranked[0].ID == o.ranked(cycle - 1)[n-1].ID {
 		ranked[0], ranked[1] = ranked[1], ranked[0]
 	}
-	return ranked[index]
+	return ranked
+}
+
+// LeaderWithout returns the first seat that isn't passed over, starting with
+// the slot's own seat and going on in the order of its cycle, from the last
+// place to the first. If every seat is passed over, the slot's own seat leads.
+func (o *Order) LeaderWithout(slot uint64, passedOver func(id uint64) bool) Seat {
+	seats := o.cycle(slot)
+	n := uint64(len(seats))
+	for i := range n {
+		if seat := seats[(slot%n+i)%n]; !passedOver(seat.ID) {
+			return seat
+		}
+	}
+	return seats[slot%n]
 }
 
 // AtRound checks the stored initial round and selects the corresponding slot.
@@ -117,4 +136,17 @@ func (o *Order) AtRound(start, round uint64) (Seat, error) {
 		return Seat{}, ErrOrder
 	}
 	return o.Leader(round - start), nil
+}
+
+// AtRoundWithout is AtRound for a turn in which some seats are passed over.
+func (o *Order) AtRoundWithout(start, round uint64, passedOver func(id uint64) bool) (Seat, error) {
+	if o == nil || start == 0 || round < start {
+		return Seat{}, ErrOrder
+	}
+	return o.LeaderWithout(round-start, passedOver), nil
+}
+
+// Has tells whether the node holds a seat.
+func (o *Order) Has(nodeID string) bool {
+	return o != nil && slices.ContainsFunc(o.seats, func(s Seat) bool { return s.NodeID == nodeID })
 }
