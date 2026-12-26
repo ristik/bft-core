@@ -399,7 +399,8 @@ func (j *Journal) finish(ctx context.Context, st *state) error {
 		if st.steps[i] {
 			continue
 		}
-		endStep := steptrace.From(ctx).Phase("install_" + s.String())
+		name := s.String()
+		endStep := steptrace.From(ctx).Phase("install" + strings.ToUpper(name[:1]) + name[1:])
 		err := j.cfg.Components[s].Install(ctx, a)
 		endStep()
 		if err != nil {
