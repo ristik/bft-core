@@ -170,6 +170,7 @@ func (x *liveTransport) addShards(f *q3fixture.Fixture) {
 				case <-ctx.Done():
 					return
 				case msg := <-n.ReceivedChannel():
+					n.Delivered(msg)
 					x.receive(id, msg)
 				}
 			}
