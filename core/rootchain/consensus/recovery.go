@@ -40,6 +40,7 @@ type recoveryState struct {
 	contenders      map[string]*abdrc.ProposalMsg
 
 	// A recovery towards this root's own lock that asked everybody in vain is tried again after a pause that doubles up to 16 times the first.
+	exhausted  bool // the last batch was sent, but an answer is still in flight
 	lockPasses int
 	lockAgain  time.Time
 }
@@ -160,7 +161,7 @@ func (rs *recoveryState) clear() {
 	if rs.timer != nil {
 		rs.timer.Stop()
 	}
-	rs.contenders, rs.requested = nil, 0
+	rs.contenders, rs.requested, rs.exhausted = nil, 0, false
 	rs.target, rs.timer, rs.peers, rs.next, rs.tried = recoveryTarget{}, nil, nil, 0, 0
 }
 
@@ -180,8 +181,8 @@ func (rs *recoveryState) setTarget(target recoveryTarget) bool {
 	if rs.target.qc != nil && !rs.target.lock && target.qc.GetRound() <= rs.target.qc.GetRound() {
 		return false
 	}
-	start := rs.target.qc == nil || rs.target.poll
-	rs.contenders = nil
+	start := rs.target.qc == nil || rs.target.poll || rs.exhausted
+	rs.contenders, rs.exhausted = nil, false
 	rs.target = target
 	return start
 }
@@ -274,9 +275,10 @@ func (rs *recoveryState) retry(tick <-chan time.Time) []peer.ID {
 		return nil
 	}
 	if rs.target.lock && rs.tried >= len(rs.peers) {
-		rs.clear() // a refused timeout after the pause starts it again
-		rs.lockAgain = time.Now().Add(lockRecoveryPause << min(rs.lockPasses, 4))
-		rs.lockPasses++
+		rs.timer.Stop()
+		rs.timer = nil
+		rs.exhausted = true
+		rs.finishRequestsLocked()
 		return nil
 	}
 	rs.timer.Reset(recoveryRequestInterval)
@@ -291,6 +293,27 @@ func (rs *recoveryState) retry(tick <-chan time.Time) []peer.ID {
 	}
 	rs.tried += size
 	return batch
+}
+
+// A poll and an exhausted lock pass both finish after the last answer.
+// A live retarget takes over the exchange and starts its own timer.
+func (rs *recoveryState) finishRequests() {
+	rs.m.Lock()
+	defer rs.m.Unlock()
+	rs.finishRequestsLocked()
+}
+
+func (rs *recoveryState) finishRequestsLocked() {
+	if rs.active != nil || rs.waiting != nil {
+		return
+	}
+	if rs.exhausted {
+		rs.lockAgain = time.Now().Add(lockRecoveryPause << min(rs.lockPasses, 4))
+		rs.lockPasses++
+	}
+	if rs.exhausted || rs.target.poll {
+		rs.clear()
+	}
 }
 
 func (rs *recoveryState) String() string {

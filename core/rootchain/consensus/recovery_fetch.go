@@ -35,17 +35,9 @@ func (r *recoveryState) results() <-chan error {
 	return r.active.done
 }
 
-// A poll owns the whole exchange, including a replacement answer. A live
-// retarget changes its ownership and starts the ordinary retry rotation.
-func (r *recoveryState) finishPoll() {
-	if r.active == nil && r.waiting == nil && r.currentTarget().poll {
-		r.Clear()
-	}
-}
-
 func (x *ConsensusManager) finishFetch(ctx context.Context, err error) error {
 	r := x.recovery
-	defer r.finishPoll()
+	defer r.finishRequests()
 	a := r.active
 	if a.cancel != nil {
 		a.cancel()

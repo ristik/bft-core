@@ -136,3 +136,75 @@ func TestRecoveryPollUsesTheLoopWhileWaitingForEvidence(t *testing.T) {
 	}, 2*time.Second, 10*time.Millisecond)
 	close(release)
 }
+
+func TestRecoveryLockPassFinishesItsAnswers(t *testing.T) {
+	for _, outcome := range []string{"accepted", "unavailable", "waiting"} {
+		t.Run(outcome, func(t *testing.T) {
+			c := newAnchorCluster(t)
+			state := clone(t, c.pastTheFirstSuccessor())
+			root := restartedRoot(t, firstReplica(c.replicas))
+			r := root.recovery
+			defer r.Clear()
+			qc := state.CommittedHead.CommitQc
+			require.True(t, r.setTarget(recoveryTarget{qc: qc, trigger: qc, lock: true}))
+			r.startRequests(root.Validators(), root.id)
+			release := make(chan struct{})
+			root.stageEvidence = func(ctx context.Context, _ *drctypes.BlockData, _ *handoffstate.ControlState) storage.StagedEvidence {
+				select {
+				case <-release:
+				case <-ctx.Done():
+				}
+				return storage.StagedEvidence{}
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			a := &recoveryAnswer{state: state, done: make(chan error, 1)}
+			require.NoError(t, root.acceptAnswer(ctx, a))
+			if outcome == "waiting" {
+				c.advance()
+				next := &recoveryAnswer{state: clone(t, c.state()), done: make(chan error, 1)}
+				require.NoError(t, root.acceptAnswer(ctx, next))
+				require.Same(t, next, r.waiting)
+			}
+			for r.tick() != nil {
+				r.retry(r.tick())
+			}
+			require.Same(t, a, r.active)
+			require.True(t, r.InRecovery())
+			close(release)
+			select {
+			case err := <-r.results():
+				require.NoError(t, err)
+				if outcome != "accepted" {
+					err = errors.New("unavailable")
+				}
+				err = root.finishFetch(ctx, err)
+				if outcome == "unavailable" {
+					require.Error(t, err)
+				} else {
+					require.NoError(t, err)
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			if outcome == "waiting" {
+				require.True(t, r.InRecovery())
+				select {
+				case err := <-r.results():
+					require.NoError(t, root.finishFetch(ctx, err))
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+			}
+			require.False(t, r.InRecovery())
+			require.Nil(t, r.tick())
+			if outcome == "unavailable" {
+				require.Equal(t, 1, r.lockPasses)
+				require.False(t, root.holds(qc))
+			} else {
+				require.Zero(t, r.lockPasses)
+				require.True(t, root.holds(qc))
+			}
+		})
+	}
+}
