@@ -19,7 +19,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-go-base/types"
-	"github.com/unicitynetwork/bft-go-base/util"
 
 	q3active "github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/boltdb"
@@ -127,8 +126,11 @@ func TestSignerCustodyVerifiesTimeoutAgainstCheckpointHistory(t *testing.T) {
 	t.Run("retry with protocol ID", func(t *testing.T) {
 		node := f.NewNodes[0]
 		keys := &KeyConf{AuthKey: Key{Algorithm: KeyAlgorithmSecp256k1, PrivateKey: node.PeerConf.KeyPair.PrivateKey}}
-		require.NoError(t, util.WriteJsonFile(filepath.Join(home, keyConfFileName), keys))
-		dest, err := parseCustodyHash("destination", custodyDest(t, home))
+		// The checkpoint archive fixture has no validator registry. Use a
+		// registry-backed follower with the same genesis and verified history.
+		gen := custodyGen{tb: f.Old, id: "0x" + c.genesisID}
+		dst := newCustodyHome(t, keys, gen, custodyOpts{kind: homeFollower})
+		dest, err := parseCustodyHash("destination", custodyDest(t, dst))
 		require.NoError(t, err)
 		pub, err := node.Verifier.MarshalPublicKey()
 		require.NoError(t, err)
@@ -140,13 +142,14 @@ func TestSignerCustodyVerifiesTimeoutAgainstCheckpointHistory(t *testing.T) {
 		require.NoError(t, err)
 		path := filepath.Join(t.TempDir(), "transfer.pkg")
 		require.NoError(t, os.WriteFile(path, pkg, 0600))
-		args := []string{"import", "--package", path, "--utb-genesis-id", "0x" + c.genesisID}
-		_, err = custody(t, home, args...)
+		args := []string{"import", "--package", path, "--utb-genesis-id", gen.id,
+			"--q3-journal-db", filepath.Join(home, q3JournalDBFileName)}
+		_, err = custody(t, dst, args...)
 		require.ErrorContains(t, err, "--utb-protocol-config-id")
-		require.NoFileExists(t, filepath.Join(home, signerjournal.FileName))
-		_, err = custody(t, home, append(args, "--utb-protocol-config-id", c.configID)...)
+		require.NoFileExists(t, filepath.Join(dst, signerjournal.FileName))
+		_, err = custody(t, dst, append(args, "--utb-protocol-config-id", c.configID)...)
 		require.NoError(t, err)
-		journal, err := signerjournal.Open(home, binding)
+		journal, err := signerjournal.Open(dst, binding)
 		require.NoError(t, err)
 		defer journal.Close()
 		kept, err := journal.RoundTC()
