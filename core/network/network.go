@@ -230,6 +230,9 @@ func NewLibP2PNetwork(self *Peer, capacity uint, obs Observability) (*LibP2PNetw
 	return n, nil
 }
 
+// ConnectedTo reports whether this host has a connection to the peer.
+func (n *LibP2PNetwork) ConnectedTo(id peer.ID) bool { return n.connected(id) }
+
 // ReceivedChannel is the channel of received messages. Without an ingress budget it is the buffered receive queue itself, so a consumer
 // sees the backlog (len) and can coalesce it. With an ingress budget registered, a forwarder hands each queued message over and releases
 // its reservation once the consumer takes it, whoever the consumer is; the channel is then unbuffered.

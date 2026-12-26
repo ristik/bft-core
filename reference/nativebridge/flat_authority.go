@@ -61,12 +61,18 @@ func flatBatchWire(claims []flatClaim) []byte {
 	return data
 }
 
-func (a FlatAuthority) verify(claims []flatClaim) error {
+// verify checks the claims in batches. Fresh asks CERT_BATCH_V2 for the current and the previous epoch only.
+func (a FlatAuthority) verify(claims []flatClaim, fresh bool) error {
+	flags, lim := byte(0), b1ref.Standard
+	if fresh {
+		flags, lim = b1ref.FlagFresh, b1ref.WithFresh
+	}
 	for len(claims) > 0 {
 		n := min(len(claims), b1ref.MaxClaims)
 		for {
 			data := flatBatchWire(claims[:n])
-			_, err := b1ref.Group(data)
+			data[1] = flags
+			_, err := b1ref.GroupWith(data, lim)
 			if err != nil {
 				if n > 1 && errors.Is(err, b1ref.ErrBound) {
 					n--
@@ -74,7 +80,7 @@ func (a FlatAuthority) verify(claims []flatClaim) error {
 				}
 				return err
 			}
-			verdict, err := b1ref.Cert(data, a.Registry, a.Pins)
+			verdict, err := b1ref.CertWith(data, a.Registry, a.Pins, lim)
 			if err != nil {
 				return err
 			}
@@ -101,14 +107,35 @@ func (v *FlatVerifier) receipt(emitter [20]byte, p *DepositProof, use flatClaimU
 	return verifyReceiptLog(emitter, p, uc)
 }
 
+// receiptByPath authenticates a receipt of any age by its block's place in the registry's block-hash history. It forms no claim.
+func (v *FlatVerifier) receiptByPath(emitter [20]byte, p *DepositProof, w *HistoryWitness) (*ReceiptLog, error) {
+	header, err := decodeHeader(p.Header)
+	if err != nil {
+		return nil, err
+	}
+	ok, err := b1ref.BlockInHistory(v.authority.Registry, w.Epoch, header.Number.Uint64(), HE(p.Header), &w.Siblings)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, ErrBlockHistory
+	}
+	return receiptLog(emitter, p, header)
+}
+
 func (v *FlatVerifier) event(header FlatHeader, kind FlatEventKind, wire []byte) (FlatEvent, error) {
-	p, err := DecodeDepositProof(wire)
+	p, witness, err := decodeReceiptProof(wire, v.fresh)
 	if err != nil {
 		return FlatEvent{}, errors.Join(ErrFlatPredecessor, err)
 	}
-	log, err := v.receipt(v.deployment.Recovery, p, func(c flatClaim) error {
-		return v.authority.verify([]flatClaim{c})
-	})
+	var log *ReceiptLog
+	if witness != nil {
+		log, err = v.receiptByPath(v.deployment.Recovery, p, witness)
+	} else {
+		log, err = v.receipt(v.deployment.Recovery, p, func(c flatClaim) error {
+			return v.authority.verify([]flatClaim{c}, v.fresh)
+		})
+	}
 	if err != nil {
 		return FlatEvent{}, errors.Join(ErrFlatPredecessor, err)
 	}

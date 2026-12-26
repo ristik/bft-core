@@ -23,7 +23,7 @@ func flatGapEnd(start uint64, count int) (uint64, error) {
 }
 
 func (v *FlatVerifier) AdvanceFlatGaps(data []byte) (FlatEvent, error) {
-	p, err := DecodeFlatGap(data, FlatAdvanceGaps, v.cfg.K)
+	p, err := decodeFlatGap(data, FlatAdvanceGaps, v.cfg.K, v.fresh)
 	if err != nil {
 		return FlatEvent{}, err
 	}
@@ -141,7 +141,7 @@ func (v *FlatVault) RedeemRecovered(data []byte, rcp Recipient) (*RedeemResult, 
 	if m.entered {
 		return nil, ErrReentrancy
 	}
-	p, err := DecodeFlatGap(data, FlatRedeemRecovered, m.Cfg.K)
+	p, err := decodeFlatGap(data, FlatRedeemRecovered, m.Cfg.K, v.verifier.fresh)
 	if err != nil {
 		return nil, err
 	}

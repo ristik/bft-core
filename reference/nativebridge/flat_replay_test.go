@@ -28,7 +28,11 @@ func TestFlatPublishedReplay(t *testing.T) {
 			require.Equal(t, parts[0], hex.EncodeToString(h[:]), parts[1])
 		}
 	}
-	dir := filepath.Join(flatVectorDir, "transcripts")
+	replayFlatTranscripts(t, filepath.Join(flatVectorDir, "transcripts"))
+}
+
+func replayFlatTranscripts(t *testing.T, dir string) {
+	t.Helper()
 	files, err := os.ReadDir(dir)
 	require.NoError(t, err)
 	for _, entry := range files {
@@ -53,7 +57,7 @@ func TestFlatPublishedReplay(t *testing.T) {
 			require.NoError(t, err)
 			deploy := FlatDeployment{Salt: [32]byte(flatGolden(t, "generation-salt")), Pins: [32]byte(flatGolden(t, "pins")),
 				Runtime: [32]byte(mustHex(ctx.RecoveryRuntimeHash)), Recovery: [20]byte(mustHex(ctx.RecoveryAddress))}
-			oracle, err := NewFlatVerifier(flatGolden(t, "gamma"), deploy, FlatAuthority{Registry: registry,
+			oracle, err := fixtureVerifier(flatGolden(t, "gamma"), deploy, FlatAuthority{Registry: registry,
 				Pins: b1ref.Pins{GenesisCommitment: [32]byte(mustHex(ctx.GenesisCommitment)), ProfileHash: [32]byte(mustHex(ctx.RegistryProfile))}})
 			require.NoError(t, err)
 			raw := mustFlatFile(t, dir, "evidence.bin")
@@ -88,7 +92,7 @@ func TestFlatPublishedReplay(t *testing.T) {
 				require.NoError(t, r.err)
 				require.False(t, completed)
 				require.True(t, bytes.Equal(old, state))
-				packet, err := DecodeFlatRun(calldata)
+				packet, err := fixtureDecodeRun(calldata)
 				require.NoError(t, err)
 				require.True(t, bytes.Equal(prior, packet.Receipt))
 				result, err := oracle.RunFlat(calldata)
@@ -122,8 +126,12 @@ func mustFlatFile(t *testing.T, dir, name string) []byte {
 }
 
 func TestFlatPublishedColdAndRefusalReplay(t *testing.T) {
+	replayFlatCold(t, filepath.Join(flatVectorDir, "transcripts"))
+}
+
+func replayFlatCold(t *testing.T, root string) {
+	t.Helper()
 	w, v, _ := flatFixtureVerifier(t)
-	root := filepath.Join(flatVectorDir, "transcripts")
 	entries, err := os.ReadDir(filepath.Join(root, "cold"))
 	require.NoError(t, err)
 	for _, entry := range entries {
@@ -144,7 +152,7 @@ func TestFlatPublishedColdAndRefusalReplay(t *testing.T) {
 					require.Equal(t, topic, [32]byte(mustHex(want.Topics[i])))
 				}
 				require.Equal(t, mustHex(want.Data), log.Data)
-				p, err := DecodeFlatGap(wire, FlatAdvanceGaps, v.cfg.K)
+				p, err := fixtureDecodeGap(wire, FlatAdvanceGaps, v.cfg.K)
 				require.NoError(t, err)
 				verified, err := v.event(p.Header, FlatGapEvent, mustHex(want.Receipt))
 				require.NoError(t, err)
@@ -156,7 +164,7 @@ func TestFlatPublishedColdAndRefusalReplay(t *testing.T) {
 				FailedPayout, FirstFailure, CaughtInnerCall, Replay string
 			}
 			require.NoError(t, json.Unmarshal(meta, &want))
-			packet, err := DecodeFlatGap(wire, FlatRedeemRecovered, v.cfg.K)
+			packet, err := fixtureDecodeGap(wire, FlatRedeemRecovered, v.cfg.K)
 			require.NoError(t, err)
 			event, err := v.event(packet.Header, packet.Kind, packet.Receipt)
 			require.NoError(t, err)
@@ -221,11 +229,11 @@ func TestFlatPublishedColdAndRefusalReplay(t *testing.T) {
 				require.Nil(t, out)
 				require.ErrorIs(t, err, stages[stage])
 				if len(prior) != 0 {
-					packet, err := DecodeFlatRun(retry)
+					packet, err := fixtureDecodeRun(retry)
 					require.NoError(t, err)
 					require.NotNil(t, packet.Prior)
 					require.Equal(t, prior, packet.Receipt)
-					refused, err := DecodeFlatRun(wire)
+					refused, err := fixtureDecodeRun(wire)
 					if err == nil {
 						require.Equal(t, packet.Header, refused.Header)
 						require.Equal(t, packet.Prior, refused.Prior)
@@ -236,13 +244,13 @@ func TestFlatPublishedColdAndRefusalReplay(t *testing.T) {
 			case FlatAdvanceGaps.Selector():
 				_, err := v.AdvanceFlatGaps(wire)
 				require.ErrorIs(t, err, stages[stage])
-				packet, err := DecodeFlatGap(retry, FlatAdvanceGaps, v.cfg.K)
+				packet, err := fixtureDecodeGap(retry, FlatAdvanceGaps, v.cfg.K)
 				require.NoError(t, err)
 				require.Equal(t, prior, packet.Receipt)
 				_, err = v.AdvanceFlatGaps(retry)
 				require.NoError(t, err)
 			case FlatRedeemRecovered.Selector():
-				packet, err := DecodeFlatGap(retry, FlatRedeemRecovered, v.cfg.K)
+				packet, err := fixtureDecodeGap(retry, FlatRedeemRecovered, v.cfg.K)
 				require.NoError(t, err)
 				require.Equal(t, prior, packet.Receipt)
 				event, err := v.event(packet.Header, packet.Kind, packet.Receipt)

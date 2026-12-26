@@ -785,10 +785,10 @@ func TestInProcessSwitchAccountsForEveryManagerField(t *testing.T) {
 		"switchPublished", "rules", "upgrades", "log", "tracer", "deferredReady", "admitted", "vr", "vrRecordsForRound",
 		// the clock measurements of other roots are per-process, keyed by author and dropped by age: a clock is not an epoch's
 		"clockOffsets",
-		"mon", "votesMissed", "proposals", "roundTimeout", "handoffRefusedCnt", "handoffStallCnt", "stallNotes", "handoffTrial", "handoffSource", "memberOverride", "leaderCnt", "execMsgCnt", "execMsgDur", "voteCnt", "proposedCR", "qcSize", "qcVoters", "susVotes", "recoveryReq", "frontierFault", "addBlockDur", "withheldCerts",
+		"mon", "votesMissed", "proposals", "roundTimeout", "unheard", "handoffRefusedCnt", "handoffStallCnt", "stallNotes", "handoffTrial", "handoffSource", "memberOverride", "leaderCnt", "execMsgCnt", "execMsgDur", "voteCnt", "proposedCR", "qcSize", "qcVoters", "susVotes", "recoveryReq", "frontierFault", "addBlockDur", "withheldCerts",
 		"autoRecoveryAfter", "autoRecoveryEvery", "autoRecoveryBeforeInstall"} // T_ack is the process's configuration; the other two are test seams
 	// activity is reset too, and then takes over what this root heard from the members who stay (carryLeaderActivity)
-	reset := []string{"pacemaker", "voteBuffer", "recovery", "lockCerts", "irReqBuffer", "retained", "leaderCheckedRound", "activity", "switchCheckedRound", "posQueue", "refused",
+	reset := []string{"pacemaker", "voteBuffer", "voteVariants", "links", "recovery", "lockCerts", "irReqBuffer", "retained", "leaderCheckedRound", "activity", "switchCheckedRound", "posQueue", "refused",
 		"missedRun", "lastTimeoutRound", "primaryCache", "v3Planned", "q3Staged", "q3StagedEVM", "residence", "deferred", "heldBack", "proposers", "handoffReady", "autoRecovery"}
 	installed := []string{"leaderSelector", "trustBase", "irReqVerifier", "t2Timeouts", "epochAnchor", "handoffPlans", "handoffIntent", "handoffAborts"}
 	known := map[string]bool{}

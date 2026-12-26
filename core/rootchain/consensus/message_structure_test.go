@@ -67,7 +67,7 @@ func TestMalformedMessagesAreDroppedByTheLoop(t *testing.T) {
 	}
 	// a nil message of each type, which no decoder produces, is dropped the same way
 	for _, m := range []any{(*abdrc.ProposalMsg)(nil), (*abdrc.VoteMsg)(nil), (*abdrc.TimeoutMsg)(nil), (*abdrc.IrChangeReqMsg)(nil), (*abdrc.StateMsg)(nil),
-		(*abdrc.StateRequestMsg)(nil), (*abdrc.CommitCertRequestMsg)(nil), (*abdrc.CommitCertMsg)(nil), (*abdrc.HandoffApprovalMsg)(nil), (*abdrc.HandoffAbortApprovalMsg)(nil), (*abdrc.PosControlSubmissionMsg)(nil)} {
+		(*abdrc.StateRequestMsg)(nil), (*abdrc.CommitCertRequestMsg)(nil), (*abdrc.CommitCertMsg)(nil), (*abdrc.LinkReportMsg)(nil), (*abdrc.PassOnVoteMsg)(nil), (*abdrc.HandoffApprovalMsg)(nil), (*abdrc.HandoffAbortApprovalMsg)(nil), (*abdrc.PosControlSubmissionMsg)(nil)} {
 		mockNet.Receive(m)
 		requireAnswer(fmt.Sprintf("a nil %T", m))
 	}
