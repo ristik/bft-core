@@ -210,9 +210,11 @@ existing UCT build inputs above. Also set:
   with its recursive submodules initialized and solc 0.8.37 cached for Forge.
 - `NB2_ERC20_PLUGIN` to the clean #99 merge checkout `43c4535de` for the
   qualification workload, or the #101 merge below for the admission workload.
-- `NB2_ERC20_ORACLE_SOURCE` to the clean #1338 merge checkout and
-  `NB2_ERC20_ORACLE_REV` to `5bf749649d1f61c8ac81c1fc9983019833462115`.
-  Run the Go oracle from that checkout before starting the lane.
+- `NB2_ERC20_ORACLE_SOURCE` to a clean bft-core checkout at the `erc20Oracle`
+  of the selected pins and `NB2_ERC20_ORACLE_REV` to that commit. For the
+  historical lane it is the #1338 merge. Run the Go oracle from that checkout
+  before starting the lane: `go test -count=1 -run '^TestERC20FlatReturnVectors$'`
+  in `./reference/nativebridge`, or in `./nb2ref` for the historical one.
 
 For the paced campaign select `NB2_PINS=scripts/nb2-t7/pins.json`. Set
 `NB2_ERC20_CONTRACTS` to the same pinned contracts checkout as

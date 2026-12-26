@@ -232,6 +232,15 @@ esac
                     cwd=self.root, env=env | changes, capture_output=True, text=True, timeout=5)
                 self.assertEqual(run.returncode, status, run.stdout + run.stderr)
                 self.assertIn(message, run.stdout + run.stderr)
+        for layout, status in (('oracle/other', 1), ('oracle/reference/nativebridge', 42)):   # where the campaign's oracle keeps the reference
+            with self.subTest(layout):
+                (self.root / layout).parent.mkdir(exist_ok=True)
+                shutil.move(next((self.root / 'oracle').rglob('erc20_vectors_test.go')).parent, self.root / layout)
+                run = subprocess.run(
+                    ['bash', '-euo', 'pipefail', '-c', 'pins=$1; plugin_build=build; source "$2"',
+                     'erc20-prebuild', pins, SCRIPTS / 'erc20-build.sh'],
+                    cwd=self.root, env=env, capture_output=True, text=True, timeout=5)
+                self.assertEqual(run.returncode, status, run.stdout + run.stderr)
 
     def test_wait_continues_after_a_lock_handoff(self):
         self.stub_launcher_services()
