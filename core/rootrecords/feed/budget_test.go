@@ -114,3 +114,20 @@ func TestCursorSharesTimeWithPrefetchedCut(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, c.state.Tip, cur.TargetTip)
 }
+
+func TestPrefetchSharesTimeAmongSources(t *testing.T) {
+	c := buildChain(t, 2)
+	cut, origin := c.cutOf(t, 200, 9000)
+	first := &slowRemote{rtt: time.Hour}
+	second := &slowRemote{cut: cut, records: c.records}
+	src := NewSource(first, second)
+	ctx, cancel := context.WithTimeout(t.Context(), 2500*time.Millisecond)
+	defer cancel()
+	end := src.Prefetch(ctx, []CutKey{keyOf(t, origin)})
+	defer end()
+	cur, err := src.Cursor(ctx, origin)
+	require.NoError(t, err)
+	require.Equal(t, c.state.Tip, cur.TargetTip)
+	require.EqualValues(t, 1, first.cuts.Load())
+	require.EqualValues(t, 1, second.cuts.Load())
+}

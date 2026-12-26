@@ -18,7 +18,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/unicitynetwork/bft-core/internal/sourcebudget"
 	"sync"
 	"time"
 
@@ -26,6 +25,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
+	"github.com/unicitynetwork/bft-core/internal/sourcebudget"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
