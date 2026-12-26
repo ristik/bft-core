@@ -6,11 +6,13 @@ to establish the epoch, without converting it into an SDK trust base.
 """
 import json
 from pathlib import Path
+import re
 import subprocess
-import tomllib
 import urllib.error
 import urllib.request
 
+import checkpoint_live_gate
+import compose_guard
 from bridge.deploy_bridge import validators_network
 
 CLIENTS = Path(__file__).parent / 'sdk-clients'
@@ -49,17 +51,24 @@ def client(r, lang, epoch, previous):
                                             '--entrypoint', 'cat', iid.read_text().strip(),
                                             '/client/Cargo.lock'], text=True, timeout=30)
             (out / 'Cargo.lock').write_text(lock)
-            r.expect(any(p['name'] == 'unicity-token' and p['version'] == '3.0.1'
-                         and p.get('checksum') == checksum for p in tomllib.loads(lock)['package']),
-                     'Cargo locked the published 3.0.1 checksum')
+            # Cargo emits these consecutive fields for a registry package.
+            entry = ('name = "unicity-token"\nversion = "3.0.1"\n'
+                     'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+                     f'checksum = "{checksum}"')
+            if entry not in lock:
+                raise ValueError('Cargo did not lock the published 3.0.1 checksum')
     elif previous.get('unavailable'):
         return previous
     else:
         iid.write_text((r.evidence / f'epoch-{epoch - 1}' / iid.name).read_text())
+    image = iid.read_text().strip()
+    if not re.fullmatch(r'sha256:[0-9a-f]{64}', image):
+        raise ValueError('expected a Docker image ID')
     base = r.gen / 'network/trust-base.json'
     args = ['docker', 'run', '--rm', '--read-only', '--network', validators_network(r.gen),
+            '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
             '--user', '10001:10001', '--tmpfs', '/tmp', '-e', 'HOME=/tmp',
-            '-v', f'{base}:/trust-base.json:ro', iid.read_text().strip(), GATEWAY, str(epoch)]
+            '-v', f'{base}:/trust-base.json:ro', image, GATEWAY, str(epoch)]
     if previous and previous.get('token'):
         args.append(previous['token'])
     run = subprocess.run(args, text=True, capture_output=True, timeout=240)
@@ -69,6 +78,12 @@ def client(r, lang, epoch, previous):
 
 
 def run(r):
+    project = compose_guard.project_of(r.gen)
+    if project == 'tn-bridge-pos':
+        r.expect(r.chain_id == 31337 and r.rpc_host == '127.0.0.1:8545',
+                 'the hosted bridge rehearsal uses its own gateway')
+    else:
+        checkpoint_live_gate.require_private_gateway(r.gen, r)
     genesis = r.utb_genesis_epoch()
     epoch = r.target
     r.expect(bool(r.manifest.get('pos') and r.manifest.get('utb') and r.ubft),
@@ -79,9 +94,11 @@ def run(r):
     out.mkdir(parents=True, exist_ok=True)
     pin = r.manifest['utb']['genesis_id']
     r.vr_wait_epoch()
+
     def reached_epoch():
         tip, _, _ = r.utb_history(f'released-{epoch}', pin, wait=True)
         return tip if tip >= epoch else None
+
     r.wait('the verified gateway history reaches the target epoch', reached_epoch, 180)
     prior = None
     if not before:
@@ -101,7 +118,8 @@ def run(r):
                               and (before or (previous.get('pass') and result.get('reverified') is True)))
         results[lang] = result
         r.say(f'  {lang} 3.0.1 {json.dumps({k: v for k, v in result.items() if k != "token"})}')
-    (out / 'results.json').write_text(json.dumps({'pin': pin, 'epoch': epoch, 'clients': results}, indent=2) + '\n')
+    evidence = {'pin': pin, 'epoch': epoch, 'trustInput': 'release/trust-base.json (genesis)', 'clients': results}
+    (out / 'results.json').write_text(json.dumps(evidence, indent=2) + '\n')
     r.expect(all(r.root_epoch(i) == epoch for i in range(1, r.n + 1)),
              'all roots still certify at the target epoch', str(epoch))
     # Keep the second observation even if no client could certify a token in the first.

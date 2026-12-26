@@ -183,6 +183,8 @@ jobs:
         if: steps.generation.outputs.generated == 'true'
         run: sudo -E env "PATH=$PATH" python3 deploy/testnet/bridge/nb2/rehearse_nb2.py --generation /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/7-sdk-clients" --nb2-evidence /tmp/nb2-evidence --ubft pinned-bft/build/ubft --stages pos-sdk-clients
       - name: Released SDKs 3.0.1 after the second handoff
+        id: released
+        continue-on-error: true
         if: steps.generation.outputs.generated == 'true'
         run: sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/released" --ubft pinned-bft/build/ubft --stages pos-released-sdks --vr-target-epoch 3
       - name: 8. The roots' signed history (utb-live)
@@ -209,6 +211,9 @@ jobs:
           wait "$native" || status=1
           wait "$issuer" || status=1
           exit "$status"
+      - name: Require released SDK verification after the other rehearsals finish
+        if: steps.generation.outputs.generated == 'true' && steps.released.outcome == 'failure'
+        run: exit 1
       - name: The tester wallets' key removed (whichever step stopped)
         if: always() && steps.generation.outputs.generated != 'false'
         run: sudo rm -f /srv/tn-bridge-pos/bridge/pos-tester.key /srv/tn-bridge-pos/bridge/nb2/driver.env
