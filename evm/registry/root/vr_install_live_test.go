@@ -39,6 +39,7 @@ type liveNet struct {
 	mu     sync.Mutex
 	boxes  map[peer.ID]chan any
 	filter func(from, to peer.ID, msg any) bool
+	delay  func(from, to peer.ID, msg any) time.Duration
 	served map[peer.ID]*consensus.ConsensusManager
 }
 
@@ -91,12 +92,26 @@ func (c *liveConn) Send(_ context.Context, msg any, to ...peer.ID) error {
 		if c.net.filter != nil && c.net.filter(c.id, id, msg) {
 			continue
 		}
-		select {
-		case c.net.boxes[id] <- msg:
-		default:
+		if c.net.delay != nil {
+			if d := c.net.delay(c.id, id, msg); d > 0 {
+				time.AfterFunc(d, func() {
+					c.net.mu.Lock()
+					defer c.net.mu.Unlock()
+					c.net.deliver(id, msg)
+				})
+				continue
+			}
 		}
+		c.net.deliver(id, msg)
 	}
 	return nil
+}
+
+func (n *liveNet) deliver(id peer.ID, msg any) {
+	select {
+	case n.boxes[id] <- msg:
+	default:
+	}
 }
 
 // registryRoots are the four live roots of K in registry mode. The registry's published output keeps the same four validators, and validator

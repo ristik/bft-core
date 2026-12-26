@@ -98,13 +98,23 @@ func prepareCoordinator(v *Coordinator) {
 	v.root = &consensus.ConsensusManager{}
 	v.hashAlgorithm = crypto.SHA256
 	v.candidateCheck = func(uint64, uint64, vrschedule.PreparePlan) error { return nil }
+	if v.queryAt == nil { // a test that is not about the leader's checks: they all hold
+		v.queryAt = func(*storage.ExecutedBlock) (storage.VRIntentQuery, bool, error) {
+			return storage.VRIntentQuery{}, true, nil
+		}
+		v.derive = func(storage.VRIntentQuery) (vrschedule.Derived, bool, error) {
+			plan, ok := v.svc.Plan()
+			return vrschedule.Derived{VRIntent: storage.VRIntent{Digest: plan.Intent}}, ok, nil
+		}
+		v.reject = func(context.Context, uint64, uint64, *rctypes.QuorumCert) bool { return false }
+	}
 }
 
 func idleParent(epoch uint64) *storage.ExecutedBlock {
 	return &storage.ExecutedBlock{BlockData: &rctypes.BlockData{Round: 9}, ShardState: storage.ShardStates{Control: &handoffstate.ControlState{Epoch: epoch, Phase: "idle"}}}
 }
 
-func TestVRRecordsForRoundOrdersThePrepareOnlyWhenItsChecksHold(t *testing.T) {
+func TestVRRecordsForRoundOrdersTheHandoffOnlyWhenItsChecksHold(t *testing.T) {
 	w := newVRWorld(t)
 	svc := w.planned()
 	plan, _ := svc.Plan()
@@ -113,7 +123,7 @@ func TestVRRecordsForRoundOrdersThePrepareOnlyWhenItsChecksHold(t *testing.T) {
 	rejecting := false
 	v := &Coordinator{svc: svc,
 		leader: func(vrschedule.PreparePlan, *storage.ExecutedBlock, uint64, types.PartitionShardID, func(p, root [32]byte) ([]byte, error), func(*storage.ExecutedBlock) (uint64, error), crypto.Hash) (vrschedule.LeaderStep, error) {
-			return vrschedule.LeaderStep{Kind: "prepare", Records: [][]byte{{1}}}, nil
+			return vrschedule.LeaderStep{Records: [][]byte{{1}, {2}}}, nil
 		},
 		queryAt: func(*storage.ExecutedBlock) (storage.VRIntentQuery, bool, error) {
 			return storage.VRIntentQuery{Root: func() (storage.VRRootFacts, error) {
@@ -129,17 +139,19 @@ func TestVRRecordsForRoundOrdersThePrepareOnlyWhenItsChecksHold(t *testing.T) {
 
 	recs, err := v.PlanVRRecordsForRound(10, parent, qc)
 	require.NoError(t, err)
-	require.Len(t, recs, 1, "every check holds: the Prepare is ordered")
+	require.Len(t, recs, 2, "every check holds: the handoff is ordered")
+	recs, _ = v.PlanVRRecordsForRound(11, parent, qc)
+	require.Empty(t, recs, "round 10 timed out: an ordinary block comes first")
 
-	// a result the branch already resolved is not prepared again (#1221)
+	// a result the branch already resolved is not ordered again (#1221)
 	derived.Intent.Source.ResultID = bytes.Repeat([]byte{0x52}, 32)
 	resolved := true
 	v.resolved = func(uint64, [32]byte) bool { return resolved }
 	recs, _ = v.PlanVRRecordsForRound(10, parent, qc)
-	require.Empty(t, recs, "the result is resolved: no Prepare")
+	require.Empty(t, recs, "the result is resolved")
 	resolved = false
 	recs, _ = v.PlanVRRecordsForRound(10, parent, qc)
-	require.Len(t, recs, 1)
+	require.Len(t, recs, 2)
 	derived.Intent.Source.ResultID = nil
 
 	derived.Digest = [32]byte{0xdd}
@@ -164,14 +176,14 @@ func TestVRRecordsForRoundOrdersThePrepareOnlyWhenItsChecksHold(t *testing.T) {
 	rejecting = false
 
 	v.leader = func(vrschedule.PreparePlan, *storage.ExecutedBlock, uint64, types.PartitionShardID, func(p, root [32]byte) ([]byte, error), func(*storage.ExecutedBlock) (uint64, error), crypto.Hash) (vrschedule.LeaderStep, error) {
-		return vrschedule.LeaderStep{Reason: vrschedule.ReasonOtherBody}, nil
+		return vrschedule.LeaderStep{Reason: "a handoff is in flight"}, nil
 	}
 	recs, _ = v.PlanVRRecordsForRound(10, parent, qc)
 	require.Empty(t, recs)
 }
 
-// The Freeze's witness is read from the cache only: a miss orders nothing this round and fetches it once in the background; the next round
-// orders the Freeze from the cache.
+// The registry's proof is read from the cache only: a miss orders nothing this round and fetches it once in the background; a later round
+// orders the handoff from the cache.
 func TestVRRecordsForRoundReadsTheWitnessFromTheCache(t *testing.T) {
 	w := newVRWorld(t)
 	svc := w.planned()
@@ -189,18 +201,18 @@ func TestVRRecordsForRoundReadsTheWitnessFromTheCache(t *testing.T) {
 		if err != nil {
 			return vrschedule.LeaderStep{}, err
 		}
-		return vrschedule.LeaderStep{Kind: "freeze", Records: [][]byte{wt}}, nil
+		return vrschedule.LeaderStep{Records: [][]byte{{1}, wt}}, nil
 	}
 	prepareCoordinator(v)
 	parent := idleParent(plan.Epoch)
-	parent.ShardState.Control.Phase = "prepared"
-	recs, _ := v.PlanVRRecordsForRound(10, parent, nil)
+	qc := &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 9}}
+	recs, _ := v.PlanVRRecordsForRound(10, parent, qc)
 	require.Empty(t, recs, "a cache miss orders nothing")
 	require.Eventually(t, func() bool {
-		recs, _ = v.PlanVRRecordsForRound(11, parent, nil)
-		return len(recs) == 1
+		recs, _ = v.PlanVRRecordsForRound(10, parent, qc)
+		return len(recs) == 2
 	}, 5*time.Second, 10*time.Millisecond)
-	require.Equal(t, []byte("witness"), recs[0])
+	require.Equal(t, []byte("witness"), recs[1])
 	mu.Lock()
 	require.Equal(t, 1, fetches, "fetched once")
 	mu.Unlock()
@@ -283,7 +295,7 @@ func TestTheLeaderFindsTheProofAfterTwoStatesInARow(t *testing.T) {
 		}
 	}
 	close(first)
-	plan, ok := v.svc.Prepared()
+	plan, ok := v.svc.Certified()
 	require.True(t, ok)
 	for n := byte(1); n <= 2; n++ {
 		require.Eventually(t, func() bool {
@@ -341,10 +353,9 @@ func (f readerFunc) OpenOutput(_ context.Context, _, root [32]byte) (*vrhandoff.
 
 // stageOpener serves GetStage from a set of services by peer, failing for the peers it has none of.
 type stageOpener struct {
-	mu      sync.Mutex
-	peers   map[peer.ID]*vrschedule.Service
-	prepare map[peer.ID]func([]byte) ([]byte, error)
-	asked   []peer.ID
+	mu    sync.Mutex
+	peers map[peer.ID]*vrschedule.Service
+	asked []peer.ID
 }
 
 func (o *stageOpener) CreateStream(_ context.Context, to peer.ID, _ string) (vrschedule.Stream, error) {
@@ -357,7 +368,6 @@ func (o *stageOpener) CreateStream(_ context.Context, to peer.ID, _ string) (vrs
 	}
 	a, b := newPipe()
 	srv := vrschedule.NewServer(s, vrschedule.NewQueue(s, 0), func(peer.ID) bool { return true })
-	srv.WithPrepare(o.prepare[to])
 	go srv.Serve("self", b)
 	return a, nil
 }
@@ -560,46 +570,4 @@ func TestVRRefreshKeepsTheLastGoodMembership(t *testing.T) {
 	v.refresh(context.Background())
 	after, _ := svc.Membership()
 	require.Equal(t, before, after, "kept")
-}
-
-// A registry root restored from a later checkpoint knows the committed body,
-// but has no locally retained inline companion. The real stage stream supplies it.
-func TestVRStagePullRecoversTheQuorumOfACommittedPrepare(t *testing.T) {
-	w := newVRWorld(t)
-	w.BC.Config = q3format.Q3ConfigDerived(w.BC.Config.Network, w.BC.Config.Genesis)
-	project := func(b q3format.BodyV3, ctx q3format.ReceiptContext, preimage []byte) (*q3format.ReadinessRoster, error) {
-		return q3format.ProjectHandoffReadiness(w.BC.Config, b, ctx, preimage)
-	}
-	holder := vrschedule.NewService(vrschedule.ServiceConfig{Self: "holder", ProjectReadiness: project})
-	holder.Update(w.committed(0))
-	messages := w.messages(0)
-	for _, msg := range messages[:len(messages)-1] { // three of four readiness envelopes
-		_, _, err := holder.Offer("peer", msg)
-		require.NoError(t, err)
-	}
-	stage, ok := holder.Stage(w.d, 0)
-	require.True(t, ok)
-	require.NotNil(t, stage.Certified)
-	require.Len(t, stage.Certified.Certificate.Readiness, 3)
-
-	committed := w.committed(0)
-	committed.Prepared = true
-	committed.PreparedBody = [32]byte(stage.Certified.Certificate.Readiness[0].BodyID)
-	holder.Update(committed)
-	late := vrschedule.NewService(vrschedule.ServiceConfig{Self: "late", ProjectReadiness: project})
-	late.Update(committed)
-	_, ok = late.Prepared()
-	require.False(t, ok)
-	peerID := peer.ID("holder")
-	opener := &stageOpener{peers: map[peer.ID]*vrschedule.Service{peerID: holder}}
-	v := &Coordinator{svc: late, cfg: VRHandoffConfig{Opener: opener, Log: slog.New(slog.DiscardHandler)}}
-	require.True(t, v.pullFrom(t.Context(), []peer.ID{peerID}, w.d, 0))
-	p, ok := late.Prepared()
-	require.True(t, ok)
-	require.Equal(t, committed.PreparedBody, p.Body.Identity())
-	want, err := stage.Certified.Certificate.Encode()
-	require.NoError(t, err)
-	got, err := p.Certificate.Encode()
-	require.NoError(t, err)
-	require.Equal(t, want, got)
 }

@@ -1474,19 +1474,13 @@ func (x *ConsensusManager) handoffRecordsForRoundCtx(ctx context.Context, round 
 	// ... except an exact recovery of its committed, unacknowledged primary (#1221), which follows the handoff path below
 	if x.vr != nil && len(control.VR) != 0 {
 		if control.Phase == "endorsed" {
-			// the retained candidate of the committed Freeze tells a recovery from an ordinary primary; it is read once, and an error is the caller's
+			// only an exact recovery takes these steps on such a chain; its retained candidate is read once, and an error is the caller's
 			raw, err := x.committedRecoveryPreimage(control)
 			if err != nil {
 				return nil, fmt.Errorf("%w: the retained candidate of the committed Freeze: %w", ErrHandoffApproval, err)
 			}
 			if raw == nil {
-				if x.vrRecordsForRound != nil {
-					records, err := x.vrRecordsForRound(round, parent, parentQC)
-					if err != nil || len(records) != 0 {
-						return records, err
-					}
-				}
-				// no verified view certificate (a restart, a leader change): H from the authenticated endorsed state (#1381 review)
+				// nothing retained (a restart, a leader change): the Commit from the authenticated endorsed state (#1381 review)
 				return x.authenticatedCommit(round, parent, control)
 			}
 			return x.vrRecoveryCommit(round, parent, control, raw)

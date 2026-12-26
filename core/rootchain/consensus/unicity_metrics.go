@@ -22,7 +22,7 @@ func (x *ConsensusManager) initUnicityMetrics() {
 	x.proposals = m.Counter("unicity_root_proposals_total", "Proposals this root signed and sent as the round's leader.")
 	x.handoffRefusedCnt = m.CounterVec("unicity_root_handoff_refused_total",
 		"Leader rounds in which this root left a handoff record of the given kind (prepare, freeze, commit, abort) out of its proposal because its own executor refuses it: class deterministic (the refusal stays for that handoff identity; remembered, and every later leader round that skips it is counted) or local (it can clear by itself, or a Commit, Abort or V3 refusal; retried every round).", "kind", "class")
-	for _, kind := range []string{"prepare", "freeze", "commit", "abort"} {
+	for _, kind := range []string{registryHandoffKind, "prepare", "freeze", "commit", "abort"} {
 		for _, class := range []string{handoffRefusedDeterministic, handoffRefusedLocal} {
 			x.handoffRefusedCnt.WithLabelValues(kind, class).Add(0)
 		}
