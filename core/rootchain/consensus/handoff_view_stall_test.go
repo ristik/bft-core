@@ -308,4 +308,15 @@ func TestALeaderDoesNotWaitForTheIntentOfItsOwnView(t *testing.T) {
 	c.intents.cold.Store(false)
 	require.Len(t, propose(), 1, "the view is ordered once the intent is known")
 	require.NotZero(t, c.intents.asked.Load())
+
+	// the same for the request of possession proofs, which only networks without standing consent order
+	x.VRServices().Deployment.StandingConsent = false
+	request := func() { x.orderPoPRequest(t.Context(), c.block(c.round, c.qc, rctypes.Payload{})) }
+	c.intents.asked.Store(0)
+	c.intents.cold.Store(true)
+	request()
+	require.Zero(t, c.intents.asked.Load(), "the trial waits for the execution client")
+	c.intents.cold.Store(false)
+	request()
+	require.NotZero(t, c.intents.asked.Load(), "the request is tried once the intent is known")
 }
