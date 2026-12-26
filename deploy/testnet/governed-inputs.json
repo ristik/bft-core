@@ -1,7 +1,7 @@
 {
   "commits": {
-    "bft": "2e950b8666d4da9fd8a713d24a30a72f97c25cd6",
-    "ureth": "9b2eea7f35727914c4496e2612b026490b979e7e",
+    "bft": "85b765021efa2869cf498c8dae7a327cfd83f2a5",
+    "ureth": "3c7e206853eee95a3afaa25db3a479da9782314b",
     "vr-contracts": "a74b54d68d3d119fc5a9aaa9414fb0714c620900"
   },
   "sha256": {
@@ -14,13 +14,13 @@
     "core/handoff/assignment/testdata/first-registry-repair.json": "cfa00ac565ec1a7da3c5c87edc0beacc10a747dc13252ee5f3208642a1fd998f",
     "core/rootrecords/testdata/import-vectors.json": "321918dca0e5b7abd2934c9fb391d24d6d48ebfb5a15ac2d6e2a0a5b4d19791d",
     "core/rootrecords/testdata/records-vectors.json": "f8ff6772461a76ed9089c074a8e1d757531631e9efe4368286328c122a43d7e7",
-    "deploy/testnet/bridge/nb2/cert-batch-v2-tip.json": "7c31a01464759fe810d384385e1d2dd1159fa45c86d2326a38019c508e73ada4",
-    "deploy/testnet/bridge/nb2/execution-tip.json": "fe7aa45ec35accba7e34d73e8bc1086638e0420f1cd961f87e5cbe69906bd815",
-    "deploy/testnet/bridge/nb2/issuer-calibration-batches-v1.json": "28c0cfa89f2bf542b917ff80f75701b6cb695170521fb889f5e446e22703588d",
-    "deploy/testnet/bridge/nb2/issuer-calibration-v1.json": "6043a1735960675b7c8fca6ce6ac02a19fafe52adca018acf7ae73e24b69b742",
+    "deploy/testnet/bridge/nb2/cert-batch-v2-tip.json": "fb86e70ed99708244adc0ed345120280ea3332a33ba785619281be346d0c4383",
+    "deploy/testnet/bridge/nb2/execution-tip.json": "5b4405f0c2ba2696b6f33e85907fe1b09ec4250730b5c8bc2e25697be2956026",
+    "deploy/testnet/bridge/nb2/issuer-calibration-batches-v1.json": "1e9bd66e2d185d478fa824e3d581fbcb1606e1f324590d471e8c26347da54fef",
+    "deploy/testnet/bridge/nb2/issuer-calibration-v1.json": "025335cc72b43898c1a620369d6d90e0512157d99bcb8241cf25ead6bcb5063a",
     "deploy/testnet/bridge/nb2/primitive-vectors-tip.json": "6306522791a97bc8e586bdbf65023b86cbc6883b75fe283d51634c790dbcaea5",
     "deploy/testnet/bridge/nb2/registry-layout-tip.json": "fcc314a2ddcc80b352c79ef9f1bd0ff1e5a89977acee5d2b6096df8c33f57f94",
-    "deploy/testnet/bridge/nb2/rsmt-member-v1-tip.json": "ce8e1958230b843cedfe851556fddd6069a11b8c233e757eb5a3d889b951d5e6",
+    "deploy/testnet/bridge/nb2/rsmt-member-v1-tip.json": "1cb20003d8b9934a43eb5dd166a3d8f701da8712b27a16e828540c8bb87ed515",
     "deploy/testnet/bridge/nb2/semantic-profile-sources-tip.json": "a3721962a6e1f77a850ae2af5e35b67734d6766651d3a6ee10dfdad8122720c5",
     "deploy/testnet/bridge/nb2/semantic-profile-tip.json": "63158aeb61ee273e6c319c19f1663ec3910d6b5403b7affc90dec31813514e7e",
     "deploy/testnet/bridge/pins.json": "b0adc215370d62c15455b260362f0b2015e8781ff5125e23eaf3439dce6f9650",

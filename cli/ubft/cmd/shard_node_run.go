@@ -501,8 +501,8 @@ protocol and docs/engine-api-adapter-plan.md for how this command's pieces fit t
 		"maximum retained candidate bodies with --execution-journal; admission stops at capacity")
 	cmd.Flags().IntVar(&flags.JournalObservations, "journal-observations", 512,
 		"maximum retained certificate observations with --execution-journal; admission stops at capacity")
-	cmd.Flags().Int64Var(&flags.JournalBytes, "journal-bytes", 64<<20,
-		"maximum retained hot journal bytes with --execution-journal; pruning requires --archive-prune")
+	cmd.Flags().Int64Var(&flags.JournalBytes, "journal-bytes", defaultJournalBytes,
+		fmt.Sprintf("maximum retained hot journal bytes with --execution-journal, at least %d; pruning requires --archive-prune", configuredprogress.MinValidatorJournalBytes))
 	cmd.Flags().StringVar(&flags.ArchiveStore, "archive-store", "",
 		"local certified archive directory; requires --execution-journal. Replicas are derived from the shard's validators (the next three after this node in peer-ID order, any two sufficing) unless exactly two --archive-replica peer IDs are given")
 	cmd.Flags().DurationVar(&flags.UCRelayAfter, "uc-relay-after", time.Second,
@@ -565,6 +565,9 @@ protocol and docs/engine-api-adapter-plan.md for how this command's pieces fit t
 
 	return cmd
 }
+
+// defaultJournalBytes holds seven blocks of the largest size with their certificates.
+const defaultJournalBytes = 64 << 20
 
 // A fresh invocation may create stores only in fresh paths. Only a journal
 // bearing this exact request's checkpoint can reopen existing restore paths.
@@ -773,6 +776,9 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 	}
 	if flags.ExecutionJournal != "" && flags.EvidenceRecover {
 		return errors.New("--evidence-recover cannot be combined with --execution-journal: evidence recovery bypasses durable journal admission")
+	}
+	if err := validateJournalLimits(flags); err != nil {
+		return err
 	}
 	// The record gate needs the store it reads. Checked before anything is built so the refusal is the
 	// operator's configuration, not a downstream symptom of a node running without the record it was
@@ -1115,7 +1121,8 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			if flags.CertifiedBase {
 				// checked completely first: a request that this node's own verification refuses must never take the journal's place
 				restoreCheckpoint, err = requestCertifiedBase(ctx, flags.ExecutionJournal, flags.SigningAuthoritySocket, journalCtx, restoreUC, restoreTR, restoreScope, func(ctx context.Context) error {
-					if err := peer.BootstrapConnect(ctx, flags.observe.Logger()); err != nil {
+					// all of them: the restore's catch-up asks each source only once and doesn't connect again
+					if err := peer.BootstrapConnectAll(ctx, flags.observe.Logger()); err != nil {
 						return fmt.Errorf("certified base bootstrap connect: %w", err)
 					}
 					bootstrapConnected = true
@@ -2024,7 +2031,8 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 					return deriveArchivePolicy(ctx)
 				}
 				if !bootstrapConnected {
-					if err := peer.BootstrapConnect(ctx, flags.observe.Logger()); err != nil {
+					// the catch-up below asks each source only once: wait for all bootstrap peers up to their configured retries
+					if err := peer.BootstrapConnectAll(ctx, flags.observe.Logger()); err != nil {
 						return fmt.Errorf("restore bootstrap connect: %w", err)
 					}
 				}
@@ -2469,6 +2477,20 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 func validateExecutionJournalFlags(flags *shardNodeRunFlags, origin registrygenesis.GenesisOrigin) error {
 	if flags.Executor == "engine-api" && origin.Valid() && flags.ExecutionJournal == "" {
 		return errors.New("engine-api seal deployments require --execution-journal in M1; supply a path in fresh D2 state")
+	}
+	return nil
+}
+
+// validateJournalLimits needs only the flags, so it runs before keys, signer, trust store or network are touched.
+func validateJournalLimits(flags *shardNodeRunFlags) error {
+	if flags.ExecutionJournal == "" {
+		return nil
+	}
+	limits := configuredprogress.JournalLimits{Candidates: flags.JournalCandidates, Observations: flags.JournalObservations, Bytes: flags.JournalBytes}
+	if err := limits.CheckValidator(); err != nil {
+		return fmt.Errorf("--journal-bytes, --journal-candidates or --journal-observations: %w. The default of --journal-bytes is %d. "+
+			"A journal keeps the limits it was created with: if %s already exists with smaller ones, restore this node from the archive into a fresh data directory",
+			err, defaultJournalBytes, flags.ExecutionJournal)
 	}
 	return nil
 }

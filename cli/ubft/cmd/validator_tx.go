@@ -19,6 +19,9 @@ import (
 	"github.com/unicitynetwork/bft-core/evm/registry/client"
 )
 
+// txWaitContext, when set (tests), supplies the bounded wait context of Sender commands instead of a wall-clock deadline.
+var txWaitContext func(context.Context, time.Duration) (context.Context, context.CancelFunc)
+
 // validatorChain is an open connection to the public RPC with VR's domain read from it.
 type validatorChain struct {
 	rpc     *rpc.Client
@@ -297,7 +300,7 @@ func openTx(cmd *cobra.Command, f *txFlags) (*loadedValidator, *validatorKeys, *
 	if err != nil {
 		return nil, nil, nil, vrclient.Sender{}, err
 	}
-	s := vrclient.Sender{RPC: ch.rpc, Key: keys.Operator, ChainID: ch.chainID, Wait: f.Wait}
+	s := vrclient.Sender{RPC: ch.rpc, Key: keys.Operator, ChainID: ch.chainID, Wait: f.Wait, WaitContext: txWaitContext}
 	if !f.DryRun {
 		dataDir := v.abs(v.cfg.DataDir)
 		if dataDir == "" {

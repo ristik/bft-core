@@ -428,6 +428,15 @@ func TestTheVRGenerationRefusesAnyMismatch(t *testing.T) {
 		"ureth denominator split": func(v *vrVerifyInput) { v.urethFlags += " --unicity.base-fee-change-denominator 9" },
 		"ureth elasticity":        func(v *vrVerifyInput) { v.urethFlags += " --unicity.elasticity=3" },
 		"no ureth flags":          func(v *vrVerifyInput) { v.urethFlags = "" },
+		"ureth block size missing": func(v *vrVerifyInput) {
+			v.urethFlags = replaceFlag(v.urethFlags, "--unicity.max-block-bytes=", "")
+		},
+		"ureth transaction size missing": func(v *vrVerifyInput) {
+			v.urethFlags = replaceFlag(v.urethFlags, "--txpool.max-tx-input-bytes=", "")
+		},
+		"ureth transaction size of an older generation": func(v *vrVerifyInput) {
+			v.urethFlags = replaceFlag(v.urethFlags, "--txpool.max-tx-input-bytes=", "--txpool.max-tx-input-bytes=4194304")
+		},
 		"builder gas limit missing": func(v *vrVerifyInput) {
 			v.urethFlags = replaceFlag(v.urethFlags, "--builder.gaslimit=", "")
 		},
