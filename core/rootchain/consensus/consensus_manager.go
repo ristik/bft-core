@@ -1949,6 +1949,13 @@ func (x *ConsensusManager) onProposalMsg(ctx context.Context, proposal *abdrc.Pr
 	// Check current state against new QC
 	if proposal.Block.Qc != nil {
 		if err := x.checkRecoveryNeeded(proposal.Block.Qc); err != nil {
+			// A fixed schedule can identify the leader even without the parent.
+			switch x.leaderSelector.(type) {
+			case *leader.Weighted, *leader.RoundRobin:
+				if l, e := x.proposalLeader(proposal.Block.Round, proposal.Block.Qc); e != nil || l.String() != proposal.Block.Author {
+					return fmt.Errorf("invalid recovery proposal leader for round %d", proposal.Block.Round)
+				}
+			}
 			err = fmt.Errorf("proposal triggers recovery: %w", err)
 			if e := x.sendRecoveryRequests(ctx, proposal); e != nil {
 				err = errors.Join(err, fmt.Errorf("sending recovery requests failed: %w", e))
@@ -2843,9 +2850,13 @@ func (x *ConsensusManager) acceptAnswer(ctx context.Context, a *recoveryAnswer) 
 	}
 	// Verify and account for the complete reply above, but install only
 	// the replay selected against our own committed position.
-	replay, err := x.blockStore().PrepareRecovery(rsp, target.qc.GetRound())
+	goal, step := x.recoveryGoal(target, rsp)
+	replay, err := x.blockStore().PrepareRecovery(rsp, goal.GetRound())
 	if err != nil {
 		return fmt.Errorf("recovery head: %w", err)
+	}
+	if step {
+		replay.AdvanceFrom = x.blockStore().CommittedRound()
 	}
 	rsp = replay.State
 	if active := x.recovery.active; active != nil {
@@ -2856,7 +2867,11 @@ func (x *ConsensusManager) acceptAnswer(ctx context.Context, a *recoveryAnswer) 
 	}
 	a.batch = x.recovery.cached
 	a.batch.store = x.blockStore()
-	pull, err := x.preparePull(a, replay, target.trigger)
+	trigger := target.trigger
+	if step {
+		trigger = nil
+	}
+	pull, err := x.preparePull(a, replay, trigger)
 	if err != nil {
 		return err
 	}
@@ -2875,9 +2890,9 @@ func (x *ConsensusManager) acceptAnswer(ctx context.Context, a *recoveryAnswer) 
 	replay.Witnesses, replay.Companion = a.batch.data, a.companion
 	evidence := x.checkedEvidence(ctx, a.evidence)
 	if x.stageRecovery != nil {
-		err = x.stageRecovery(replay, target.qc)
+		err = x.stageRecovery(replay, goal)
 	} else {
-		err = x.validateRecoveryState(replay, target.qc, evidence)
+		err = x.validateRecoveryState(replay, goal, evidence)
 	}
 	if err != nil {
 		return fmt.Errorf("recovery state validation failed: %w", err)
@@ -2984,6 +2999,12 @@ func (x *ConsensusManager) acceptAnswer(ctx context.Context, a *recoveryAnswer) 
 			x.pacemaker.AdvanceRoundQC(ctx, first.CommitQc)
 		}
 	}
+	if step {
+		if _, err := blockStore.ProcessQc(goal); err != nil {
+			return fmt.Errorf("recovery step: %w", err)
+		}
+		x.pacemaker.AdvanceRoundQC(ctx, goal)
+	}
 	if replay.Own != nil {
 		if _, err := blockStore.ProcessQc(replay.Own); err != nil {
 			return fmt.Errorf("recovery, own highest certificate: %w", err)
@@ -3016,9 +3037,7 @@ func (x *ConsensusManager) acceptAnswer(ctx context.Context, a *recoveryAnswer) 
 	if inv, ok := reqVerifier.RequestHistory().(interface{ Invalidate() }); ok {
 		inv.Invalidate()
 	}
-	// exit recovery status and replay buffered messages
-	x.log.DebugContext(ctx, "completed recovery")
-	triggerMsg := x.recovery.Clear()
+	// Keep the target and buffered votes while the reply falls short.
 	// in the "DiemBFT v4" pseudocode the process_certificate_qc first calls
 	// leaderSelector.Update and after that pacemaker.AdvanceRound - we do it the
 	// other way around as otherwise current leader goes out of sync with peers...
@@ -3037,6 +3056,24 @@ func (x *ConsensusManager) acceptAnswer(ctx context.Context, a *recoveryAnswer) 
 	// Replay is complete. Ordinary live admission errors of the trigger below are not uncertain writes: the latch is armed again once the
 	// trigger is admitted (a proposal executed and signed after a recovery can fail after it has written).
 	recoveryWriteStarted = false
+	if step {
+		x.recovery.cached = witnessBatch{}
+		// Let the loop handle a waiting answer in its own turn.
+		if next := x.recovery.waiting; next != nil {
+			x.recovery.active, x.recovery.waiting = next, nil
+			next.done <- nil
+		}
+		x.dropStaleBufferedVotes()
+		return x.sendRecoveryBatch(ctx, x.recovery.retry(x.recovery.tick()))
+	}
+	x.log.DebugContext(ctx, "completed recovery")
+	contenders := x.recovery.contenders
+	triggerMsg := x.recovery.Clear()
+	if prop, ok := triggerMsg.(*abdrc.ProposalMsg); ok && len(contenders) > 0 {
+		if l, err := x.proposalLeader(prop.Block.Round, prop.Block.Qc); err == nil && contenders[l.String()] != nil {
+			triggerMsg = contenders[l.String()]
+		}
+	}
 	// Once the validated state is installed, the buffer housekeeping is not skipped by whatever the trigger handling ends with (identity, leader,
 	// safety or send error): the error is returned, the votes are still replayed.
 	admitted, err := x.completeRecovery(ctx, triggerMsg, replay.Witnesses)
@@ -3258,6 +3295,16 @@ func (x *ConsensusManager) requestRecovery(ctx context.Context, triggerMsg any, 
 		return fmt.Errorf("recovery QC is outside the installed epoch: %w", ErrVoteEpoch)
 	}
 	current := x.recovery.currentTarget()
+	// A parent-dependent election can only be checked after replay. Keep one
+	// proposal per authenticated author for this round until then.
+	if p, ok := triggerMsg.(*abdrc.ProposalMsg); ok && qc.GetRound() == current.qc.GetRound() {
+		if first, ok := current.trigger.(*abdrc.ProposalMsg); ok && first.Block.Round == p.Block.Round && first.Block.Author != p.Block.Author {
+			if x.recovery.contenders == nil {
+				x.recovery.contenders = make(map[string]*abdrc.ProposalMsg)
+			}
+			x.recovery.contenders[p.Block.Author] = p
+		}
+	}
 	if qc.GetRound() < x.blockStore().CommittedRound() || !current.lock && qc.GetRound() <= current.qc.GetRound() {
 		return nil
 	}
@@ -3564,6 +3611,9 @@ func (x *ConsensusManager) fetchWitnessesWithin(ctx context.Context, store witne
 func pullWitness(ctx context.Context, fetch WitnessFetcher, store witnessHolder, c drctypes.PosControl, peers []peer.ID) error {
 	limit := storage.WitnessBound(c.Op)
 	data, err := fetch(ctx, c.WitnessHash, peers, limit)
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return errors.Join(storage.ErrWitnessUnavailable, context.DeadlineExceeded)
+	}
 	if err != nil {
 		return errors.Join(storage.ErrWitnessUnavailable, err)
 	}

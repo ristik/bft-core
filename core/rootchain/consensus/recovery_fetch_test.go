@@ -73,6 +73,7 @@ func TestRecoveryFetchRechecksTheTarget(t *testing.T) {
 	defer cancel()
 	require.NoError(t, cm.acceptAnswer(ctx, a))
 	target := cm.recovery.ToRound() + 1
+	require.NoError(t, cm.safety.storage.SetHighestQcRound(target, target+1))
 	_, err := cm.recovery.Set(&drctypes.QuorumCert{VoteInfo: &drctypes.RoundInfo{RoundNumber: target, ParentRoundNumber: target - 1, Epoch: a.state.CommittedHead.Block.Epoch}})
 	require.NoError(t, err)
 	select {
@@ -114,4 +115,25 @@ func TestRecoveryFetchUsesOnlySelectedBlocks(t *testing.T) {
 	pull, err := cm.preparePull(a, replay, nil)
 	require.NoError(t, err)
 	require.Nil(t, pull)
+}
+
+func TestRecoveryFetchSharesOneDeadlineAcrossPeers(t *testing.T) {
+	cm, a, raw := recoveryAnswerFixture(t)
+	cm.witnesses = func(ctx context.Context, _ [32]byte, peers []peer.ID, _ int) ([]byte, error) {
+		require.GreaterOrEqual(t, len(peers), 2)
+		deadline, ok := ctx.Deadline()
+		require.True(t, ok)
+		// The first source spends the budget. A late reply from another
+		// source cannot turn the expired request into a successful one.
+		<-ctx.Done()
+		require.False(t, time.Now().Before(deadline))
+		return raw, nil
+	}
+	a.batch.store = cm.blockStore()
+	pull, err := cm.preparePull(a, &storage.RecoveryReplay{State: a.state}, nil)
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	defer cancel()
+	require.ErrorIs(t, pull(ctx), context.DeadlineExceeded)
+	require.Empty(t, a.batch.data)
 }

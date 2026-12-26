@@ -38,9 +38,11 @@ func (r *recoveryState) results() <-chan error {
 func (x *ConsensusManager) finishFetch(ctx context.Context, err error) error {
 	r := x.recovery
 	a := r.active
-	a.cancel()
+	if a.cancel != nil {
+		a.cancel()
+		r.cached = a.batch
+	}
 	r.active = nil
-	r.cached = a.batch
 	if err == nil {
 		err = x.acceptAnswer(ctx, a)
 	}
@@ -51,6 +53,7 @@ func (x *ConsensusManager) finishFetch(ctx context.Context, err error) error {
 		r.waiting = nil
 		return x.acceptAnswer(ctx, next)
 	}
+	r.cached = witnessBatch{}
 	if a.polled && r.currentTarget().qc == a.state.CommittedHead.CommitQc {
 		r.Clear()
 	}

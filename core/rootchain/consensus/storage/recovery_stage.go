@@ -24,10 +24,11 @@ type RecoveryReplay struct {
 	State *abdrc.StateMsg
 	First *abdrc.CommittedBlock
 	// Own is the local high QC if the request was for an older branch.
-	Own       *rctypes.QuorumCert
-	retained  []*ExecutedBlock
-	Witnesses Witnesses
-	Companion []byte
+	Own         *rctypes.QuorumCert
+	retained    []*ExecutedBlock
+	Witnesses   Witnesses
+	Companion   []byte
+	AdvanceFrom uint64 // a partial replay must advance the local commit
 }
 
 // PrepareRecovery keeps the local commit unless the reply supplies a
@@ -392,6 +393,14 @@ func validateRecoveryState(hashAlg crypto.Hash, state *abdrc.StateMsg, toRound u
 					return err
 				}
 			}
+		}
+	}
+	if replay != nil && replay.AdvanceFrom != 0 {
+		if _, err := staged.ProcessQc(target); err != nil {
+			return fmt.Errorf("staging recovery step: %w", err)
+		}
+		if staged.CommittedRound() <= replay.AdvanceFrom {
+			return fmt.Errorf("%w: recovery step did not advance the commit", abdrc.ErrRecoveryState)
 		}
 	}
 	if replay != nil && replay.Own != nil {

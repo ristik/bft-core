@@ -34,7 +34,9 @@ type recoveryState struct {
 	timer           *time.Timer
 	peers           []peer.ID
 	next            int
-	asked           int // requests sent
+	tried           int    // positions visited, including failed sends
+	requested       uint64 // last target successfully requested
+	contenders      map[string]*abdrc.ProposalMsg
 
 	// A recovery towards this root's own lock that asked everybody in vain is tried again after a pause that doubles up to 16 times the first.
 	lockPasses int
@@ -113,8 +115,13 @@ func (r *stateRequests) answered(p peer.ID, now time.Time) bool {
 }
 
 func (x *ConsensusManager) askForState(ctx context.Context, peers []peer.ID) error {
+	req := &abdrc.StateRequestMsg{NodeId: x.id.String(), Round: x.recovery.ToRound()}
+	if err := x.net.Send(ctx, req, peers...); err != nil {
+		return err
+	}
 	x.states.ask(peers, time.Now())
-	return x.net.Send(ctx, &abdrc.StateRequestMsg{NodeId: x.id.String(), Round: x.recovery.currentTarget().qc.GetRound()}, peers...)
+	x.recovery.requested = req.Round
+	return nil
 }
 
 // AwaitsState reports whether this root has asked id for a state that has not begun to arrive, and uses the request up. The network asks when
@@ -145,14 +152,15 @@ func (rs *recoveryState) Clear() any {
 }
 
 func (rs *recoveryState) clear() {
-	if rs.active != nil {
+	if rs.active != nil && rs.active.cancel != nil {
 		rs.active.cancel()
 	}
 	rs.active, rs.waiting, rs.cached = nil, nil, witnessBatch{}
 	if rs.timer != nil {
 		rs.timer.Stop()
 	}
-	rs.target, rs.timer, rs.peers, rs.next, rs.asked = recoveryTarget{}, nil, nil, 0, 0
+	rs.contenders, rs.requested = nil, 0
+	rs.target, rs.timer, rs.peers, rs.next, rs.tried = recoveryTarget{}, nil, nil, 0, 0
 }
 
 // lockPass is the number of complete vain passes towards the root's own lock, and whether the next one may start.
@@ -169,6 +177,7 @@ func (rs *recoveryState) setTarget(target recoveryTarget) bool {
 
 	entering := rs.target.qc == nil
 	if entering || rs.target.lock || target.qc.GetRound() > rs.target.qc.GetRound() {
+		rs.contenders = nil
 		rs.target = target
 	}
 	return entering
@@ -229,7 +238,7 @@ func (rs *recoveryState) startRequests(committee []peer.ID, self peer.ID) []peer
 	}
 	rs.peers = slices.DeleteFunc(eligible, func(id peer.ID) bool { return slices.Contains(first, id) })
 	rs.peers = append(rs.peers, first...)
-	rs.asked = len(first)
+	rs.tried = len(first)
 	rs.timer = time.NewTimer(recoveryRequestInterval)
 	return first
 }
@@ -261,7 +270,7 @@ func (rs *recoveryState) retry(tick <-chan time.Time) []peer.ID {
 	if rs.timer == nil || rs.timer.C != tick {
 		return nil
 	}
-	if rs.target.lock && rs.asked >= len(rs.peers) {
+	if rs.target.lock && rs.tried >= len(rs.peers) {
 		rs.clear() // a refused timeout after the pause starts it again
 		rs.lockAgain = time.Now().Add(lockRecoveryPause << min(rs.lockPasses, 4))
 		rs.lockPasses++
@@ -270,14 +279,14 @@ func (rs *recoveryState) retry(tick <-chan time.Time) []peer.ID {
 	rs.timer.Reset(recoveryRequestInterval)
 	size := min(recoveryBatchSize, len(rs.peers))
 	if rs.target.lock {
-		size = min(size, len(rs.peers)-rs.asked)
+		size = min(size, len(rs.peers)-rs.tried)
 	}
 	batch := make([]peer.ID, 0, size)
 	for range size {
 		batch = append(batch, rs.peers[rs.next])
 		rs.next = (rs.next + 1) % len(rs.peers)
 	}
-	rs.asked += size
+	rs.tried += size
 	return batch
 }
 
