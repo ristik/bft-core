@@ -70,6 +70,15 @@ func (r *ExecutionRecovery) catchUpPage(ctx context.Context, after shardnode.Blo
 	if deadline, ok := ctx.Deadline(); ok {
 		until = started.Add(time.Until(deadline) / 3)
 	}
+	// Only a certified target can bound a forward page. Keep the ordinary walk for
+	// peer tail hints, earlier targets and plans already in progress.
+	if source == "" && len(target) == 32 && bytes.Equal(top, target) {
+		if forward, ok := catchUp.(interface {
+			TryForwardPage(context.Context, shardnode.BlockRef, [32]byte, int, time.Time)
+		}); ok {
+			forward.TryForwardPage(ctx, after, [32]byte(target), page, until)
+		}
+	}
 	joined, walked, err := catchUp.Walk(ctx, after, top, until)
 	if err != nil {
 		if source != "" && walked == 0 {
