@@ -301,6 +301,10 @@ func scaledRegistryFixture(t *testing.T, n int) (*vrhandofffix.Fixture, map[stri
 	return f, evm
 }
 
+// slower is by how much the round timeout and the limits of the randomized test grow. The race detector makes the trial execution of a
+// handoff about twenty times slower, 4 s where a round has 2 s, and then no leader could ever get its handoff through.
+var slower time.Duration = 1
+
 func runRandomHandoff(t *testing.T, n int, seed uint64) {
 	random := rand.New(rand.NewPCG(seed, uint64(n)))
 	faulty := (n - 1) / 3
@@ -369,7 +373,7 @@ func runRandomHandoff(t *testing.T, n int, seed uint64) {
 	// The first block of the fixture has no block after it that commits it, so no root can recover from it: faults and certificates come later.
 	require.Eventually(t, func() bool {
 		return !slices.ContainsFunc(roots, func(r *randomRoot) bool { _, round, _ := r.head(); return round <= 10 })
-	}, 2*time.Minute, 10*time.Millisecond, "the roots commit blocks")
+	}, 2*time.Minute*slower, 10*time.Millisecond, "the roots commit blocks")
 	c.net.inject(faults)
 	close(c.ready)
 	// roots that stop and start again, at most as many as may fail at a time
@@ -381,7 +385,7 @@ func runRandomHandoff(t *testing.T, n int, seed uint64) {
 			if afterOrder {
 				select {
 				case <-faults.ordered:
-				case <-time.After(20 * time.Second):
+				case <-time.After(20 * time.Second * slower):
 				}
 			}
 			time.Sleep(wait)
@@ -394,8 +398,8 @@ func runRandomHandoff(t *testing.T, n int, seed uint64) {
 	restarts.Wait()
 	select {
 	case <-faults.ordered:
-		time.Sleep(2 * time.Second)
-	case <-time.After(20 * time.Second):
+		time.Sleep(2 * time.Second * slower)
+	case <-time.After(20 * time.Second * slower):
 	}
 	faults.end()
 
@@ -429,8 +433,8 @@ func runRandomHandoff(t *testing.T, n int, seed uint64) {
 				top, moved = round, time.Now()
 			}
 		}
-		require.Less(t, time.Since(moved), 90*time.Second, "no root commits a block and not every root is in the new epoch")
-		require.Less(t, time.Since(start), 10*time.Minute, "the roots commit blocks and not every root is in the new epoch")
+		require.Less(t, time.Since(moved), 90*time.Second*slower, "no root commits a block and not every root is in the new epoch")
+		require.Less(t, time.Since(start), 10*time.Minute*slower, "the roots commit blocks and not every root is in the new epoch")
 	}
 	var entry [32]byte
 	for i, r := range roots {
@@ -542,7 +546,7 @@ func (c *randomChain) open(t *testing.T, r *randomRoot) *vrschedule.Intents {
 	require.NoError(t, err)
 	params := *consensus.NewConsensusParams()
 	params.NetworkProfileVersion = storage.ProfileHandoff
-	params.BlockRate, params.LocalTimeout = 40*time.Millisecond, 2*time.Second
+	params.BlockRate, params.LocalTimeout = 40*time.Millisecond, 2*time.Second*slower
 	change := &consensus.Q3EpochSwitch{Runtime: rt, Bundle: r.activation, Fetch: func(ctx context.Context, from peer.ID, epoch uint64) (q3active.Bundle, error) {
 		for _, other := range c.roots {
 			if other.id == from && len(c.net.running("", from)) != 0 {
