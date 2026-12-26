@@ -160,11 +160,24 @@ func (s *Server) release(from peer.ID) {
 	s.pending--
 }
 
-// Fetch asks the peers in order for the witness with the given hash and returns the first response that hashes to it. A peer that is
-// unreachable, does not hold it, resets the stream (it is serving its limit of streams) or answers with other bytes is skipped; the
-// whole list is walked up to FetchRounds times with a growing pause, so a burst of voters that overran the author's stream limit gets
-// the witness once the first streams finish. ctx bounds the whole fetch.
+// Fetch asks for one witness. A node making repeated requests uses a Fetcher
+// to retain the order of recent failures across calls.
 func Fetch(ctx context.Context, opener Opener, peers []peer.ID, hash [32]byte, maxBytes int) ([]byte, error) {
+	return NewFetcher(opener).Fetch(ctx, hash, peers, maxBytes)
+}
+
+// Fetcher shares peer history across witness requests on one node.
+type Fetcher struct {
+	opener  Opener
+	history sourcebudget.History[peer.ID]
+}
+
+func NewFetcher(opener Opener) *Fetcher { return &Fetcher{opener: opener} }
+
+// Fetch returns the first response that hashes to the request. Each pass
+// starts with peers that have had no recent timeout. The backoff lets a
+// server at its stream limit finish earlier requests before a retry.
+func (f *Fetcher) Fetch(ctx context.Context, hash [32]byte, peers []peer.ID, maxBytes int) ([]byte, error) {
 	var errs []error
 	for round := 0; round < FetchRounds && len(peers) > 0; round++ {
 		if round > 0 {
@@ -173,12 +186,19 @@ func Fetch(ctx context.Context, opener Opener, peers []peer.ID, hash [32]byte, m
 			case <-time.After(time.Duration(round) * RetryBackoff):
 			}
 		}
-		for i, p := range peers {
+		ordered := sourcebudget.Order(&f.history, peers, func(id peer.ID) peer.ID { return id })
+		for i, p := range ordered {
 			if ctx.Err() != nil {
 				return nil, errors.Join(append([]error{ErrUnavailable, ctx.Err()}, errs...)...)
 			}
 			attempt, cancel := sourcebudget.Attempt(ctx, len(peers)-i, time.Second)
-			data, err := fetchOne(attempt, opener, p, hash, maxBytes)
+			data, err := fetchOne(attempt, f.opener, p, hash, maxBytes)
+			// An absent witness says nothing about the next hash. Only defer
+			// timeouts, including a stream deadline firing just before ctx.Done.
+			deadline, bounded := attempt.Deadline()
+			if err == nil || bounded && !time.Now().Before(deadline) && ctx.Err() != context.Canceled {
+				f.history.Record(p, err)
+			}
 			cancel()
 			if err == nil {
 				return data, nil

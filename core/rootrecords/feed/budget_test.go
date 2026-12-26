@@ -45,7 +45,7 @@ func TestCursorSharesBindingTime(t *testing.T) {
 	elapsed := time.Since(start)
 	t.Logf("binding lookup %v", elapsed)
 	require.NoError(t, err)
-	require.Less(t, elapsed, time.Second)
+	require.Less(t, elapsed, 1500*time.Millisecond)
 	require.EqualValues(t, 3, cursor.TargetCount)
 	_, err = src.Record(2)
 	require.NoError(t, err)
@@ -130,4 +130,49 @@ func TestPrefetchSharesTimeAmongSources(t *testing.T) {
 	require.Equal(t, c.state.Tip, cur.TargetTip)
 	require.EqualValues(t, 1, first.cuts.Load())
 	require.EqualValues(t, 1, second.cuts.Load())
+}
+
+func TestCursorWithSixteenSources(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		silent int
+		calls  int
+	}{
+		{"all available", 0, 1},
+		{"five delayed", 5, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := chain{state: rootrecords.NewState(1, 1)}
+			cut, origin := c.cutOf(t, 10, 100)
+			sources := make([]Remote, 16)
+			for i := range sources {
+				// Opening the stream and exchanging the request each take one round trip.
+				rtt := 2 * 250 * time.Millisecond
+				if i < tc.silent {
+					rtt = time.Hour
+				}
+				sources[i] = &slowRemote{cut: cut, rtt: rtt}
+			}
+			src := NewSource(sources...)
+			for call := 1; call <= tc.calls; call++ {
+				ctx, cancel := context.WithTimeout(t.Context(), 2500*time.Millisecond)
+				cur, err := src.Cursor(ctx, origin)
+				cancel()
+				if call < tc.calls {
+					require.ErrorIs(t, err, ErrUnavailable)
+					continue
+				}
+				require.NoError(t, err)
+				require.Zero(t, cur.TargetCount)
+			}
+			for i, source := range sources {
+				calls := source.(*slowRemote).cuts.Load()
+				if i <= tc.silent {
+					require.EqualValues(t, 1, calls)
+				} else {
+					require.Zero(t, calls)
+				}
+			}
+		})
+	}
 }

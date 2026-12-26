@@ -19,7 +19,6 @@ import (
 	"errors"
 	"fmt"
 	"sync"
-	"time"
 
 	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	"github.com/unicitynetwork/bft-core/core/handoff"
@@ -131,9 +130,9 @@ func VerifyCut(cut Cut, origin observation.RootOriginV2) (rootrecords.State, roo
 type Source struct {
 	remotes []Remote
 
-	mu     sync.Mutex
-	failed map[string]time.Time
-	log    []rootrecords.Record
+	mu      sync.Mutex
+	history sourcebudget.History[string]
+	log     []rootrecords.Record
 	// cuts retains the cuts this source verified, bounded (oldest dropped first), so that the node can mirror them to non-active
 	// followers (ServerSource) without their asking a root.
 	cuts     map[CutKey]Cut
@@ -311,8 +310,8 @@ func (s *Source) Cursor(ctx context.Context, origin observation.RootOriginV2) (r
 			err = s.extend(attempt, src.remote, state)
 		}
 		cancel()
-		if ctx.Err() == nil {
-			s.noteResult(src.id, err)
+		if ctx.Err() != context.Canceled {
+			s.history.Record(src.id, err)
 		}
 		if err == nil {
 			if !verified || !known {
