@@ -391,7 +391,7 @@ func verifiedPairBytes(ctx context.Context, c Context, u, t []byte) (*types.Unic
 // previously durable UC whose body arrived later. Repeated identical candidates are idempotent;
 // a hash reused for different bytes is a conflict. The configured origin is checked on every call.
 func (s *Store) PutJournalCandidate(ctx context.Context, c Context, limits JournalLimits, v JournalCandidate) error {
-	return s.putJournalCandidate(ctx, c, limits, v, false, nil, nil)
+	return s.putJournalCandidate(ctx, c, limits, v, false, nil, nil, nil)
 }
 
 // PutHistoricalJournalCandidate retains a peer-recovered body whose original
@@ -399,7 +399,7 @@ func (s *Store) PutJournalCandidate(ctx context.Context, c Context, limits Journ
 // current admission authority; the caller must verify the resulting certificate
 // and the block binding before retaining the body.
 func (s *Store) PutHistoricalJournalCandidate(ctx context.Context, c Context, limits JournalLimits, v JournalCandidate) error {
-	return s.putJournalCandidate(ctx, c, limits, v, true, nil, nil)
+	return s.putJournalCandidate(ctx, c, limits, v, true, nil, nil, nil)
 }
 
 // PutHistoricalCertifiedJournalCandidate retains a historical body with the
@@ -411,11 +411,11 @@ func (s *Store) PutHistoricalCertifiedJournalCandidate(ctx context.Context, c Co
 	if resultUC == nil || resultTR == nil {
 		return ErrUntrusted
 	}
-	return s.putJournalCandidate(ctx, c, limits, v, true, resultUC, resultTR)
+	return s.putJournalCandidate(ctx, c, limits, v, true, resultUC, resultTR, nil)
 }
 
 func (s *Store) putJournalCandidate(ctx context.Context, c Context, limits JournalLimits, v JournalCandidate, historical bool,
-	resultUC *types.UnicityCertificate, resultTR *certification.TechnicalRecord) error {
+	resultUC *types.UnicityCertificate, resultTR *certification.TechnicalRecord, page *pageTx) error {
 	fp := s.frontierP()
 	if !s.journal {
 		return fmt.Errorf("%w: journal not enabled", ErrSettings)
@@ -423,7 +423,7 @@ func (s *Store) putJournalCandidate(ctx context.Context, c Context, limits Journ
 	if err := limits.check(); err != nil {
 		return err
 	}
-	state, err := s.loadState(ctx, c)
+	state, err := s.stateFor(ctx, c, page)
 	if err != nil {
 		return err
 	}
@@ -488,8 +488,10 @@ func (s *Store) putJournalCandidate(ctx context.Context, c Context, limits Journ
 		if err := retainQualityPair(b, resultUC, resultTR); err != nil {
 			return err
 		}
-		jx, err := s.journalTxFor(pageFrom(ctx), tx, b)
-		if err != nil {
+		var jx *journalTx
+		if page != nil {
+			jx = page.jx
+		} else if jx, err = s.journalTx(tx, b); err != nil {
 			return err
 		}
 		if fp != nil {
@@ -700,13 +702,19 @@ func (s *Store) putJournalCandidate(ctx context.Context, c Context, limits Journ
 		}
 		return s.at("before-candidate-commit")
 	}
-	return s.updateTx(ctx, update)
+	if page != nil {
+		return update(page.tx)
+	}
+	return s.db.Update(update)
 }
 
 func (s *Store) appendJournalObservation(tx *bolt.Tx, pair *verifiedPair, dd [32]byte, page *pageTx) error {
 	b := tx.Bucket(bucketName)
-	jx, err := s.journalTxFor(page, tx, b)
-	if err != nil {
+	var jx *journalTx
+	var err error
+	if page != nil {
+		jx = page.jx
+	} else if jx, err = s.journalTx(tx, b); err != nil {
 		return err
 	}
 	if pair == nil {
@@ -849,13 +857,17 @@ func (s *Store) appendJournalObservation(tx *bolt.Tx, pair *verifiedPair, dd [32
 // The candidate association, observation, and any progress advance are one
 // Bolt transaction.
 func (s *Store) BackfillJournalObservation(ctx context.Context, c Context, limits JournalLimits, uc *types.UnicityCertificate, tr *certification.TechnicalRecord) error {
+	return s.backfillJournalObservation(ctx, c, limits, uc, tr, nil)
+}
+
+func (s *Store) backfillJournalObservation(ctx context.Context, c Context, limits JournalLimits, uc *types.UnicityCertificate, tr *certification.TechnicalRecord, page *pageTx) error {
 	if !s.journal {
 		return ErrSettings
 	}
 	if err := limits.check(); err != nil {
 		return err
 	}
-	state, err := s.loadState(ctx, c)
+	state, err := s.stateFor(ctx, c, page)
 	if err != nil {
 		return err
 	}
@@ -882,7 +894,7 @@ func (s *Store) BackfillJournalObservation(ctx context.Context, c Context, limit
 		if err != nil {
 			return err
 		}
-		_, _, err = s.commitObservation(prepared, pageFrom(ctx))
+		_, _, err = s.commitObservation(prepared, page)
 		return err
 	}
 	rel, err := compareCumulativeObservations(state.i.observed.observation, o)
@@ -948,20 +960,23 @@ func (s *Store) BackfillJournalObservation(ctx context.Context, c Context, limit
 				return err
 			}
 		}
-		if err := s.appendJournalObservation(tx, pair, state.i.descriptorDigest, pageFrom(ctx)); err != nil {
+		if err := s.appendJournalObservation(tx, pair, state.i.descriptorDigest, page); err != nil {
 			return err
 		}
 		if len(nextControl) != 0 {
 			if err := s.at("before-observation-commit"); err != nil {
 				return err
 			}
-			if p := pageFrom(ctx); p != nil {
-				return p.observe(pair, nextControl)
+			if page != nil {
+				return page.observe(pair, nextControl)
 			}
 		}
 		return nil
 	}
-	return s.updateTx(ctx, update)
+	if page != nil {
+		return update(page.tx)
+	}
+	return s.db.Update(update)
 }
 
 // LoadJournal verifies every retained byte against the caller's configured origin and root trust.

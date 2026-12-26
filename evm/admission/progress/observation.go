@@ -251,6 +251,10 @@ type preparedObservation struct {
 }
 
 func (s *Store) PrepareObservation(ctx context.Context, c Context, o rootinput.VerifiedObservationV2) (PreparedObservation, ObservationOutcome, error) {
+	return s.prepareObservation(ctx, c, o, nil)
+}
+
+func (s *Store) prepareObservation(ctx context.Context, c Context, o rootinput.VerifiedObservationV2, page *pageTx) (PreparedObservation, ObservationOutcome, error) {
 	var ownErr error
 	c, ownErr = ownContext(c)
 	if ownErr != nil {
@@ -265,7 +269,7 @@ func (s *Store) PrepareObservation(ctx context.Context, c Context, o rootinput.V
 		}
 		return PreparedObservation{}, 0, ErrContext
 	}
-	st, err := s.loadState(ctx, c)
+	st, err := s.stateFor(ctx, c, page)
 	if err != nil {
 		return PreparedObservation{}, 0, err
 	}
@@ -354,19 +358,25 @@ func (s *Store) commitObservation(p PreparedObservation, page *pageTx) (rootinpu
 	}
 	pr := p.p
 	if !pr.mutates {
-		if page != nil {
-			if pr.quality != nil {
-				if err := retainQualityPair(page.b, pr.quality.observation.Certificate(), pr.quality.observation.TechnicalRecord()); err != nil {
-					return rootinput.VerifiedObservationV2{}, 0, err
-				}
+		update := func(tx *bolt.Tx) error {
+			b := tx.Bucket(bucketName)
+			if !imageMatches(b, pr.before) {
+				return ErrStale
 			}
-			if !imageMatches(page.b, pr.before) {
-				return rootinput.VerifiedObservationV2{}, 0, ErrStale
+			if pr.quality != nil {
+				return retainQualityPair(b, pr.quality.observation.Certificate(), pr.quality.observation.TechnicalRecord())
+			}
+			return nil
+		}
+		if page != nil {
+			if err := update(page.tx); err != nil {
+				return rootinput.VerifiedObservationV2{}, 0, err
 			}
 			return pr.current.observation, pr.outcome, nil
 		}
 		// An equivalent or older authorization can repair an absent preimage
 		// without changing the observation cursor. Avoid writes for repeats.
+		writeTx := false
 		if pr.quality != nil {
 			uc, tr := pr.quality.observation.Certificate(), pr.quality.observation.TechnicalRecord()
 			if len(tr.QualityPair) != 0 {
@@ -374,31 +384,22 @@ func (s *Store) commitObservation(p PreparedObservation, page *pageTx) (rootinpu
 				if err != nil {
 					return rootinput.VerifiedObservationV2{}, 0, err
 				}
-				if old, err := s.QualityPair(key); err != nil || !bytes.Equal(old, tr.QualityPair) {
-					if err := s.db.Update(func(tx *bolt.Tx) error {
-						b := tx.Bucket(bucketName)
-						if !imageMatches(b, pr.before) {
-							return ErrStale
-						}
-						return retainQualityPair(b, uc, tr)
-					}); err != nil {
-						return rootinput.VerifiedObservationV2{}, 0, err
-					}
-				}
+				old, err := s.QualityPair(key)
+				writeTx = err != nil || !bytes.Equal(old, tr.QualityPair)
 			}
 		}
-		err := s.db.View(func(tx *bolt.Tx) error {
-			if !imageMatches(tx.Bucket(bucketName), pr.before) {
-				return ErrStale
-			}
-			return nil
-		})
+		var err error
+		if writeTx {
+			err = s.db.Update(update)
+		} else {
+			err = s.db.View(update)
+		}
 		if err != nil {
 			return rootinput.VerifiedObservationV2{}, 0, err
 		}
 		return pr.current.observation, pr.outcome, nil
 	}
-	err := s.updatePage(page, func(tx *bolt.Tx) error {
+	update := func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketName)
 		if !imageMatches(b, pr.before) {
 			return ErrStale
@@ -420,7 +421,13 @@ func (s *Store) commitObservation(p PreparedObservation, page *pageTx) (rootinpu
 			return fmt.Errorf("%w: enabled journal marker missing", ErrUnavailable)
 		}
 		return s.at("before-observation-commit")
-	})
+	}
+	var err error
+	if page != nil {
+		err = update(page.tx)
+	} else {
+		err = s.db.Update(update)
+	}
 	if err != nil {
 		return rootinput.VerifiedObservationV2{}, 0, err
 	}

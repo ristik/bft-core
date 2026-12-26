@@ -10,8 +10,8 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
-// pageTx is the one Bolt transaction of a catch-up page. The existing journal
-// functions reuse it through the context, so the page applies the same rules.
+// pageTx is the one open transaction of a catch-up page; existing journal
+// functions take it as an inner part instead of opening one per block.
 type pageTx struct {
 	tx    *bolt.Tx
 	b     *bolt.Bucket
@@ -19,37 +19,12 @@ type pageTx struct {
 	state *durableImage
 }
 
-type pageCtxKey struct{}
-
-func pageFrom(ctx context.Context) *pageTx {
-	p, _ := ctx.Value(pageCtxKey{}).(*pageTx)
-	return p
-}
-
-func (s *Store) loadState(ctx context.Context, c Context) (State, error) {
-	if p := pageFrom(ctx); p != nil {
-		return State{i: p.state}, nil
+func (s *Store) stateFor(ctx context.Context, c Context, page *pageTx) (State, error) {
+	if page != nil {
+		return State{i: page.state}, nil
 	}
 	st, _, err := s.Load(ctx, c)
 	return st, err
-}
-
-func (s *Store) updatePage(page *pageTx, fn func(*bolt.Tx) error) error {
-	if page != nil {
-		return fn(page.tx)
-	}
-	return s.db.Update(fn)
-}
-
-func (s *Store) updateTx(ctx context.Context, fn func(*bolt.Tx) error) error {
-	return s.updatePage(pageFrom(ctx), fn)
-}
-
-func (s *Store) journalTxFor(page *pageTx, tx *bolt.Tx, b *bolt.Bucket) (*journalTx, error) {
-	if page != nil {
-		return page.jx, nil
-	}
-	return s.journalTx(tx, b)
 }
 
 func (p *pageTx) observe(pair *verifiedPair, nextControl []byte) error {
@@ -115,11 +90,11 @@ func (s *Store) CommitFetchedPage(ctx context.Context, c Context, limits Journal
 	if len(entries) == 0 {
 		return nil
 	}
-	state, err := s.loadState(ctx, c)
+	state, err := s.stateFor(ctx, c, nil)
 	if err != nil {
 		return err
 	}
-	return s.updatePage(pageFrom(ctx), func(tx *bolt.Tx) error {
+	return s.db.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketName)
 		if !imageMatches(b, state.i) {
 			return ErrStale
@@ -132,25 +107,24 @@ func (s *Store) CommitFetchedPage(ctx context.Context, c Context, limits Journal
 			return err
 		}
 		page := &pageTx{tx: tx, b: b, jx: jx, state: state.i}
-		pctx := context.WithValue(ctx, pageCtxKey{}, page)
 		for _, e := range entries {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if err := s.PutHistoricalCertifiedJournalCandidate(pctx, c, limits, e.Candidate, e.ResultUC, e.ResultTR); err != nil {
+			if err := s.putJournalCandidate(ctx, c, limits, e.Candidate, true, e.ResultUC, e.ResultTR, page); err != nil {
 				return err
 			}
 			if !advance {
-				if err := s.BackfillJournalObservation(pctx, c, limits, e.ResultUC, e.ResultTR); err != nil {
+				if err := s.backfillJournalObservation(ctx, c, limits, e.ResultUC, e.ResultTR, page); err != nil {
 					return err
 				}
 				continue
 			}
-			o, err := rootinput.AuthenticateHistoricalObservationV2(pctx, c.Observation, e.ResultUC, e.ResultTR)
+			o, err := rootinput.AuthenticateHistoricalObservationV2(ctx, c.Observation, e.ResultUC, e.ResultTR)
 			if err != nil {
 				return err
 			}
-			prepared, _, err := s.PrepareObservation(pctx, c, o)
+			prepared, _, err := s.prepareObservation(ctx, c, o, page)
 			if err != nil {
 				return err
 			}
