@@ -62,7 +62,7 @@ async function walk(stage: string) {
   const gatewayAgg = new GatewayAggregator(aggregator);
   const secret = readFileSync(key);
   if (stage === 'issuer') return issuerReturn(reader, gatewayAgg, aggregator, secret);
-  if (scenario) return live(stage, reader, gatewayAgg, aggregator, secret);
+  if (scenario) return live(stage, reader, gatewayAgg, aggregator, secret, operator);
   const releasePin = { releaseSha256 };
   const wallet = new Wallet(join(work, 'wallet'), secret, {
     release: releasePath, trustBundle: join(pub, 'trust-base.bundle.cbor'),
@@ -130,7 +130,7 @@ async function walk(stage: string) {
     liability: '0', vaultBalance: '0' };
 }
 
-async function live(stage: string, reader: EvmReader, agg: GatewayAggregator, aggregator: string, secret: Uint8Array) {
+async function live(stage: string, reader: EvmReader, agg: GatewayAggregator, aggregator: string, secret: Uint8Array, operator: HttpJsonRpc) {
   assert(scenario === 'restore' || scenario === 'peak');
   assert(asset === 'native' || asset === 'issuer');
   const issuer = asset === 'issuer';
