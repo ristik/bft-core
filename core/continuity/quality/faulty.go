@@ -23,11 +23,12 @@ type health struct {
 func (h health) faulty() bool { return h.failed >= 2 || h.absent && h.failed >= 1 }
 
 // trialDue tells whether a faulty member may lead its own turn as a trial. A
-// member without votes can be a distant one whose blocks succeed. Without
-// trials a single failed turn would shut it out for good.
-func (h health) trialDue() bool {
+// member without votes can be a distant one whose blocks succeed. Its turns
+// passed over count at once, so its trial comes before these and one failure
+// reach the number of misses from which the election calls its EVM poor.
+func (h health) trialDue(turnMin int) bool {
 	if h.absent {
-		return h.passed >= maxPassed
+		return int(h.passed) >= min(maxPassed, turnMin-2)
 	}
 	return h.passed >= 1<<(h.failed-1)
 }
@@ -39,9 +40,9 @@ func (s *State) observeVotes() {
 		h := &s.health[i]
 		switch {
 		case hasVoter(voters, i):
-			if h.absent {
-				*h = health{}
-			}
+			// Only a success clears the failures. Else one vote before each own
+			// turn would be enough to fail them all and still keep them.
+			h.absent = false
 		case !h.absent:
 			h.absent = s.missesVotes(i)
 		}
@@ -128,7 +129,8 @@ func (s *State) PassOver(owner uint64) error {
 		}
 		return nil
 	}
-	if faulty&(1<<i) != 0 && s.health[i].trialDue() {
+	_, turnMin, _ := s.profile.limits()
+	if faulty&(1<<i) != 0 && s.health[i].trialDue(turnMin) {
 		faulty &^= 1 << i
 	}
 	s.passedOver = faulty
@@ -177,6 +179,11 @@ func (s *State) readHealth(raw []byte, passedOver uint64) error {
 	}
 	if passedOver>>len(s.health) != 0 || s.assignment.weightOf(uint16(passedOver)) > s.assignment.fault() {
 		return fmt.Errorf("%w: members passed over", ErrBounds)
+	}
+	for i, h := range s.health {
+		if passedOver>>i&1 != 0 && h.failed == 0 {
+			return fmt.Errorf("%w: member passed over without a failure", ErrBounds)
+		}
 	}
 	s.passedOver = uint16(passedOver)
 	return nil

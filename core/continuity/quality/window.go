@@ -257,9 +257,8 @@ func (s *State) ApplyEVMResolution(kind Resolution, oldTRLeader, owner uint64) e
 	s.scoreTurn(i, kind == Block)
 	if own != i {
 		s.turns[own].evm = append(s.turns[own].evm, turn{slot: s.evmSlot, passed: true})
-		if h := &s.health[own]; h.failed > 0 {
-			h.passed = min(h.passed+1, maxPassed)
-		}
+		// Only a success clears the failures, so this member still has one.
+		s.health[own].passed = min(s.health[own].passed+1, maxPassed)
 	}
 	s.expire(false)
 	return nil

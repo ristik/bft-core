@@ -190,9 +190,7 @@ class Trace:
         retained = self.samples[-len(self.ids)*self.p.window:]
         for i in self.ids:
             if i in voters:
-                if i in self.absent:
-                    self.absent.remove(i)
-                    self.failed[i] = 0
+                self.absent.discard(i)
                 continue
             since = retained[max((k + 1 for k, s in enumerate(retained) if i in s.voters), default=0):]
             collectors = {s.collector for s in since}

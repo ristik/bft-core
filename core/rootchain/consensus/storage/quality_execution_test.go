@@ -488,19 +488,22 @@ func TestQualityRootOnlyAndShardRotation(t *testing.T) {
 				require.Equal(t, old.TR.FeeHash, current.TR.FeeHash)
 			}
 			require.NotEqual(t, old.TR.StatHash, current.TR.StatHash)
+			trials := 0
 			for turn := range 8 {
 				// The new epoch doesn't have to learn again that the member is dead.
 				kind := rctypes.Quorum
 				if current.TR.Leader == dead.EVMNodeID {
-					require.Zero(t, turn, "only the first turn of a new assignment can be its own")
 					kind = rctypes.T2Timeout
+					if turn > 0 {
+						trials++
+					}
 				}
 				require.NoError(t, step.resolve(current, kind, 52))
 				current.TR.Round++
 				require.NoError(t, current.authorizeEVMLeader(step.state))
-				require.True(t, step.state.PassedOver(3), turn)
-				require.NotEqual(t, dead.EVMNodeID, current.TR.Leader, turn)
+				require.Equal(t, current.TR.Leader != dead.EVMNodeID, step.state.PassedOver(3), "passed over except in a trial, turn %d", turn)
 			}
+			require.LessOrEqual(t, trials, 1)
 			if !rotate {
 				stale, err := old.TR.Hash()
 				require.NoError(t, err)
@@ -864,11 +867,7 @@ func TestRestoreRejectsWrongEVMSlotLeader(t *testing.T) {
 // turn resolves the shard's round: a timeout if the given node leads it, else a
 // block. Every step is replayed like after a restart.
 func (f qualityFixture) turn(t testing.TB, parent *ExecutedBlock, failing string) *ExecutedBlock {
-	for !f.resolvable(parent) {
-		next := f.child(t, parent, parent.GetRound()+1, false)
-		require.NoError(t, replayQualityChild(parent, next, f.orch, f))
-		parent = next
-	}
+	parent = f.untilResolvable(t, parent)
 	kind := rctypes.Quorum
 	if parent.ShardState.States[f.key].TR.Leader == failing {
 		kind = rctypes.T2Timeout
@@ -876,6 +875,15 @@ func (f qualityFixture) turn(t testing.TB, parent *ExecutedBlock, failing string
 	next := f.childResolution(t, parent, parent.GetRound()+1, kind, true)
 	require.NoError(t, replayQualityChild(parent, next, f.orch, f))
 	return next
+}
+
+func (f qualityFixture) untilResolvable(t testing.TB, parent *ExecutedBlock) *ExecutedBlock {
+	for !f.resolvable(parent) {
+		next := f.child(t, parent, parent.GetRound()+1, false)
+		require.NoError(t, replayQualityChild(parent, next, f.orch, f))
+		parent = next
+	}
+	return parent
 }
 
 // TestDeadMemberGetsNoEVMTurns stops one of five members. It loses one turn,
@@ -893,8 +901,8 @@ func TestDeadMemberGetsNoEVMTurns(t *testing.T) {
 		if leader == dead.EVMNodeID {
 			lost++
 		}
-		before := parent
-		parent = f.turn(t, parent, dead.EVMNodeID)
+		before := f.untilResolvable(t, parent)
+		parent = f.turn(t, before, dead.EVMNodeID)
 		f.commit(t, parent)
 		info := parent.ShardState.States[f.key]
 		owner, err := info.selectLeader(info.TR.Round)
@@ -926,12 +934,12 @@ func TestDeadMemberGetsNoEVMTurns(t *testing.T) {
 			shard := *info
 			shard.TR.Leader = owner
 			bad.ShardState.States = map[types.PartitionShardID]*ShardInfo{f.key: &shard}
-			require.Error(t, replayQualityChild(before, &bad, f.orch, f))
+			require.ErrorIs(t, replayQualityChild(before, &bad, f.orch, f), evmorder.ErrOrder)
 		}
 		parent = restored
 	}
-	require.Equal(t, 2, lost, "the first of twelve own turns and the trial in the tenth")
-	require.Equal(t, 10, refused)
+	require.Equal(t, 4, lost, "the first of twelve own turns and every third one after it")
+	require.Equal(t, 8, refused)
 	for _, id := range f.ids {
 		if id.EVMNodeID != dead.EVMNodeID {
 			require.GreaterOrEqual(t, turns[id.EVMNodeID], 12)
@@ -942,16 +950,26 @@ func TestDeadMemberGetsNoEVMTurns(t *testing.T) {
 	require.EqualValues(t, 8, summary.Rows[1].EVMTurns, "a full window without success")
 	require.Zero(t, summary.Rows[1].EVMSuccesses)
 
-	// It returns: the first certificate with its vote gives it its turns back.
+	// It returns after more than three failures, so its trial comes after eight
+	// own turns passed over at most. The success gives it all turns back.
 	f.dead = nil
-	back := 0
-	for range 11 {
-		if parent.ShardState.States[f.key].TR.Leader == dead.EVMNodeID {
-			back++
+	own, led := 0, 0
+	for own < 12 {
+		info := parent.ShardState.States[f.key]
+		owner, err := info.selectLeader(info.TR.Round)
+		require.NoError(t, err)
+		if owner == dead.EVMNodeID {
+			own++
+			if info.TR.Leader == owner {
+				led++
+			} else {
+				require.Zero(t, led, "no turn is lost after the trial")
+				require.LessOrEqual(t, own, 8)
+			}
 		}
 		parent = f.turn(t, parent, "")
 	}
-	require.GreaterOrEqual(t, back, 2)
+	require.GreaterOrEqual(t, led, 4)
 }
 
 func TestScoringRejectsWrongEVMSlotLeader(t *testing.T) {

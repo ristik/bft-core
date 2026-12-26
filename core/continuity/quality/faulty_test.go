@@ -229,7 +229,8 @@ func TestDeadMemberIsJudgedInTheSameSlot(t *testing.T) {
 		}
 		require.True(t, reached)
 		require.Equal(t, q+3, failures)
-		require.Equal(t, 1+(q+2)/9, lost, "of %d turns; window %d", failures, l)
+		wait := map[Profile]int{TestProfile: 2, MainProfile: 8}[profile]
+		require.Equal(t, 1+(q+2)/(wait+1), lost, "of %d turns; window %d", failures, l)
 	}
 }
 
@@ -244,7 +245,9 @@ func TestTurnsWaitingForATrialAreNotHeldAgainstAVoter(t *testing.T) {
 		return [2]uint8{row.EVMTurns, row.EVMSuccesses}
 	}
 	until := func(done func() bool, kind Resolution) {
-		for !done() {
+		t.Helper()
+		for start := r.slot; !done(); {
+			require.Less(t, r.slot, start+200)
 			if r.leader == 2 {
 				r.resolve(kind)
 			} else {
@@ -273,6 +276,102 @@ func TestTurnsWaitingForATrialAreNotHeldAgainstAVoter(t *testing.T) {
 	require.Equal(t, [2]uint8{8, 3}, row())
 	until(func() bool { return s.health[1].failed == 0 }, Block)
 	require.Equal(t, [2]uint8{7, 4}, row(), "a success deletes all of them")
+}
+
+// The votes and root rounds of a distant member never succeed, but its blocks
+// do. One failed turn must not make its EVM look poor or the member silent.
+func TestOneFailureOfADistantMember(t *testing.T) {
+	const distant = 2
+	for profile, want := range map[Profile][2]uint8{TestProfile: {8, 5}, MainProfile: {64, 55}} {
+		l, turnMin, _ := profile.limits()
+		s, err := NewState(profile, 1, assignmentFor(t, 4))
+		require.NoError(t, err)
+		r := newTurnTrace(t, s)
+		worst := [2]uint8{0, 255}
+		for k := range (l + 20) * 4 {
+			for c := range 3 {
+				r.root([]uint64{1, 3, 4}[c], allBut(s.assignment, distant))
+			}
+			kind := Block
+			if k/4 == l && r.leader == distant {
+				kind = Timeout
+			}
+			r.resolve(kind)
+			if row := s.Summary(1, 1).Rows[distant-1]; k/4 >= l {
+				if row.EVMSuccesses < worst[1] {
+					worst = [2]uint8{row.EVMTurns, row.EVMSuccesses}
+				}
+				require.Less(t, int(row.EVMTurns-row.EVMSuccesses), turnMin, "never poor")
+			}
+		}
+		require.True(t, s.health[distant-1].absent)
+		require.Equal(t, want, worst)
+		require.Zero(t, s.health[distant-1].failed, "the trial succeeded")
+	}
+}
+
+// One vote just before each own turn ends the absence, but not the failures.
+func TestAVoteDoesNotClearFailures(t *testing.T) {
+	const member = 2
+	for _, n := range []int{4, 16} {
+		a := assignmentFor(t, n)
+		s, err := NewState(TestProfile, 1, a)
+		require.NoError(t, err)
+		r := newTurnTrace(t, s)
+		led, own := 0, 0
+		for own < 40 {
+			for k := range 12 {
+				r.root([]uint64{1, 3, 4}[k%3], allBut(a, member))
+			}
+			if r.order.Leader(r.slot+1).ID == member {
+				r.root(1, allBut(a))
+				require.False(t, s.health[member-1].absent)
+			}
+			if r.owner() == member {
+				own++
+			}
+			kind := Block
+			if r.leader == member {
+				led++
+				kind = Timeout
+			}
+			r.resolve(kind)
+		}
+		require.Equal(t, 7, led, "of 40 own turns, %d members", n)
+	}
+}
+
+// The vote can come back while another member leads the turn. The member keeps
+// its failure, so the state stays one that a restarted root accepts.
+func TestVoteReturnsDuringATurnPassedOver(t *testing.T) {
+	const member = 2
+	s, err := NewState(TestProfile, 1, assignmentFor(t, 4))
+	require.NoError(t, err)
+	r := newTurnTrace(t, s)
+	for r.owner() != member || !s.PassedOver(member) {
+		require.Less(t, r.slot, uint64(100))
+		for k := range 12 {
+			r.root([]uint64{1, 3, 4}[k%3], allBut(s.assignment, member))
+		}
+		kind := Block
+		if r.leader == member {
+			kind = Timeout
+		}
+		r.resolve(kind)
+	}
+	r.root(1, allBut(s.assignment))
+	require.Equal(t, health{failed: 1}, s.health[member-1])
+	r.resolve(Block)
+	require.Equal(t, health{failed: 1, passed: 1}, s.health[member-1])
+	require.False(t, s.health[member-1].faulty(), "it leads its next own turn")
+	encoded := s.Encode()
+	got, err := DecodeState(encoded, TestProfile, 1, s.assignment)
+	require.NoError(t, err)
+	require.Equal(t, encoded, got.Encode())
+
+	s.passedOver = 0b0001
+	_, err = DecodeState(s.Encode(), TestProfile, 1, s.assignment)
+	require.ErrorIs(t, err, ErrBounds, "passed over without a failure")
 }
 
 // A member that votes but whose EVM is dead still gets enough evidence for its
@@ -309,6 +408,7 @@ func TestSuccessDeletesPassedOverTurns(t *testing.T) {
 	require.NoError(t, err)
 	r := newTurnTrace(t, s)
 	for s.health[1].passed < 2 {
+		require.Less(t, r.slot, uint64(100))
 		kind := Block
 		if r.leader == 2 {
 			kind = Impossible
@@ -318,6 +418,7 @@ func TestSuccessDeletesPassedOverTurns(t *testing.T) {
 	require.EqualValues(t, 2, s.Summary(1, 1).Rows[1].EVMTurns, "two failures")
 	require.Len(t, s.turns[1].evm, 4, "and two turns passed over")
 	for r.leader != 2 {
+		require.Less(t, r.slot, uint64(100))
 		r.resolve(Block)
 	}
 	r.resolve(Block) // the trial

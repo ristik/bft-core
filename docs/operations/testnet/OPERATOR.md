@@ -122,9 +122,10 @@ newest max(8, n) or more certificates also lack its root vote, and after two fai
 validator in the cycle's order that isn't faulty leads instead. If the faulty ones exceed the fault allowance by weight, nobody is
 passed over and the count of failures starts again.
 
-- A validator whose root votes were missing gets its turns back with its first vote in a certificate.
-- A validator whose root voted all along gets a trial after 2, 4 and then 8 of its own turns. One successful block restores all its turns.
-- Validators without votes also get a trial after every 8 turns passed over, because a distant one may work although its votes arrive too late.
+- One successful block restores all turns. A vote alone doesn't clear the failures.
+- A validator whose root votes were missing leads again at its next own turn after its first vote in a certificate, if it failed only once. After more failures it waits for a trial like the voting ones.
+- A validator that votes gets a trial after 2, 4 and then 8 of its own turns passed over.
+- One without votes gets a trial after every 2 turns passed over with the test profile and every 8 with the main profile, because a distant one may work although its votes arrive too late.
 
 All roots decide this from the same agreed record, and it carries over to the next epoch for members with the same IDs and keys. The
 root logs `EVM round N: validator X is passed over, Y leads`. In the validator summary, turns passed over count as turns without

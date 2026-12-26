@@ -41,8 +41,7 @@ class Epoch:
         for i in self.ids:
             absent, failed, passed = self.health[i]
             if i in voters:
-                if absent:
-                    self.health[i] = (0, 0, 0)
+                self.health[i] = (0, failed, passed)
                 continue
             last = max((k for k, s in enumerate(retained) if i in s[1]), default=-1)
             since = retained[last + 1:]
@@ -56,8 +55,7 @@ class Epoch:
         self.health[self.leader] = (absent, 0 if success else min(4, failed + 1), 0)
         if owner != self.leader:
             absent, failed, passed = self.health[owner]
-            if failed:
-                self.health[owner] = (absent, failed, min(8, passed + 1))
+            self.health[owner] = (absent, failed, min(8, passed + 1))
         # The next authorization.
         faulty = {i for i, (absent, failed, _) in self.health.items() if failed >= 2 or absent and failed}
         if self.weigh(faulty) > self.fault:
@@ -67,7 +65,7 @@ class Epoch:
                     self.health[i] = (0, 1, 0)
         owner = self.owner()
         absent, failed, passed = self.health[owner]
-        if owner in faulty and passed >= (8 if absent else {2: 2, 3: 4, 4: 8}[failed]):
+        if owner in faulty and passed >= (min(8, self.window // 2 - 2) if absent else {2: 2, 3: 4, 4: 8}[failed]):
             faulty.remove(owner)
         n = len(self.ids)
         first = len(self.turns) // n * n
@@ -99,7 +97,9 @@ class Epoch:
 
 
 def trace(rng, profile, weights, steps, epochs, faults):
-    """Faults maps a member to a function of the step: 'ok', 'dead', 'evm' or 'far'."""
+    """Faults maps a member to a function of the step: 'ok', 'dead', 'evm', 'far' or 'once'.
+
+    'once' never makes a block and votes only in the last certificate before its own turn is authorized."""
     out = []
     state = None
     step = 0
@@ -114,14 +114,18 @@ def trace(rng, profile, weights, steps, epochs, faults):
         quorum = 2 * w // 3 + 1
         mode = lambda i: faults.get(i, lambda _: 'ok')(step)
         for _ in range(steps):
-            for _ in range(rng.choice((1, 2, 5))):
+            following = int(state.cycles[len(state.turns) + 1], 16)
+            count = rng.choice((1, 2, 5))
+            for at in range(count):
                 live = [i for i in ids if mode(i) != 'dead']
                 collector = rng.choice(live)
-                first = rng.sample([i for i in live if mode(i) != 'far'], len([i for i in live if mode(i) != 'far']))
+                first = rng.sample([i for i in live if mode(i) in ('ok', 'evm')], len([i for i in live if mode(i) in ('ok', 'evm')]))
                 voters = set()
                 for i in first + [i for i in live if mode(i) == 'far']:
                     if state.weigh(voters) < quorum or mode(i) != 'far' and rng.random() < .5:
                         voters.add(i)
+                if mode(following) == 'once' and at == count - 1:
+                    voters.add(following)
                 state.certificate(collector, frozenset(voters))
                 events.append(['c', collector, sum(1 << ids.index(i) for i in voters)])
             success = mode(state.leader) in ('ok', 'far') and rng.random() > .02
@@ -146,6 +150,9 @@ def vectors():
         'only the EVM fails, then works': trace(rng, 1, units(4), 100, 2, {4: until(70, 'evm')}),
         'distant member': trace(rng, 1, units(4), 80, 2, {2: lambda s: 'far'}),
         'distant member after one failure': trace(rng, 1, units(4), 80, 2, {2: lambda s: 'far' if s > 6 else 'dead'}),
+        'one vote before each own turn': trace(rng, 1, units(4), 160, 1, {2: since(3, 'once')}),
+        'one vote before each own turn, long windows': trace(rng, 2, units(16), 640, 1, {5: since(3, 'once')}),
+        'distant member, long windows': trace(rng, 2, units(4), 200, 1, {2: lambda s: 'dead' if s in range(20, 28) else 'far'}),
         'too many EVMs fail': trace(rng, 1, units(7), 120, 1, {1: since(10, 'evm'), 3: since(20, 'evm'), 5: since(40, 'evm')}),
         'all EVMs stall, then recover': trace(rng, 1, units(7), 120, 1, {i: until(40, 'evm') for i in units(7)}),
         'weighted members': trace(rng, 1, {1: 40, 2: 25, 3: 20, 4: 10, 5: 30}, 120, 2, {3: since(8, 'dead'), 4: since(50, 'evm')}),
