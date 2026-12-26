@@ -16,8 +16,8 @@ func (f *vxFixture) intentView(round, view uint64) rctypes.PosControl {
 		Op: rctypes.OpHandoffView, View: &rctypes.ViewContext{IntentDigest: f.intent, View: view}}
 }
 
-// The whole primary handoff through the executor with the derived intent: HandoffView's replay floor from the anchor's UC time, the Freeze
-// v5 of the later view's certificate, H with the successor technical record; replay gives identical blocks, and an unavailable source defers execution.
+// The whole primary handoff through the executor with the derived intent: HandoffView's replay floor from the anchor's UC time, the block that
+// orders the handoff with the later view's certificate; replay gives identical blocks, and an unavailable source defers execution.
 func TestVRHandoffWithTheDerivedIntent(t *testing.T) {
 	f := newVXFixture(t)
 	f.intents.in.AnchorUCTime = 950
@@ -32,37 +32,20 @@ func TestVRHandoffWithTheDerivedIntent(t *testing.T) {
 	require.Equal(t, f.intent[:], []byte(rootState(t, b1).Backoff.Intent))
 
 	freeze := f.freezeV5(1)
-	prep := f.must(b1, f.block(b1, 12, 961, [][]byte{f.record("prepare", 0, 12).Bytes()}))
-	fz := f.must(prep, f.block(prep, 13, 962, [][]byte{f.record("freeze", 0, 13).Bytes(), freeze}))
-	require.Equal(t, "endorsed", fz.ShardState.Control.Phase)
-	s := rootState(t, fz)
+	h := f.must(b1, f.handoff(b1, 12, 961, freeze))
+	require.Equal(t, "committed", h.ShardState.Control.Phase)
+	s := rootState(t, h)
 	require.Equal(t, f.r, s.StagedResult)
 	require.Equal(t, f.q3.Identity(), s.StagedBody)
-	body, _, _, v6, ok := storage.VRRetainedForTest(fz)
-	require.True(t, ok)
-	require.Equal(t, f.q3.Encode(), body, "the body is derived, never carried")
-	require.Equal(t, f.candRaw, v6)
-	v6Digest := sha256.Sum256(v6)
-	require.Equal(t, v6Digest[:], fz.ShardState.Control.CandidateDigest, "the endorsed state binds the canonical v6 behind the Freeze v5 (#1381)")
-	f.candidates.retainFrozen(t, s.StagedBody[:], fz)
-
-	commit := f.record("commit", 0, 14)
-	commit.FrozenID = f.record("freeze", 0, 13).FrozenID
-	tr, err := storage.ExpectedCommitTRForTest(f.candidates, fz.ShardState.Control, commit, fz.ShardState.States[vxShard])
+	tr, err := storage.AssignmentSuccessorTRHash(h.ShardState.States[vxShard], f.v5Bytes(), f.final(b1, 12).ActivationRound, crypto.SHA256)
 	require.NoError(t, err)
-	fromV6, err := storage.AssignmentSuccessorTRHash(fz.ShardState.States[vxShard], f.candRaw, commit.ActivationRound, crypto.SHA256)
-	require.NoError(t, err)
-	require.Equal(t, tr, fromV6, "the leader's H over the candidate v6 names the record the executor derives from the retained view")
-	commit.SuccessorTRHash = tr
-	h := f.must(fz, f.block(fz, 14, 963, [][]byte{commit.Bytes()}))
-	require.Equal(t, "committed", h.ShardState.Control.Phase)
+	require.Equal(t, tr, f.final(b1, 12).SuccessorTRHash, "both encodings of the candidate give the same technical record")
 
 	// replay
-	again := f.must(f.must(f.must(f.must(g, f.block(g, 11, 960, nil, f.intentView(11, 1))), f.block(b1, 12, 961, [][]byte{f.record("prepare", 0, 12).Bytes()})),
-		f.block(prep, 13, 962, [][]byte{f.record("freeze", 0, 13).Bytes(), freeze})), f.block(fz, 14, 963, [][]byte{commit.Bytes()}))
+	again := f.must(f.must(g, f.block(g, 11, 960, nil, f.intentView(11, 1))), f.handoff(b1, 12, 961, freeze))
 	require.Equal(t, h.RootHash, again.RootHash, "replay is deterministic")
 
-	// a Freeze whose candidate is not the derived intent's is refused even though VR's digests bind it (another authorization chain id)
+	// a handoff whose candidate is not the derived intent's is refused even though VR's digests bind it (another authorization chain id)
 	c, err := rootregistry.DecodeCandidateV6(f.candRaw)
 	require.NoError(t, err)
 	c.Authorization.Chain++
@@ -73,12 +56,12 @@ func TestVRHandoffWithTheDerivedIntent(t *testing.T) {
 	fv.Candidate, fv.Certificate.Assembly.Candidate = forged, forged
 	raw, err := fv.Encode()
 	require.NoError(t, err)
-	_, err = f.exec(prep, f.block(prep, 13, 962, [][]byte{f.record("freeze", 0, 13).Bytes(), raw}))
+	_, err = f.exec(b1, f.handoff(b1, 12, 961, raw))
 	require.ErrorIs(t, err, storage.ErrVRFreeze)
 
 	// an unobserved source is unavailable, never false
 	f.intents.err = storage.ErrVRUnavailable
-	_, err = f.exec(prep, f.block(prep, 13, 962, [][]byte{f.record("freeze", 0, 13).Bytes(), freeze}))
+	_, err = f.exec(b1, f.handoff(b1, 12, 961, freeze))
 	require.ErrorIs(t, err, storage.ErrVRUnavailable)
 }
 

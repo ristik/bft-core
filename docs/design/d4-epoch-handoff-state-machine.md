@@ -121,8 +121,16 @@ decremented by each ordinary child. A legacy attempt has no such array. The
 vectors are `rootchain/consensus/storage/testdata/handoff-expiry-vectors.json`
 and `evmroot/d4_commit_expiry_test.go`.
 
-The revision-4 successor profile appends the 32-byte
-`freezeCompanionHash` after that array at Freeze. When the expiry rule is
+On a chain with a validator registry one block orders the whole handoff of a
+registry result: control goes from `idle` or `aborted` (or a lapsed `prepared`
+after its cooldown) to `committed` in one step, with `frozenParent` and
+`freezeCompanionHash` set by H itself. No Prepare, Freeze or Abort exists for
+such an attempt. The exact recovery still takes three records. The rule is in
+[ADR 0006](../adr/0006-epoch-handoff-state-machine.md#amendment-one-block-orders-the-handoff-of-a-registry-result).
+
+The successor profile appends the 32-byte
+`freezeCompanionHash` after that array at Freeze, or at H in the one-block
+handoff. When the expiry rule is
 disabled, the six byte-string slots and `[1, 0, 0, 0]` precede the hash.
 H and its old-epoch suffix retain the hash. Abort, expiry and the new epoch
 clear it. The hash identifies the exact companion, including the readiness
@@ -130,7 +138,7 @@ subset and rule-support evidence committed on that branch. The finalized
 index and witness are stored atomically with the commit. Old-epoch
 checkpoint recovery can fetch the named witness by hash. A detached history
 link may carry another valid readiness subset for the same handoff.
-Revision 4 includes an unsigned `prepareFreezeRounds` after the expiry array
+The successor profile also includes an unsigned `prepareFreezeRounds` after the expiry array
 in a prepared state whose window exceeds the 24-round default. The same six
 byte-string slots and expiry array precede it, with zero expiry fields if the
 rule is disabled. Freeze and Abort clear the field. Its value is fixed from the

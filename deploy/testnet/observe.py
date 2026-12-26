@@ -15,6 +15,7 @@ It only reads: no key, no credential, no signing method. The faucet's budget and
 compare with the reserve; this tool does not interpret them. It measures the package where it runs, nothing about a host unless it runs on that host.
 """
 import compose_guard
+import generation_ports
 import argparse
 import collections
 import http.client
@@ -29,8 +30,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import handoff_ops   # noqa: E402
 
-PUBLIC_RPC = '127.0.0.1:8545'
-FAUCET = '127.0.0.1:8088'
 CLIENT_IP = '203.0.113.200'   # documentation range (RFC 5737)
 
 
@@ -57,8 +56,10 @@ def ps_rows(text):
     return [json.loads(line) for line in text.splitlines() if line.strip().startswith('{')]
 
 
-def collect(generation, transport, now=time.time, faucet=True):
+def collect(generation, transport, now=time.time, faucet=True, endpoints=None):
     """One sample of the running generation."""
+    if endpoints is None:
+        endpoints = generation_ports.resolve(generation, ('rpc', 'faucet') if faucet else ('rpc',))
     # the verified project, pinned with -p (compose_guard): a sampling tool must read the generation it was given, not the environment's project
     sample = {'time': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now())), 'roots': {}, 'services': {}}
     for i in transport.entities:
@@ -81,10 +82,10 @@ def collect(generation, transport, now=time.time, faucet=True):
     sample['memory'] = {k: v for k, v in (line.split('\t', 1) for line in stats.stdout.splitlines() if '\t' in line) if k.startswith(config['name'] + '-')}
     usage = shutil.disk_usage(generation)
     sample['disk_percent'] = round(100 * usage.used / usage.total, 1)
-    status, text = get(PUBLIC_RPC, '/healthz')
+    status, text = get(endpoints['rpc'], '/healthz')
     sample['gateway'] = {'healthz': status}
     # the gateway trusts the client address only from its proxy peer with X-Forwarded-For (nginx sets it in front; here a documentation address stands in, as the rehearsal does)
-    status, text = get(PUBLIC_RPC, '/', json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'eth_blockNumber', 'params': []}), headers={'X-Forwarded-For': CLIENT_IP})
+    status, text = get(endpoints['rpc'], '/', json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'eth_blockNumber', 'params': []}), headers={'X-Forwarded-For': CLIENT_IP})
     try:
         sample['gateway']['block'] = int(json.loads(text)['result'], 16) if status == 200 else None
     except (ValueError, KeyError, TypeError):
@@ -92,7 +93,7 @@ def collect(generation, transport, now=time.time, faucet=True):
     if sample['gateway']['block'] is None:
         sample['gateway']['block_status'] = f'{status} {text[:120]}'
     if faucet:
-        status, text = get(FAUCET, '/healthz')
+        status, text = get(endpoints['faucet'], '/healthz')
         sample['faucet'] = {'healthz': status, 'body': text[:300]}
     return sample
 
@@ -241,13 +242,17 @@ def main():
     p.add_argument('--mem-pressure', type=float, default=1.0, help='memory pressure (PSI full avg60, percent) at or above which a container near its limit is starving (default 1.0)')
     p.add_argument('--no-faucet', action='store_true', help='do not sample the faucet guard (its /healthz needs the signer, which a rehearsal does not start)')
     a = p.parse_args()
+    try:
+        endpoints = generation_ports.resolve(a.generation, ('rpc', 'faucet') if not a.no_faucet else ('rpc',))
+    except RuntimeError as error:
+        p.error(str(error))
     a.out.mkdir(parents=True, exist_ok=True)
     transport = handoff_ops.DockerTransport(a.generation)
     watch, alerts, start, n = Watch(a.stall, a.disk_limit, a.mem_limit, a.rate_window, a.rate_drop, a.mem_samples, a.mem_pressure, a.rate_warmup), [], time.monotonic(), 0
     with (a.out / 'samples.jsonl').open('a') as out:
         while True:
             at = time.monotonic() - start
-            sample = collect(a.generation, transport, faucet=not a.no_faucet)
+            sample = collect(a.generation, transport, faucet=not a.no_faucet, endpoints=endpoints)
             raised = watch.step(sample, at)
             sample['alerts'] = raised
             alerts += [f'{sample["time"]} {x}' for x in raised]

@@ -42,7 +42,7 @@ func TestPairedUTBVerifierPreflight(t *testing.T) {
 	env := []string{
 		"PATH=" + strings.Join([]string{bin, filepath.Join(checkout, "scripts"), os.Getenv("PATH")}, string(os.PathListSeparator)),
 		"HOME=" + fixture,
-		"VR_LANE=1", "Q3_B1=1", "M2_PROFILE2=1", "VR_STEPS=scripts/vr-boundary-steps.sh",
+		"VR_LANE=1", "Q3_B1=1", "M2_PROFILE2=1", "VR_STEPS=scripts/steps.sh",
 		"VR_CONTRACTS=" + contracts, "VR_FRESH_MEASUREMENT=" + measured,
 		"URETH_BIN=" + missing, "AGG_BIN=" + verifier,
 	}
@@ -61,7 +61,7 @@ func TestPairedUTBVerifierPreflight(t *testing.T) {
 		{"UTB disabled", fixture, "", "", false, false, false, nil},
 		{"aggregator boundary requires default", "", "", missingDefault, true, false, false, []string{"VR_AGG=1"}},
 		{"aggregator boundary accepts default executable", "", "", "", true, false, true, []string{"VR_AGG=1"}},
-		{"aggregator boundary found on PATH", "", "", missingDefault, true, false, false, []string{"VR_AGG=1", "VR_STEPS=vr-boundary-steps.sh"}},
+		{"aggregator boundary found on PATH", "", "", missingDefault, true, false, false, []string{"VR_AGG=1", "VR_STEPS=steps.sh"}},
 		{"PoS boundary requires default", "", "", missingDefault, true, false, false, []string{"VR_POS=1"}},
 		{"PoS boundary with prep-only flag", "", "", missingDefault, true, false, false, []string{"VR_POS=1", "VR_AGG=0", "ANYAGE_PREP_ONLY=1"}},
 		{"aggregator genesis prep requires default", "", "", missingDefault, true, false, false, []string{"VR_AGG=1", "ANYAGE_PREP_ONLY=1"}},

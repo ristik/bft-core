@@ -8,6 +8,7 @@ import (
 	"net"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	libp2pnetwork "github.com/libp2p/go-libp2p/core/network"
@@ -204,42 +205,47 @@ func (r *gatedBodyReader) Read([]byte) (int, error) {
 }
 
 func TestServerAdmissionCloseAndDeadline(t *testing.T) {
-	entered := make(chan struct{}, 1)
-	handlers := Handlers{
-		Frontier: func(ctx context.Context, _ FrontierRequest) ([]byte, error) {
-			entered <- struct{}{}
-			<-ctx.Done()
-			return nil, ctx.Err()
-		},
-		Cut: func(context.Context, CutRequest) ([]byte, error) { return []byte{1}, nil },
-	}
-	limits := testLimits()
-	limits.Deadline = 5 * time.Second
-	server, err := NewServer(context.Background(), []peer.ID{"peer-a"}, limits, handlers)
-	require.NoError(t, err)
-	a, b := net.Pipe()
-	defer a.Close()
-	go server.ServeFrontier("peer-a", &pipeStream{b})
-	require.NoError(t, writeFrame(a, testFrontierRequest(t), MaxRequestBytes))
-	select {
-	case <-entered:
-	case <-time.After(time.Second):
-		t.Fatal("handler did not start")
-	}
-	secondA, secondB := net.Pipe()
-	go server.ServeFrontier("peer-a", &pipeStream{secondB})
-	require.NoError(t, secondA.SetReadDeadline(time.Now().Add(time.Second)))
-	var one [1]byte
-	_, err = secondA.Read(one[:])
-	require.Error(t, err)
-	_ = secondA.Close()
-	closed := make(chan struct{})
-	go func() { server.Close(); close(closed) }()
-	select {
-	case <-closed:
-	case <-time.After(time.Second):
-		t.Fatal("server close did not cancel and join callback")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		entered := make(chan time.Time, 1)
+		handlers := Handlers{
+			Frontier: func(ctx context.Context, _ FrontierRequest) ([]byte, error) {
+				deadline, _ := ctx.Deadline()
+				entered <- deadline
+				<-ctx.Done()
+				return nil, ctx.Err()
+			},
+			Cut: func(context.Context, CutRequest) ([]byte, error) { return []byte{1}, nil },
+		}
+		limits := testLimits()
+		limits.Deadline = 5 * time.Second
+		server, err := NewServer(context.Background(), []peer.ID{"peer-a"}, limits, handlers)
+		require.NoError(t, err)
+		a, b := net.Pipe()
+		defer a.Close()
+		started := time.Now()
+		go server.ServeFrontier("peer-a", &pipeStream{b})
+		require.NoError(t, writeFrame(a, testFrontierRequest(t), MaxRequestBytes))
+		select {
+		case deadline := <-entered:
+			require.Equal(t, started.Add(limits.Deadline), deadline)
+		case <-time.After(time.Second):
+			t.Fatal("handler did not start")
+		}
+		secondA, secondB := net.Pipe()
+		go server.ServeFrontier("peer-a", &pipeStream{secondB})
+		require.NoError(t, secondA.SetReadDeadline(time.Now().Add(time.Second)))
+		var one [1]byte
+		_, err = secondA.Read(one[:])
+		require.ErrorIs(t, err, io.EOF, "the server resets the second stream before its read deadline")
+		_ = secondA.Close()
+		closed := make(chan struct{})
+		go func() { server.Close(); close(closed) }()
+		select {
+		case <-closed:
+		case <-time.After(time.Second):
+			t.Fatal("server close did not cancel and join callback")
+		}
+	})
 }
 
 func TestExchangeDialUsesSameDeadlineAndConcurrentCapIsNotLifetimeCap(t *testing.T) {

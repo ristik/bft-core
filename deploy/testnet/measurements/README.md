@@ -38,7 +38,7 @@ same production contract sources and the same ureth tree.
 ## Block-hash history in the SealRegistry
 
 The package pairs contracts `a74b54d68d3d119fc5a9aaa9414fb0714c620900`
-with ureth `b5178f01ca185af5438f2cfd498dc044b2377320`. The governed
+with ureth `95eba8b6f0d3a1c7248ab8f68c62a6725a9a0616`. The governed
 SealRegistry is now
 `0x0907f0e1f8657d243b055053d2200fd3703cb450900f9cbffe15ab32b3653257`.
 Every `open` also stores the parent block's hash, so the allowance beside
@@ -197,48 +197,3 @@ of all sets M_H (standing-foreign-split-staged, 100,988,938). The standing measu
 independent copy `vr-hook-pos16-standing-independent.json`; `generate.py` selects them for a successor-derivation (standing) generation.
 
 The #141 re-measurement (the package's `vr-contracts` pin `40897069d`, the contracts #126 merge, test-only over `e0a918fa5`, so the runtimes and module code hashes are unchanged) took all five files at ureth `c810e615b` (the #141 merge), each twice on the dev host; every pair is byte-identical. ureth #141 raises the custody repair step's pre-step allowance to 900,000 (861,682 measured with contracts #126's native-stall tail, ForceRemoves last in pending order, plus 38,318 margin) and adds `standing-foreign-split-staged` (the foreign split with 16 staged consent clears) to the standing build's combined fixtures: it is the new standing maximum. The PoA and PoS16 measurements move only in their `source` strings. For pos16-standing, E moved from 15,664,348 to 15,747,848 (the native-stall-tail elect scenario of contracts #126), and M_H from 100,675,968 to 100,988,938. The E increase alone leaves its election pin where it was, because the custody repair pin dominates ceil(5 E / 4) = 19,684,810. The pins still rise, for the other two changes. The 900,000 allowance raises every build's repair pin, and so `ElectGas`, by 125,000: poa 15,765,148 to 15,890,148, pos16 and pos16-standing 19,635,140 to 19,760,140. The hook envelopes rise with it, poa 103,766,028 to 103,891,028 and pos16 99,255,188 to 99,380,188. The staged fixture raises pos16-standing's `HookRecordGas`, 7,865,310 to 7,889,761. Its envelope takes all of these changes together with the new E and M_H: 145,630,100 to 146,146,316. The module code hashes were supplied unchanged (PosElectionAdapter `0xb17984b4…`, PoaElection `0x78f5c739…`).
-
-## Historical four-validator PoA recovery
-
-For current pins use the [governed package](../README.md#vr-proof-of-stake-package)
-with `--vr-pos --utb --governed-genesis --quality-profile 1` and the standing
-measurement above. The following procedure applies only to archived pre-quality
-contracts and their matching host. The paired lane calls
-`script/vr-genesis.sh` to install the PoA VR runtime and PoaElection. Its
-recorded hook measurement is `deploy/testnet/vr-hook-measurement.json`.
-
-Generate the independent measurement in a private checkout of that archived
-host. Use the PoA fixture `test/vr/fixtures/vr-hook.json` from
-the corresponding contracts as `crates/unicity/execution/testdata/vr-hook.json` in ureth.
-Set `MODULE_CODE_HASH` to the PoaElection hash in the recorded measurement and
-`FRESH_MEASUREMENT` to an absolute output path.
-
-```sh
-VR_HOOK_BUILD=poa VR_HOOK_MODULE_CODE_HASH="$MODULE_CODE_HASH" \
-  VR_HOOK_MEASUREMENT="$FRESH_MEASUREMENT" CARGO_BUILD_JOBS=4 \
-  cargo test -p reth-unicity-execution --features test-utils --test vr_hook -- --ignored --exact vr_hook_measurement --nocapture
-```
-
-From a private BFT checkout after acquiring a lane slot (see
-[Lane slots](../../../docs/lane-slots.md)), run the following with
-`PRIVATE_CONTRACTS`, `URETH_BINARY`, `EVIDENCE` and `LOG_DIR` set to absolute
-paths. Set `URETH_COMMIT` to the package's ureth pin and point
-`VR_FORGE_HOME` at a Forge home with the contracts' solc version if it differs
-from the default home.
-
-```sh
-CARGO_BUILD_JOBS=4 VR_LANE=1 Q3_B1=1 M2_PROFILE2=1 \
-  VR_POS=0 VR_JOINER=0 VR_ARCHIVE=0 VR_UTB=0 VR_AGG=0 SIGNING=local \
-  VR_POA_RECOVERY=1 VR_STEPS=scripts/vr-boundary-steps.sh \
-  VR_CONTRACTS="$PRIVATE_CONTRACTS" VR_FRESH_MEASUREMENT="$FRESH_MEASUREMENT" \
-  POST_M2A_URETH_BIN="$URETH_BINARY" POST_M2A_URETH_COMMIT="$URETH_COMMIT" \
-  VR_EVIDENCE="$EVIDENCE" M2_RUN_LOG_DIR="$LOG_DIR" \
-  ./scripts/reth-paired-devnet.sh 4 10
-```
-
-The stage rotates identity 4's payee to create a successor, then pauses two
-shard processes so the successor cannot acknowledge. It checks the committed
-recovery into root epoch 3, resumes both processes with their signing state
-intact and verifies that all four incumbent nodes serve and vote. It also
-compares the complete recovered committee to genesis and polls the EVM's
-finalized block number after recovery.

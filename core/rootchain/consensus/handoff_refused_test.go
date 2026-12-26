@@ -205,9 +205,10 @@ func TestHandoffRefusalClass(t *testing.T) {
 		// the admission items that read state ordinary blocks change (review of #1307, P2-1)
 		{errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, fmt.Errorf("%w: entry 2", rootregistry.ErrAckGate)), handoffRefusedLocal},
 		{errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, rootregistry.ErrActivation), handoffRefusedLocal},
-		// the same refusals of a Prepare: the EVM isn't frozen yet, and its next state can give another answer
+		// the same refusals of a Prepare or a registry handoff: the EVM isn't frozen yet, and its next state can give another answer
 		{errors.Join(storage.ErrHandoffRecord, storage.ErrPrepareSuccessor, storage.ErrVRFreeze, rootregistry.ErrAdmission), handoffRefusedLocal},
-		// the items the Prepare fixes stay deterministic
+		{errors.Join(storage.ErrHandoffRecord, storage.ErrRegistryHandoff, storage.ErrVRFreeze, rootregistry.ErrAdmission), handoffRefusedLocal},
+		// the items that hold at every EVM state stay deterministic
 		{errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, fmt.Errorf("%w: (3) output commitment", rootregistry.ErrAdmission)), handoffRefusedDeterministic},
 		{errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, fmt.Errorf("%w: (6) verdicts", rootregistry.ErrAdmission)), handoffRefusedDeterministic},
 		{errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, fmt.Errorf("%w: (8) health at the frozen parent", rootregistry.ErrAdmission)), handoffRefusedDeterministic},
@@ -218,7 +219,7 @@ func TestHandoffRefusalClass(t *testing.T) {
 
 // A refused candidate is checked once per leader attempt and reported with the
 // locally held plan's identity. Missing local data still permits a proposal.
-func TestVRPrepareRefusesCandidateOncePerIntent(t *testing.T) {
+func TestVRHandoffRefusesCandidateOncePerIntent(t *testing.T) {
 	x := localVRProposer(nil)
 	x.storeRef.Store(nil)
 	x.handoffRefusedCnt = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "t"}, []string{"kind", "class"})
@@ -229,26 +230,26 @@ func TestVRPrepareRefusesCandidateOncePerIntent(t *testing.T) {
 	checks := 0
 	verdict := errors.Join(rootregistry.ErrH3, assignment.ErrEVMOnly)
 	check := func() error { checks++; return verdict }
-	require.False(t, x.VRPrepareAllowed(control, nil, plan.Attempt, body, 10, check))
+	require.False(t, x.VRHandoffAllowed(control, nil, plan.Attempt, body, 10, check))
 	require.Equal(t, 1, checks)
 	got := x.HandoffRefusals()
 	require.Len(t, got, 1)
-	require.Equal(t, "prepare", got[0].Kind)
+	require.Equal(t, "handoff", got[0].Kind)
 	require.Equal(t, plan.Intent, got[0].Intent)
 	require.Equal(t, plan.Result, got[0].Result)
 	require.Equal(t, plan.ExpiresAtProgress, got[0].ExpiresAtProgress)
 
-	require.False(t, x.VRPrepareAllowed(control, nil, plan.Attempt, body, 11, check))
-	require.False(t, x.VRPrepareAllowed(control, nil, plan.Attempt, body, 11, check))
+	require.False(t, x.VRHandoffAllowed(control, nil, plan.Attempt, body, 11, check))
+	require.False(t, x.VRHandoffAllowed(control, nil, plan.Attempt, body, 11, check))
 	require.Equal(t, 1, checks)
-	require.EqualValues(t, 2, refusedCount(t, x, "prepare", handoffRefusedDeterministic))
+	require.EqualValues(t, 2, refusedCount(t, x, "handoff", handoffRefusedDeterministic))
 
 	x.refused.reset()
 	verdict = storage.ErrVRUnavailable
-	require.True(t, x.VRPrepareAllowed(control, nil, plan.Attempt, body, 12, check))
+	require.True(t, x.VRHandoffAllowed(control, nil, plan.Attempt, body, 12, check))
 	require.Empty(t, x.HandoffRefusals())
 	verdict = nil
-	require.True(t, x.VRPrepareAllowed(control, nil, plan.Attempt, body, 13, check))
+	require.True(t, x.VRHandoffAllowed(control, nil, plan.Attempt, body, 13, check))
 }
 
 func TestHandoffRefusalsArePrunedWithTheirIntent(t *testing.T) {
@@ -285,15 +286,11 @@ func TestFollowerHandoffStatusFiltersRefusalsAgainstTheCommittedHead(t *testing.
 	require.Equal(t, 2, x.refused.len(), "reading follower status leaves the leader cache alone")
 }
 
-// A remembered Freeze is refused and its last leader round advances.
-func TestVRRecordFilterRemembersRefusedFreeze(t *testing.T) {
-	x := localVRProposer(nil)
-	x.storeRef.Store(nil)
-	raw := refusedFreeze(0)[0]
-	require.True(t, x.VRRecordAllowed(raw, 10))
-	r, err := storage.DecodeOrderedHandoffRecord(raw)
-	require.NoError(t, err)
-	require.True(t, x.refused.add(recordRefusalKey(r), HandoffRefused{Kind: "freeze", Epoch: r.Epoch, Attempt: r.Attempt, FirstRound: 10, LastRound: 10}))
-	require.False(t, x.VRRecordAllowed(raw, 11))
-	require.EqualValues(t, 11, x.HandoffRefusals()[0].LastRound)
+// The block that orders a registry result has its own kind: a refusal of it says nothing about the Commit of a recovery.
+func TestARegistryHandoffHasItsOwnRefusalKind(t *testing.T) {
+	r := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, Kind: "commit"}
+	require.Equal(t, "handoff", recordRefusalKey(r, [][]byte{{1}, {2}}).kind)
+	require.Equal(t, "commit", recordRefusalKey(r, [][]byte{{1}}).kind)
+	r.Kind = "freeze"
+	require.Equal(t, "freeze", recordRefusalKey(r, [][]byte{{1}, {2}}).kind)
 }

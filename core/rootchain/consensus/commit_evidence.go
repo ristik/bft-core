@@ -170,9 +170,8 @@ type blockEvidenceStore interface {
 	Block(round uint64) (*storage.ExecutedBlock, error)
 }
 
-// evidenceForBlock identifies the parent control for a proposal about to be executed (or, stored already, voted on) on its parent in the store,
-// when the block can need it: it carries a Commit (the candidate), or its parent's handoff is committed (the body its committing vote derives
-// the successor entry from). An Abort or any other block executes from the authenticated parent alone and never waits.
+// evidenceForBlock identifies the parent control for a Commit of an endorsed
+// parent or a vote that derives the successor entry from a committed parent.
 func evidenceForBlock(store blockEvidenceStore, block *drctypes.BlockData) (*handoffstate.ControlState, bool) {
 	if store == nil || block == nil {
 		return nil, false
@@ -182,7 +181,7 @@ func evidenceForBlock(store blockEvidenceStore, block *drctypes.BlockData) (*han
 		return nil, false // the executor refuses a block without its parent
 	}
 	control := parent.ShardState.Control
-	commit := block.Payload != nil && len(block.Payload.HandoffRecords) != 0 && storage.IsCommitRecord(block.Payload.HandoffRecords[0])
+	commit := control.Phase == "endorsed" && block.Payload != nil && len(block.Payload.HandoffRecords) != 0 && storage.IsCommitRecord(block.Payload.HandoffRecords[0])
 	if !commit && control.Phase != "committed" {
 		return nil, false
 	}
@@ -218,16 +217,17 @@ func (x *ConsensusManager) prepareEvidence(head *drctypes.BlockData, control *ha
 	if x.stageEvidence != nil {
 		return func(ctx context.Context) storage.StagedEvidence { return x.stageEvidence(ctx, head, control) }
 	}
-	need, err := x.blockStore().HandoffEvidenceNeedReadOnly(control)
-	if err != nil || !need.Missing() && len(need.Held) == 0 {
+	need, err := x.blockStore().HandoffEvidenceNeed(control)
+	if err != nil {
+		x.log.Warn("recovery: handoff evidence of the committed head", "error", err)
+		return nil
+	}
+	if !need.Missing() {
 		return nil
 	}
 	peers := order(x.evidencePeersOf(head))
 	return func(ctx context.Context) storage.StagedEvidence {
 		staged, _ := x.fetchHandoffEvidence(ctx, need, func() []peer.ID { return peers }, outsideRoundFetchBudget)
-		if len(need.Held) != 0 {
-			staged.BodyID, staged.Digest, staged.Candidate = bytes.Clone(need.BodyID), bytes.Clone(control.CandidateDigest), need.Held
-		}
 		return staged
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"crypto"
 	"crypto/sha256"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -47,6 +48,33 @@ func expiryCheckpoint(t *testing.T, b *storage.ExecutedBlock) *abdrc.CommittedBl
 	return &decoded
 }
 
+// recoveryFreeze is the endorsed state of an exact recovery whose Freeze follows prep at round, with the candidate it bound: on a registry chain
+// only a recovery has one. Its companion's admission is the base authority's and is tested there.
+func (f *vxFixture) recoveryFreeze(prep *storage.ExecutedBlock, round uint64) (*storage.ExecutedBlock, handoffstate.OrderedHandoffRecord, []byte) {
+	t := f.t
+	t.Helper()
+	c := rootregistry.V5Of(f.cand)
+	c.Kind, c.PoPs, c.ReplacedAssignment = assignment.KindRecovery, nil, vxReplaced[:]
+	raw, err := c.Encode()
+	require.NoError(t, err)
+	r := f.record("freeze", prep.ShardState.Control.Attempt, round)
+	control := *prep.ShardState.Control
+	digest := sha256.Sum256(raw)
+	control.Phase, control.OrderedRound, control.RecordBytes, control.PreviousDigest = "endorsed", round, r.Bytes(), prep.ShardState.Control.Digest()
+	control.CandidateDigest = digest[:]
+	if control.CommitDeadlineRounds != 0 {
+		control.CommitExpiryRound = round + control.CommitDeadlineRounds + 1
+	}
+	b := *prep
+	data := *prep.BlockData
+	data.Round, data.Payload = round, &rctypes.Payload{Version: rctypes.VersionHandoff}
+	b.BlockData, b.ShardState.Control = &data, &control
+	tree, _, err := b.ShardState.UnicityTree(crypto.SHA256)
+	require.NoError(t, err)
+	b.RootHash = tree.RootHash()
+	return &b, r, raw
+}
+
 func TestVRExpiryCutoffReplayAndProtectedBlocks(t *testing.T) {
 	f := newVXFixture(t)
 	f.schedule = expirySchedule(1, rules.ActLatched)
@@ -54,20 +82,15 @@ func TestVRExpiryCutoffReplayAndProtectedBlocks(t *testing.T) {
 	const p, fr = uint64(11), uint64(12)
 	const last = fr + vrrules.FreezeCommitExpiryRounds
 	prep := f.must(g, f.block(g, p, 1_010, [][]byte{f.record("prepare", 0, p).Bytes()}))
-	rule := f.schedule[0].RuleID
-	freeze := f.record("freeze", 0, fr)
-	freezeBlock := f.block(prep, fr, 1_020, [][]byte{freeze.Bytes(), f.freezeV5WithSupport(0, &rule, false)})
-	warm := f.must(prep, freezeBlock)
+	warm, freeze, candidate := f.recoveryFreeze(prep, fr)
 	require.EqualValues(t, 24, warm.ShardState.Control.CommitDeadlineRounds)
 	require.Equal(t, last+1, warm.ShardState.Control.CommitExpiryRound)
-	id := sha256.Sum256(f.candRaw)
-	require.Equal(t, id[:], warm.ShardState.Control.CandidateDigest)
 	cold := restoreExpiryCheckpoint(t, f, warm)
 
 	// Four replicas, including independently restored roots, derive an identical Abort after a TC jump.
-	// Two roots have verified canonical v6 bytes, and two have no retained candidate.
+	// Two roots hold the candidate, and two have none.
 	for _, round := range []uint64{last - 1, last} {
-		f.candidates.retainFrozen(t, freeze.NextBodyID, warm)
+		f.candidates[string(freeze.NextBodyID)] = candidate
 		commit := freeze
 		commit.Kind, commit.OrderedRound = "commit", round
 		tr, err := storage.ExpectedCommitTRForTest(f.candidates, warm.ShardState.Control, commit, warm.ShardState.States[vxShard])
@@ -112,7 +135,7 @@ func TestVRExpiryCutoffReplayAndProtectedBlocks(t *testing.T) {
 			parent = restoreExpiryCheckpoint(t, f, warm)
 			f.candidates = vxCandidates{}
 		} else {
-			f.candidates.retainFrozen(t, freeze.NextBodyID, warm)
+			f.candidates[string(freeze.NextBodyID)] = candidate
 		}
 		accepted := f.must(parent, ac)
 		if i == 0 {
@@ -121,11 +144,8 @@ func TestVRExpiryCutoffReplayAndProtectedBlocks(t *testing.T) {
 		require.Equal(t, agreed, []byte(accepted.RootHash))
 		require.Equal(t, "expiry_abort", storage.HandoffTerminalOutcome(accepted.ShardState.Control))
 		require.EqualValues(t, 2, accepted.ShardState.Control.ProtectedBlocks)
-		require.Empty(t, rootState(t, accepted).StagedSchedule)
-		require.Empty(t, posState(t, accepted).Pending)
-		require.Len(t, accepted.ShardState.Records, 1)
-		require.Equal(t, rootrecords.KindSessionClosed, accepted.ShardState.Records[0].Kind)
-		require.Equal(t, f.r[:], []byte(accepted.ShardState.Records[0].Data))
+		require.Empty(t, accepted.ShardState.Records, "the Abort of a recovery closes no result")
+		require.False(t, posState(t, accepted).IsResolved(f.r))
 	}
 
 	aborted := f.must(cold, ac)
@@ -155,24 +175,20 @@ func TestVRExpiryLegacyReplayAndEpochCrossingRefused(t *testing.T) {
 	f.schedule = expirySchedule(2, rules.ActActive)
 	g := f.genesis()
 	prep := f.must(g, f.block(g, 11, 1_010, [][]byte{f.record("prepare", 0, 11).Bytes()}))
-	rule := f.schedule[0].RuleID
-	freeze := f.record("freeze", 0, 12)
-	block := f.block(prep, 12, 1_020, [][]byte{freeze.Bytes(), f.freezeV5WithSupport(0, &rule, true)})
-	endorsed := f.must(prep, block)
-	require.Equal(t, endorsed.RootHash, f.must(restoreExpiryCheckpoint(t, f, prep), block).RootHash)
+	endorsed, freeze, candidate := f.recoveryFreeze(prep, 12)
+	companion := []byte{0x81, 0x04}
 	require.Zero(t, endorsed.ShardState.Control.CommitDeadlineRounds)
 	require.Zero(t, endorsed.ShardState.Control.CommitExpiryRound)
 	_, _, err := storage.HandoffExpiryAbort(endorsed.ShardState.Control, 38)
 	require.ErrorIs(t, err, storage.ErrHandoffExpiryRequired)
-	f.candidates.retainFrozen(t, freeze.NextBodyID, endorsed)
-	late := freeze
-	late.Kind, late.OrderedRound = "commit", 38
-	late.SuccessorTRHash, err = storage.ExpectedCommitTRForTest(f.candidates, endorsed.ShardState.Control, late, endorsed.ShardState.States[vxShard])
+	f.candidates[string(freeze.NextBodyID)] = candidate
+	commit := freeze
+	commit.Kind, commit.OrderedRound = "commit", 38
+	commit.SuccessorTRHash, err = storage.ExpectedCommitTRForTest(f.candidates, endorsed.ShardState.Control, commit, endorsed.ShardState.States[vxShard])
 	require.NoError(t, err)
-	h := f.block(endorsed, 38, 1_030, [][]byte{late.Bytes()})
+	h := f.block(endorsed, 38, 1_030, [][]byte{commit.Bytes()})
 	h.Qc.VoteInfo.RoundNumber = 12
-	warm := f.must(endorsed, h)
-	require.Equal(t, warm.RootHash, f.must(restoreExpiryCheckpoint(t, f, endorsed), h).RootHash, "legacy H may be ordered after F+24")
+	require.Equal(t, f.must(endorsed, h).RootHash, f.must(restoreExpiryCheckpoint(t, f, endorsed), h).RootHash, "legacy H may be ordered after F+24")
 
 	// A legacy endorsed attempt never acquires the expiry semantics, live or restored: an Abort past F+24 goes through the signed-Abort
 	// verifier (this fixture's test authority admits any companion; the real verifier's refusal of the expiry companion is
@@ -203,10 +219,10 @@ func TestVRExpiryLegacyReplayAndEpochCrossingRefused(t *testing.T) {
 	bad := freeze
 	bad.Epoch = 2
 	for _, parent := range []*storage.ExecutedBlock{prep, restoreExpiryCheckpoint(t, f, prep)} {
-		_, err = f.exec(parent, f.block(parent, 12, 1_020, [][]byte{bad.Bytes(), block.Payload.HandoffRecords[1]}))
+		_, err = f.exec(parent, f.block(parent, 12, 1_020, [][]byte{bad.Bytes(), companion}))
 		require.ErrorIs(t, err, storage.ErrHandoffRecord)
 	}
-	jump := f.block(prep, 12, 1_020, [][]byte{bad.Bytes(), block.Payload.HandoffRecords[1]})
+	jump := f.block(prep, 12, 1_020, [][]byte{bad.Bytes(), companion})
 	jump.Epoch = 2
 	_, err = f.exec(restoreExpiryCheckpoint(t, f, prep), jump)
 	require.ErrorIs(t, err, storage.ErrNetworkProfile, "nor can the block carrying it change the root epoch")
@@ -236,11 +252,9 @@ func TestVRExpiryLegacyReplayAndEpochCrossingRefused(t *testing.T) {
 	require.ErrorIs(t, err, storage.ErrControlCheckpoint, "an expiry inconsistent with the Freeze round")
 
 	// The original carrier committed the schedule into E. Its fresh successor control selects N for E's first Prepare.
+	f.candidates = vxCandidates{}
+	warm, late, retained := parts.committed(t)
 	require.Equal(t, rules.ActLatched, rootState(t, warm).Schedule[0].State)
-	body, _, v5, v6, ok := storage.VRRetainedForTest(endorsed)
-	require.True(t, ok)
-	id := string(late.NextBodyID)
-	retained := vxRetained{body: map[string][]byte{id: body}, v5: map[string][]byte{id: v5}, v6: map[string][]byte{id: v6}}
 	require.NoError(t, storage.InstallCommittedForTest(retained, f.orch, warm, late))
 	first, err := parts.activate(t, warm, late, retained)
 	require.NoError(t, err)

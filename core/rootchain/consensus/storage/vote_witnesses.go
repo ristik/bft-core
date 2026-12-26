@@ -60,7 +60,7 @@ func pruneVoteWitnesses(tx *bbolt.Tx, epoch uint64, removed bool) error {
 	if err := tx.Bucket(bucketVoteBlocks).ForEach(func(key, row []byte) error {
 		block := unpackVoteBlock(key, row, epoch)
 		if block == nil || block.Payload == nil {
-			return ErrWitnessStore
+			return nil
 		}
 		for _, control := range block.Payload.PosControls {
 			if control.CarriesWitness() {

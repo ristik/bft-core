@@ -360,9 +360,8 @@ func newCheckpointVRFixture(t *testing.T) *checkpointVRFixture {
 			}}
 		services.Registry.Intents = intents
 		r.cm.SetPosServices(services)
-		require.NoError(t, r.cm.EnableVRHandoff(&handoffview.LeaderState{}, func(round uint64, parent *storage.ExecutedBlock, _ *rctypes.QuorumCert) ([][]byte, error) {
-			step, err := vrschedule.LeaderRecords(plan, parent, round, shard, func(_, _ [32]byte) ([]byte, error) { return witness, nil },
-				r.cm.VRStore().PrepareFreezeWindow, crypto.SHA256)
+		require.NoError(t, r.cm.EnableVRHandoff(&handoffview.LeaderState{}, func(round uint64, parent *storage.ExecutedBlock, qc *rctypes.QuorumCert) ([][]byte, error) {
+			step, err := vrschedule.LeaderRecords(plan, parent, qc, round, shard, func(_, _ [32]byte) ([]byte, error) { return witness, nil }, crypto.SHA256)
 			return step.Records, err
 		}))
 		return intents

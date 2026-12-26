@@ -1,6 +1,6 @@
 # Start a root from a checkpoint
 
-A revision 4 root can start at a verified handoff boundary and follow the chain. Its consensus signer is disabled for the lifetime of that store. It sends no proposals, votes, timeouts, or endorsements. If its transport identity occupies an elected seat, count that seat as absent when checking quorum. Duty reconstruction starts from the boundary's committed state and, where the follower is carried over committed blocks by a peer's QC, from a certified replay of the rounds it passed over.
+A revision 5 root can start at a verified handoff boundary and follow the chain. Its consensus signer is disabled for the lifetime of that store. It sends no proposals, votes, timeouts, or endorsements. If its transport identity occupies an elected seat, count that seat as absent when checking quorum. Duty reconstruction starts from the boundary's committed state and, where the follower is carried over committed blocks by a peer's QC, from a certified replay of the rounds it passed over.
 
 ## Prepare the archive
 
@@ -58,7 +58,7 @@ Use a new `--target-home` under an existing directory. Supply the independently 
 
 A chain that runs the signed trust-base (UTB) profile imports into a home that carries the boundary's entry store; start it with the profile
 flags it was generated with (`--utb-genesis`, `--utb-genesis-id`, `--utb-protocol-config-id`) and its entry store named as the importer writes
-it, `--utb-entries-db /state/root-utb-entries.db`. On a validator-registry (revision 4) chain the root also needs `--pos-evm-rpc` and
+it, `--utb-entries-db /state/root-utb-entries.db`. On a validator-registry (revision 5) chain the root also needs `--pos-evm-rpc` and
 `--utb-bundle-address`: the first must reach an execution client the follower process can talk to, which usually means running it inside a
 validator pod's network namespace rather than beside the network.
 
@@ -76,7 +76,7 @@ The published home is a link to the completed directory beside it. Preserve both
 
 ## Follow the peers
 
-Start `ubft root-node run` with that home, the usual revision 4 deployment flags and the original genesis configurations. Enable profile 3, Q3, and in-process epoch switching. Give `--key-conf` a transport-only file containing its `authKey`. Provide reachable incumbent bootstrap peers. For a follower outside the committee, configure the serving roots with `--checkpoint-witness-peer` and the follower's transport PeerID so it can fetch control witnesses. Keep the peers' bounded record reads available for record-prefix catch-up.
+Start `ubft root-node run` with that home, the usual revision 5 deployment flags and the original genesis configurations. Enable profile 3, Q3, and in-process epoch switching. Give `--key-conf` a transport-only file containing its `authKey`. Provide reachable incumbent bootstrap peers. For a follower outside the committee, configure the serving roots with `--checkpoint-witness-peer` and the follower's transport PeerID so it can fetch control witnesses. Keep the peers' bounded record reads available for record-prefix catch-up.
 
 The follower reconstructs the commitments it is carried over from the other roots, over the same peer connections. For every attempt it asks the installed committee, the newest committee it has verified and the bootstrap peers, the connected ones first, for exactly the range its jump left unexecuted. It keeps the first set that proves round by round and stages nothing it cannot verify. No list of addresses is needed, and none can go out of date when the committee changes. A root serves every member of its committee, one request at a time. A follower outside the committee gets the same if the serving root names it with `--checkpoint-witness-peer`; all other nodes share two slow places, so they can be refused. `ab_rootchain_observations_refused_requests_total` counts what was not served. `--checkpoint-suffix-source` (repeatable) adds operator RPC URLs that are asked before these roots. They answer at `POST /api/v1/checkpoint/observations` with the same bounded object an archive's `duty-input` carries. The status shows what there is to ask:
 

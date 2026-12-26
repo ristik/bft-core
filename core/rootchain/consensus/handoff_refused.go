@@ -32,13 +32,17 @@ const (
 	handoffRefusedLocal         = "local"
 )
 
-// maxHandoffRefusals bounds the memory: each intent contributes at most a Prepare or a Freeze and its Commit, and entries of a dead intent
-// are pruned.
+// registryHandoffKind is the kind of the block that orders the whole handoff of a registry result: a Commit record with its companion. Nothing is
+// frozen before it, so a refusal of it is not the refusal of a Commit, which leaves the EVM waiting.
+const registryHandoffKind = "handoff"
+
+// maxHandoffRefusals bounds the memory: each intent contributes at most one handoff, or the steps of an operator's, and entries of a dead
+// intent are pruned.
 const maxHandoffRefusals = 8
 
 // HandoffRefused is one remembered refusal, as the status reports it.
 type HandoffRefused struct {
-	Kind    string // the record kind: prepare, freeze, commit or abort
+	Kind    string // the record kind: handoff (a registry result), prepare, freeze, commit or abort
 	Epoch   uint64
 	Attempt uint64
 	Body    [32]byte // the successor body the record names
@@ -77,8 +81,12 @@ func refusalKey(network, epoch uint64, predecessor []byte, attempt uint64, body 
 	return k
 }
 
-func recordRefusalKey(r handoffstate.OrderedHandoffRecord) handoffRefusalKey {
-	return refusalKey(r.Network, r.Epoch, r.PredecessorBodyID, r.Attempt, r.NextBodyID, r.Kind)
+func recordRefusalKey(r handoffstate.OrderedHandoffRecord, records [][]byte) handoffRefusalKey {
+	kind := r.Kind
+	if kind == "commit" && len(records) > 1 {
+		kind = registryHandoffKind
+	}
+	return refusalKey(r.Network, r.Epoch, r.PredecessorBodyID, r.Attempt, r.NextBodyID, kind)
 }
 
 type handoffRefusals struct {
@@ -188,18 +196,17 @@ func (x *ConsensusManager) HandoffRefusals() []HandoffRefused {
 	return rows
 }
 
-// handoffRefusalClass tells a refusal that stays for the handoff identity (registry-mode admission over what the Prepare froze, a Freeze v5
-// that does not match the derived intent) from one that can clear by itself (local): VR input or a witness this root lacks, an
+// handoffRefusalClass tells a refusal that stays for the handoff identity (the registry-mode admission of its candidate, checked before
+// the leader orders it) from one that can clear by itself (local): VR input or a witness this root lacks, an
 // acknowledgement still pending, and the two admission items that read state ordinary blocks change while the EVM is frozen: the shard
 // acknowledgement gate (the other shards keep certifying) and the activation gates (the committed support table and its evidence). An error
 // of no known kind is local too: it costs one trial a round, never a memory. Every V3, Commit and Abort refusal is therefore local, so
 // neither escape hatch of a frozen EVM (H, the old-set Abort) is ever held back by the memory.
 //
-// A Prepare that the trial refuses (revision 4 judges the whole successor there) is local as well: the EVM still runs, so the next parent can give
-// another answer.
+// A Prepare or a registry handoff that the trial refuses is local as well: the EVM still runs, so the next parent can give another answer.
 func handoffRefusalClass(err error) string {
 	switch {
-	case errors.Is(err, storage.ErrPrepareSuccessor), errors.Is(err, storage.ErrPrepareCompanion),
+	case errors.Is(err, storage.ErrRegistryHandoff), errors.Is(err, storage.ErrPrepareSuccessor), errors.Is(err, storage.ErrPrepareCompanion),
 		errors.Is(err, storage.ErrVRUnavailable), errors.Is(err, storage.ErrWitnessUnavailable), errors.Is(err, storage.ErrNoWitnessStore),
 		errors.Is(err, storage.ErrAssignmentAckPending), errors.Is(err, rootregistry.ErrAckGate), errors.Is(err, rootregistry.ErrActivation):
 		return handoffRefusedLocal
@@ -218,7 +225,7 @@ func (x *ConsensusManager) refusedHandoff(records [][]byte, round uint64) bool {
 	if err != nil {
 		return false
 	}
-	return x.skipRefused(recordRefusalKey(r), round)
+	return x.skipRefused(recordRefusalKey(r, records), round)
 }
 
 // skipRefused reports whether the key is a remembered refusal, counting a leader round that leaves it out (once per round).
@@ -251,7 +258,8 @@ func (x *ConsensusManager) admitOwnHandoff(ctx context.Context, block *drctypes.
 		x.noteHandoffRefusedMetric("unknown", handoffRefusedLocal)
 		return err
 	}
-	x.noteHandoffRefused(ctx, recordRefusalKey(r), r.Kind, r.Epoch, r.Attempt, r.NextBodyID, block.Round, err)
+	key := recordRefusalKey(r, block.Payload.HandoffRecords)
+	x.noteHandoffRefused(ctx, key, key.kind, r.Epoch, r.Attempt, r.NextBodyID, block.Round, err)
 	return err
 }
 

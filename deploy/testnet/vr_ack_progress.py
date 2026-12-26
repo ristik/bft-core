@@ -21,7 +21,7 @@ is the endpoint's own round and `First - 1` the successor frame's anchor for the
 H's log line, not the moment a poll happened to see the record.
 
 Nothing here stalls or asks for anything: the stage only measures, plus the two supported perturbations, and each perturbation records when it was
-issued and when the service answered again. A handoff that was already acknowledged when a perturbation was issued is refused -- such a measurement
+issued and when the service answered again. A handoff that was already acknowledged when a perturbation was issued, by the acknowledgement's own time, is refused -- such a measurement
 says nothing about a restart -- and each measurement records where the acknowledgement landed relative to the restart (`before` / `during` / `after`).
 A measurement that catches no H, that carries no acknowledgement timestamp, or whose progress runs backwards is a failure; the comparison with
 `T_ack` is reported, not asserted (a healthy acknowledgement slower than `T_ack` is a finding about the trial value, not a broken run).
@@ -36,6 +36,7 @@ import json
 import time
 from datetime import datetime
 
+import governed_rehearsal
 from vr_exactk import RECORD_ACK, SEAL_REGISTRY, VR_REGISTRY, decode_record, utc, words
 from vr_exactk_auto import events_of, handoff_commits
 from vr_recover import Recovery
@@ -217,6 +218,8 @@ class AckProgress:
     def measure(self, name, perturb):
         r = self.r
         since = utc()
+        member = self.members[-1 - [m for m, _ in MEASUREMENTS].index(name)]   # another one each time, and not the one that is restarted
+        governed_rehearsal.election_work(r, member, self.ev / f'{name}-new-payee.log')
         epoch, current = self.next_epoch()
         # the perturbation hangs off the election's own publication, which precedes the handoff: a restart issued after H would land after an ack
         # that takes a second or two
@@ -225,9 +228,6 @@ class AckProgress:
         r.say(f'  {name}: waiting for root epoch {epoch} to commit (now at {current})')
         commit = r.wait(f'{name}: root epoch {epoch}\'s handoff commits', lambda: self.h_commit(epoch, since), 1800, every=2)
         r.say(f'  {name}: H at round {commit["round"]} ({commit["stamp"]})')
-        # the handoff must not be acknowledged yet when it is read: an acknowledgement already in the log was not produced under the
-        # perturbation this measurement claims to apply
-        acked_before = self.ack_record(commit['round'])
         detected, observed = None, None
 
         def ack():
@@ -246,17 +246,13 @@ class AckProgress:
                                         'detectedSeconds': round(observed - h_at, 1) if observed and h_at is not None else None,
                                         'perturbed': bool(perturb), 'perturbation': done or None,
                                         'perturbationDone': bool(done) if perturb else True,
-                                        'ackedBeforePerturbation': acked_before is not None,
                                         'restartHeldAtH': (done['readyAt'] > h_at) if done and h_at is not None else None,
                                         'resultMatches': ((record['data'][0] or '').lower() == done['result']) if done else None,
                                         'order': ack_order(ack_at, done)}
         facts['problems'] = measurement_problems(facts)
-        if acked_before is not None:
-            facts['problems'].append(f'the acknowledgement record {acked_before["index"]} was already in the log when {name}\'s H was read: it is '
-                                     'not a measurement of the perturbation')
         facts['verdict'] = verdict(facts['age'], self.t_ack)
         (self.ev / f'{name}.json').write_text(json.dumps(facts, indent=1) + '\n')
-        r.expect(not facts['problems'], f'{name}: the handoff was unacknowledged when the measurement started and the record measures it',
+        r.expect(not facts['problems'], f'{name}: the acknowledgement came after the restart, if there was one, and the record measures it',
                  '; '.join(facts['problems']) or
                  f'H round {facts["hRound"]}, +{facts["age"]} progress units in {facts["ackWallSeconds"]} s by the record\'s own time '
                  f'(order: {facts["order"]})')

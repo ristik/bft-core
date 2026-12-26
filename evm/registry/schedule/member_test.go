@@ -2,7 +2,6 @@ package vrschedule
 
 import (
 	"bytes"
-	"crypto"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -23,12 +22,9 @@ import (
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
-	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
-	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
-	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/internal/testutils/vrhandofffix"
@@ -301,7 +297,7 @@ func TestAKMemberThatLeavesSendsSupportReadinessAndThePlanCarriesIt(t *testing.T
 			have = have || string(sid) == string(vrhandoffStaking(4))
 		}
 		require.True(t, have, "the leaving member's readiness is part of the evidence")
-		_, ok = svc.Prepared()
+		_, ok = svc.Certified()
 		require.True(t, ok)
 	}
 	require.Len(t, readFile(t, s.paths[leaver]).Intents[0].Views, 1, "it signed its one view")
@@ -594,7 +590,7 @@ func TestAMemberStagesAfterThePrepareCommits(t *testing.T) {
 		_, _, _ = svc.Offer("peer", msg)
 	}
 	c := w.committed(0)
-	c.Prepared = true
+	c.Ordered = true
 	svc.Update(c)
 	require.NoError(t, m.Step())
 	require.NoError(t, m.Step())
@@ -667,9 +663,9 @@ func tamperAssembly(svc *Service, view uint64) {
 // is signed, persisted or sent over the old state.
 func TestACommittedStateChangeDuringSigningReleasesNothing(t *testing.T) {
 	for name, change := range map[string]func(w *world, svc *Service){
-		"the view advances": func(w *world, svc *Service) { svc.Update(w.committed(1)) },
-		"the intent dies":   func(w *world, svc *Service) { svc.Update(Committed{}) },
-		"a Prepare commits": func(w *world, svc *Service) { c := w.committed(0); c.Prepared = true; svc.Update(c) },
+		"the view advances":    func(w *world, svc *Service) { svc.Update(w.committed(1)) },
+		"the intent dies":      func(w *world, svc *Service) { svc.Update(Committed{}) },
+		"a handoff is ordered": func(w *world, svc *Service) { c := w.committed(0); c.Ordered = true; svc.Update(c) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newWorld(t)
@@ -905,13 +901,13 @@ func TestTheExchangeStaysOpenOnlyWhileSomethingIsMissing(t *testing.T) {
 
 	c := w.committed(0)
 	c.Schedule = []rules.Activation{rule}
-	c.Prepared = true
+	c.Ordered = true
 	s.svcs[root].Update(c)
-	require.False(t, s.svcs[root].ExchangeOpen(), "prepared and the certificate is held: no pulls")
+	require.False(t, s.svcs[root].ExchangeOpen(), "ordered and the certificate is held: no pulls")
 
 	fresh := NewService(ServiceConfig{Self: w.Members[2].Root})
 	fresh.Update(c)
-	require.True(t, fresh.ExchangeOpen(), "prepared without the certificate: it still recovers")
+	require.True(t, fresh.ExchangeOpen(), "ordered without the certificate: it still recovers")
 }
 
 // The support evidence per K member is the newest readiness that covers every rule the gate needs now, so an older one (signed before a rule
@@ -1312,20 +1308,6 @@ func TestWeightedIncumbentSupportAfterInPlaceEVMRecovery(t *testing.T) {
 		require.True(t, ok)
 		require.Equal(t, want, plan)
 	}
-
-	vr, err := rootregistry.GenesisRootState(w.RC.RootEpoch, uint32(len(w.K))).Encode()
-	require.NoError(t, err)
-	parent := &storage.ExecutedBlock{ShardState: storage.ShardStates{Control: &handoffstate.ControlState{
-		Network: w.in.Network, Epoch: w.RC.RootEpoch, Phase: "idle", PredecessorBodyID: w.in.PredecessorBodyID, VR: vr}}}
-	step, err := LeaderRecords(want, parent, w.in.AnchorRound+1, types.PartitionShardID{}, nil, nil, crypto.SHA256)
-	require.NoError(t, err)
-	require.Equal(t, "prepare", step.Kind, step.Reason)
-	require.Len(t, step.Records, 1)
-	prepare, err := storage.DecodeOrderedHandoffRecord(step.Records[0])
-	require.NoError(t, err)
-	require.Equal(t, "prepare", prepare.Kind)
-	bodyID := want.Body.Identity()
-	require.Equal(t, bodyID[:], prepare.NextBodyID)
 
 	// Restart with the same root key and the new EVM key. Both signatures
 	// survive in the same view record and are offered to the fresh service.

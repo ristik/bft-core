@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""vr-exactk-member: the exact-K recovery of a committed but unacknowledged primary whose members differ from K's (amended revision 4).
+"""vr-exactk-member: the exact-K recovery of a committed but unacknowledged primary whose members differ from K's.
 
 The #1575 stage (`vr-exactk-recover`) stalls an election whose successor J has the same members as K, so the shard stops that deny J's EVM
 quorum also take away K's own: it cannot show whether K's EVM stays halted when K's nodes are up. This stage makes J differ from K by
@@ -13,19 +13,19 @@ membership and keeps K's own quorum up through the stall:
    judges admissible (3*max(1,1) < min(5,5), the distance 1/5 + 1/5 below the packaged 1/2, the unchanged-binding overlap above two thirds of
    both committees). K must not seat g yet: an interim election that admitted it would leave J a loss of one in K, which cannot be stalled
    with K's own quorum up (J needs three stops of five, all of them members of K, which can afford only two).
-3. That election is stalled the way the host lanes stall one (no product hook stalls an acknowledgement): the vrdev `vr-freeze.hold` marker
-   holds the Freeze while enough shard nodes stop that J cannot certify a block, and the stall window records what the roots and the EVM do.
+3. That election is stalled the way the host lanes stall one (no product hook stalls an acknowledgement): the vrdev `vr-handoff.hold` marker
+   holds the handoff while enough shard nodes stop that J cannot certify a block, and the stall window records what the roots and the EVM do.
    The markers are set only after a boundary settled (an election committed, nothing staged), so the election they hold is the first one to
    reserve after the retirement -- the change -- and never one that was already in flight. The stop set is chosen from K's installed
    configuration's weights, and every sample of the window also reads the shard services that run and states both sides of the arrangement --
-   J below its request threshold, K at or above its own -- so an EVM that stays flat because K lost its quorum cannot pass for the Freeze.
+   J below its request threshold, K at or above its own -- so an EVM that stays flat because K lost its quorum cannot pass for the handoff.
 4. The operator asks for the exact recovery (`{"vrRecovery": true}`, what `ubft root handoff propose --vr-recovery` sends). It must restore
    exactly K -- the four genesis members and f, still seated although it has requested retirement (the design's retention rule) -- supersede
    J's H record, and carry no proofs, no readiness and no changes. The recovery epoch activates and its acknowledgement certifies.
 
 The stall arithmetic is the shard's request threshold floor(W/2)+1 and the root's floor(2W/3)+1, on equal weights. With K = {1,2,3,4,f} and
 J = {1,2,3,4,g}, stopping the shard nodes of g, 3 and 4 leaves J at 2 of 5 (below its threshold of 3) and K at 3 of 5 (its own threshold
-exactly): only the Freeze can explain K's EVM not certifying. The weights are read from K's and J's installed configurations and asserted to be one bond's
+exactly): only the handoff can explain K's EVM not certifying. The weights are read from K's and J's installed configurations and asserted to be one bond's
 each, the stopped set is computed and checked to exist at run time, and both sides are re-read in every sample of the window.
 
 Run on a fresh standing v2 generation from a vrdev build of ubft, after the `up` stage:
@@ -94,7 +94,7 @@ def stop_shards(rosters, k_weights, protect=()):
     possibility, {entity: weight}) is below its own request threshold while the members of K keep theirs: free stops first (entities outside
     K), then the entities in every roster, then the highest index, one at a time; `protect` names entities stopped only when nothing else works
     (the member whose shard the run is about). An entity in no roster is never stopped: it costs K without taking anything from J. Raises
-    ValueError when no set of stops satisfies both -- a stall that cost K its own quorum would show nothing about the Freeze."""
+    ValueError when no set of stops satisfies both -- a stall that cost K its own quorum would show nothing about the handoff."""
     k_threshold = threshold(k_weights)
     in_play = {entity for roster in rosters for entity in roster}
 
@@ -114,7 +114,7 @@ def stop_shards(rosters, k_weights, protect=()):
 
 def quorum_facts(k_weights, j_weights, running):
     """The stop arrangement as ONE stall sample shows it: the weight each committee still has among the shard services that run (`running`, the
-    set of entities whose shard service is up), against each committee's own request threshold. A sample is only evidence of the Freeze while J is
+    set of entities whose shard service is up), against each committee's own request threshold. A sample is only evidence of the handoff while J is
     below its threshold and K is at or above its own."""
     live_k = {entity: weight for entity, weight in k_weights.items() if entity in running}
     live_j = {entity: weight for entity, weight in j_weights.items() if entity in running}
@@ -136,7 +136,7 @@ def stop_arrangement(k_weights, j_weights, running, stopped):
 
 def stall_facts(rosters, k_weights, stopped):
     """What the arrangement shows, for the evidence: the weight each roster and K have left with `stopped` down, their thresholds, and whether
-    J is below its own (as intended) while K is at or above its own (so that only the Freeze can explain K's EVM not certifying)."""
+    J is below its own (as intended) while K is at or above its own (so that only the handoff can explain K's EVM not certifying)."""
     facts = {'stopped': sorted(stopped),
              'K': {'weight': sum(k_weights.values()), 'threshold': threshold(k_weights),
                    'left': sum(w for i, w in k_weights.items() if i not in stopped)}, 'rosters': []}
@@ -178,7 +178,7 @@ def enroll_joiner(r, rec, ev, label, *, bond=UNIT_WEI, before_bond=None, shard_c
                                                        '--epoch', str(epoch)))
     vr = json.loads((gen / 'network' / 'vr-deployment.json').read_text())
     standing = vr_recover.standing_pin(gen)
-    r.expect(standing is not None, f'{label}: the generation enrolls it under the standing deployment (revision 4)')
+    r.expect(standing is not None, f'{label}: the generation enrolls it under the standing deployment (revision 5)')
     wallet = pos_join.new_wallet(r)
     owner, owner_key = wallet['address'], wallet['private_key']
     # the standing statement: its authority pins the generation's deployment, and `validator apply` authorizes its allocated offer
@@ -261,6 +261,7 @@ def joiner_execution_height(rec, pod):
 
 class MemberChange(vr_exactk.ExactK):
     """The exact-K stage of a membership-changing primary: the election it stalls is the one that seats a joiner and drops a retiring member."""
+    same_members = False
 
     def __init__(self, r, helper):
         super().__init__(r, helper)
@@ -278,8 +279,8 @@ class MemberChange(vr_exactk.ExactK):
         self.stall_j = {}        # J's weights as J's installed configuration states them
         self.positions_k = {}    # every identity of K's position (generation, lots, root keys)
         self.seats_k = []        # K's custody seats, in seat order
-        # the Freeze is suppressed on every root that may lead the stalled election: the genesis members and, once enrolled, the joiners
-        self.markers = [self.gen / f'validator{i}/root/vr-freeze.hold' for i in range(1, 7)]
+        # the handoff is held on every root that may lead the stalled election: the genesis members and, once enrolled, the joiners
+        self.markers = [self.gen / f'validator{i}/root/vr-handoff.hold' for i in range(1, 7)]
 
     def act(self):
         """Enroll a joiner, let the next election seat it (the committee becomes K, five seats), then retire it and enroll a second: the next
@@ -295,6 +296,9 @@ class MemberChange(vr_exactk.ExactK):
     # --- the joiners -----------------------------------------------------------------------------------------------------------------------
     def enroll(self, label, *, reserved_first=False):
         def reserve_before_bond():
+            import governed_rehearsal
+            # the election that misses the joiner needs a change of its own, or it publishes no result
+            governed_rehearsal.election_work(self.r, max(self.members), self.ev / f'{label}-new-payee.log')
             self.r.wait(f'{label}: an election is reserved before its bond (that one misses it)',
                         lambda: (lambda v: v if v.lower() != ZERO else None)(
                             self.word(self.rec.deployment['election'], 'openResult()')), self.election_wait, every=3)
@@ -455,16 +459,16 @@ class MemberChange(vr_exactk.ExactK):
     def stall_and_recover(self, observer, transport, second):
         election_wait = self.election_wait
         r, rec, ev = self.r, self.rec, self.ev
-        # 1. the retirement is in the EVM, so the first election to reserve from now on carries the change: hold that election's Freeze.
+        # 1. the retirement is in the EVM, so the first election to reserve from now on carries the change: hold that election's handoff.
         #    The markers are set at a settled boundary (an epoch activation, no result open), where the next reserve is an epoch gap away,
-        #    so the election held at Prepare is the change one -- not an in-flight election that reserved before the retirement.
-        self.hold_the_freeze(observer, transport, election_wait)
+        #    so the election held is the change one -- not an in-flight election that reserved before the retirement.
+        self.hold_the_handoff(observer, transport, election_wait)
         target = rec.root_view(observer)['activeEpoch'] + 1
         # K as the stall finds it: the retirement is in the EVM and the acknowledged assignment is the last one to have activated, so K may
         # already seat the second joiner when an interim election admitted it -- the arithmetic below covers both rosters
         self.remember_k(second)
         result = self.word(VR_REGISTRY, 'openOutput()').lower()
-        r.expect(result != ZERO, 'Prepare froze a published result (the committed primary J)', result)
+        r.expect(result != ZERO, 'the election published its result (the primary J)', result)
         frozen_at = self.evm_block(observer)
         # 2. the stops: J below its request threshold, K at or above its own. K must not seat the second joiner yet: the change election adds
         #    it, and a K that already seats it could not be stalled without losing its own quorum (J would be a loss of one in K, which costs
@@ -499,14 +503,14 @@ class MemberChange(vr_exactk.ExactK):
         for marker in self.created:
             marker.unlink()
         self.created = []
-        self.mark('freeze-released')
+        self.mark('handoff-released')
         activation = r.wait(f'the verified activation of root epoch {target} (J, with the membership change)',
                             lambda: rec.activation_record(observer, target), election_wait)
         (ev / 'activation-j.json').write_text(json.dumps(activation, indent=1) + '\n')
         self.mark('j-activated')
         parent_j = certified_freeze_parent(activation, target)
-        frozen = r.wait('the certified Freeze parent is served', lambda: r.ureth(observer, 'eth_getBlockByHash', [parent_j, False]), 120)
-        r.expect(int(frozen['number'], 16) >= frozen_at, 'the Freeze parent is at or after the block the Prepare froze',
+        frozen = r.wait('the certified frozen parent is served', lambda: r.ureth(observer, 'eth_getBlockByHash', [parent_j, False]), 120)
+        r.expect(int(frozen['number'], 16) >= frozen_at, 'the handoff names a block at or after the one seen during the hold',
                  f'{int(frozen["number"], 16)} vs {frozen_at}')
         frozen = {'hash': frozen['hash'], 'number': frozen['number']}
         # 3. J's members, from the configuration J installed: they must differ from K's, and the step must be admissible
@@ -547,7 +551,7 @@ class MemberChange(vr_exactk.ExactK):
         (ev / 'stall-probes.json').write_text(json.dumps({'samples': len(samples), 'problems': problems, 'KQuorumLostAt': lost,
                                                           'JQuorumAt': denied}, indent=1) + '\n')
         r.expect(not problems, 'J\'s shard certifies no block of its epoch: every probe succeeded through the window and the acknowledgement '
-                 'child of the Freeze parent never certified', '; '.join(problems) or f'{len(samples)} samples of a {STALL_WINDOW} s window')
+                 'child of the frozen parent never certified', '; '.join(problems) or f'{len(samples)} samples of a {STALL_WINDOW} s window')
         r.expect(not lost, 'K is at or above its own request threshold in every sample of the window: the retiring member\'s shard node and the '
                  'shared ones stayed up, so the halt is not K losing its quorum',
                  f'below at {lost}' if lost else f'{len(samples)} samples, K at {samples[-1]["stops"]["K"]["weight"]} of '
@@ -624,12 +628,12 @@ class MemberChange(vr_exactk.ExactK):
                                                                      'recovery': shard_j + 1},
                                                      'stallSummary': summary, 'times': self.times}, indent=1) + '\n')
 
-    def hold_the_freeze(self, observer, transport, election_wait):
-        """Set the vrdev freeze markers at a settled boundary and wait for the next election's Prepare: the change (the retirement is in the
-        EVM, the joiner admitted) is in that election's roster, and no root proposes its Freeze until the markers are gone."""
+    def hold_the_handoff(self, observer, transport, election_wait):
+        """Set the vrdev hold markers at a settled boundary and wait for the next election's successor: the change (the retirement is in the
+        EVM, the joiner admitted) is in that election's roster, and no root proposes its handoff until the markers are gone."""
         r, rec = self.r, self.rec
         election = rec.deployment['election']
-        r.expect(all(not m.exists() for m in self.markers), 'the freeze markers are absent')
+        r.expect(all(not m.exists() for m in self.markers), 'the hold markers are absent')
 
         def settled():
             if self.word(election, 'openResult()').lower() != ZERO:
@@ -640,14 +644,11 @@ class MemberChange(vr_exactk.ExactK):
         for marker in self.markers:
             marker.touch(exist_ok=False)
             self.created.append(marker)
-        self.mark('freeze-hold-set')
+        self.mark('handoff-hold-set')
 
-        def prepared():
-            staged = (r.q3_status(observer, transport) or {}).get('staged') or {}
-            return staged if staged.get('attempt') is not None else None
-        staged = r.wait('the roots certify the change election\'s Prepare with the Freeze held', prepared, election_wait * 2)
-        self.mark('prepare-certified')
-        (self.ev / 'prepare.json').write_text(json.dumps(staged, indent=1) + '\n')
+        staged = self.held_successor(observer, transport, election_wait * 2)
+        self.mark('successor-staged')
+        (self.ev / 'staged.json').write_text(json.dumps(staged, indent=1) + '\n')
         return staged
 
     def logs_of(self, entities, since=None):

@@ -80,14 +80,14 @@ For the proposed profile, use the existing nine-field tuple and its
 configuration-ID hash.
 
 ```text
-tuple = [4, network, rootGenesisID, 2, 4, "D3-checkpoint-consent-v2",
+tuple = [5, network, rootGenesisID, 2, 4, "D3-checkpoint-consent-v2",
          "root-reputation-v3", "mirrored-root-v1", "unit-v1"]
 configID = SHA-256(CBOR(["UNICITY_Q3_PROTOCOL_CONFIG", tuple]))
 ```
 
 `rootGenesisID` is SHA-256 of the canonical signed version 1 root genesis
 trust base. The selector fits the existing 32-byte text bound and keeps D3
-weight arithmetic. It is valid only on revision 4 with vote codec 4. Use new
+weight arithmetic. It is valid only on revision 5 with vote codec 4. Use new
 genesis keys and artifacts for the regenerated chain. Release both this ID and
 its genesis EntryID through the authenticated deployment and release lock.
 
@@ -97,7 +97,8 @@ its genesis EntryID through the authenticated deployment and release lock.
 | 3 | 3 or 4 | `D3` | Accept | Accept |
 | 4 | 4 | `D3` | Accept | Refuse |
 | 4 | 4 | `D3-checkpoint-consent-v1` | Refuse | Refuse |
-| 4 | 4 | `D3-checkpoint-consent-v2` | Refuse | Accept |
+| 4 | 4 | `D3-checkpoint-consent-v2` | Accept | Refuse (since revision 5) |
+| 5 | 4 | `D3-checkpoint-consent-v2` | Refuse | Accept |
 
 The selector ends in `-v2` because `-v1` was first given to an intermediate
 revision 4 with standing consent and no checkpoint commitments (#1546).
@@ -106,11 +107,16 @@ under rules without the checkpoint. An identity never gets a second meaning,
 so the amended tuple has a new one, which those binaries refuse at startup as
 a pin of no tuple they know (#1566). The amended binary refuses `-v1`.
 
+Revision 5 orders the handoff of a registry result in one root block
+([ADR 0006](../adr/0006-epoch-handoff-state-machine.md)). Revision 4 used three
+blocks. The encodings are the same, the block rules are not, so each binary
+refuses the other's pin at startup.
+
 The offline matrix lives in `checkpoint.ValidateConfig`. A checkpoint opener
 derives the applicable profile from independent configuration-ID and genesis
 EntryID pins. It verifies the genesis entry against the one projected from the
 genesis trust base. Both revision 3 tuples use the intent summary. Revision 2
-has no signed successor UTB entry. A pin for the pre-amendment revision 4, a
+has no signed successor UTB entry. A pin for revision 4, a
 mixed tuple or missing pins cannot select checkpoint semantics. A peer can
 supply evidence and cannot choose the deployment profile.
 
@@ -221,7 +227,7 @@ The four hashes are 32 bytes, `frozenID`, `nextBodyID` and `successorTRHash` not
 
 ### 10.5 The control state
 
-The committed control leaf’s value at H in revision 4 is SHA-256 of these
+The committed control leaf’s value at H in revision 5 is SHA-256 of these
 canonical CBOR bytes.
 
 ```text
@@ -377,13 +383,13 @@ Both maps have text keys.
 | Map | Keys |
 | --- | --- |
 | recordMap | `Network`, `Epoch`, `Attempt`, `OrderedRound`, `ActivationRound`, `PredecessorBodyID`, `FrozenID`, `NextBodyID`, `SuccessorTRHash`, `Kind` |
-| controlMap | `Network`, `Epoch`, `Attempt`, `OrderedRound`, `PredecessorBodyID`, `Phase`, `RecordBytes`, `PreviousDigest`, `FrozenParent`, and only when not empty or zero: `Pos`, `UnackedParent`, `VR`, `PrimaryResult`, `CandidateDigest`, `CommitDeadlineRounds`, `CommitExpiryRound`, `ProtectedBlocks`, `FreezeCompanionHash` (required at revision-4 H) |
+| controlMap | `Network`, `Epoch`, `Attempt`, `OrderedRound`, `PredecessorBodyID`, `Phase`, `RecordBytes`, `PreviousDigest`, `FrozenParent`, and only when not empty or zero: `Pos`, `UnackedParent`, `VR`, `PrimaryResult`, `CandidateDigest`, `CommitDeadlineRounds`, `CommitExpiryRound`, `ProtectedBlocks`, `FreezeCompanionHash` (required at revision-5 H) |
 
 Build `record` and `control` from the maps as in §§10.4–10.5.
 For the historical control encoding, a nonzero counter also requires the
 full six-slot prefix and counters array. With neither counters nor a
 companion hash, the prefix ends at its last nonempty byte string. At
-revision-4 H, the companion hash always forces the full prefix and counters.
+revision-5 H, the companion hash always forces the full prefix and counters.
 
 The vectors set the optional QC slot to null. The native proof may include
 a QC of round `c` for the same outgoing epoch and root. If present, verify
