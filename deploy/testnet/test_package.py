@@ -1391,7 +1391,7 @@ class GovernedRaiseBoundary(unittest.TestCase):
                 rec.status.side_effect = [report(bond, bond, 10), report(new, bond, 10), report(new, bond, 10, held),
                                           report(new, principal, 11, held, acknowledged), report(new, new, 11)]
                 rec.cli.side_effect = [Mock(stdout='dry run: nothing sent', stderr=''), Mock(stdout='sent: 0x1', stderr='')]
-                with patch.object(stage, 'require_profile'), patch.object(stage, 'quality', return_value=q), \
+                with patch.object(stage, 'require_profile'), patch.object(stage, 'fund_rewards'), patch.object(stage, 'quality', return_value=q), \
                      patch.object(stage.vr_genesis, 'genesis_plan', return_value=plan), \
                      patch.object(stage.vr_recover, 'Recovery', return_value=rec), patch.object(stage.vr_recover, 'authority_dir', return_value=Path(work)), patch.object(stage.os, 'link'), \
                      patch.object(stage.vr_recover, 'genesis_identity', side_effect=lambda _gen, i: (i, 'payee', f'root{i}', f'evm{i}')):

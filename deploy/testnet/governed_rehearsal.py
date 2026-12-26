@@ -11,6 +11,7 @@ import checkpoint_live_gate
 import governed_join
 import handoff_drive
 import handoff_ops
+import pos_owner
 import utb_protocol
 import vr_genesis
 import vr_recover
@@ -205,6 +206,8 @@ def raise_stake(r):
     first = status('before')
     r.expect(first['stake']['live'] == str(old) and installed(first) == (str(old), old_weight),
              'validator status shows the genesis stake live and installed', str(first['stake']))
+    payee = vr_recover.genesis_identity(r.gen, 1)[1]
+    fund_rewards(rec, home, payee)
     mounts = [(auth, '/home/authority:ro')]
     command = ('validator', 'top-up', '--amount', str(amount), '--expected-principal', str(old))
     preview = rec.cli(1, home, *command, '--dry-run', mounts=mounts)
@@ -259,6 +262,7 @@ def raise_stake(r):
         result=result, frozen=frozen, trust=trust, shard=conf), indent=2) + '\n')
 
     restart(rec, trust, q['shardEpoch'], old_session)
+    claim_rewards(rec, home, payee)
 
 
 def restart(rec, trust, shard, old_session):
@@ -269,7 +273,7 @@ def restart(rec, trust, shard, old_session):
     r.vr_wait_epoch()
     custody = rec.deployment['custody']
     r.wait('custody applied the root records after restart',
-           lambda: r.view(custody, 'recordCursor()(uint64)')[0] == r.view(r.REGISTRY, 'recordCount()(uint64)')[0], 180)
+           lambda: r.view(custody, 'recordCursor()(uint64)')[0] == r.view(rec.deployment['registry'], 'recordCount()(uint64)')[0], 180)
     fence(rec, shard, old_session)
 
     # Only the disposable rehearsal may start a fresh store under the same identity.
@@ -291,7 +295,7 @@ def restart(rec, trust, shard, old_session):
     governed_join.check_vote(rec, 2, trust, rec.transport.root_node_id(2), 3, r.evh(), 'rebuilt-vote.json')
     r.vr_wait_epoch()
     r.wait('custody caught up after the rebuild',
-           lambda: r.view(custody, 'recordCursor()(uint64)')[0] == r.view(r.REGISTRY, 'recordCount()(uint64)')[0], 180)
+           lambda: r.view(custody, 'recordCursor()(uint64)')[0] == r.view(rec.deployment['registry'], 'recordCount()(uint64)')[0], 180)
 
 
 def fence(rec, shard, old_session):
@@ -336,3 +340,61 @@ def fence(rec, shard, old_session):
     receipt = json.loads(r.send_via_gateway('0x' + '55' * 20))
     r.expect(receipt['status'] == '0x1', 'the gateway mines a payment after the session is restored')
     r.wait_receipt_block(receipt)
+
+
+def reward(rec, home, action, *args):
+    # The relayer accepts only the custody, registry, election and pool pins.
+    deployment = rec.deployment
+    pins = {k: deployment[k] for k in ('networkWord', 'custody', 'custodyCodeHash', 'registry', 'registryCodeHash',
+                                      'election', 'electionCodeHash', 'rewardPool', 'rewardPoolCodeHash')}
+    pins['chainId'] = str(deployment['chainId'])
+    (home / 'rewards.json').write_text(json.dumps(pins))
+    done = rec.cli(1, home, 'pos-relayer', 'tx', 'reward', action, *args, '--eth-rpc', 'http://127.0.0.1:8545',
+                   '--sender-key', '/home/operator/owner.key', '--pos-deployment', '/home/rewards.json')
+    rec.r.say(done.stderr.strip())
+    return done.stderr
+
+
+def fund_rewards(rec, home, payee):
+    r, pool = rec.r, rec.deployment['rewardPool']
+    r.expect(len(r.call('eth_getCode', [pool, 'latest'])) > 100, 'the reward pool has code')
+    r.wait_receipt_block(r.funder_send(payee, 10 ** 18))
+    before = r.balance(pool, validator=1)
+    amount = 10 ** 15
+    output = reward(rec, home, 'fund', '--value-wei', str(amount))
+    receipt = r.relayer_receipt(output, 'fund')
+    r.expect_receipt_balance(pool, receipt, before + amount, 'the reward pool received the exact funding')
+    pos_owner.expect_reverts(r, 'InsufficientCredit()', payee, pool, 'claim(uint256,address)', 1, pos_owner.DEAD,
+                             receipt=receipt)
+    output = reward(rec, home, 'settle', '--max-steps', '4')
+    r.expect('reward pool idle after' in output, 'the genesis settlement reaches idle')
+    r.expect(r.balance(pool, validator=1) == before + amount, 'settlement leaves the pool balance intact')
+
+
+def claim_rewards(rec, home, payee):
+    r, pool = rec.r, rec.deployment['rewardPool']
+    output = reward(rec, home, 'settle', '--max-steps', '64')
+    r.expect('reward pool idle after' in output, 'settlement reaches idle after the election')
+    receipt = r.relayer_receipt(output, 'advance', 'close')
+    block = receipt['blockNumber']
+    credit = r.view(pool, 'credits(address)(uint256)', payee, block=block)[0]
+    before = r.balance(pool, validator=1)
+    recipient = pos_owner.DEAD
+    r.expect(credit >= 2 and before >= r.view(pool, 'accounted()(uint256)', block=block)[0],
+             'the settled pool covers its obligations and the payee can split the credit', str(credit))
+    r.expect(r.balance(recipient, validator=1) == 0, 'the recipient starts empty')
+    paid = 0
+    for amount in (credit // 2, credit - credit // 2):
+        output = reward(rec, home, 'claim', '--amount-wei', str(amount), '--to', recipient)
+        receipt = r.relayer_receipt(output, 'claim')
+        paid += amount
+        r.expect_receipt_balance(recipient, receipt, paid, 'the recipient received the exact claim')
+        r.expect_receipt_balance(pool, receipt, before - paid, 'the pool paid the exact claim')
+        remaining = r.view(pool, 'credits(address)(uint256)', payee, block=receipt['blockNumber'])[0]
+        r.expect(remaining == credit - paid, 'the payee credit fell by the exact claim')
+        pos_owner.expect_reverts(r, 'InsufficientCredit()', payee, pool, 'claim(uint256,address)', remaining + 1,
+                                 recipient, receipt=receipt)
+    pos_owner.expect_reverts(r, 'InsufficientCredit()', pos_owner.STRANGER, pool, 'claim(uint256,address)', 1,
+                             recipient, receipt=receipt)
+    r.expect(r.balance(recipient, validator=1) == credit and r.balance(pool, validator=1) == before - credit,
+             'the refused claims moved nothing')
