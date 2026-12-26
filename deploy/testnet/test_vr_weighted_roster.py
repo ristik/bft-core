@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+import governed_join
 import joiner
 import vr_exactk_member
 import vr_weighted_roster
@@ -14,6 +15,46 @@ from vr_exactk import RECORD_ACK, SEAL_REGISTRY, word_hex
 
 
 class WeightedRosterTest(unittest.TestCase):
+    def test_decisive_vote_uses_installed_stake_not_the_number_of_signers(self):
+        weights = {'a': 14, 'b': 10, 'c': 10, 'd': 10, 'e': 10}
+        trust = dict(epoch=2, quorumThreshold=37, rootNodes=[dict(nodeId=k, stake=v) for k, v in weights.items()])
+        signers = [dict(nodeId=k, weight=weights[k]) for k in 'acde']
+        qc = dict(epoch=2, threshold=37, signers=signers, signedTotal=44, quorum=True)
+        self.assertTrue(governed_join.decisive_vote(qc, trust, 'e', 'b'))
+        for bad in (dict(epoch=1), dict(threshold=34), dict(signedTotal=43), dict(quorum=False),
+                    dict(signers=signers + [signers[-1]], signedTotal=54),
+                    dict(signers=[dict(nodeId='a', weight=13), *signers[1:]], signedTotal=43),
+                    dict(signers=signers + [dict(nodeId='b', weight=10)], signedTotal=54)):
+            with self.subTest(bad=bad):
+                self.assertFalse(governed_join.decisive_vote(dict(qc, **bad), trust, 'e', 'b'))
+        self.assertFalse(governed_join.decisive_vote(qc, trust, 'b', 'e'))
+
+    def test_joiner_cannot_be_counted_as_decisive_when_the_other_signers_already_have_quorum(self):
+        weights = {'a': 14, 'b': 10, 'c': 10, 'd': 10, 'e': 10, 'f': 10}
+        trust = dict(epoch=2, quorumThreshold=43, rootNodes=[dict(nodeId=k, stake=v) for k, v in weights.items()])
+        qc = dict(epoch=2, threshold=43, signers=[dict(nodeId=k, weight=weights[k]) for k in 'acdef'],
+                  signedTotal=54, quorum=True)
+        self.assertFalse(governed_join.decisive_vote(qc, trust, 'e', 'b'))
+
+    def test_second_ballot_includes_both_joiners_in_manual_publication(self):
+        job = governed_join.GovernedJoin.__new__(governed_join.GovernedJoin)
+        job.r = Mock()
+        job.r.expect.side_effect = lambda ok, what, *detail: self.assertTrue(ok, what)
+        job.r.wait.side_effect = lambda what, probe, seconds: probe()
+        job.rec = Mock()
+        job.rec.participate_until.return_value = 3
+        job.rec.root_view.return_value = {'activeEpoch': 3}
+        job.active = lambda: 2
+        job.joiners = [dict(index=5, ident=50, home='first', auth='a')]
+        bidder = dict(index=6, ident=60, home='second', auth='b')
+        with tempfile.TemporaryDirectory() as work, patch.object(vr_weighted_roster.Rehearsal, 'poll_roster', return_value=(3, {})):
+            job.ev = Path(work)
+            self.assertEqual(job.poll_roster('seat', bidder, True), (3, {}))
+        args, kwargs = job.rec.participate_until.call_args
+        self.assertEqual(args, (2,))
+        self.assertEqual(kwargs['extra'], {5: (50, 'first', 'a'), 6: (60, 'second', 'b')})
+        self.assertEqual(kwargs['pods'], {5: 1, 6: 1})
+
     def test_following_joiner_keeps_the_earlier_services(self):
         with tempfile.TemporaryDirectory() as work:
             generation = Path(work)
