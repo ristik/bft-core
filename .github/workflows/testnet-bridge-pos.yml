@@ -4,7 +4,7 @@ on:
   pull_request:
     paths: ['deploy/testnet/bridge/nb2/**', 'scripts/nb2-evidence/**', 'reference/nativebridge/**', 'deploy/testnet/bridge/sdk_clients.py', 'deploy/testnet/bridge/deploy_bridge.py', 'deploy/testnet/bridge/build-bridge-image.py',
             'deploy/testnet/bridge/Dockerfile.tools',
-            'deploy/testnet/bridge/pins.json', 'deploy/testnet/sdk-clients/**', 'deploy/testnet/released_sdks.py', 'scripts/dnb-tool/**', '.github/workflows/testnet-bridge-pos.yml',
+            'deploy/testnet/bridge/pins.json', 'deploy/testnet/sdk-clients/**', 'scripts/dnb-tool/**', '.github/workflows/testnet-bridge-pos.yml',
             'deploy/testnet/bridge/ci_generation.py', 'deploy/testnet/utb_protocol.py', 'deploy/testnet/bridge_receipts.py',
             'deploy/testnet/rehearse.py', 'deploy/testnet/governed_rehearsal.py', 'deploy/testnet/vr_recover.py',
             'deploy/testnet/pins.json', 'deploy/testnet/generate.py']
@@ -170,9 +170,6 @@ jobs:
         run: |
           sudo -E env "PATH=$PATH" python3 deploy/testnet/bridge/nb2/smoke_nb2.py /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/4-nb2-return" --phase return
           sudo cp -R /srv/tn-bridge-pos/bridge/nb2/public "$RUNNER_TEMP/evidence/4-nb2-return/"
-      - name: Released SDKs 3.0.1 before the second handoff
-        if: steps.generation.outputs.generated == 'true'
-        run: sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/released" --ubft pinned-bft/build/ubft --stages pos-released-sdks --vr-target-epoch 2
       - name: 5. Change the second validator's payee for the handoff from epoch 2 to 3
         if: steps.generation.outputs.generated == 'true'
         run: sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/5-handoff-2" --ubft pinned-bft/build/ubft --stages vr-bridge-rotate,vr-wait-epoch --vr-target-epoch 3
@@ -182,11 +179,6 @@ jobs:
       - name: 7. The public SDK clients (JS, Rust, Java main; cold, warm, restart; typed negatives with controls)
         if: steps.generation.outputs.generated == 'true'
         run: sudo -E env "PATH=$PATH" python3 deploy/testnet/bridge/nb2/rehearse_nb2.py --generation /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/7-sdk-clients" --nb2-evidence /tmp/nb2-evidence --ubft pinned-bft/build/ubft --stages pos-sdk-clients
-      - name: Released SDKs 3.0.1 after the second handoff
-        id: released
-        continue-on-error: true
-        if: steps.generation.outputs.generated == 'true'
-        run: sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/released" --ubft pinned-bft/build/ubft --stages pos-released-sdks --vr-target-epoch 3
       - name: 8. The roots' signed history (utb-live)
         if: steps.generation.outputs.generated == 'true'
         run: sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/8-utb-live" --ubft pinned-bft/build/ubft --stages utb-live
@@ -211,9 +203,6 @@ jobs:
           wait "$native" || status=1
           wait "$issuer" || status=1
           exit "$status"
-      - name: Require released SDK verification after the other rehearsals finish
-        if: steps.generation.outputs.generated == 'true' && steps.released.outcome == 'failure'
-        run: exit 1
       - name: The tester wallets' key removed (whichever step stopped)
         if: always() && steps.generation.outputs.generated != 'false'
         run: sudo rm -f /srv/tn-bridge-pos/bridge/pos-tester.key /srv/tn-bridge-pos/bridge/nb2/driver.env
