@@ -1,17 +1,5 @@
 #!/usr/bin/env python3
-"""Ethereum keys with the standard library only (remote_joiner.py): the laptop joiner's owner, withdrawal and payee accounts are made INSIDE a container
-of the laptop's docker VM, which has python3 (the rpc image) but no Foundry. keccak-256 and secp256k1 public-key derivation, nothing else: no signing
-(the pinned ubft signs every transaction).
-
-    python3 - wallet <dir>   (the script on stdin): writes <dir>/{owner,withdrawal,payee}.key (0x-hex, mode 0600) and prints {"owner": "0x..", ...}, addresses only
-    python3 - identity <wallet dir> <root keys.json> <out> <rootNodeId> <evmNodeId> [--throwaway-evm]
-                                                     the `pos-relayer tx join --joiner` file (mode 0600); --throwaway-evm adds a random evmKey for register and bond,
-                                                     which never read it (admit is run without it: the signing authority holds the EVM key)
-"""
-import json
-import os
-import secrets
-import sys
+"""Ethereum address and hashing helpers for the gateway, root keys and bridge."""
 
 # --- keccak-256 (the original Keccak padding 0x01, not SHA3's 0x06) ---
 _RC = [0x0000000000000001, 0x0000000000008082, 0x800000000000808A, 0x8000000080008000, 0x000000000000808B, 0x0000000080000001, 0x8000000080008081,
@@ -99,55 +87,3 @@ def checksum_address(address_hex):
     lower = address_hex.lower()
     digest = keccak256(lower.encode('ascii')).hex()
     return '0x' + ''.join(c.upper() if int(digest[i], 16) >= 8 else c for i, c in enumerate(lower))
-
-
-def new_key():
-    while True:
-        k = int.from_bytes(secrets.token_bytes(32), 'big')
-        if 0 < k < N:
-            return '0x' + k.to_bytes(32, 'big').hex()
-
-
-def _write_secret(path, text):
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, 'w') as out:
-        out.write(text)
-
-
-def wallet(directory):
-    """Three fresh accounts in `directory` (kept if they exist: a rerun of init is idempotent). Prints addresses only."""
-    os.makedirs(directory, mode=0o700, exist_ok=True)
-    out = {}
-    for name in ('owner', 'withdrawal', 'payee'):
-        path = os.path.join(directory, f'{name}.key')
-        if not os.path.exists(path):
-            _write_secret(path, new_key() + '\n')
-        out[name] = address(open(path).read().strip())
-    return out
-
-
-def identity(wallet_dir, root_keys, out, root_node_id, evm_node_id, throwaway_evm=False, expiry=2 ** 62):
-    """The joiner file of `pos-relayer tx join` (pos_join.joiner_file), assembled where the keys are; returns the public part."""
-    keys = {name: open(os.path.join(wallet_dir, f'{name}.key')).read().strip() for name in ('owner', 'withdrawal', 'payee')}
-    root_key = json.load(open(root_keys))['sigKey']['privateKey']
-    body = {'ownerKey': keys['owner'], 'rootKey': root_key, 'withdrawal': address(keys['withdrawal']), 'payee': address(keys['payee']),
-            'rootNodeId': root_node_id, 'evmNodeId': evm_node_id, 'expiry': expiry}
-    if throwaway_evm:
-        body['evmKey'] = new_key()
-    if os.path.exists(out):
-        os.unlink(out)
-    _write_secret(out, json.dumps(body))
-    return {'owner': address(keys['owner']), 'withdrawal': body['withdrawal'], 'payee': body['payee']}
-
-
-def main(argv):
-    if argv[:1] == ['wallet'] and len(argv) == 2:
-        print(json.dumps(wallet(argv[1]), sort_keys=True))
-    elif argv[:1] == ['identity'] and len(argv) in (6, 7):
-        print(json.dumps(identity(*argv[1:6], throwaway_evm=argv[6:] == ['--throwaway-evm']), sort_keys=True))
-    else:
-        raise SystemExit(__doc__)
-
-
-if __name__ == '__main__':
-    main(sys.argv[1:])

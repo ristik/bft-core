@@ -140,8 +140,7 @@ not an offence either. The post-term offence ([#1297](https://github.com/ristik/
   Until the call, the term stays fail-safe: its lots cannot mature
   (`TermAnchorPending`) and no post-term report against it is admitted. There
   is no keeper or relay, so the parties that need the call make it. The exit
-  tooling makes it: `ubft validator claim`, the package's
-  `remote_entity.py claim` and the lanes' exit step all anchor every closed,
+  tooling makes it: `ubft validator claim` and the lanes' exit step anchor every closed,
   unanchored term of the exiting lots first. Any reporter can make it too. A
   report is the two-call path: `anchorTerm` once, then the evidence submission.
   A report is admitted while
@@ -169,7 +168,7 @@ not an offence either. The post-term offence ([#1297](https://github.com/ristik/
     unless `--first-generation` says there is none.
   - It publishes the union as `network/retired-root-keys.json`.
   - The joiner, enrollment and rotation tooling refuse any key on that list:
-    `joiner.py`, `pos_join.py`, `remote_joiner.py`, and
+    `joiner.py` and
     `ubft validator --retired-root-keys`.
 
   The key hash is keccak256 of the compressed key, which is custody's root key

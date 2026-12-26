@@ -1,10 +1,10 @@
 """Private #1511 rehearsal from four unit seats to six units and one two-unit lot, which an eighth validator then replaces."""
 
 import json
+import re
 import subprocess
 
 import checkpoint_live_gate
-import handoff_drive
 import handoff_ops
 import joiner
 import utb_protocol
@@ -34,6 +34,18 @@ def require_private(r):
 ENTRY_VOTES, FINAL_VOTES = (10, 10, 10), 14
 
 
+def frozen_members(text):
+    """The frozen members of `cast abi-decode frozenMembers(bytes32)((uint64,uint64,uint64,uint64,bytes32)[])`: stakingId, generation, weight (the
+    registry's committed weight q) and raw weight, in the result's order. The weight is what the member's bond covers: the successor trust base (root
+    weight) and the EVM validator's stake must both be it (the coupling checks equal weights), so nothing here may assume 1."""
+    rows = []
+    for m in re.finditer(r'\((\d+),\s*(\d+),\s*(\d+),\s*(\d+),\s*0x([0-9a-fA-F]*)\)', text):
+        rows.append({'stakingId': int(m.group(1)), 'generation': int(m.group(2)), 'weight': int(m.group(3)), 'raw': int(m.group(4)), 'bindingHash': m.group(5)})
+    if not rows:
+        raise ValueError(f'no frozen members in {text[:200]!r}')
+    return rows
+
+
 def assert_weights(r, seats, frozen, trust, conf):
     expected = {m['ident']: m['weight'] for m in seats}
     r.expect(len(expected) == len(seats) == len(frozen) and {m['stakingId']: m['weight'] for m in frozen} == expected,
@@ -61,7 +73,7 @@ def acknowledged_roster(r, deployment, call, first_index, h_round, boundary):
     r.expect(registry == result, 'VR lastAcked matches the primary Ack for this handoff')
     r.expect(custody == r.cast_run('keccak', domain + result[2:]), 'custody acknowledged the primary Ack assignment')
     encoded = call(deployment['election'], 'frozenMembers(bytes32)', result)
-    members = handoff_drive.frozen_members(r.cast_run('abi-decode', 'frozenMembers(bytes32)((uint64,uint64,uint64,uint64,bytes32)[])', encoded))
+    members = frozen_members(r.cast_run('abi-decode', 'frozenMembers(bytes32)((uint64,uint64,uint64,uint64,bytes32)[])', encoded))
     return ack, custody, members
 
 

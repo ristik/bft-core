@@ -34,6 +34,44 @@ def decisive_vote(qc, trust, voter, stopped):
             and total == qc['signedTotal'] and total - weights[voter] < threshold <= total)
 
 
+def check_vote(rec, epoch, trust, voter, index, directory, filename):
+    r = rec.r
+    stopped = rec.transport.root_node_id(index)
+    outage = vr_weighted_roster.DepartureWatch(rec, index, directory / 'outage.jsonl', parts=('root',))
+    outage.check(f'before stopping root{index}')
+    rec.dc('stop', f'root{index}')
+    try:
+        offline = outage.stopped()
+
+        def head(signer=None):
+            uc = rec.verified_uc(1, epoch, signer=signer)
+            code, data = rec.transport.post(1, '/api/v1/q3/signers', b'{}')
+            if uc and code == 200 and uc['shardEpoch'] == epoch - 1:
+                return dict(uc=uc, height=int(rec.block(uc['blockHash'])['number'], 16), qc=json.loads(data))
+
+        before = r.wait(f'a certified head after root{index} stopped', head, 90)
+
+        def advanced():
+            now = head(voter)
+            if (now and now['height'] > before['height'] and now['uc']['rootRound'] > before['uc']['rootRound']
+                    and now['qc']['round'] > before['qc']['round'] and decisive_vote(now['qc'], trust, voter, stopped)):
+                return now
+
+        after = r.wait('a new certified block and a committed quorum that needs the tested root', advanced, 180)
+        r.expect(outage.stopped() == offline, f'root{index} stayed stopped throughout the check')
+    finally:
+        rec.dc('start', f'root{index}')
+
+    def caught_up():
+        uc = rec.verified_uc(index, epoch, signer=stopped)
+        if uc and uc['rootRound'] > after['uc']['rootRound'] and uc['shardEpoch'] == epoch - 1:
+            return uc
+
+    resumed = r.wait(f'root{index} catches up and signs a newer verified certificate', caught_up, 180)
+    (directory / filename).write_text(json.dumps(dict(before=before, after=after, resumed=resumed,
+                                                    voter=voter, stopped=stopped), indent=2))
+
+
 class GovernedJoin(vr_weighted_roster.Rehearsal):
     def poll_roster(self, label, node, want_member, departure=None):
         # seat() has enrolled the bidder. Replace the automatic participants with
@@ -74,47 +112,11 @@ class GovernedJoin(vr_weighted_roster.Rehearsal):
         (self.ev / f'stake-{index}.json').write_text(json.dumps(stake, indent=2))
         return epoch
 
-    def check_vote(self, epoch):
-        r, rec = self.r, self.rec
-        voter = self.joiners[0]['root']
-        stopped = rec.transport.root_node_id(2)
-        trust = json.loads((self.ev / 'seated-5.json').read_text())['rootTrust']
-        outage = vr_weighted_roster.DepartureWatch(rec, 2, self.ev / 'outage.jsonl', parts=('root',))
-        outage.check('before stopping root2')
-        rec.dc('stop', 'root2')
-        try:
-            offline = outage.stopped()
-            def head(signer=None):
-                uc = rec.verified_uc(1, epoch, signer=signer)
-                code, data = rec.transport.post(1, '/api/v1/q3/signers', b'{}')
-                if uc and code == 200 and uc['shardEpoch'] == epoch - 1:
-                    return dict(uc=uc, height=int(rec.block(uc['blockHash'])['number'], 16), qc=json.loads(data))
-
-            before = r.wait('a certified head after root2 stopped', head, 90)
-
-            def advanced():
-                now = head(voter)
-                if (now and now['height'] > before['height'] and now['uc']['rootRound'] > before['uc']['rootRound']
-                        and now['qc']['round'] > before['qc']['round'] and decisive_vote(now['qc'], trust, voter, stopped)):
-                    return now
-
-            after = r.wait('a new certified block and a committed quorum that needs the fifth root', advanced, 180)
-            r.expect(outage.stopped() == offline, 'root2 stayed stopped throughout the check')
-        finally:
-            rec.dc('start', 'root2')
-
-        def caught_up():
-            uc = rec.verified_uc(2, epoch, signer=stopped)
-            if uc and uc['rootRound'] > after['uc']['rootRound'] and uc['shardEpoch'] == epoch - 1:
-                return uc
-
-        resumed = r.wait('root2 catches up and signs a newer verified certificate', caught_up, 180)
-        (self.ev / 'joiner-vote.json').write_text(json.dumps(dict(before=before, after=after, resumed=resumed,
-                                                                   voter=voter, stopped=stopped), indent=2))
-
     def run(self):
         self.r.expect(self.active() == 1 and len(self.seats) == 4, 'four genesis voters before the first election')
-        self.check_vote(self.admit(5, UNIT_WEI))
+        epoch = self.admit(5, UNIT_WEI)
+        trust = json.loads((self.ev / 'seated-5.json').read_text())['rootTrust']
+        check_vote(self.rec, epoch, trust, self.joiners[0]['root'], 2, self.ev, 'joiner-vote.json')
         self.admit(6, 2 * UNIT_WEI)
 
 

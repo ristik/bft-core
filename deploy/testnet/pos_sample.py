@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The PoS extension of the observation sampler (TN-S #430): the same samples as observe.py plus, for a generation made with generate.py --pos, the contracts' own clock and
+"""The PoS extension of the observation sampler (TN-S #430): the same samples as observe.py plus, for a generation made with generate.py --vr-pos, the contracts' own clock and
 books read through the public gateway: the registry's `progress()`, `ucTime()` and `recordCount()`, the custody's `recordCursor()`, the election's `thresholds()`, `openResult()`
 and `liveCount()`, and the reward pool's balance, `available()`, `totalCredits()`, `accounted()` and `nextStart()`.
 
@@ -25,7 +25,7 @@ import generation_ports   # noqa: E402
 import handoff_ops   # noqa: E402
 import observe   # noqa: E402
 
-REGISTRY = '0xff00000000000000000000000000000000000002'
+REGISTRY = '0xff00000000000000000000000000000000000003'
 # the 4-byte selectors (`cast sig`); test_package pins them against cast when it is installed
 SELECTORS = {
     'progress': '0x577bd336', 'ucTime': '0x88fe2650', 'recordCount': '0x900407bc', 'recordCursor': '0xca01c983', 'openResult': '0x5552dcb8',
@@ -96,7 +96,7 @@ def state_kb(generation):
 
 def deployment_path(generation):
     net = Path(generation) / 'network'
-    return net / ('deployment.json' if (net / 'vr-deployment.json').exists() else 'pos-deployment.json')
+    return net / 'deployment.json'
 
 
 def pos_collect(generation, gateway=None):

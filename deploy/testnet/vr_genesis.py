@@ -52,7 +52,7 @@ CONTINUITY = '1/2'                                                # generate.py 
 MAX_EPOCHS, DELTA_EV, DELTA_HOLD = 2, 16, 17                      # generate.py
 VR = '0xff00000000000000000000000000000000000003'
 
-# The PoS prototype's choices (VT-04; deploy/testnet/pos.py's lane values). The committee ceiling and the identity pool are the contracts'
+# The PoS prototype's choices. The committee ceiling and the identity pool are the contracts'
 # measured deployment limit (script/VRPosGenesis.s.sol): nMax 5, an index of 8 identities of one lot each.
 POS_BOND_UNIT = 100 * 10**18
 QUALITY_VOTE_UNIT = 10 * 10**18
@@ -568,7 +568,7 @@ def plan(a, network_id):
     reconciled = None
     if a.pos:
         # The custody genesis names the genesis assignment id of the FULL shard configuration (base + seal_registry_genesis), which the roots
-        # close (deploy/testnet/pos.py): a reconciling genesis without the contracts' accounts gives the full configuration, `vr-genesis
+        # close: a reconciling genesis without the contracts' accounts gives the full configuration, `vr-genesis
         # assignment` the id, and the final genesis must leave the full configuration unchanged.
         plan_cmd('0x' + '11' * 32)
         pre = funded_base_genesis(a.chain_id, int(profile['maxGas']), secrets.token_hex(32))
