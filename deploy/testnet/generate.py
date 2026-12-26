@@ -613,6 +613,25 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, rpc
         'secrets':{'faucet_keystore':{'file':'./faucet-secrets/keystore.json'},'faucet_password':{'file':'./faucet-secrets/password'},
                    'hcaptcha_secret':{'file':str(captcha_secret_file)}}}
 
+# Earlier generation IDs in the operator guides, faucet reset evidence and
+# public route and validator fixtures. Add each published ID here at release.
+PREVIOUS_CHAIN_IDS = frozenset({31337, 31338, 496562270, 1451541132, 1480579750})
+
+
+def chain_id_option(value):
+    if value == 'random':
+        return value
+    return int(value)
+
+
+def random_chain_id():
+    # Keep the draw in the positive signed 32-bit range for wallet clients.
+    while True:
+        candidate = secrets.randbelow(2**31 - 1) + 1
+        if candidate not in PREVIOUS_CHAIN_IDS:
+            return candidate
+
+
 def wallet_rpc_url(url, chain_id):
     endpoint = urlsplit(url)
     path = f'/rpc/{chain_id}'
@@ -631,7 +650,7 @@ def build_parser(require_all=True):
     out=p.add_argument('--out',type=Path)
     p.add_argument('--public-project-name',action='store_true',help='allow a tn-public* --out: the published testnet is generated this way, on purpose. Every other caller must use a tn-cp-live* name, because the Compose project (-p) is the output directory\'s basename')
     p.add_argument('--validators',type=int,default=4)
-    p.add_argument('--chain-id',type=int,default=31337)
+    p.add_argument('--chain-id',type=chain_id_option,default=31337,help='EVM chain ID or random for a fresh draw excluding earlier generations')
     p.add_argument('--ubft',type=Path,default=REPO/'build/ubft')
     p.add_argument('--b1genesis',type=Path,default=REPO/'build/b1genesis',help='scripts/b1genesis built from the pinned BFT source: independent regeneration of the genesis registry')
     p.add_argument('--keygen',type=Path,default=REPO/'build/tn-keygen')
@@ -646,6 +665,8 @@ def build_parser(require_all=True):
     p.add_argument('--quality-profile',type=int,choices=(1,2),help='governed validator quality profile (testnet or production)')
     p.add_argument('--quality-genesis-units',help='governed genesis full stake in multiples of 100 UCT per validator, comma separated')
     p.add_argument('--vr-pos',action='store_true',help='governed VR/P85 with 4..16 genesis validators and UTB')
+    p.add_argument('--governor-signers', type=Path, help='file of five public FoundationMultisig addresses, separated by commas or whitespace')
+    p.add_argument('--governor-threshold', type=int, default=3, help='required approvals for the reviewed FoundationMultisig (fixed at 3 of 5)')
     p.add_argument('--vr-weighted-rehearsal',action='store_true',help='select target seven for a private standing-consent rehearsal, with four genesis validators and one lot per identity')
     p.add_argument('--vr-recovery-after',type=int,default=TESTNET_VR_RECOVERY_AFTER,help=f'VR: the generation\'s T_ack, every root\'s `--vr-recovery-after` and the '
                    f'release manifest\'s vr_recovery_after (default {TESTNET_VR_RECOVERY_AFTER}, a trial value; 0 turns the automatic exact recovery off, as the '
@@ -715,6 +736,12 @@ def main():
     a=p.parse_args()
     try:
         check_vr_profile(a.vr_pos, a.utb_rule, a.quality_profile)
+        if a.governor_signers and not a.vr_pos:
+            p.error('--governor-signers requires --vr-pos')
+        if a.vr_pos:
+            target = (a.prepare_for or a.out).resolve().name
+            a.governor_signers = vr_genesis.governor_addresses(
+                a.governor_signers, a.governor_threshold, target, public=compose_guard.is_public(target))
     except ValueError as error:
         p.error(str(error))
     # sudo's secure_path can exclude the operator's installed Foundry.
@@ -784,6 +811,11 @@ def main():
             p.error(str(e))
     if not 0.25 <= a.root_cpus <= 8: p.error(f'--root-cpus must be 0.25..8, got {a.root_cpus}')
     if not 0 <= a.block_interval_ms <= 60000: p.error(f'--block-interval-ms must be 0..60000, got {a.block_interval_ms}')
+    if a.chain_id == 'random':
+        a.chain_id = random_chain_id()
+        print(f'EVM chain ID: {a.chain_id}', flush=True)
+    if not 0 < a.chain_id < 2**53:
+        p.error('chain ID must be 1..2^53-1')
     try:
         faucet=faucet_settings(a.faucet_payout,a.faucet_balance,a.faucet_daily_claims,a.faucet_per_ip_limit)
         funder_wei=uct_wei(a.funder_balance,'--funder-balance')
@@ -822,8 +854,6 @@ def main():
         except operator_rpc.BindError as e: p.error(str(e))
     if not 3 <= a.validators <= 16:
         p.error(f'validators must be 3..16, got {a.validators}: the registry admits at most 16 committee members and a genesis with more fails')
-    if not 0 < a.chain_id < 2**53:
-        p.error('chain ID must be 1..2^53-1')
     if not a.vr_weighted_rehearsal:
         try:
             out=output_target(a.out, public_project_name=a.public_project_name)
