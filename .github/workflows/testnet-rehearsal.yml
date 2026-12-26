@@ -350,7 +350,7 @@ jobs:
             --vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json
       - name: Check the rehearsal calls against the pinned contracts
         run: |
-          (cd pinned-contracts && forge build --offline --no-lint script/VRPosGenesis.s.sol src/SealRegistry.sol src/vr/pos/build/ValidatorRegistryPos.sol)
+          (cd pinned-contracts && forge build --no-lint script/VRPosGenesis.s.sol src/SealRegistry.sol src/vr/pos/build/ValidatorRegistryPos.sol)
           python3 deploy/testnet/check_rehearsal_abi.py pinned-contracts
       - name: Governed PoS, remove a silent voter and verify continued certification
         if: matrix.profile == 'governed'
