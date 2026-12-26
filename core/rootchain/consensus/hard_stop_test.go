@@ -445,6 +445,12 @@ func TestMoveSignerAfterVoteFollowingTimeout(t *testing.T) {
 				r.manager.pacemaker.Stop()
 			}
 			journal := moveSignerWithRoundTC(t, moved, proposal.LastRoundTc)
+			header, err := journal.Header()
+			require.NoError(t, err)
+			require.NoError(t, journal.SetGate(true, header.Binding.Generation))
+			moved.manager.safety.signer = &custodySigner{journal: journal, admit: func() (uint64, error) {
+				return anchor.Epoch, nil
+			}}
 			for _, r := range replicas {
 				image := path
 				if r != moved {
@@ -453,6 +459,9 @@ func TestMoveSignerAfterVoteFollowingTimeout(t *testing.T) {
 				m, db := startFrom(t, r, image, nil)
 				if r == moved {
 					require.Less(t, mustRound(t, db.GetHighestVotedRound), round)
+					if empty {
+						require.Nil(t, m.blockStore().GetHighQc())
+					}
 					m.safety.storage = &custodySafetyStore{root: db, journal: journal}
 				}
 				require.NoError(t, restoreOnly(t, m))
@@ -464,6 +473,7 @@ func TestMoveSignerAfterVoteFollowingTimeout(t *testing.T) {
 			m := moved.manager
 			require.Equal(t, round, mustRound(t, m.safety.storage.GetHighestVotedRound))
 			require.Equal(t, revBytes(t, proposal.LastRoundTc), revBytes(t, m.pacemaker.LastRoundTC()))
+			require.ErrorIs(t, m.safety.isSafeToVote(proposal.Block, m.pacemaker.LastRoundTC()), ErrAlreadyVotedForRound)
 			if empty {
 				// The checkpoint has no parent block. Recover it before checking
 				// the conflicting vote so the voted mark is what refuses it.
@@ -520,6 +530,11 @@ func moveSignerWithRoundTC(t *testing.T, r *anchorReplica, tc *rctypes.TimeoutCe
 		_, err = signerjournal.ImportWithRoundTC(dir, pkg, binding, verify)
 		require.ErrorIs(t, err, signerjournal.ErrNotATransfer, name)
 	}
+	transfer.RoundTC = []byte{0xff}
+	badPkg, err := signerjournal.BuildTransfer(binding, key, transfer, dest)
+	require.NoError(t, err)
+	_, err = signerjournal.ImportWithRoundTC(dir, badPkg, binding, verify)
+	require.ErrorIs(t, err, signerjournal.ErrNotATransfer)
 	transfer.RoundTC = state.RoundTC
 	pkg, err := signerjournal.BuildTransfer(binding, key, transfer, dest)
 	require.NoError(t, err)
