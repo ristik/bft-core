@@ -26,6 +26,9 @@ next leader or votes sent if follower).
 type Pacemaker struct {
 	// minimum round duration, ie rounds shouldn't advance faster than that
 	minRoundLen time.Duration
+	// shortRoundLen, when set, is the minimum duration of a round in which there is a shard request to serve (ShortenRound)
+	shortRoundLen time.Duration
+	shorten       chan struct{} // of the current round
 	// Initial deadline. Only a round advanced by a TC counts towards backoff.
 	maxRoundLen   time.Duration
 	timeoutStreak int
@@ -325,6 +328,7 @@ func (x *Pacemaker) startNewRound(ctx context.Context, round uint64) {
 	x.currentRound.Store(round)
 
 	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx)) // #nosec G118 cancel is called via x.stopRoundClock closure
+	x.shorten = make(chan struct{}, 1)
 	stopped := x.startRoundClock(ctx, x.minRoundLen, x.roundTimeout())
 	x.stopRoundClock = func() {
 		cancel()
@@ -348,8 +352,10 @@ func (x *Pacemaker) startRoundClock(ctx context.Context, minRoundLen, maxRoundLe
 	defer span.End()
 
 	x.status.Store(uint32(pmsRoundInProgress))
+	start := time.Now()
 	ticker := time.NewTicker(minRoundLen)
 	stopped := make(chan struct{})
+	shorten, shortLen := x.shorten, x.shortRoundLen
 
 	go func() {
 		ctx, span := x.tracer.Start(ctx, "Pacemaker.roundClock", trace.WithNewRoot(), trace.WithAttributes(observability.Round(x.currentRound.Load())), trace.WithLinks(trace.LinkFromContext(ctx)))
@@ -368,11 +374,15 @@ func (x *Pacemaker) startRoundClock(ctx context.Context, minRoundLen, maxRoundLe
 				}
 				x.status.Store(uint32(pmsRoundNone))
 				return
+			case <-shorten:
+				if paceMakerStatus(x.status.Load()) == pmsRoundInProgress {
+					ticker.Reset(max(shortLen-time.Since(start), time.Nanosecond))
+				}
 			case <-ticker.C:
 				switch paceMakerStatus(x.status.Load()) {
 				case pmsRoundInProgress:
 					x.setState(ctx, pmsRoundMatured)
-					ticker.Reset(maxRoundLen - minRoundLen)
+					ticker.Reset(max(maxRoundLen-time.Since(start), time.Nanosecond))
 				case pmsRoundMatured:
 					x.setState(ctx, pmsRoundTimeout)
 					ticker.Reset(maxRoundLen)
@@ -385,6 +395,17 @@ func (x *Pacemaker) startRoundClock(ctx context.Context, minRoundLen, maxRoundLe
 	}()
 
 	return stopped
+}
+
+// ShortenRound lets the current round end shortRoundLen after its start instead of minRoundLen. It only ever makes a round shorter.
+func (x *Pacemaker) ShortenRound() {
+	if x.shorten == nil || x.shortRoundLen <= 0 || x.shortRoundLen >= x.minRoundLen {
+		return
+	}
+	select {
+	case x.shorten <- struct{}{}:
+	default:
+	}
 }
 
 func (x *Pacemaker) setState(ctx context.Context, state paceMakerStatus) {

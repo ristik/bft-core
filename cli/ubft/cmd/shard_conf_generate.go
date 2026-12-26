@@ -13,6 +13,7 @@ import (
 
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
@@ -115,6 +116,12 @@ func shardConfGenerate(flags *ShardConfGenerateFlags) error {
 		}
 		shardConf.PartitionParams[shardnode.MinCertifiedBlockIntervalParam] = flags.MinCertifiedBlockInterval.String()
 	}
+	if _, set := shardConf.PartitionParams[certification.RootRoundLengthParam]; flags.GovernedGenesis && !set {
+		if shardConf.PartitionParams == nil {
+			shardConf.PartitionParams = make(map[string]string)
+		}
+		shardConf.PartitionParams[certification.RootRoundLengthParam] = consensus.NewNetworkRootRound.String()
+	}
 	if flags.SuccessorDerivation || flags.GovernedGenesis {
 		if err := storage.ValidatePrepareFreezeCadence(shardConf); err != nil {
 			return fmt.Errorf("invalid shard configuration: %w", err)
@@ -124,7 +131,11 @@ func shardConfGenerate(flags *ShardConfGenerateFlags) error {
 	if err != nil {
 		return fmt.Errorf("invalid shard configuration: %w", err)
 	}
-	if err := shardnode.CheckCertifiedBlockInterval(interval, 0, shardConf.T2Timeout, consensus.BlockRate*time.Millisecond); err != nil {
+	rootBlockRate, err := consensus.ShardRootBlockRate(shardConf)
+	if err != nil {
+		return fmt.Errorf("invalid shard configuration: %w", err)
+	}
+	if err := shardnode.CheckCertifiedBlockInterval(interval, 0, shardConf.T2Timeout, rootBlockRate); err != nil {
 		return fmt.Errorf("invalid shard configuration: %w", err)
 	}
 	profile, err := assignment.QualityProfile(shardConf)

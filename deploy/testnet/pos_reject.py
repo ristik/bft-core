@@ -27,7 +27,7 @@ import operator_rpc
 
 LIFETIME = 16384  # storage.ResultReservationLifetimeProgress
 STALL = 180       # seconds without registry progress that count as a stopped chain
-WAIT = 5400       # seconds for half the lifetime (~3,700 s at ~2.2 rounds/s), and again for the rest of it and the rejection
+WAIT = 10800      # seconds for half the lifetime (~7,800 s at full root rounds of 800 ms, with a margin), and again for the rest of it and the rejection
 SAY_EVERY = 60    # seconds between progress lines while waiting
 ZERO = '0x' + '00' * 32
 

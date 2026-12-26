@@ -37,6 +37,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/logger"
 	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/observability"
 	"github.com/unicitynetwork/bft-core/core/rootchain"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
@@ -117,9 +118,8 @@ type (
 		Q3Lane                  bool // the Q3 acceptance lane: a verified Q3 history, the install journal and the V3 handoff pipeline
 		Q3JournalDBFile         string
 
-		BlockRate uint32
 		// TargetBlockInterval is this node's local, non-consensus target round length (--target-block-interval): it feeds only the
-		// pacemaker's minRoundLen, never validity, voting or replay.
+		// pacemaker's minRoundLen, never validity, voting or replay. 0 keeps the network's round length.
 		TargetBlockInterval time.Duration
 		// VRRecoveryAfter is the generation's T_ack (--vr-recovery-after): see consensus.Optional.VRAutoRecoveryAfter. 0 turns the automatic
 		// exact recovery off; the operator's request works either way.
@@ -172,9 +172,11 @@ func rootNodeRunCmd(baseFlags *baseFlags) *cobra.Command {
 		Use:   "run",
 		Short: "Run a node",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			// every configured target, the 450 ms default and an explicit 0 included, is checked at entry (VR design section 5.7)
-			if err := consensus.ValidateTargetBlockInterval(flags.TargetBlockInterval, consensus.NewConsensusParams().LocalTimeout); err != nil {
-				return fmt.Errorf("--target-block-interval: %w", err)
+			// a given target, an explicit 0 included, is checked at entry (VR design section 5.7)
+			if cmd.Flags().Changed("target-block-interval") {
+				if err := consensus.ValidateTargetBlockInterval(flags.TargetBlockInterval, consensus.NewConsensusParams().LocalTimeout); err != nil {
+					return fmt.Errorf("--target-block-interval: %w", err)
+				}
 			}
 			flags.NoSigningSync = !signingSync
 			flags.NoBoundarySync = !boundarySync
@@ -262,11 +264,11 @@ func rootNodeRunCmd(baseFlags *baseFlags) *cobra.Command {
 	cmd.Flags().StringVar(&flags.TrustHistoryDBFile, "trust-history-db", "",
 		fmt.Sprintf("profile-2 trust history database (default: %s)", filepath.Join("$UBFT_HOME", rootTrustHistoryDBFileName)))
 
-	cmd.Flags().Uint32Var(&flags.BlockRate, "block-rate", consensus.BlockRate, "block rate (consensus parameter)")
-	cmd.Flags().DurationVar(&flags.TargetBlockInterval, "target-block-interval", consensus.DefaultTargetBlockInterval,
-		"this node's local target root round length (not a consensus parameter): a round that would be faster waits for it, a slower round "+
-			"gets nothing added; at least 100ms and below half the local timeout. Nodes may run different values; blocks, votes and proofs are "+
-			"judged identically")
+	cmd.Flags().DurationVar(&flags.TargetBlockInterval, "target-block-interval", 0,
+		"override the network's root round length on this node only, for tests (not a consensus parameter): a round that would be faster waits "+
+			"for it, a slower round gets nothing added; at least 100ms and below half the local timeout. Nodes may run different values; blocks, "+
+			"votes, proofs and shard timeouts are judged identically. Without it the node keeps the length the genesis configuration sets "+
+			"("+certification.RootRoundLengthParam+"), or 450ms if it sets none")
 	cmd.Flags().Uint64Var(&flags.VRRecoveryAfter, "vr-recovery-after", consensus.DefaultVRRecoveryAfter,
 		"VR mode: the generation's T_ack, in canonical root progress units (about root rounds). When the pending successor committee has not "+
 			"acknowledged this long after its handoff, this root plans the exact recovery to the previous committee and endorses its committed "+
@@ -274,7 +276,7 @@ func rootNodeRunCmd(baseFlags *baseFlags) *cobra.Command {
 			"`root handoff propose --vr-recovery` recovers, and a quorum with it off defeats unattended recovery). A policy value: never part of validity. "+
 			"Trial values: 1200 (mainnet, 10 s EVM blocks), 240 (testnet, 1 s EVM blocks)")
 
-	hideFlags(cmd, "block-rate", "q3-lane", "q3-journal-db")
+	hideFlags(cmd, "q3-lane", "q3-journal-db")
 	return cmd
 }
 
@@ -313,8 +315,7 @@ func getBootStrapNodes(bootNodesStr []string) ([]peer.AddrInfo, error) {
 }
 
 func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
-	// the command checks the flag at entry (an explicit 0 is refused there); a zero value here only comes from a unit test that drives
-	// this function directly without the command, and keeps the configured BlockRate/2
+	// the command checks a given flag at entry (an explicit 0 is refused there); zero here means it was not given
 	if flags.TargetBlockInterval != 0 {
 		if err := consensus.ValidateTargetBlockInterval(flags.TargetBlockInterval, consensus.NewConsensusParams().LocalTimeout); err != nil {
 			return err
@@ -581,7 +582,6 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 	defer stopShim()
 
 	consensusParams := consensus.NewConsensusParams()
-	consensusParams.BlockRate = time.Duration(flags.BlockRate) * time.Millisecond
 	var options []consensus.Option
 	if flags.TargetBlockInterval != 0 {
 		options = append(options, consensus.WithTargetBlockInterval(flags.TargetBlockInterval))

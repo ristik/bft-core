@@ -198,12 +198,16 @@ func frameworkChecks(flags *shardNodeDoctorFlags) []doctorCheck {
 				if err != nil {
 					return false, err.Error(), ""
 				}
-				margin := shardConf.T2Timeout - consensus.BlockRate*time.Millisecond
+				rootBlockRate, err := consensus.ShardRootBlockRate(shardConf)
+				if err != nil {
+					return false, err.Error(), ""
+				}
+				margin := shardConf.T2Timeout - rootBlockRate
 				if margin <= 0 {
-					return false, fmt.Sprintf("T2 (%s) does not exceed the root block rate (%dms)", shardConf.T2Timeout, consensus.BlockRate),
+					return false, fmt.Sprintf("T2 (%s) does not exceed the root block rate (%s)", shardConf.T2Timeout, rootBlockRate),
 						"regenerate the shard conf with a larger --t2-timeout"
 				}
-				return true, fmt.Sprintf("T2=%s, root block rate=%dms, margin=%s", shardConf.T2Timeout, consensus.BlockRate, margin), ""
+				return true, fmt.Sprintf("T2=%s, root block rate=%s, margin=%s", shardConf.T2Timeout, rootBlockRate, margin), ""
 			},
 		},
 		{
@@ -213,7 +217,11 @@ func frameworkChecks(flags *shardNodeDoctorFlags) []doctorCheck {
 				if err != nil {
 					return false, err.Error(), ""
 				}
-				return blockIntervalCheck(flags.BlockInterval, shardConf.T2Timeout, consensus.BlockRate*time.Millisecond, flags.InactivityTimeout)
+				rootBlockRate, err := consensus.ShardRootBlockRate(shardConf)
+				if err != nil {
+					return false, err.Error(), ""
+				}
+				return blockIntervalCheck(flags.BlockInterval, shardConf.T2Timeout, rootBlockRate, flags.InactivityTimeout)
 			},
 		},
 	}

@@ -807,7 +807,10 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 	if flags.RequireCertifiedBlockIntervalV1 && minCertifiedBlockInterval == 0 {
 		return fmt.Errorf("--%s needs a positive %s in the shard configuration", requireCertifiedBlockIntervalV1Flag, shardnode.MinCertifiedBlockIntervalParam)
 	}
-	const rootBlockRate = consensus.BlockRate * time.Millisecond
+	rootBlockRate, err := consensus.ShardRootBlockRate(shardConf)
+	if err != nil {
+		return fmt.Errorf("invalid shard configuration: %w", err)
+	}
 	if err := shardnode.CheckCertifiedBlockInterval(minCertifiedBlockInterval, flags.BlockInterval, shardConf.T2Timeout, rootBlockRate); err != nil {
 		return fmt.Errorf("invalid shard configuration: %w", err)
 	}

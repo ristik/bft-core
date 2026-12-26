@@ -68,7 +68,9 @@ apply a terminal repeat as a timeout or reject a subsequent new UC.
    `max(24, ceil(3 × EVM interval / nominal root-round duration))`. Both inputs
    come from the EVM shard configuration installed at the Prepare's parent.
    `min_certified_block_interval` absent or zero selects the 24-round minimum.
-   `nominal_root_round_duration` defaults to `1s` and must be positive when set.
+   `nominal_root_round_duration` counts as `1s` here when it is absent and must be positive when set.
+   In the genesis configuration it is also the pace of the roots and the unit
+   in which T2 is counted (ADR 0013).
    The durations use Go duration syntax. A calculation above 120 rounds or one
    whose activation round overflows makes Prepare inadmissible. With one-second
    nominal root rounds, a one-second EVM interval gives `L=24` and a ten-second
