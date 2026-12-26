@@ -2,7 +2,11 @@
 
 Use a fresh, running `--vr-pos --utb --governed-genesis --quality-profile 1 --bridge-receipt-rule` testnet and the exact contract and plug-in commits in
 [bridge/pins.json](pins.json). The release uses a single K=64, B=16 vault with
-continuation. [NB2 v1.1 specification](../../../docs/design/nb2-continuation-v1.1.md)
+continuation and fresh seals. [NB2 v1.1 specification](../../../docs/design/nb2-continuation-v1.1.md) ·
+[Fresh seals and block history](../../../docs/design/nb2-fresh-seals-block-history.md)
+
+The deployment refuses a network generated without `--governed-genesis`. Its registry keeps no block history, and
+a deposit could not be returned once its certificate is older than the previous epoch.
 
 ```sh
 python3 deploy/testnet/bridge/build-bridge-image.py \
@@ -88,8 +92,8 @@ For issuer ERC20s, publish one network profile after the factory's finalized
 readback. Supply the reviewed calibration and its independent SHA-256. The
 calibration pins the contracts and execution revisions, factory build, ERC20
 semantic profile, receipt rule and seal spacing. Its measurements cover both
-published templates. The publisher accepts the original v2 factory source from #115
-when its bridge artifacts match the reviewed contracts-main build.
+published templates. The publisher accepts only a release whose bridge was built from the same contracts
+commit.
 
 ```sh
 PUBLIC="$GENERATION/bridge/nb2/public"
@@ -153,7 +157,7 @@ and return, then checks the second handoff and restarts at epoch 3.
 For manual setup or restore of a native v2 test-only wallet, pass
 `--release-sha256 HEX` to `init` or `resume`. Use the 64 lowercase hex
 characters published by the operator for the exact `nb2-release.json`.
-[Reference wallet guide](https://github.com/ristik/native-bridge-plugins/blob/e70a356ed69ce3895a071c3ad3f472b6d5a52ec2/docs/nb2-wallet-guide.md)
+[Reference wallet guide](https://github.com/ristik/native-bridge-plugins/blob/e2ccfc84dc4527290e3e6f24e1bbae3053cb5d83/docs/nb2-wallet-guide.md)
 
 ## Shared files
 
