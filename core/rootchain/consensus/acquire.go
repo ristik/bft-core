@@ -11,6 +11,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 
 	"github.com/unicitynetwork/bft-core/core/logger"
+	"github.com/unicitynetwork/bft-core/core/steptrace"
 )
 
 // Acquiring an activation from a root peer (#1086, PR 2). A root that does not commit the handoff out of its installed epoch E itself
@@ -349,7 +350,10 @@ func (x *ConsensusManager) onAcquired(ctx context.Context, res acquiredActivatio
 		}
 		return nil
 	}
+	trace := steptrace.Start("epochSwitch", x.handover.final)
+	endAdopt := trace.Phase("captureActivation")
 	captured, err := acq.AdoptActivation(ctx, res.raw, res.target)
+	endAdopt()
 	if errors.Is(err, ErrActivationNotAdmitted) {
 		// the peer is not at fault: the activation it served is the one this epoch committed, and this root's own retained state contradicts it. The
 		// root stays fenced (every signature is refused until an operator clears the conflict) and keeps asking, so nothing here can resume signing.
@@ -376,12 +380,15 @@ func (x *ConsensusManager) onAcquired(ctx context.Context, res acquiredActivatio
 		a.fail(now, 0)
 		return nil
 	}
+	x.handover.certificate(certificateAsked) // unless this root held it already
 	x.logRole(ctx, installed, res.target, captured.Members())
 	x.log.InfoContext(ctx, "the activation a root peer served authenticates: switching into it", "peer", res.from, "target", res.target)
 	var id []byte
 	if c, ok := captured.(interface{ Identity() []byte }); ok {
 		id = c.Identity()
 	}
+	x.step = trace
+	defer func() { x.step = nil }()
 	return x.enterSwitching(installed, res.target, id, captured)
 }
 

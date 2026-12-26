@@ -16,6 +16,7 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
+	"github.com/unicitynetwork/bft-core/core/steptrace"
 )
 
 // Submitter sends a signed BlockCertificationRequest toward the root chain.
@@ -571,8 +572,6 @@ func (r *Round) MarkRestored(round uint64) {
 // tr describes. Every step is idempotent, because that retry re-runs all of
 // them.
 func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertificate, tr *certification.TechnicalRecord) (outErr error) {
-	ph := &phaseTrace{start: time.Now()}
-	defer ph.log(ctx, r, uc, tr)
 	var skipReason string
 	if tr.Leader == r.nodeID {
 		defer func() {
@@ -584,7 +583,15 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 			}
 		}()
 	}
+	ctx, logStep := beginCertificateStep(ctx, r.log, time.Time{}, func() []slog.Attr {
+		return []slog.Attr{slog.Uint64("shardRound", uc.GetRoundNumber()), slog.Uint64("rootRound", uc.GetRootRoundNumber()),
+			slog.Uint64("rootEpoch", uc.GetRootEpoch()), slog.Uint64("round", tr.Round)}
+	})
+	defer logStep() // runs after the round lock is released, and does nothing when the caller owns the step
+	trace := steptrace.From(ctx)
+	endLock := trace.Phase("roundLock")
 	r.mu.Lock()
+	endLock()
 	defer r.mu.Unlock()
 	ctx = WithProofEvidence(ctx)
 
@@ -595,6 +602,8 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 		return fmt.Errorf("shardnode: HandleCertificate re-entered while a recovery attempt is running off the round lock — certificates must be driven sequentially")
 	}
 
+	endObserve := trace.Phase("observe")
+	defer endObserve()
 	var certificationParent certifiedExecutionParent
 	if r.certificationInterval != nil {
 		if uc.InputRecord == nil {
@@ -667,7 +676,7 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 	// about itself are the same certificates, and letting them diverge would mean a node able to
 	// prove something to a peer that it could not prove to itself.
 	r.recovery.observe(ctx, uc, tr, r.nodeID)
-	ph.mark("observed")
+	endObserve()
 	if r.journalRecovery != nil && r.health.Snapshot().ExecutionRecovery == "stopped" {
 		return fmt.Errorf("shardnode: execution journal stopped: %s", r.health.Snapshot().ExecutionRecoveryDetail)
 	}
@@ -675,7 +684,9 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 	var recoveredHead BlockRef
 	if r.journalRecovery != nil {
 		var err error
+		endRecover := trace.Phase("executionRecovery")
 		recoveredHead, err = r.journalRecovery.Recover(ctx, uc)
+		endRecover()
 		if err != nil {
 			r.health.updateVoting(false, err.Error())
 			if r.journalRecovery.Terminal(err) {
@@ -690,8 +701,13 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 		if r.pending != nil && uc.InputRecord != nil && r.pending.round == uc.InputRecord.RoundNumber {
 			r.pending = nil
 		}
-	} else if err := r.commitPrevious(ctx, uc, tr); err != nil {
-		return fmt.Errorf("committing previously certified round: %w", err)
+	} else {
+		endCommit := trace.Phase("commitPrevious")
+		err := r.commitPrevious(ctx, uc, tr)
+		endCommit()
+		if err != nil {
+			return fmt.Errorf("committing previously certified round: %w", err)
+		}
 	}
 
 	exp, err := ExpectationFromCertificate(uc, tr.Round, tr.Epoch)
@@ -699,7 +715,9 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 		return fmt.Errorf("deriving next round expectation: %w", err)
 	}
 
+	endHead := trace.Phase("executionHead")
 	head, err := r.executor.Head(ctx)
+	endHead()
 	if err != nil {
 		r.health.updateExecutorStatus(false, err.Error())
 		return fmt.Errorf("reading executor head: %w", err)
@@ -720,7 +738,9 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 	}
 	if r.activation != nil {
 		var end func()
+		endWait := trace.Phase("activationWait")
 		ctx, end, err = r.activation.work(ctx, uc.GetRootEpoch())
+		endWait()
 		if errors.Is(err, ErrRootActivationSuperseded) {
 			skipReason = err.Error()
 			return nil
@@ -738,7 +758,9 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 		}()
 	}
 	if r.executorGenesis == nil {
+		endGenesis := trace.Phase("executionHead")
 		g, gerr := r.executor.GenesisBlock(ctx)
+		endGenesis()
 		if gerr != nil {
 			return fmt.Errorf("reading executor genesis block: %w", gerr)
 		}
@@ -763,9 +785,10 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 	// two are never byte-equal, and that is expected, not divergence: there
 	// is nothing yet to compare against. Only compare once the root chain
 	// has a real PreviousHash to hold the executor to.
-	ph.mark("recovered")
 	if r.journalRecovery == nil && len(exp.PreviousHash) > 0 && !bytes.Equal(head.StateRoot, exp.PreviousHash) {
+		endReconcile := trace.Phase("reconcile")
 		head, err = r.reconcile(ctx, uc, exp, head)
+		endReconcile()
 		if err != nil {
 			return err
 		}
@@ -793,7 +816,9 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 	if r.journalRecovery == nil && len(exp.PreviousHash) > 0 {
 		// head may move: a successful evidence recovery commits the certified block, and the parent
 		// every later step builds on is the executor's head AFTER that, not before.
+		endIdentity := trace.Phase("identityCheck")
 		head, identityErr = r.identityCheck(ctx, uc, head, exp)
+		endIdentity()
 	}
 	if identityErr != nil && r.log != nil {
 		// The other half of the trace: what the executor actually reported when the refusal was
@@ -855,7 +880,9 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 	var readinessTicket ReadinessTicket
 	var readinessErr error
 	if identityErr == nil {
+		endReadiness := trace.Phase("readinessCheck")
 		readinessTicket, readinessErr = r.prepareChildReadiness(ctx, uc)
+		endReadiness()
 	}
 
 	// LEADERSHIP REQUIRES P-id, because building is not a neutral act. Executor.Build asks the
@@ -896,7 +923,6 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 	if r.journalRecovery != nil && r.health.Snapshot().ExecutionRecovery == "stopped" {
 		return fmt.Errorf("shardnode: execution journal stopped before block production: %s", r.health.Snapshot().ExecutionRecoveryDetail)
 	}
-	ph.mark("before-produce")
 	if r.leaseLost() {
 		skipReason = nonVotingFollower
 		r.health.updateVoting(false, nonVotingFollower)
@@ -970,11 +996,13 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 		if !ok {
 			return errors.New("retaining follower candidate: executor lacks raw block binding support")
 		}
+		endBinding := trace.Phase("blockBinding")
 		bindingCtx, cancel := context.WithTimeout(ctx, r.awaitTimeout)
 		err := RetryBlockBinding(bindingCtx, func(ctx context.Context) error {
 			return binder.CheckBlockBinding(ctx, block, params)
 		})
 		cancel()
+		endBinding()
 		if err != nil {
 			if errors.Is(err, ErrBlockBindingUnavailable) {
 				r.health.updateExecutionRecovery("unready", err.Error())
@@ -989,7 +1017,10 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 			r.health.updateVoting(false, nonVotingFollower)
 			return nil
 		}
-		if err := r.journal.RetainCandidate(ctx, block, params, false); err != nil {
+		endRetain := trace.Phase("candidateStore")
+		err = r.journal.RetainCandidate(ctx, block, params, false)
+		endRetain()
+		if err != nil {
 			// A follower's candidate and its provenance came from the leader.
 			// A conflict here refuses this proposal, never the process.
 			if !errors.Is(err, ErrProposalRejected) {
@@ -1002,9 +1033,10 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 		}
 	}
 
-	ph.mark("produced")
 	verifyStart := time.Now()
+	endVerify := trace.Phase("verifyBlock")
 	status, err := r.verifyWithRetry(ctx, block, params)
+	endVerify()
 	r.metrics.recordVerifyDuration(ctx, time.Since(verifyStart), tr.Leader == r.nodeID)
 	if err != nil {
 		return fmt.Errorf("self-verifying round %d block: %w", exp.Round, err)
@@ -1084,7 +1116,12 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 		return nil
 	}
 	if !certificationDeadline.IsZero() {
-		if err := r.waitToCertify(ctx, uc, certificationDeadline); err != nil {
+		endInterval := trace.Phase("certificationInterval")
+		waitStarted := time.Now()
+		err := r.waitToCertify(ctx, uc, certificationDeadline)
+		trace.Excuse(time.Since(waitStarted)) // the configured spacing of certified blocks
+		endInterval()
+		if err != nil {
 			if errors.Is(err, errAwaitSuperseded) {
 				skipReason = err.Error()
 				return nil
@@ -1092,7 +1129,10 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 			return fmt.Errorf("waiting to sign round %d: %w", exp.Round, err)
 		}
 	}
-	if err := r.revalidateUnderFinality(ctx, readinessTicket, uc); err != nil {
+	endRevalidate := trace.Phase("readinessCheck")
+	err = r.revalidateUnderFinality(ctx, readinessTicket, uc)
+	endRevalidate()
+	if err != nil {
 		if errors.Is(err, errReadinessRevoked) {
 			skipReason = err.Error()
 			r.recordReadinessRevoked(ctx, err)
@@ -1155,7 +1195,9 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 		r.health.updateVoting(false, nonVotingFollower)
 		return nil
 	}
+	endSign := trace.Phase("sign")
 	signed, err := r.certSigner.Sign(ctx, uc, tr, req)
+	endSign()
 	if err != nil {
 		reason := signingDeclinedReason(err)
 		skipReason = reason
@@ -1169,7 +1211,6 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 		return nil
 	}
 	req = signed
-	ph.mark("signed")
 	if r.log != nil {
 		proof := CurrentProofEvidence(ctx)
 		var requestDigest string
@@ -1236,6 +1277,7 @@ func (r *Round) sendUnder(ctx context.Context, uc *types.UnicityCertificate, req
 	}
 	ctx = withRoleToken(ctx, token)
 	ctx = withRequestOrigin(ctx, uc.GetRootEpoch())
+	defer steptrace.From(ctx).Phase("send")()
 	var err error
 	for attempt := 0; ; attempt++ {
 		err = r.submitter.Submit(ctx, req)
@@ -1875,11 +1917,17 @@ func (r *Round) produceBlock(ctx context.Context, head BlockRef, exp Expectation
 		AuthorizingTechnicalRecord: heldRecord,
 	}
 
+	trace := steptrace.From(ctx)
 	boundary := params.Activation.Epoch != 0 && r.lastActivation.Epoch != 0 && params.Activation != r.lastActivation
 	r.lastActivation = params.Activation
 	if leader == r.nodeID {
 		if !boundary {
-			if err := r.paceLeader(ctx, held, exp.Round); err != nil {
+			endPace := trace.Phase("blockPacing")
+			paceStarted := time.Now()
+			err := r.paceLeader(ctx, held, exp.Round)
+			trace.Excuse(time.Since(paceStarted)) // the configured block interval
+			endPace()
+			if err != nil {
 				return Block{}, params, err
 			}
 		}
@@ -1893,14 +1941,18 @@ func (r *Round) produceBlock(ctx context.Context, head BlockRef, exp Expectation
 		buildStart := time.Now()
 		r.pacer.mark(buildStart)
 		r.traceRound(ctx, held, exp.Round, "leader build")
+		endBuild := trace.Phase("buildBlock")
 		id, err := r.buildFinal(ctx, params, held, ticket)
+		endBuild()
 		if err != nil {
 			return Block{}, params, fmt.Errorf("build: %w", err)
 		}
 		if r.leaseLost() {
 			return Block{}, params, ErrFollower
 		}
+		endSeal := trace.Phase("sealBlock")
 		block, err := r.executor.Seal(ctx, id)
+		endSeal()
 		r.metrics.recordBuildDuration(ctx, time.Since(buildStart))
 		if err != nil {
 			return Block{}, params, fmt.Errorf("seal: %w", err)
@@ -1915,7 +1967,10 @@ func (r *Round) produceBlock(ctx context.Context, head BlockRef, exp Expectation
 			if r.leaseLost() {
 				return Block{}, params, ErrFollower
 			}
-			if err := r.journal.RetainCandidate(ctx, block, params, true); err != nil {
+			endRetain := trace.Phase("candidateStore")
+			err := r.journal.RetainCandidate(ctx, block, params, true)
+			endRetain()
+			if err != nil {
 				if errors.Is(err, ErrLeaderProposalConflict) {
 					return Block{}, params, err
 				}
@@ -1933,7 +1988,10 @@ func (r *Round) produceBlock(ctx context.Context, head BlockRef, exp Expectation
 			if r.leaseLost() {
 				return Block{}, params, ErrFollower
 			}
-			if err := underRootPublication(ctx, func(sendCtx context.Context) error { return r.disseminator.Publish(sendCtx, exp.Round, block) }); err != nil {
+			endPublish := trace.Phase("publishBlock")
+			err := underRootPublication(ctx, func(sendCtx context.Context) error { return r.disseminator.Publish(sendCtx, exp.Round, block) })
+			endPublish()
+			if err != nil {
 				return Block{}, params, fmt.Errorf("publishing round %d block: %w", exp.Round, err)
 			}
 			r.traceRound(ctx, held, exp.Round, "leader publish")
@@ -1963,7 +2021,14 @@ func (r *Round) produceBlock(ctx context.Context, head BlockRef, exp Expectation
 		defer watch(held, func() { cut(errAwaitSuperseded) })()
 	}
 	waitStart := time.Now()
+	endAwait := trace.Phase("awaitBlock")
+	defer endAwait()
+	var paced time.Duration // what is left of the leader's block interval: the part of the wait that is intended
+	if trace != nil {
+		paced = r.pacer.remaining(waitStart)
+	}
 	block, err := r.disseminator.Await(waitCtx, exp.Round, leader)
+	trace.Excuse(min(paced, time.Since(waitStart)))
 	if traceWait {
 		waited := time.Since(waitStart)
 		outcome := "block"
@@ -2034,23 +2099,6 @@ func SealHash(uc *types.UnicityCertificate) (Hash, error) {
 	return Hash(uc.UnicitySeal.Hash), nil
 }
 
-// phaseTrace times the stages of one HandleCertificate call for the bft-core#728 trace: which stage a slow delivery spent its time in. Debug level, one line per call.
-type phaseTrace struct {
-	start time.Time
-	last  time.Time
-	marks []slog.Attr
-}
-
-// mark records the time since the previous mark (or the start) under name.
-func (p *phaseTrace) mark(name string) {
-	now := time.Now()
-	if p.last.IsZero() {
-		p.last = p.start
-	}
-	p.marks = append(p.marks, slog.Duration(name, now.Sub(p.last)))
-	p.last = now
-}
-
 func (r *Round) traceRound(ctx context.Context, uc *types.UnicityCertificate, round uint64, action string, attrs ...slog.Attr) {
 	if r.log == nil || !r.log.Enabled(ctx, slog.LevelDebug) {
 		return
@@ -2063,17 +2111,4 @@ func (r *Round) traceRound(ctx context.Context, uc *types.UnicityCertificate, ro
 			slog.Uint64("rootRound", uc.GetRootRoundNumber()), slog.Uint64("rootEpoch", uc.GetRootEpoch()))
 	}
 	r.log.LogAttrs(ctx, slog.LevelDebug, "shard round decision", append(fields, attrs...)...)
-}
-
-func (p *phaseTrace) log(ctx context.Context, r *Round, uc *types.UnicityCertificate, tr *certification.TechnicalRecord) {
-	if r.log == nil {
-		return
-	}
-	p.mark("rest")
-	attrs := append([]slog.Attr{
-		slog.Uint64("shardRound", uc.GetRoundNumber()), slog.Uint64("rootRound", uc.GetRootRoundNumber()), slog.Uint64("round", tr.Round),
-		slog.String("nodeID", r.nodeID), slog.String("leader", tr.Leader),
-		slog.Duration("total", time.Since(p.start)),
-	}, p.marks...)
-	r.log.LogAttrs(ctx, slog.LevelDebug, "round: HandleCertificate phases", attrs...)
 }
