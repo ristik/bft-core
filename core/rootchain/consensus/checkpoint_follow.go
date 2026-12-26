@@ -160,7 +160,13 @@ func (x *ConsensusManager) onCommitCert(ctx context.Context, rsp *abdrc.CommitCe
 	if err != nil {
 		x.log.DebugContext(ctx, "the kept blocks do not bring this root to the polled certificate", "certificate", qc.GetRound(), logger.Error(err))
 	}
-	if replayed || x.recovery.InRecovery() || !x.IsCheckpointFollower() { // the failed replay can have begun a recovery
+	if replayed || x.recovery.InRecovery() {
+		return nil
+	}
+	if !x.IsCheckpointFollower() {
+		if errors.Is(err, errRecoveryNeedsPeer) {
+			return x.sendRecoveryRequests(ctx, qc)
+		}
 		return nil
 	}
 	return x.sendRecoveryBatch(ctx, []peer.ID{origin.from})
@@ -205,12 +211,14 @@ func (x *ConsensusManager) replayToPolled(ctx context.Context, qc *drctypes.Quor
 	if err != nil {
 		return false, fmt.Errorf("reading the blocks kept with the votes: %w", err)
 	}
-	if err := x.replayVotedBlocks(ctx, blocks, qc); err != nil {
+	if err := x.replayVotedBlocks(ctx, blocks, qc, true); err != nil {
 		return false, err
 	}
 	x.log.InfoContext(ctx, "replayed the kept blocks to a certificate of another root", "certificate", qc.GetRound(), "committed", x.blockStore().CommittedRound())
 	return true, nil
 }
+
+var errRecoveryNeedsPeer = errors.New("local replay needs a peer's state")
 
 // A checkpoint follower, and any root that replays the blocks it kept with its votes, must reopen its durable store after such a failure.
 var errRecoveryWrite = errors.New("recovery failed after a write")

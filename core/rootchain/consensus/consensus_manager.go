@@ -2874,6 +2874,9 @@ func (x *ConsensusManager) acceptAnswer(ctx context.Context, a *recoveryAnswer) 
 		return err
 	}
 	if pull != nil {
+		if a.localOnly {
+			return errRecoveryNeedsPeer
+		}
 		if a.done != nil {
 			worker, cancel := context.WithCancel(ctx)
 			a.cancel = cancel

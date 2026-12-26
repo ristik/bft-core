@@ -9,6 +9,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
+	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
@@ -94,4 +95,44 @@ func TestRecoveryPollAndLiveTarget(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestRecoveryPollUsesTheLoopWhileWaitingForEvidence(t *testing.T) {
+	s := newStuckRoot(t)
+	s.checkpointEntry[0] = 1
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	s.stageEvidence = func(ctx context.Context, _ *drctypes.BlockData, _ *handoffstate.ControlState) storage.StagedEvidence {
+		started <- struct{}{}
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return storage.StagedEvidence{}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	s.follow.requested, s.follow.until = s.collector, time.Now().Add(5*time.Second)
+	done := make(chan error, 1)
+	go func() { done <- s.loop(ctx) }()
+	defer func() {
+		cancel()
+		require.ErrorIs(t, <-done, context.Canceled)
+	}()
+	s.transport.Receive(&abdrc.CommitCertMsg{CommitQc: s.certificate(t)})
+	require.Eventually(t, func() bool {
+		return len(s.transport.SentMessages(network.ProtocolRootStateReq)) > 0
+	}, 2*time.Second, 10*time.Millisecond)
+	require.Empty(t, started)
+	s.transport.Receive(clone(t, s.answer))
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	s.transport.Receive(&abdrc.CommitCertRequestMsg{NodeId: s.collector.String()})
+	require.Eventually(t, func() bool {
+		return len(s.transport.SentMessages(network.ProtocolRootCommitCertResp)) > 0
+	}, 2*time.Second, 10*time.Millisecond)
+	close(release)
 }

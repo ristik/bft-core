@@ -16,6 +16,7 @@ import (
 // so a completion from a cleared recovery cannot be selected by its successor.
 type recoveryAnswer struct {
 	state     *abdrc.StateMsg
+	localOnly bool
 	sender    peer.ID
 	rank      uint64
 	done      chan error
