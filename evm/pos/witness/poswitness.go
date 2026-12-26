@@ -21,6 +21,7 @@ import (
 
 	libp2pnetwork "github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/unicitynetwork/bft-core/internal/sourcebudget"
 )
 
 const (
@@ -172,11 +173,13 @@ func Fetch(ctx context.Context, opener Opener, peers []peer.ID, hash [32]byte, m
 			case <-time.After(time.Duration(round) * RetryBackoff):
 			}
 		}
-		for _, p := range peers {
+		for i, p := range peers {
 			if ctx.Err() != nil {
 				return nil, errors.Join(append([]error{ErrUnavailable, ctx.Err()}, errs...)...)
 			}
-			data, err := fetchOne(ctx, opener, p, hash, maxBytes)
+			attempt, cancel := sourcebudget.Attempt(ctx, len(peers)-i, time.Second)
+			data, err := fetchOne(attempt, opener, p, hash, maxBytes)
+			cancel()
 			if err == nil {
 				return data, nil
 			}
