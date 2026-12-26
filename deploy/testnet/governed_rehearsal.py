@@ -1,9 +1,14 @@
 """Governed elections on disposable test generations."""
 
 import json
+import os
+import subprocess
+import tempfile
+from pathlib import Path
 import secrets
 
 import checkpoint_live_gate
+import governed_join
 import handoff_drive
 import handoff_ops
 import utb_protocol
@@ -204,6 +209,11 @@ def raise_stake(r):
     command = ('validator', 'top-up', '--amount', str(amount), '--expected-principal', str(old))
     preview = rec.cli(1, home, *command, '--dry-run', mounts=mounts)
     r.keep_redacted(directory / 'top-up-preview.log', preview.stdout + preview.stderr)
+    # The authority replaces the credential atomically at the boundary.
+    client = auth / 'client/client.cred'
+    r.wait('the genesis signing session is ready', client.is_file, 90)
+    old_session = client.with_name('client.cred.epoch1')
+    os.link(client, old_session)
     sent = rec.cli(1, home, *command, mounts=mounts)
     r.keep_redacted(directory / 'top-up.log', sent.stdout + sent.stderr)
     r.expect('dry run: nothing sent' in preview.stdout and 'sent: 0x' in sent.stdout, 'the operator previewed and sent the top-up', sent.stdout[-300:])
@@ -247,3 +257,82 @@ def raise_stake(r):
     assert_weights(r, seats, frozen, trust, conf)
     (directory / 'raise.json').write_text(json.dumps(dict(raiser=raiser, amount=str(amount), before=before, after=after,
         result=result, frozen=frozen, trust=trust, shard=conf), indent=2) + '\n')
+
+    restart(rec, trust, q['shardEpoch'], old_session)
+
+
+def restart(rec, trust, shard, old_session):
+    r = rec.r
+    r.expect(r.target == 2, 'the restart checks run at epoch 2')
+    r.vr_wait_epoch()
+    r.pod_restart(rotated=True)
+    r.vr_wait_epoch()
+    custody = rec.deployment['custody']
+    r.wait('custody applied the root records after restart',
+           lambda: r.view(custody, 'recordCursor()(uint64)')[0] == r.view(r.REGISTRY, 'recordCount()(uint64)')[0], 180)
+    fence(rec, shard, old_session)
+
+    # Only the disposable rehearsal may start a fresh store under the same identity.
+    root = r.gen / 'validator2/root'
+    saved = root.with_name('root-epoch2')
+    r.expect(not saved.exists() and not root.is_symlink(), 'a single fresh root rebuild')
+    rec.dc('stop', 'root2')
+    root.rename(saved)
+    root.mkdir(mode=0o700)
+    os.chown(root, 10001, 10001)
+    for name in ('keys.json', 'node-info.json'):
+        (saved / name).rename(root / name)
+    rec.dc('up', '-d', '--no-deps', '--force-recreate', 'root2')
+    cid = rec.dc('ps', '-q', 'root2').stdout.strip()
+    entry = json.loads(subprocess.check_output(['docker', 'inspect', '--format', '{{json .Config.Entrypoint}}', cid],
+                                               timeout=30))
+    r.expect('--install-handoff-epoch' not in entry, 'the rebuilt root starts without the install flag')
+    r.wait('the empty root catches up to epoch 2', lambda: rec.verified_uc(2, 2), 240)
+    governed_join.check_vote(rec, 2, trust, rec.transport.root_node_id(2), 3, r.evh(), 'rebuilt-vote.json')
+    r.vr_wait_epoch()
+    r.wait('custody caught up after the rebuild',
+           lambda: r.view(custody, 'recordCursor()(uint64)')[0] == r.view(r.REGISTRY, 'recordCount()(uint64)')[0], 180)
+
+
+def fence(rec, shard, old_session):
+    r = rec.r
+    before = rec.auth_status(1)
+    scope = ('authorityId', 'rootEpoch', 'shardEpoch', 'generation', 'shardConfHash', 'signingKeyFingerprint')
+    r.expect((before['rootEpoch'], before['shardEpoch']) == (2, shard), 'the authority serves the installed epochs')
+    command = ('ubft', 'signing-authority')
+    refused = rec.exec('authority1', *command, 'advance-epoch', *vr_recover.OPERATOR,
+                       '--trust-base', '/network/trust-base.json', '--shard-conf', '/network/full-shard-conf.json', check=False)
+    r.expect(refused.returncode and 'signing-advance-recovery-only' in refused.stderr, 'the authority refuses rollback')
+    proof = rec.fetch('root1', 'q3', 'proof-envelope', '--root-rpc', rec.root_rpc, '--epoch', '2')
+    with tempfile.TemporaryDirectory(dir=old_session.parent.parent) as tmp:
+        work = Path(tmp)
+        work.chmod(0o755)
+        (work / 'proof').write_bytes(proof)
+        (work / 'proof').chmod(0o644)
+        replay = json.loads(rec.exec('authority1', *command, 'advance-with-proof', *vr_recover.OPERATOR,
+                                     '--proof', f'/authority/{work.name}/proof', '--out', '/authority/client/client.cred',
+                                     '--client-socket', '/authority/client/client.sock').stdout)
+    step, = replay['steps']
+    r.expect(step['Replay'] and not step['Advanced'] and not replay['sessionIssued'], 'replaying the proof issues no session')
+    after = rec.auth_status(1)
+    r.expect(all(before[k] == after[k] for k in scope), 'rollback and replay preserve the authority scope')
+
+    client = old_session.with_name('client.cred')
+    current = old_session.with_name('client.cred.epoch2')
+    r.expect(not current.exists() and not client.samefile(old_session), 'the authority replaced its session')
+    rec.dc('stop', 'shard1')
+    client.rename(current)
+    try:
+        old_session.rename(client)
+        since = r.utc_stamp()
+        rec.dc('start', 'shard1')
+        r.wait('the shard reports the old session fenced',
+               lambda: 'signing-session-fenced' in r.compose('logs', '--since', since, 'shard1'), 90)
+    finally:
+        rec.dc('stop', 'shard1')
+        current.replace(client)
+        rec.dc('start', 'shard1')
+    rec.wait_for_signed_round(1, 2, shard, rec.auth_status(1), 'the restored session signs a new round')
+    receipt = json.loads(r.send_via_gateway('0x' + '55' * 20))
+    r.expect(receipt['status'] == '0x1', 'the gateway mines a payment after the session is restored')
+    r.wait_receipt_block(receipt)

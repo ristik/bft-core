@@ -1393,7 +1393,7 @@ class GovernedRaiseBoundary(unittest.TestCase):
                 rec.cli.side_effect = [Mock(stdout='dry run: nothing sent', stderr=''), Mock(stdout='sent: 0x1', stderr='')]
                 with patch.object(stage, 'require_profile'), patch.object(stage, 'quality', return_value=q), \
                      patch.object(stage.vr_genesis, 'genesis_plan', return_value=plan), \
-                     patch.object(stage.vr_recover, 'Recovery', return_value=rec), patch.object(stage.vr_recover, 'authority_dir'), \
+                     patch.object(stage.vr_recover, 'Recovery', return_value=rec), patch.object(stage.vr_recover, 'authority_dir', return_value=Path(work)), patch.object(stage.os, 'link'), \
                      patch.object(stage.vr_recover, 'genesis_identity', side_effect=lambda _gen, i: (i, 'payee', f'root{i}', f'evm{i}')):
                     with self.assertRaisesRegex(AssertionError, 'before the epoch boundary'):
                         stage.raise_stake(r)
