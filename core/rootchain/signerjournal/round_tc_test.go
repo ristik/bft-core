@@ -3,6 +3,7 @@ package signerjournal
 import (
 	"testing"
 
+	"github.com/fxamacker/cbor/v2"
 	"github.com/stretchr/testify/require"
 
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
@@ -49,4 +50,43 @@ func TestADecisionKeepsTheCertificateOfItsRound(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, j.RaiseMarks(1, MarkRaise{Voted: 6, TC: raw}))
 	require.EqualValues(t, 7, kept(), "a repeated signature of an earlier round")
+}
+
+func TestTransferKeepsRoundTCAndRejectsVersionTwo(t *testing.T) {
+	j, dir, binding := newCustody(t)
+	tc := &drctypes.TimeoutCert{Timeout: &drctypes.Timeout{Epoch: 1, Round: 5, HighQc: testQC(t, 1, 3)}}
+	raw, err := types.Cbor.Marshal(tc)
+	require.NoError(t, err)
+	require.NoError(t, j.RaiseMarks(1, MarkRaise{Voted: 6, TC: raw}))
+	require.NoError(t, j.Close())
+	dest := t.TempDir()
+	home, err := prepareDest(dest)
+	require.NoError(t, err)
+	pkg, err := ExportTransfer(dir, binding, home)
+	require.NoError(t, err)
+	var signed signedPackage
+	require.NoError(t, types.Cbor.Unmarshal(pkg, &signed))
+	var fields []cbor.RawMessage
+	require.NoError(t, types.Cbor.Unmarshal(signed.Package, &fields))
+	fields[0] = cbor.RawMessage{2}
+	signed.Package, err = types.Cbor.Marshal(fields[:len(fields)-1])
+	require.NoError(t, err)
+	old, err := types.Cbor.Marshal(signed)
+	require.NoError(t, err)
+	_, err = Import(dest, old, binding)
+	require.ErrorContains(t, err, "transfer package version 2 is unsupported")
+	_, err = Import(dest, pkg, binding)
+	require.ErrorContains(t, err, "trusted verifier is required")
+	moved, err := ImportWithRoundTC(dest, pkg, binding, func(got *drctypes.TimeoutCert) error {
+		require.Equal(t, tc, got)
+		return nil
+	})
+	require.NoError(t, err)
+	defer moved.Close()
+	kept, err := moved.RoundTC()
+	require.NoError(t, err)
+	require.Equal(t, raw, kept)
+	marks, err := moved.Marks(1)
+	require.NoError(t, err)
+	require.EqualValues(t, 6, marks.Voted)
 }
