@@ -340,6 +340,7 @@ func (x *ConsensusManager) checkEpochSwitch(ctx context.Context) error {
 	x.reconsiderSwitch(target)
 	if x.handover.final.IsZero() {
 		x.handover.final = time.Now() // the switch has been due since here: an endorsement or a peer's activation may still be awaited
+		x.noteEndorsementRetained()   // a state replay commits without passing noteHandoffFinal
 	}
 	trace := steptrace.Start("epochSwitch", x.handover.final)
 	endCapture := trace.Phase("captureActivation")
@@ -762,31 +763,22 @@ func (x *ConsensusManager) dropFuture() { x.future = futureMessages{} }
 
 // replayFuture hands the parked messages of the now installed epoch to the ordinary handlers, once, and drops the rest.
 func (x *ConsensusManager) replayFuture(ctx context.Context) {
-	parked := slices.Clone(x.future.items)
-	for _, msg := range x.replayable(time.Now()) {
-		for _, p := range parked {
-			if p.msg == msg {
-				x.arrived = p.at // queued since it was parked
-			}
+	for _, p := range x.replayable(time.Now()) {
+		x.waited = time.Since(p.at) // queued since it was parked
+		if err := x.handleRootNetMsg(ctx, p.msg); err != nil {
+			x.log.DebugContext(ctx, fmt.Sprintf("replaying a %T parked before the switch", p.msg), logger.Error(err))
 		}
-		if err := x.handleRootNetMsg(ctx, msg); err != nil {
-			x.log.DebugContext(ctx, fmt.Sprintf("replaying a %T parked before the switch", msg), logger.Error(err))
-		}
-		x.arrived = time.Time{}
+		x.waited = 0
 	}
 }
 
 // replayable takes the parked messages to replay: those of the installed epoch still within their lifetime. Nothing stays parked.
-func (x *ConsensusManager) replayable(now time.Time) []any {
+func (x *ConsensusManager) replayable(now time.Time) []parkedMessage {
 	x.future.expire(now) // nothing older than its lifetime is handled
 	f := x.future
 	x.future = futureMessages{}
 	if f.epoch == 0 || f.epoch != x.InstalledRootEpoch() {
 		return nil
 	}
-	out := make([]any, 0, len(f.items))
-	for _, m := range f.items {
-		out = append(out, m.msg)
-	}
-	return out
+	return f.items
 }

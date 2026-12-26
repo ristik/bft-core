@@ -88,6 +88,14 @@ func (t *Trace) Excuse(d time.Duration) {
 	}
 }
 
+// ExcuseQueued keeps the time queued from making the step count as slow, for a step that had nothing to do when its turn came (a copy
+// of a message already handled). The time stays in the line of a step that is slow for another reason.
+func (t *Trace) ExcuseQueued() {
+	if t != nil {
+		t.excused += t.queued
+	}
+}
+
 // Log writes the step's line if it took more than Threshold, the time it was queued included: the total, the time queued, every phase and
 // the rest no phase accounts for, in whole milliseconds that add up to the total.
 func (t *Trace) Log(ctx context.Context, log *slog.Logger, attrs ...slog.Attr) {

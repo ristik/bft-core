@@ -11,13 +11,17 @@ import (
 )
 
 // beginStep traces a step of the consensus loop (core/steptrace): x.step is the trace its phases are entered in until done is called, and
-// the time the message being handled has waited since it arrived is its queued time. A step begun inside another is a phase of that one and
+// the time the message being handled waited in the queue is its queued time. A step begun inside another is a phase of that one and
 // writes its own line. done writes the line of a slow step, unless report is false.
 func (x *ConsensusManager) beginStep(name string) (_ *steptrace.Trace, done func(ctx context.Context, report bool, attrs ...slog.Attr)) {
 	outer := x.step
 	inOuter := outer.Phase(name)
-	trace := steptrace.Start(name, x.arrived)
-	x.step, x.arrived = trace, time.Time{}
+	var arrived time.Time
+	if x.waited > 0 {
+		arrived = time.Now().Add(-x.waited)
+	}
+	trace := steptrace.Start(name, arrived)
+	x.step, x.waited = trace, 0
 	return trace, func(ctx context.Context, report bool, attrs ...slog.Attr) {
 		x.step = outer
 		if report {
@@ -50,6 +54,7 @@ func (x *ConsensusManager) noteHandoffFinal() {
 	}
 	if record, _, ok := x.blockStore().CommittedHandoff(); ok && record.Epoch == x.InstalledRootEpoch() {
 		x.handover.final = time.Now()
+		x.noteEndorsementRetained() // the certificate may be here already: a replayed state, or a restart
 	}
 }
 

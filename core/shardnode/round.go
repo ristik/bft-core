@@ -569,8 +569,6 @@ func (r *Round) MarkRestored(round uint64) {
 // tr describes. Every step is idempotent, because that retry re-runs all of
 // them.
 func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertificate, tr *certification.TechnicalRecord) (outErr error) {
-	ph := &phaseTrace{start: time.Now()}
-	defer ph.log(ctx, r, uc, tr)
 	var skipReason string
 	if tr.Leader == r.nodeID {
 		defer func() {
@@ -675,7 +673,6 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 	// about itself are the same certificates, and letting them diverge would mean a node able to
 	// prove something to a peer that it could not prove to itself.
 	r.recovery.observe(ctx, uc, tr, r.nodeID)
-	ph.mark("observed")
 	endObserve()
 	if r.journalRecovery != nil && r.health.Snapshot().ExecutionRecovery == "stopped" {
 		return fmt.Errorf("shardnode: execution journal stopped: %s", r.health.Snapshot().ExecutionRecoveryDetail)
@@ -785,7 +782,6 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 	// two are never byte-equal, and that is expected, not divergence: there
 	// is nothing yet to compare against. Only compare once the root chain
 	// has a real PreviousHash to hold the executor to.
-	ph.mark("recovered")
 	if r.journalRecovery == nil && len(exp.PreviousHash) > 0 && !bytes.Equal(head.StateRoot, exp.PreviousHash) {
 		endReconcile := trace.Phase("reconcile")
 		head, err = r.reconcile(ctx, uc, exp, head)
@@ -924,7 +920,6 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 	if r.journalRecovery != nil && r.health.Snapshot().ExecutionRecovery == "stopped" {
 		return fmt.Errorf("shardnode: execution journal stopped before block production: %s", r.health.Snapshot().ExecutionRecoveryDetail)
 	}
-	ph.mark("before-produce")
 	if r.leaseLost() {
 		skipReason = nonVotingFollower
 		r.health.updateVoting(false, nonVotingFollower)
@@ -1025,7 +1020,6 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 		}
 	}
 
-	ph.mark("produced")
 	verifyStart := time.Now()
 	endVerify := trace.Phase("verifyBlock")
 	status, err := r.verifyWithRetry(ctx, block, params)
@@ -1204,7 +1198,6 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 		return nil
 	}
 	req = signed
-	ph.mark("signed")
 	if r.log != nil {
 		proof := CurrentProofEvidence(ctx)
 		var requestDigest string
@@ -2087,23 +2080,6 @@ func SealHash(uc *types.UnicityCertificate) (Hash, error) {
 	return Hash(uc.UnicitySeal.Hash), nil
 }
 
-// phaseTrace times the stages of one HandleCertificate call for the bft-core#728 trace: which stage a slow delivery spent its time in. Debug level, one line per call.
-type phaseTrace struct {
-	start time.Time
-	last  time.Time
-	marks []slog.Attr
-}
-
-// mark records the time since the previous mark (or the start) under name.
-func (p *phaseTrace) mark(name string) {
-	now := time.Now()
-	if p.last.IsZero() {
-		p.last = p.start
-	}
-	p.marks = append(p.marks, slog.Duration(name, now.Sub(p.last)))
-	p.last = now
-}
-
 func (r *Round) traceRound(ctx context.Context, uc *types.UnicityCertificate, round uint64, action string, attrs ...slog.Attr) {
 	if r.log == nil || !r.log.Enabled(ctx, slog.LevelDebug) {
 		return
@@ -2116,17 +2092,4 @@ func (r *Round) traceRound(ctx context.Context, uc *types.UnicityCertificate, ro
 			slog.Uint64("rootRound", uc.GetRootRoundNumber()), slog.Uint64("rootEpoch", uc.GetRootEpoch()))
 	}
 	r.log.LogAttrs(ctx, slog.LevelDebug, "shard round decision", append(fields, attrs...)...)
-}
-
-func (p *phaseTrace) log(ctx context.Context, r *Round, uc *types.UnicityCertificate, tr *certification.TechnicalRecord) {
-	if r.log == nil {
-		return
-	}
-	p.mark("rest")
-	attrs := append([]slog.Attr{
-		slog.Uint64("shardRound", uc.GetRoundNumber()), slog.Uint64("rootRound", uc.GetRootRoundNumber()), slog.Uint64("round", tr.Round),
-		slog.String("nodeID", r.nodeID), slog.String("leader", tr.Leader),
-		slog.Duration("total", time.Since(p.start)),
-	}, p.marks...)
-	r.log.LogAttrs(ctx, slog.LevelDebug, "round: HandleCertificate phases", attrs...)
 }

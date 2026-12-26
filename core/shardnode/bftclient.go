@@ -178,8 +178,8 @@ type BFTClient struct {
 
 	observeCertification func(certifiedExecutionParent) // set by Node when the signing interval is enabled
 
-	// arrivals is when each response of the delivery in progress was queued, for the slow step's log line; Run alone touches it
-	arrivals map[any]time.Time
+	// arrived is when the response now being delivered was queued, for the slow step's log line; Run alone touches it
+	arrived time.Time
 
 	admissionFactory     CertificateAdmissionFactory
 	admissionGate        FinalityBoundary
@@ -695,11 +695,12 @@ func (c *BFTClient) Run(ctx context.Context) error {
 		stopReader := c.receiveDuring(ctx, queue)
 		for _, queued := range batch {
 			handleStart := time.Now()
-			c.handleMessage(ctx, queued)
-			c.logLoopTiming(ctx, queued, loopTiming{idle: pickedUp.Sub(busyEnd), backlog: backlog, batch: len(batch), coalesce: coalesced, handle: time.Since(handleStart)})
+			c.arrived = queued.arrived
+			c.handleMessage(ctx, queued.message)
+			c.arrived = time.Time{}
+			c.logLoopTiming(ctx, queued.message, loopTiming{idle: pickedUp.Sub(busyEnd), backlog: backlog, batch: len(batch), coalesce: coalesced, handle: time.Since(handleStart)})
 		}
 		stopReader()
-		clear(c.arrivals)
 		busyEnd = time.Now()
 		return closed
 	}
@@ -1064,6 +1065,7 @@ type certificationAuthorization struct {
 type queuedCertificationMessage struct {
 	message       any
 	authorization *certificationAuthorization
+	arrived       time.Time // when the network queued the message; zero when it does not tell
 }
 
 // verifyCertificationAuthorization authenticates the response before any round number from it is
@@ -1166,11 +1168,16 @@ func compareCertificationAuthorization(a, b *certificationAuthorization) int {
 // preserved so the normal non-equivocation check still sees them. Identical copies are retained at
 // most twice, preserving one retry opportunity without allowing duplicate traffic to grow the batch.
 func (c *BFTClient) coalesceBufferedCertificationResponses(ctx context.Context, first any, received <-chan any) ([]any, bool) {
-	return c.coalesceFrom(ctx, first, &receiveQueue{ch: received})
+	batch, closed := c.coalesceFrom(ctx, first, &receiveQueue{ch: received})
+	messages := make([]any, len(batch))
+	for i, entry := range batch {
+		messages[i] = entry.message
+	}
+	return messages, closed
 }
 
 // coalesceFrom is coalesceBufferedCertificationResponses over the loop's queue (messages carried over from the last delivery, then the network channel).
-func (c *BFTClient) coalesceFrom(ctx context.Context, first any, received *receiveQueue) ([]any, bool) {
+func (c *BFTClient) coalesceFrom(ctx context.Context, first any, received *receiveQueue) ([]queuedCertificationMessage, bool) {
 	drainLimit := received.len()
 	queued := make([]queuedCertificationMessage, 0, 1)
 	activeInput := ""
@@ -1190,13 +1197,7 @@ func (c *BFTClient) coalesceFrom(ctx context.Context, first any, received *recei
 	appendMessage := func(message any) {
 		arrived := c.takeArrival(message)
 		message = c.ingestTrustBaseUpdates(ctx, message) // the authority update first, then the certificate under it
-		if cr, ok := message.(*certification.CertificationResponse); ok && !arrived.IsZero() {
-			if c.arrivals == nil {
-				c.arrivals = make(map[any]time.Time)
-			}
-			c.arrivals[cr] = arrived
-		}
-		entry := queuedCertificationMessage{message: message}
+		entry := queuedCertificationMessage{message: message, arrived: arrived}
 		cr, ok := message.(*certification.CertificationResponse)
 		if ok && cr != nil {
 			if authorization, err := c.verifyCertificationAuthorization(ctx, cr); err == nil {
@@ -1274,10 +1275,10 @@ func (c *BFTClient) coalesceFrom(ctx context.Context, first any, received *recei
 		appendMessage(message)
 	}
 
-	batch := make([]any, 0, len(queued))
+	batch := make([]queuedCertificationMessage, 0, len(queued))
 	for _, entry := range queued {
 		if entry.message != nil {
-			batch = append(batch, entry.message)
+			batch = append(batch, entry)
 		}
 	}
 	return batch, closed
@@ -1460,9 +1461,17 @@ func (c *BFTClient) handleCertificationResponse(ctx context.Context, cr *certifi
 	if cr == nil {
 		return errors.New("nil certification response")
 	}
-	ctx, logStep := beginCertificateStep(ctx, c.log, c.arrivals[cr], func() []slog.Attr { return c.certificateStepAttrs(cr) })
-	defer logStep()
+	ctx, logStep := beginCertificateStep(ctx, c.log, c.arrived, func() []slog.Attr { return c.certificateStepAttrs(cr) })
 	trace := steptrace.From(ctx)
+	// The copies of a certificate from the other subscribed roots wait while the first one's round waits for its block interval: that
+	// wait is not their slowness, so queued time counts only for a certificate that is handed to the round.
+	drives := false
+	defer func() {
+		if !drives {
+			trace.ExcuseQueued()
+		}
+		logStep()
+	}()
 	endVerify := trace.Phase("verifyCertificate")
 	defer endVerify() // for the returns before the phase is left below
 	c.mu.Lock()
@@ -1661,6 +1670,7 @@ func (c *BFTClient) handleCertificationResponse(ctx context.Context, cr *certifi
 	driver := c.driver
 	c.mu.Unlock()
 
+	drives = true
 	endRound := trace.Phase("round")
 	err = driver.HandleCertificate(ctx, &cr.UC, &cr.Technical)
 	endRound()

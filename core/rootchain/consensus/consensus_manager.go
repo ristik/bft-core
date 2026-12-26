@@ -264,10 +264,10 @@ type (
 		workerRunning      atomic.Bool
 		switchCheckedRound uint64
 		// step is the trace of the step of the loop (or of an epoch switch) now running, nil outside one; arrived is when the message being
-		// handled arrived, handover the times of the handover out of the installed epoch and sends the proposals still being sent. Only read
+		// handled has waited in the queue, handover the times of the handover out of the installed epoch and sends the proposals still being sent. Only read
 		// to log the time of slow steps (step_trace.go, handover_marks.go).
 		step     *steptrace.Trace
-		arrived  time.Time
+		waited   time.Duration
 		handover handoverMarks
 		sends    proposalSends
 		future   futureMessages
@@ -1066,7 +1066,9 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 				continue
 			}
 			x.msgSeq++
-			x.arrived = origin.arrived
+			if !origin.arrived.IsZero() {
+				x.waited = time.Since(origin.arrived) // the time in the queue, not what the handling does before its step begins
+			}
 			x.shadow.begin(msg, x.msgSeq, x.pacemaker.GetCurrentRound())
 			handled := time.Now()
 			var polledRecovery, used bool
@@ -1107,7 +1109,7 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 			}
 			x.shadow.end()
 			x.profile.observe(msg, time.Since(handled))
-			x.arrived = time.Time{}
+			x.waited = 0
 		case req := <-x.certReqCh:
 			ctx := trace.ContextWithRemoteSpanContext(ctx, req.rsc)
 			if req.gen != x.contextGen() {
@@ -1773,6 +1775,11 @@ func (x *ConsensusManager) onTimeoutMsg(ctx context.Context, vote *abdrc.Timeout
 	ctx, span := x.tracer.Start(ctx, "ConsensusManager.onTimeoutMsg")
 	defer span.End()
 	defer x.handover.arrivesFrom(certificateTimeout)()
+	trace, done := x.beginStep("timeoutVote")
+	defer func() {
+		done(ctx, true, slog.Uint64("round", vote.Timeout.Round), slog.Uint64("epoch", vote.Timeout.Epoch))
+	}()
+	endCheck := trace.Phase("check")
 	if vote.Timeout.Round < x.pacemaker.GetCurrentRound() {
 		x.observeSignature(vote.Author, vote.Timeout.Epoch, vote.Timeout.Round, func() error { return x.verifyTimeoutVote(vote) })
 		return fmt.Errorf("%w for round %d from %s", errStaleTimeoutVote, vote.Timeout.Round, vote.Author)
@@ -1808,6 +1815,7 @@ func (x *ConsensusManager) onTimeoutMsg(ctx context.Context, vote *abdrc.Timeout
 		return err
 	}
 	x.observeSignature(vote.Author, vote.Timeout.Epoch, vote.Timeout.Round, nil)
+	endCheck()
 	// SyncState, compare last handled QC
 	if vote.Timeout.HighQc != nil {
 		if err := x.checkRecoveryNeeded(vote.Timeout.HighQc); err != nil {
@@ -2092,7 +2100,9 @@ func (x *ConsensusManager) processQC(ctx context.Context, qc *drctypes.QuorumCer
 			return fmt.Errorf("QC of round %d does not match the executed block: %w", qc.GetRound(), err)
 		}
 	}
+	endCommit := x.step.Phase("certificateApply")
 	certs, err := x.blockStore().ProcessQc(qc)
+	endCommit()
 	if x.duties != nil {
 		x.duties.kick() // a new committed head: derive its duties off the signing path, before the gate asks
 	}
@@ -2776,6 +2786,8 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	ctx, span := x.tracer.Start(ctx, "ConsensusManager.onStateResponse")
 	defer span.End()
 	x.log.LogAttrs(ctx, logger.LevelTrace, "received state response; recoveryState: "+x.recovery.String())
+	_, done := x.beginStep("recovery")
+	defer func() { done(ctx, true, slog.Uint64("round", x.pacemaker.GetCurrentRound())) }()
 	target := x.recovery.currentTarget()
 	if target.qc == nil {
 		// we do send out multiple state recovery request so do not return error when we ignore the ones after successful recovery...
