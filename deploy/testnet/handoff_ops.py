@@ -12,7 +12,7 @@ target entity's namespace by a one-shot helper container (`docker run --network 
     `propose` commands would each build their own attempt and are never run.
   * Prepare-bound endorsements: roots that hold the intent are asked to endorse in parallel; a refusal "before the handoff is prepared" is retried until --prepare-timeout; a
     lapsed Prepare ("the Prepare's freeze has lapsed") ends the attempt and re-plans, at most --max-attempts times (the typed outcome is `HandoffLapsed`).
-  * The quorum is the incumbent trust base's weights and threshold, never a count of roots. Revision 4 also goes on past roots that do not answer, and reports them.
+  * The quorum is the incumbent trust base's weights and threshold, never a count of roots. Revision 5 also goes on past roots that do not answer, and reports them.
 
 Inputs (trust base, candidate, receipts, assignment) are files written by the host; outputs go to the generation directory's `handoff/` with a record of the
 SHA-256 of the request and of the plan and of every attempt (`handoff/log.jsonl`). No key and no authority credential passes through these files.
@@ -441,7 +441,7 @@ def proposal_transport(generation, committee=None):
     return transport
 
 
-def revision4_generation(generation):
+def registry_generation(generation):
     manifest_path = generation / 'manifest.json'
     manifest = json.loads(manifest_path.read_text()) if manifest_path.is_file() else {}
     return utb_protocol.derived(utb_protocol.generation_rule(manifest.get('utb') or {}))
@@ -531,21 +531,21 @@ def main():
     committee = getattr(a, 'committee', None)
     transport = proposal_transport(a.generation, map(int, committee.split(',')) if committee else None)
     incumbent = proposal_incumbent_base(a.generation, a.next_trust_base, a.old_trust_base)
-    revision4 = revision4_generation(a.generation)   # only revision 4 goes on without a root that does not answer
+    with_registry = registry_generation(a.generation)   # only a chain with a registry goes on without a root that does not answer
     work = a.generation / 'handoff'
     work.mkdir(mode=0o700, exist_ok=True)
     request = build_request(a.ubft, work / f'plan-request-{int(time.time())}.json', a.next_trust_base, a.next_evm_assignment, a.readiness_receipts, a.q3)
     if a.action == 'hold':
         old_epoch = json.loads(incumbent.read_text())['epoch']
-        with logged_wrapper(a.generation, transport, prepare_timeout=a.prepare_timeout, readiness_grace=revision4,
-                            incumbent_trust_base=incumbent, tolerate_unavailable=revision4) as wrapper:
+        with logged_wrapper(a.generation, transport, prepare_timeout=a.prepare_timeout, readiness_grace=with_registry,
+                            incumbent_trust_base=incumbent, tolerate_unavailable=with_registry) as wrapper:
             context = abort_context(transport, transport.entities[0])
             plan = wrapper.hold(request)
         print(json.dumps(abort_target(context, plan, old_epoch), sort_keys=True))
         return
     with logged_wrapper(a.generation, transport, print, prepare_timeout=a.prepare_timeout,
-                        max_attempts=a.max_attempts, intent_delay=a.intent_delay, readiness_grace=revision4,
-                        incumbent_trust_base=incumbent, tolerate_unavailable=revision4) as wrapper:
+                        max_attempts=a.max_attempts, intent_delay=a.intent_delay, readiness_grace=with_registry,
+                        incumbent_trust_base=incumbent, tolerate_unavailable=with_registry) as wrapper:
         accepted = wrapper.propose(request)
     print(f'submitted {accepted} root endorsements')
 

@@ -1146,7 +1146,7 @@ if [ "${VR_LANE:-0}" = 1 ]; then
   vr_readback "http://127.0.0.1:$rethEthBase" || { fail "the VR views do not read back the genesis committee"; exit 1; }
   pass "VR reads back the genesis committee, the PoA module and GENESIS_RESULT through ureth"
   echo "  info: VR lane: the profile-2 operator handoffs do not apply to a VR generation (its handoffs are VT-05b's); skipped"
-  if [ -n "${VR_STEPS:-}" ]; then   # the VR boundary steps on the running devnet (scripts/vr-boundary-steps.sh): the live run of a VR handoff
+  if [ -n "${VR_STEPS:-}" ]; then   # a script of further steps on the running devnet
     failures=${failures:-0}
     source "$VR_STEPS"
     echo "VR steps failures: $failures"

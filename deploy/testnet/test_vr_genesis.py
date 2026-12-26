@@ -240,7 +240,7 @@ class QualityRequired(unittest.TestCase):
             generation = Path(tmp)
             net = generation / 'network'
             net.mkdir()
-            utb = {'protocol_revision': 4, 'protocol_config_id': '0x' + '11' * 32}
+            utb = {'protocol_revision': 5, 'protocol_config_id': '0x' + '11' * 32}
             (generation / 'manifest.json').write_text(json.dumps({'utb': utb}))
             (net / 'deployment.json').write_text(json.dumps({'qualityProfile': 1, 'qualityFacet0': '0x01'}))
             plan = net / 'vr-input.json'
@@ -332,16 +332,16 @@ class CertifiedBlockInterval(unittest.TestCase):
         flag = '--min-certified-block-interval'
         help_text = f'{flag} certified-block-interval-flag {vr_genesis.REQUIRE_CERTIFIED_BLOCK_INTERVAL}'
         with patch.object(vr_genesis, 'run', return_value=help_text):
-            revision4 = utb_protocol.SUCCESSOR_DERIVATION
-            for rule, minimum in ((None, '1000ms'), (utb_protocol.FINAL_HANDOFF, '1000ms'), (revision4, '10000ms')):
+            revision5 = utb_protocol.SUCCESSOR_DERIVATION
+            for rule, minimum in ((None, '1000ms'), (utb_protocol.FINAL_HANDOFF, '1000ms'), (revision5, '10000ms')):
                 with self.subTest(rule=rule):
                     flags, t2 = generate.certified_pacing('ubft', generate.BLOCK_INTERVAL_MS, None, utb_rule=rule)
                     self.assertEqual((flags, t2), ([flag, minimum], 20000))
                     self.assertEqual(generate.nb2_spacing(None, flags), 11)
             for target_ms in (0, 500, 1000):
-                self.assertEqual(generate.certified_pacing('ubft', target_ms, None, utb_rule=revision4), ([flag, '1000ms'], 5000))
-            self.assertEqual(generate.certified_pacing('ubft', 10000, 0, utb_rule=revision4), ([], 20000))
-            flags, t2 = generate.certified_pacing('ubft', 1000, 40000, utb_rule=revision4)
+                self.assertEqual(generate.certified_pacing('ubft', target_ms, None, utb_rule=revision5), ([flag, '1000ms'], 5000))
+            self.assertEqual(generate.certified_pacing('ubft', 10000, 0, utb_rule=revision5), ([], 20000))
+            flags, t2 = generate.certified_pacing('ubft', 1000, 40000, utb_rule=revision5)
             self.assertEqual(flags, [flag, '40000ms'])
             self.assertEqual(t2, generate.t2_for_block_interval(40000))
 
@@ -528,7 +528,7 @@ class FreezeCommitExpiryGate(unittest.TestCase):
     def test_an_existing_governed_package_must_carry_the_rule(self):
         import utb_protocol
 
-        governed = {'protocol_revision': 4, 'protocol_config_id': '0x' + '11' * 32,
+        governed = {'protocol_revision': 5, 'protocol_config_id': '0x' + '11' * 32,
                     'quorum_profile': utb_protocol.PROFILES[utb_protocol.GOVERNED_GENESIS]}
         rule = {'genesis_freeze_commit_expiry_release_digest': self.DIGEST}
         for name, utb, params, refused in (('with the rule', governed, rule, False),

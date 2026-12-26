@@ -236,7 +236,7 @@ class NativeLiabilityCapTest(unittest.TestCase):
                     calls.clear()
                     work = _Path(tmp) / str(network_id)
                     (work / 'public/descriptors').mkdir(parents=True)
-                    utb = {'genesis_id': genesis, 'protocol_config_id': '0x' + 'cd' * 32, 'protocol_revision': 4,
+                    utb = {'genesis_id': genesis, 'protocol_config_id': '0x' + 'cd' * 32, 'protocol_revision': 5,
                            'quorum_profile': 'D3-checkpoint-quality-v1'}
                     manifest = {'chain_id': 1, 'genesis_hash': genesis, 'utb': utb, 'nb2': {'seal_spacing_blocks': 11}}
                     deploy_nb2.deploy_graph(None, 'nb2-evidence', manifest,

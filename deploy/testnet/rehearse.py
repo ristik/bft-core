@@ -371,7 +371,7 @@ class Rehearsal:
         utb_protocol.check_compose(compose, pin, self.n)
         if utb_protocol.derived(utb_protocol.generation_rule(utb)):
             if self.ubft is None:
-                raise ValueError('revision 4 rehearsal startup needs --ubft to verify the UTB manifest')
+                raise ValueError('revision 5 rehearsal startup needs --ubft to verify the UTB manifest')
             utb_protocol.check_manifest(self.ubft, network)
 
     def compose(self, *args, check=True, timeout=COMPOSE_TIMEOUT):
@@ -691,12 +691,8 @@ class Rehearsal:
         import vr_standing_rehearsal
         vr_standing_rehearsal.run(self)
 
-    def vr_post_abort(self):
-        import vr_standing_rehearsal
-        vr_standing_rehearsal.run(self, abort=True)
-
     def vr_exactk_recover(self):
-        """Exact-K recovery of a committed, unacknowledged assignment on the amended revision-4 profile (vr_exactk.py; vrdev build, manual)."""
+        """Exact-K recovery of a committed, unacknowledged assignment (vr_exactk.py; vrdev build, manual)."""
         import vr_exactk
         # the stage asks for the recovery itself after its stall window: an automatic one would spend the one recovery first (#1576 review)
         self.expect(self.manifest.get('vr_recovery_after') == 0,
@@ -1279,12 +1275,12 @@ class Rehearsal:
                     return work, files, request, plan
                 refusal = plan.decode(errors='replace').strip()
                 if status != 422 or 'q3format: readiness quorum not reached' not in refusal:
-                    raise Failure(f'root refused the revision 4 handoff plan: {status} {refusal}')
+                    raise Failure(f'root refused the handoff plan: {status} {refusal}')
         finally:
             # Late probes write only to their own stdout, and each command has a deadline.
             pending.shutdown(wait=False, cancel_futures=True)
         missing = ', '.join(f'root{i}' for i in entities if i not in receipts)
-        raise Failure(f'revision 4 readiness quorum not reached. Missing: {missing or "none"}')
+        raise Failure(f'the readiness quorum not reached. Missing: {missing or "none"}')
 
     def pos_propose(self):
         """5b steps 5-7 on the files pos-proposal wrote: the roots' candidate for the epoch-2 trust base and the published assignment (one root derives it), the
@@ -1301,12 +1297,12 @@ class Rehearsal:
         except handoff_ops.HandoffError as error:
             context = None
             self.say(f'  no evm-assignment context before the proposal: {error}')
-        revision4 = utb_protocol.derived(utb_protocol.generation_rule(self.manifest.get('utb') or {}))
+        with_registry = utb_protocol.derived(utb_protocol.generation_rule(self.manifest.get('utb') or {}))
         output = []
         try:
             with handoff_ops.logged_wrapper(self.gen, transport, output.append, intent_delay=1.5,
-                                            readiness_grace=revision4,
-                                            incumbent_trust_base=self.previous_trust_base(), tolerate_unavailable=revision4) as wrapper:
+                                            readiness_grace=with_registry,
+                                            incumbent_trust_base=self.previous_trust_base(), tolerate_unavailable=with_registry) as wrapper:
                 work, receipts, request, first_plan = self.pos_candidate(transport)
                 accepted = wrapper.propose(request, first_plan)
             output.append(f'submitted {accepted} root endorsements')
@@ -1354,10 +1350,10 @@ class Rehearsal:
         epoch must still certify, and the EVM must mine the held transaction. Then prepare the next attempt and derive its candidate."""
         transport = handoff_ops.proposal_transport(self.gen, self.members() if self.joiners else None)
         context = handoff_ops.abort_context(transport, transport.entities[0])
-        revision4 = utb_protocol.derived(utb_protocol.generation_rule(self.manifest.get('utb') or {}))
+        with_registry = utb_protocol.derived(utb_protocol.generation_rule(self.manifest.get('utb') or {}))
         try:
-            with handoff_ops.logged_wrapper(self.gen, transport, readiness_grace=revision4,
-                                            incumbent_trust_base=self.previous_trust_base(), tolerate_unavailable=revision4) as wrapper:
+            with handoff_ops.logged_wrapper(self.gen, transport, readiness_grace=with_registry,
+                                            incumbent_trust_base=self.previous_trust_base(), tolerate_unavailable=with_registry) as wrapper:
                 _, _, request, first_plan = self.pos_candidate(transport)
                 plan = wrapper.hold(request, first_plan)
                 weights, threshold = wrapper.weights, wrapper.threshold
@@ -2420,8 +2416,8 @@ def trust_base_weight_mismatch(frozen, named, node_ids):
 POS_STAGES = (('pos-smoke', 'pos_smoke'), ('pos-observe', 'pos_observe'), ('pos-rewards', 'pos_rewards'), ('pos-joiner', 'pos_joiner'), ('pos-election', 'pos_election'), ('pos-stake-change', 'pos_stake_change'), ('pos-reject', 'pos_reject'), ('pos-proposal', 'pos_proposal'), ('pos-abort', 'pos_abort'), ('pos-propose', 'pos_propose'), ('pos-too-late', 'pos_too_late'), ('pos-install', 'pos_install'), ('pos-advance', 'pos_advance'), ('pos-join-heavy', 'pos_join_heavy'), ('pos-restore-repeat', 'pos_restore_repeat'), ('pos-join-signs', 'pos_join_signs'), ('pos-restart', 'pos_restart'), ('pos-stale', 'pos_stale'), ('pos-weighted-election', 'pos_weighted_election'), ('pos-handoff-2', 'pos_handoff_2'), ('pos-restart-2', 'pos_restart_2'), ('pos-recreate', 'pos_recreate'), *pos_crash.STAGES, ('pos-resources', 'pos_resources'), ('pos-weight-quorum', 'pos_weight_quorum'), ('pos-owner', 'pos_owner'))
 POS_STAGE_NAMES = frozenset(n for n, _ in POS_STAGES)
 # The hosted PoA run verifies the genesis history at startup. The opt-in UTB stage checks history after handoffs.
-VR_STANDING_STAGES = (('vr-silent-successor', 'vr_silent_successor'), ('vr-post-abort', 'vr_post_abort'))
-# Manual and opt-in: needs a vrdev ubft (the Freeze hold marker) and the checkpoint evidence helper, on its own fresh standing generation; see docs/ci-lanes.md.
+VR_STANDING_STAGES = (('vr-silent-successor', 'vr_silent_successor'),)
+# Manual and opt-in: needs a vrdev ubft (the handoff hold marker) and the checkpoint evidence helper, on its own fresh standing generation; see docs/ci-lanes.md.
 VR_EXACTK_STAGES = (('vr-exactk-recover', 'vr_exactk_recover'), ('vr-exactk-member', 'vr_exactk_member'),
                     ('vr-exactk-auto', 'vr_exactk_auto'), ('vr-ack-progress', 'vr_ack_progress'))
 UTB_STAGES = (('utb-live', 'utb_live'),)
@@ -2470,7 +2466,7 @@ def main():
     r.reset_args = {k[len('reset_'):]: v for k, v in vars(a).items() if k.startswith('reset_')}
     wanted = a.stages.split(',')
     # These stages either drive publication themselves or exercise the standing-consent hook alone.
-    r.manual_vr_publication = bool(set(wanted) & {name for name, _ in VR_STAGES + VR_STANDING_STAGES + VR_EXACTK_STAGES})
+    r.manual_vr_publication = bool(set(wanted) & {name for name, _ in VR_STAGES + VR_STANDING_STAGES})
     ordered = STAGES + POS_STAGES + VR_STAGES + VR_STANDING_STAGES + VR_EXACTK_STAGES + UTB_STAGES + CHECKPOINT_LIVE_STAGES + (
         ('vr-bridge-rotate', 'vr_bridge_rotate'),
         ('vr-wait-epoch', 'vr_wait_epoch'),

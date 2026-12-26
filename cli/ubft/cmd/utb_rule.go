@@ -14,6 +14,9 @@ import (
 
 const utbProtocolPinUsage = "protocolConfigId of the deployment's checked UTB manifest (0x-prefixed SHA-256). Required on fresh UTB networks, with --q3-lane on nodes"
 
+// requiredRevision is the protocol revision of a network with a validator registry.
+const requiredRevision = q3format.ConfigRevisionDerived
+
 // A fresh UTB deployment is pinned independently of the received history.
 func pinnedProtocol(genesis *types.RootTrustBaseV1, utb, v3 bool, pin string) (q3format.ProtocolConfig, error) {
 	var none q3format.ProtocolConfig
@@ -43,5 +46,6 @@ func pinnedProtocol(genesis *types.RootTrustBaseV1, utb, v3 bool, pin string) (q
 		}
 		return cfg, nil
 	}
-	return none, fmt.Errorf("the protocol tuple pin %s is of no tuple this binary knows for network %d and its root genesis", pin, genesis.NetworkID)
+	return none, fmt.Errorf("the protocol tuple pin %s is of no tuple this binary knows for network %d and its root genesis (it knows protocol revision %d for a network with a validator registry): "+
+		"run the network with a binary of its own revision, or generate a new one", pin, genesis.NetworkID, requiredRevision)
 }

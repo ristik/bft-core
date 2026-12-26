@@ -46,6 +46,10 @@ func (r ShardReference) T2TimeElapsed(parentTime uint64, timeout time.Duration) 
 	return parentTime-r.Time >= seconds
 }
 
+// Committed reports, on the reference Next gives for a block, that the shard's last certification is committed by a certificate which the block
+// or one of its ancestors carries.
+func (r ShardReference) Committed() bool { return r.Known() && !r.Inherited }
+
 // Next is the reference in a child of the block r belongs to, before the child changes anything. qc is the certificate for that block, the
 // one the child carries. This is the one definition of pending: the shards whose Next is Inherited are pending in the child, and they are
 // exactly those a root issues certificates for when it commits the block with the certificate of that child.

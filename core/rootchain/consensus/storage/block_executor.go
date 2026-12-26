@@ -367,6 +367,7 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 	if pos.on || vr.on {
 		latestRoot, latestBlock, latestEVMOK = certifiedEVM(nextShardState, shardConfs)
 	}
+	var ordered candidateSource // with the successor of this block's own registry handoff
 	// Apply the ordered control record before shard requests. A freeze takes
 	// effect in its own block, for leaders and for every voter replaying it.
 	if nextShardState.Control != nil {
@@ -388,8 +389,9 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 			}
 			recordAuthority := authority
 			if vr.on && authority != nil {
-				// a VR chain judges Freeze v5 itself and admits only the exact-recovery V3 companion besides it
-				recordAuthority = &vrFreezeAuthority{handoffAuthority: authority, vr: &vr, svc: services.Registry, parent: bytes.Clone(nextShardState.Control.FrozenParent),
+				// a VR chain judges the handoff of a registry result itself and admits only an exact recovery besides it
+				recordAuthority = &vrFreezeAuthority{handoffAuthority: authority, vr: &vr, svc: services.Registry,
+					evm: soleEVM(nextShardState, shardConfs), controls: newBlock.Payload.PosControls,
 					query: VRIntentQuery{Control: nextShardState.Control, Backoff: vr.state.Backoff, Epoch: newBlock.Epoch, Round: newBlock.Round,
 						LatestEVMRoot: latestRoot, LatestEVMBlock: latestBlock, LatestEVMOK: latestEVMOK,
 						Root: vrRootFacts(nextShardState, shardConfs, orchestration, services.Registry, nextShardState.Control.Network, newBlock.Epoch, authority)}}
@@ -399,6 +401,17 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 			})
 			if err != nil {
 				return nil, err
+			}
+			registry := control.Phase == "committed" && len(companion) != 0
+			if registry {
+				record, err := decodeOrderedRecord(newBlock.Payload.HandoffRecords[0])
+				if err != nil {
+					return nil, err
+				}
+				if ordered, err = x.orderRegistryHandoff(&vr, &pos, services.Registry, record, newBlock, nextShardState, shardConfs, orchestration, authority,
+					candidates, hash); err != nil {
+					return nil, errors.Join(ErrRegistryHandoff, err)
+				}
 			}
 			if control.Phase == "prepared" {
 				// PR: a Prepare of the stored attempt (VR mode; a no-op on a P85 chain)
@@ -430,12 +443,12 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 					}
 				}
 				if derivedRules(authority) {
-					if err := x.admitPrepare(&vr, &pos, services, newBlock, companion, key, nextShardState.States, shardConfs, orchestration, authority); err != nil {
+					if err := admitPrepare(&pos, companion, key, nextShardState.States, shardConfs, orchestration, authority); err != nil {
 						return nil, errors.Join(ErrHandoffRecord, ErrPrepareSuccessor, err)
 					}
 				}
 			}
-			if control.Phase == "endorsed" || control.Phase == "committed" {
+			if !registry && (control.Phase == "endorsed" || control.Phase == "committed") {
 				if derivedRules(authority) {
 					if control.Phase == "endorsed" {
 						digest := sha256.Sum256(companion)
@@ -455,20 +468,7 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 						return nil, errors.Join(ErrHandoffRecord, err)
 					}
 				}
-				if len(companion) != 0 && control.Phase == "endorsed" && vr.fv5 != nil {
-					// a primary Freeze v5: registry-mode admission, the FZ transition and the staged Boundary
-					record, err := decodeOrderedRecord(newBlock.Payload.HandoffRecords[0])
-					if err != nil {
-						return nil, err
-					}
-					if err := x.admitV5(&vr, &pos, services.Registry, record, newBlock, nextShardState.States[frozen], shardConfs[frozen], nextShardState.States,
-						shardConfs, orchestration, authority, frozen); err != nil {
-						return nil, err
-					}
-					// a Freeze v5 binds the canonical candidate v6: its digest, not its v5 view's, is the assignment evidence of H (#1381)
-					digest := sha256.Sum256(vr.fv5.Candidate)
-					control.CandidateDigest = digest[:]
-				} else if len(companion) != 0 && control.Phase == "endorsed" {
+				if len(companion) != 0 && control.Phase == "endorsed" {
 					if err := verifyFreezeAssignment(companion, nextShardState.States[frozen], shardConfs[frozen], orchestration, authority.CurrentRoot(), nextShardState.States, shardConfs, services, v3RulesOf(authority)); err != nil {
 						return nil, err
 					}
@@ -527,12 +527,8 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 				// this root executed and retained on another branch, which never got a certificate, must not change what the same Abort
 				// does here (#1177 review, astra 1).
 				if aborted, derr := decodeOrderedRecord(newBlock.Payload.HandoffRecords[0]); derr == nil && aborted.Kind == "abort" {
-					if vr.on {
-						// VR: from the staged primary alone; a pre-Freeze Abort and a recovery Abort never close R
-						if err := pos.abortVR(&vr, aborted, newBlock.Round, newBlock.Timestamp); err != nil {
-							return nil, err
-						}
-					} else if nextShardState.Control.Phase == "endorsed" {
+					// on a VR chain only an exact recovery can be aborted, which closes no result
+					if !vr.on && nextShardState.Control.Phase == "endorsed" {
 						// P85: the primary result the endorsed state recorded at the Freeze, never a retained candidate (#1177 review r2)
 						if err := pos.closeAborted(nextShardState.Control.PrimaryResult, newBlock.Round, newBlock.Timestamp); err != nil {
 							return nil, err
@@ -738,9 +734,12 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 	}
 	// Ruling 5 (#1511): the block that orders H is judged once more at its end, over its final state, by installing the successor epoch
 	// without writing and executing its first block. Nothing can be aborted after H, so an epoch that cannot start is refused here.
-	if derivedRules(authority) && !bootstrapChild && x.ShardState.Control != nil && x.ShardState.Control.Phase == "endorsed" &&
+	if derivedRules(authority) && !bootstrapChild && x.ShardState.Control != nil &&
 		nextShardState.Control != nil && nextShardState.Control.Phase == "committed" {
-		boundary, err := checkSuccessorBoundary(executed, orchestration, hash, log, authority, candidates, services, leaders)
+		if ordered == nil {
+			ordered = candidates
+		}
+		boundary, err := checkSuccessorBoundary(executed, orchestration, hash, log, authority, ordered, services, leaders)
 		if err != nil {
 			return nil, errors.Join(ErrHandoffRecord, ErrSuccessorBoundary, err)
 		}
@@ -1235,15 +1234,24 @@ func designatesNoEVM(state ShardStates, configs map[types.PartitionShardID]*type
 	return err == nil && !found
 }
 
+// soleEVM is the state of the designated EVM shard, nil when there is none.
+func soleEVM(state ShardStates, configs map[types.PartitionShardID]*types.PartitionDescriptionRecord) *ShardInfo {
+	key, found, err := frozenEVMShard(state, configs)
+	if err != nil || !found {
+		return nil
+	}
+	return state.States[key]
+}
+
 // certifiedEVM is the EVM state a block's certifications have not yet touched: the state root the designated EVM shard's input record
 // carries and the hash of the block it certified (nil when that round was quiet: a quiet input record carries no block hash). It is the P
 // a Retirement or RejectResult in the next block must name, and the one derivation both the executor and the proposer use.
 func certifiedEVM(state ShardStates, configs map[types.PartitionShardID]*types.PartitionDescriptionRecord) (root [32]byte, block []byte, ok bool) {
-	key, found, err := frozenEVMShard(state, configs)
-	if err != nil || !found || state.States[key] == nil || state.States[key].IR == nil || len(state.States[key].IR.Hash) != 32 {
+	evm := soleEVM(state, configs)
+	if evm == nil || evm.IR == nil || len(evm.IR.Hash) != 32 {
 		return root, nil, false
 	}
-	ir := state.States[key].IR
+	ir := evm.IR
 	copy(root[:], ir.Hash)
 	if len(ir.BlockHash) == 32 {
 		block = bytes.Clone(ir.BlockHash)

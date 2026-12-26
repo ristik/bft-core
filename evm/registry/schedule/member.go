@@ -367,18 +367,18 @@ type memberState struct {
 	incumbent   *assignment.Identity // separate support binding for a root that is also a successor
 	popHeld     bool
 	view        uint64
-	prepared    bool
+	ordered     bool
 	complete    bool
 	assembly    *vrhandoff.Assembly
 	body        q3format.BodyV3
 	candidate   [32]byte
 	trustBase   []byte
-	// the assembly and body of the retained certificate once a Prepare is committed (the staging of a node that learns of it only then)
-	prepAssembly *vrhandoff.Assembly
-	prepBody     q3format.BodyV3
-	schedule     []rules.Activation
-	table        rulesupport.SupportTable
-	successors   []assignment.Identity
+	// the assembly and body of the retained certificate once the handoff is ordered (the staging of a node that learns of it only then)
+	orderedAssembly *vrhandoff.Assembly
+	orderedBody     q3format.BodyV3
+	schedule        []rules.Activation
+	table           rulesupport.SupportTable
+	successors      []assignment.Identity
 	// tok names the committed state this snapshot was taken over: a decision to sign or send is released only while it still holds
 	tok stateToken
 }
@@ -390,7 +390,7 @@ func (s *Service) memberState(self string) (memberState, bool) {
 	if st == nil {
 		return memberState{}, false
 	}
-	ms := memberState{standing: st.standing, intent: st.d.Intent, digest: st.digest, rootEpoch: st.d.RootEpoch, view: st.view, prepared: st.prepared, complete: st.iret != nil,
+	ms := memberState{standing: st.standing, intent: st.d.Intent, digest: st.digest, rootEpoch: st.d.RootEpoch, view: st.view, ordered: st.ordered, complete: st.iret != nil,
 		trustBase: st.trustBase, schedule: s.sch, table: s.tab, successors: st.successors, tok: s.tokenLocked()}
 	ms.self, ms.successor = st.byRoot[self]
 	if k, ok := st.supportByRoot[self]; ok {
@@ -404,9 +404,9 @@ func (s *Service) memberState(self string) (memberState, bool) {
 		return ms, true
 	}
 	_, ms.popHeld = st.pops[ms.self.EVMNodeID]
-	if ms.successor && st.prepared && st.iret != nil {
+	if ms.successor && st.ordered && st.iret != nil {
 		a := st.iret.Certificate.Assembly
-		ms.prepAssembly, ms.prepBody = &a, st.iret.Body
+		ms.orderedAssembly, ms.orderedBody = &a, st.iret.Body
 	}
 	if vs := st.views[st.view]; vs != nil && vs.assembly != nil {
 		a := *vs.assembly
@@ -416,7 +416,7 @@ func (s *Service) memberState(self string) (memberState, bool) {
 }
 
 // stateToken names the committed state a member's decision was made over: the intent's state, its committed view and its support basis. A
-// decision to sign or to send is released only while the service is still in exactly that state and no Prepare is committed.
+// decision to sign or to send is released only while the service is still in exactly that state and no handoff is ordered.
 type stateToken struct {
 	st       *intentState
 	view     uint64
@@ -433,7 +433,7 @@ func (s *Service) tokenLocked() stateToken {
 }
 
 func (s *Service) tokenValidLocked(t stateToken) bool {
-	return t.st != nil && s.cur == t.st && !t.st.prepared && s.tokenLocked() == t
+	return t.st != nil && s.cur == t.st && !t.st.ordered && s.tokenLocked() == t
 }
 
 func (s *Service) tokenValid(t stateToken) bool {
@@ -445,7 +445,7 @@ func (s *Service) tokenValid(t stateToken) bool {
 var errStaleState = errors.New("vrschedule: the committed state moved on")
 
 // releaseOwn admits this node's own message into the service and reports whether it may be sent, atomically with the committed state it was
-// decided over: under the service's lock it re-checks the token (the intent, its committed view, no Prepare, the support basis) and admits the
+// decided over: under the service's lock it re-checks the token (the intent, its committed view, no ordered handoff, the support basis) and admits the
 // message without verifying it again (the member verified what it signed). Only a retained or an already held message may be sent; a
 // dropped, buffered or refused one never is. The follow-up work (this node's own assembly) runs after the lock is released. The transport
 // send itself stays outside the lock (the transport reads the service's members): a commit that lands between this check and the send leaves a
@@ -480,7 +480,7 @@ func (m *Member) Step() error {
 	if !ok || !(st.successor || st.supportOnly) {
 		return nil
 	}
-	if st.successor && !st.prepared && m.cfg.ShardDuty != nil {
+	if st.successor && !st.ordered && m.cfg.ShardDuty != nil {
 		// asked outside the lock; what follows is released only over the state st was taken from
 		if err := m.cfg.ShardDuty(st.self.EVMNodeID); err != nil {
 			return fmt.Errorf("%w: no possession proof and no readiness are given: %w", ErrMember, err)
@@ -488,13 +488,13 @@ func (m *Member) Step() error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if st.prepared {
-		// a Prepare is committed: nothing is signed any more, but a successor that learns the certificate's assembly only now (it restarted, or
+	if st.ordered {
+		// the handoff is ordered: nothing is signed any more, but a successor that learns the certificate's assembly only now (it restarted, or
 		// joined late) still stages it, for the pre-connection and the in-process switch
-		if st.successor && st.prepAssembly != nil {
-			cd := sha256.Sum256(st.prepAssembly.Candidate)
-			if err := m.stage(st, st.prepBody, cd); err != nil {
-				m.log().Warn("VR handoff member: staging the prepared candidate failed", "error", err)
+		if st.successor && st.orderedAssembly != nil {
+			cd := sha256.Sum256(st.orderedAssembly.Candidate)
+			if err := m.stage(st, st.orderedBody, cd); err != nil {
+				m.log().Warn("VR handoff member: staging the ordered candidate failed", "error", err)
 			}
 		}
 		return nil
@@ -722,7 +722,7 @@ func (m *Member) stepReadiness(st memberState, separate bool, lastSent *time.Tim
 		return nil
 	}
 	// The decision, the signature and the durable record are one step, serialized with the committed-state transition: the service's lock is
-	// held from the state check to the end of the write, so no committed update (a view advancing, an intent dying, a Prepare, a support
+	// held from the state check to the end of the write, so no committed update (a view advancing, an intent dying, an ordered handoff, a support
 	// basis change) lands between the check and the record, and no signing call of the old state happens after the update. The signing, the
 	// verification and the write touch no service state, so holding the lock across them cannot deadlock; the committed update waits for them
 	// (a signature and one fsync).
@@ -790,7 +790,7 @@ func (m *Member) stepReadiness(st memberState, separate bool, lastSent *time.Tim
 	return nil
 }
 
-// underToken runs fn while the service holds exactly the state tok names (the intent, its committed view, no Prepare, the support basis),
+// underToken runs fn while the service holds exactly the state tok names (the intent, its committed view, no ordered handoff, the support basis),
 // serialized with every committed-state update: it reports false without running fn when the state moved on. fn must not call back into the
 // service.
 func (s *Service) underToken(t stateToken, fn func() error) (bool, error) {
@@ -815,7 +815,7 @@ func (s *Service) SuccessorState(self string) (intent [32]byte, view uint64, suc
 }
 
 // ExchangeOpen is whether this root's readiness exchange is still open, so that it keeps pulling stage sets: while no certificate is held, or
-// one is held but the Prepare plan still waits for K support. After a committed Prepare, a root missing its certificate or proof keeps pulling.
+// one is held but the plan still waits for K support. After the handoff is ordered, only a root without its certificate keeps pulling.
 func (s *Service) ExchangeOpen() bool {
 	s.mu.Lock()
 	st := s.cur
@@ -823,16 +823,10 @@ func (s *Service) ExchangeOpen() bool {
 		s.mu.Unlock()
 		return false
 	}
-	prepared, held := st.prepared, st.iret != nil
-	quorum := held && st.iret.readiness != nil
-	missingProof := quorum && st.frozenParent != ([32]byte{}) && st.iret.PreparedWitnessAt(st.frozenParent, st.frozenRoot) == nil
-	collecting := quorum && len(st.iret.Certificate.Readiness) < len(st.successors)
+	ordered, held := st.ordered, st.iret != nil
+	collecting := held && st.iret.readiness != nil && len(st.iret.Certificate.Readiness) < len(st.successors)
 	s.mu.Unlock()
-	if prepared {
-		if quorum {
-			_, eligible := s.Prepared()
-			return missingProof || !eligible
-		}
+	if ordered {
 		return !held
 	}
 	if !held || collecting {
@@ -843,8 +837,8 @@ func (s *Service) ExchangeOpen() bool {
 }
 
 // exchangePending is whether the readiness exchange is still open for this binding. An incumbent re-sends its separate support until
-// a Prepare is committed or the intent changes: it cannot know whether the other roots hold it (its own plan becoming ready says nothing of
-// theirs), and a Prepare ends every step. A successor stops once its own certificate is complete and its plan holds the K support (the stage
+// the handoff is ordered or the intent changes: it cannot know whether the other roots hold it (its own plan becoming ready says nothing of
+// theirs), and the ordered handoff ends every step. A successor stops once its own certificate is complete and its plan holds the K support (the stage
 // pull recovers what others miss).
 func (m *Member) exchangePending(st memberState) bool {
 	if st.supportOnly || !st.complete {
@@ -872,8 +866,8 @@ func (m *Member) verifyOwn(st memberState, r vrhandoff.Readiness) error {
 // state that moved on suppresses the release (the durable record stays), and a message the local service did not admit is never sent. The
 // readiness is verified in full under the current committed state first, a saved one included: a readiness the current state does not verify
 // (altered bytes, a support basis that changed since it was signed) is never admitted or sent. It is re-sent until the exchange is settled:
-// the successors' certificate is complete AND the Prepare plan holds the K support it waits for (a K member's support can come after the
-// certificate), or a Prepare is committed.
+// the successors' certificate is complete AND the plan holds the K support it waits for (a K member's support can come after the
+// certificate), or the handoff is ordered.
 func (m *Member) release(st memberState, r vrhandoff.Readiness, lastSent *time.Time) error {
 	// a saved readiness is released without a new signature, so the signer's own fence is asked here as well (bft-core#1611): a root that holds
 	// its signatures -- a recorded signing conflict, a start that has not compared its state yet -- neither signs nor re-offers one

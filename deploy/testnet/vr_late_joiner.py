@@ -121,7 +121,7 @@ def vr_late_joiner(r):
               'authorized': [{'action': 'register', 'owner': owner, 'payee': owner, 'rootNodeId': root_info['nodeId'], 'rootKey': root_info['sigKey']}]}
     standing = vr_recover.standing_pin(gen)
     if standing is not None:
-        # a revision-4 (standing-consent) generation: VR.register is refused; the joiner's authority pins the same standing deployment as the
+        # a revision-5 (standing-consent) generation: VR.register is refused; the joiner's authority pins the same standing deployment as the
         # genesis authorities (its root lineage is the generation's), and `validator apply` authorizes exactly its allocated id's offer
         policy = {**policy, 'authorized': [], 'standing': {**standing, 'authorized': []}}
     (auth / 'registration.json').write_text(json.dumps(policy) + '\n')

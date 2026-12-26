@@ -5,8 +5,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/core/epoch/rules"
-	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
@@ -206,53 +204,4 @@ func TestVRRejectedResultBindsNoLaterAttempt(t *testing.T) {
 	require.EqualValues(t, 1, s.Backoff.Attempt)
 	f.candidates = vxCandidates{}
 	require.Equal(t, bound.RootHash, f.must(restoreExpiryCheckpoint(t, f, rejected), f.block(rejected, 12, 5_000, nil, f.intentView(12, 1))).RootHash)
-}
-
-// An Abort that closes a frozen primary (here the Freeze-to-Commit expiry) resolves its result with SessionClosed and aborts the attempt.
-// VR still shows the result Published until it imports the closure; the next attempt must not bind it. The next publication proceeds.
-func TestVRAbortClosedResultBindsNoLaterAttempt(t *testing.T) {
-	f := newVXFixture(t)
-	f.schedule = expirySchedule(1, rules.ActLatched)
-	g := f.genesis()
-	const p, fr = uint64(11), uint64(12)
-	const last = fr + vrrules.FreezeCommitExpiryRounds
-	prep := f.must(g, f.block(g, p, 1_010, [][]byte{f.record("prepare", 0, p).Bytes()}))
-	ruleID := f.schedule[0].RuleID
-	freeze := f.record("freeze", 0, fr)
-	warm := f.must(prep, f.block(prep, fr, 1_020, [][]byte{freeze.Bytes(), f.freezeV5WithSupport(0, &ruleID, false)}))
-	f.candidates.retainFrozen(t, freeze.NextBodyID, warm)
-	record, proof, err := storage.HandoffExpiryAbort(warm.ShardState.Control, last+1)
-	require.NoError(t, err)
-	abortBlock := func(controls ...rctypes.PosControl) *rctypes.BlockData {
-		b := f.block(warm, last+1, 1_050, [][]byte{record, proof}, controls...)
-		b.Qc.VoteInfo.RoundNumber = fr
-		return b
-	}
-
-	// The Abort's own block. Its control transition replaces the control state without the root state; the intent rule still reads the
-	// root state the block started from (the parent's acknowledgement) together with the working log, which holds R's closure.
-	probe := rule(f)
-	_, err = f.exec(warm, abortBlock(f.intentView(last+1, 1)))
-	refusedNotDerivable(t, err, "a view after the Abort in the same block")
-	require.Len(t, probe.seen, 1)
-	require.Equal(t, rootState(t, warm).Acknowledged, probe.seen[0].state.Acknowledged, "the parent's acknowledgement")
-	require.True(t, probe.seen[0].log.IsResolved(f.r), "the Abort's closure, earlier in the block")
-
-	aborted := f.must(warm, abortBlock())
-	require.Equal(t, "expiry_abort", storage.HandoffTerminalOutcome(aborted.ShardState.Control))
-	require.True(t, posState(t, aborted).IsResolved(f.r), "the Abort's SessionClosed resolves R")
-
-	probe.seen = nil
-	round := aborted.GetRound() + 1
-	for _, parent := range []*storage.ExecutedBlock{aborted, restoreExpiryCheckpoint(t, f, aborted)} {
-		_, err = f.exec(parent, f.block(parent, round, 5_000, nil, f.intentView(round, 1)))
-		refusedNotDerivable(t, err, "the next attempt binds no closed result, live and from a checkpoint")
-	}
-	require.NotEmpty(t, probe.seen)
-
-	publish(f)
-	bound := f.must(aborted, f.block(aborted, round, 5_000, nil, f.intentView(round, 1)))
-	require.Equal(t, f.intent[:], []byte(rootState(t, bound).Backoff.Intent))
-	f.candidates = vxCandidates{}
-	require.Equal(t, bound.RootHash, f.must(restoreExpiryCheckpoint(t, f, aborted), f.block(aborted, round, 5_000, nil, f.intentView(round, 1))).RootHash)
 }

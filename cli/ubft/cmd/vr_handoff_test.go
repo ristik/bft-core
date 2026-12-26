@@ -186,7 +186,7 @@ func TestVRDriveCollectsAvailableKeysOnlyForTheQuorumProfile(t *testing.T) {
 	}
 	_, err = driveReadiness(in, a, b, f.J, signBytes, keys)
 	require.ErrorIs(t, err, ErrVRHandoffCmd)
-	b.Config.Revision, b.Config.VoteCodec = 4, 4
+	b.Config.Revision, b.Config.VoteCodec = q3format.ConfigRevisionDerived, 4
 	rs, err := driveReadiness(in, a, b, f.J, signBytes, keys)
 	require.NoError(t, err)
 	require.Len(t, rs, len(f.J)-1)

@@ -95,8 +95,8 @@ func TestHandoffRefusalMetricsStartAtZeroAndUseFollowerStatus(t *testing.T) {
 		return counts, open
 	}
 	counts, open := gather()
-	require.Len(t, counts, 9)
-	for _, kind := range []string{"prepare", "freeze", "commit", "abort"} {
+	require.Len(t, counts, 11)
+	for _, kind := range []string{registryHandoffKind, "prepare", "freeze", "commit", "abort"} {
 		for _, class := range []string{handoffRefusedDeterministic, handoffRefusedLocal} {
 			label := [2]string{kind, class}
 			require.Contains(t, counts, label)
