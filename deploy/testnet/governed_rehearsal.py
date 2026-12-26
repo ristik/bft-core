@@ -263,6 +263,7 @@ def raise_stake(r):
 
     restart(rec, trust, q['shardEpoch'], old_session)
     claim_rewards(rec, home, payee)
+    pos_owner.retire(rec)
 
 
 def restart(rec, trust, shard, old_session):
