@@ -766,7 +766,7 @@ func TestNetworkShimCapabilities(t *testing.T) {
 		roleOnly []string
 	}{
 		{(*Net)(nil), []string{"SendCertificationResponse"}},
-		{(*ShardGate)(nil), []string{"SetRootConsensusGate"}},
+		{(*ShardGate)(nil), []string{"TakeOriginAt", "SetRootConsensusGate"}},
 	} {
 		excluded := map[string]bool{
 			"SendMsgs": true, "SetSendFault": true, "Delivered": true, "RefuseSize": true, "SetShardValidators": true,
