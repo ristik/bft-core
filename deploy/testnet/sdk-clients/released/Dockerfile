@@ -12,5 +12,6 @@ ADD --checksum=sha256:46ee2ea8a8402b6ccbf3cb4ccf0a8506a6ceaf68cfec3c6dc31f20ece2
 ADD --checksum=sha256:a4b4158601f8636cdeeab09bd76afb640030bb5b144aafe261a5e8af027dc612 https://services.gradle.org/distributions/gradle-8.8-bin.zip /gradle.zip
 COPY java/build.gradle.kts java/settings.gradle.kts ./
 COPY released/java/SdkClient.java src/main/java/acceptance/
+ENV SDK_JAR=/sdk.jar
 RUN jar xf /gradle.zip && sh gradle-8.8/bin/gradle --no-daemon installDist
 ENTRYPOINT ["/client/build/install/client/bin/client"]
