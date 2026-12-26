@@ -107,6 +107,22 @@ type receiveQueue struct {
 	carry  []any
 	ch     <-chan any
 	closed bool // the network channel closed while the reader held it
+	// delivered releases the sender's place of a message the loop took (RootNetwork.Delivered); a message in carry still uses it
+	delivered func(any)
+}
+
+func (q *receiveQueue) took(msg any) {
+	if q.delivered != nil {
+		q.delivered(msg)
+	}
+}
+
+// release gives back the places of the messages the loop has not taken when it ends.
+func (q *receiveQueue) release() {
+	for _, msg := range q.carry {
+		q.took(msg)
+	}
+	q.carry = nil
 }
 
 func (q *receiveQueue) len() int { return len(q.carry) + len(q.ch) }
@@ -115,6 +131,7 @@ func (q *receiveQueue) len() int { return len(q.carry) + len(q.ch) }
 func (q *receiveQueue) pop() (msg any, ok, closed bool) {
 	if len(q.carry) > 0 {
 		msg, q.carry = q.carry[0], q.carry[1:]
+		q.took(msg)
 		return msg, true, false
 	}
 	select {
@@ -122,6 +139,7 @@ func (q *receiveQueue) pop() (msg any, ok, closed bool) {
 		if !open {
 			return nil, false, true
 		}
+		q.took(m)
 		return m, true, false
 	default:
 		return nil, false, q.closed

@@ -129,6 +129,8 @@ func (n *routeNet) Send(_ context.Context, msg any, to ...peer.ID) error {
 
 func (n *routeNet) ReceivedChannel() <-chan any { return n.received }
 
+func (*routeNet) Delivered(any) {}
+
 // to counts the handshakes sent only to members of k, and the ones sent to anyone else.
 func (n *routeNet) to(k committee) (in, out int) {
 	n.mu.Lock()

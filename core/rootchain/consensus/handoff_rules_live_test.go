@@ -78,6 +78,8 @@ type rulesCluster struct {
 	importUnfinished bool
 	// beforeEndorse, when set, runs in handoff after the plan's Prepare is committed and before the roots endorse it
 	beforeEndorse func(abdrc.HandoffApprovalMsg)
+	// rootSeats is the number of roots (four unless set before they open)
+	rootSeats int
 	// shardSeats is the number of the shard's validators (one unless set before the roots open), shardNodes are all of them
 	shardSeats int
 	shardNodes []*testutils.TestNode
@@ -178,7 +180,11 @@ func newRulesClusterWith(t *testing.T, tuple func(uint64, [32]byte) q3format.Pro
 	fromGenesis bool, set ...func(*rulesCluster),
 ) *rulesCluster {
 	t.Helper()
-	nodes, infos := testutils.CreateTestNodes(t, 4)
+	c := &rulesCluster{t: t, net: newSkewedNet(t), fromGenesis: fromGenesis, rootSeats: 4, shardSeats: 1, shardT2: time.Hour, localTimeout: 4 * time.Second}
+	for _, f := range set {
+		f(c)
+	}
+	nodes, infos := testutils.CreateTestNodes(t, c.rootSeats)
 	signers := make(map[string]abcrypto.Signer, len(nodes))
 	for _, n := range nodes {
 		signers[n.PeerConf.ID.String()] = n.Signer
@@ -188,10 +194,7 @@ func newRulesClusterWith(t *testing.T, tuple func(uint64, [32]byte) q3format.Pro
 	for id, s := range signers {
 		require.NoError(t, old.Sign(id, s))
 	}
-	c := &rulesCluster{t: t, net: newSkewedNet(t), old: old, fromGenesis: fromGenesis, shardSeats: 1, shardT2: time.Hour, localTimeout: 4 * time.Second}
-	for _, f := range set {
-		f(c)
-	}
+	c.old = old
 	shardSigners, shardNodes := testutils.CreateTestNodes(t, c.shardSeats)
 	c.shard, c.shardNodes = shardSigners[0], shardSigners
 	c.tuple, err = q3format.ConfigOf(old, tuple)
