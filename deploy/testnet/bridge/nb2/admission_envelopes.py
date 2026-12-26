@@ -59,7 +59,7 @@ def verify_block_profile(profile_bytes, pinned_sha256):
 
 def valid_bounds(bounds, erc20):
     limits = {
-        'ordinaryAttempts': (0, 0 if erc20 else 64), 'maxRunCalls': (1, 604),
+        'ordinaryAttempts': (0, 1 if erc20 else 64), 'maxRunCalls': (1, 604),
         'advanceBatch': (3, 3) if erc20 else (1, 1024), 'reserveSegments': (1, 1024),
         'settlementRetries': (0, 64), 'maxCalls': (1, 2**53-1), 'maxReplacementsPerNonce': (0, 64),
     }
@@ -184,7 +184,8 @@ def build(binding, qualification, *, ranges, ordinary, protected):
         if (not valid_bounds(bounds, erc20) or not valid_ingress(binding['ingress']) or not checked_ranges(ranges, binding['ingress']) or
                 not checked_ordinary(ordinary, binding['ingress']) or not covers_required_shapes(ranges, bounds['advanceBatch']) or
                 not checked_execution(ranges, qualification['runAndGapWork']) or not checked_execution(ordinary, qualification['ordinaryWork']) or
-                (erc20 and ordinary) or (bounds['ordinaryAttempts'] and not ordinary)):
+                (erc20 and bool(ordinary) != bool(bounds['ordinaryAttempts'])) or
+                (bounds['ordinaryAttempts'] and not ordinary)):
             raise SystemExit('B1 qualification has missing or unsupported admission or call bounds')
     return {'schema': SCHEMA, 'qualification': 'qualified' if qualification is not None else 'unqualified',
             'binding': binding, 'bounds': bounds}
