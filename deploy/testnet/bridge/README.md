@@ -118,7 +118,10 @@ token and its factory activation from certified data.
 
 For the batch planner, use `issuer-calibration-batches-v1.json`, its reviewed
 SHA-256 and a distinct output path. The current generation can publish this
-profile if its finalized factory, execution and receipt pins match. Keep both
+profile if its finalized factory, execution and receipt pins match. This profile
+allows one ordinary return for a mint and burn with no sealed gaps and at most
+56,000 evidence bytes. The recovery schedule still covers 256 future seals.
+Keep both
 profile files available with their digests. A wallet opened under the original
 profile can finish its saved returns with a wallet release that supports both
 planners. Open a separate wallet against the new profile to use its batch quotes.
@@ -148,7 +151,11 @@ burn and redeem through the package gateway. It pays both split outputs to a
 separate recipient, one by ordinary redemption and one by recovery. It checks two distinct certified payments and verifies zero
 remaining custody liability. For the PoS handoff workflow, use `--phase mint`
 before handoff and `--phase return` after handoff against the same wallet.
-Keep the wallet's private journal under the disposable generation.
+After the native return, `--phase issuer` publishes the batch profile and uses
+the funded account to issue, deposit and immediately return a fixed-supply ERC20.
+It checks the payer nonce, the ordinary call, the exact recipient balance and
+gas below the wallet quote at the certified payout block. The public result is
+`issuer.json`. Keep the wallet's private journal under the disposable generation.
 
 The hosted rehearsal first runs `wallet/deployment.test.ts` offline in the
 pinned image. It exercises two genuine vaults under one trust pin, a false
@@ -161,7 +168,7 @@ and return, then checks the second handoff and restarts at epoch 3.
 For manual setup or restore of a native v2 test-only wallet, pass
 `--release-sha256 HEX` to `init` or `resume`. Use the 64 lowercase hex
 characters published by the operator for the exact `nb2-release.json`.
-[Reference wallet guide](https://github.com/ristik/native-bridge-plugins/blob/e2ccfc84dc4527290e3e6f24e1bbae3053cb5d83/docs/nb2-wallet-guide.md)
+[Reference wallet guide](https://github.com/ristik/native-bridge-plugins/blob/9eb91c4762a927391ee1858b382ea0f60c6b3395/docs/nb2-wallet-guide.md)
 
 ## Shared files
 
