@@ -68,7 +68,9 @@ public class SdkClient {
                 result.put("reverified", true);
             }
         } catch (Exception e) {
-            result.put(context == null ? "trustError" : "reverifyError", e.toString());
+            Throwable cause = e;
+            while (cause.getCause() != null) cause = cause.getCause();
+            result.put(context == null ? "trustError" : "reverifyError", cause.toString());
         }
 
         SigningService alice = SigningService.generate();

@@ -78,8 +78,11 @@ def run(r):
     out = r.evidence / f'epoch-{epoch}'
     out.mkdir(parents=True, exist_ok=True)
     pin = r.manifest['utb']['genesis_id']
-    tip, _, _ = r.utb_history(f'released-{epoch}', pin, wait=True)
-    r.expect(tip >= epoch, 'the verified gateway history reaches the target epoch', str(tip))
+    r.vr_wait_epoch()
+    def reached_epoch():
+        tip, _, _ = r.utb_history(f'released-{epoch}', pin, wait=True)
+        return tip if tip >= epoch else None
+    r.wait('the verified gateway history reaches the target epoch', reached_epoch, 180)
     prior = None
     if not before:
         prior = json.loads((r.evidence / f'epoch-{epoch - 1}' / 'results.json').read_text())
@@ -105,4 +108,4 @@ def run(r):
     if not before:
         failed = [lang for lang, result in results.items() if not result['pass']]
         r.expect(not failed, 'released clients verified both transfers and reverified the earlier token',
-                 ', '.join(failed))
+                 'failed: ' + ', '.join(failed) if failed else '')

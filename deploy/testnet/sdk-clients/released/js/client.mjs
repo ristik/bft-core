@@ -5,6 +5,7 @@ import { AggregatorClient } from '@unicitylabs/state-transition-sdk/lib/api/Aggr
 import { CertificationData } from '@unicitylabs/state-transition-sdk/lib/api/CertificationData.js';
 import { NetworkId } from '@unicitylabs/state-transition-sdk/lib/api/NetworkId.js';
 import { StateId } from '@unicitylabs/state-transition-sdk/lib/api/StateId.js';
+import { JsonRpcNetworkError } from '@unicitylabs/state-transition-sdk/lib/api/json-rpc/JsonRpcNetworkError.js';
 import { RootTrustBase } from '@unicitylabs/state-transition-sdk/lib/api/bft/RootTrustBase.js';
 import { UnicityCertificateVerifier } from '@unicitylabs/state-transition-sdk/lib/api/bft/verification/UnicityCertificateVerifier.js';
 import { VerifiedSealCache } from '@unicitylabs/state-transition-sdk/lib/api/bft/verification/VerifiedSealCache.js';
@@ -46,7 +47,10 @@ async function certify(step, tx, data) {
   result[step] = 'submitted';
   const id = await StateId.fromTransaction(tx);
   for (let attempt = 0; attempt < 90; attempt++) {
-    const { inclusionProof } = await client.getInclusionProof(id);
+    const { inclusionProof } = await client.getInclusionProof(id).catch(error => {
+      if (error instanceof JsonRpcNetworkError && error.status === 404) return {};
+      throw error;
+    });
     if (inclusionProof) {
       const seal = inclusionProof.unicityCertificate.unicitySeal;
       result[step] = String(seal.epoch);

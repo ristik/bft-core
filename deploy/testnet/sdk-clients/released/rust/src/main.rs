@@ -26,23 +26,51 @@ fn run(args: &[String], result: &mut Value) -> Result<(), String> {
     }
     let gateway = HttpAggregatorClient::new_insecure_http(&args[1]);
     let alice = Secp256k1Signer::generate().map_err(|e| e.to_string())?;
-    let bob = SignaturePredicate::new(Secp256k1Signer::generate().map_err(|e| e.to_string())?.public_key());
+    let bob = SignaturePredicate::new(
+        Secp256k1Signer::generate()
+            .map_err(|e| e.to_string())?
+            .public_key(),
+    );
     let minted = client::mint(
-        &gateway, &trust, trust.network_id, &SignaturePredicate::new(alice.public_key()),
+        &gateway,
+        &trust,
+        trust.network_id,
+        &SignaturePredicate::new(alice.public_key()),
         TokenType::random().map_err(|e| e.to_string())?,
-        TokenSalt::random().map_err(|e| e.to_string())?, None, None, None,
-    ).map_err(|e| e.to_string())?;
-    result["mint"] = json!(minted.genesis().inclusion_proof().unicity_certificate.unicity_seal.epoch.to_string());
+        TokenSalt::random().map_err(|e| e.to_string())?,
+        None,
+        None,
+        None,
+    )
+    .map_err(|e| e.to_string())?;
+    result["mint"] = json!(minted
+        .genesis()
+        .inclusion_proof()
+        .unicity_certificate
+        .unicity_seal
+        .epoch
+        .to_string());
     let sent = client::transfer(
-        &gateway, &trust, &minted, &bob, &alice,
-        StateMask::random().map_err(|e| e.to_string())?, None, None,
-    ).map_err(|e| e.to_string())?;
+        &gateway,
+        &trust,
+        &minted,
+        &bob,
+        &alice,
+        StateMask::random().map_err(|e| e.to_string())?,
+        None,
+        None,
+    )
+    .map_err(|e| e.to_string())?;
     let received = Token::from_cbor(&sent.to_cbor()).map_err(|e| e.to_string())?;
     received.verify(&trust).map_err(|e| e.to_string())?;
     if received.latest_state().1 != bob.to_encoded() {
         return Err("wrong recipient".into());
     }
-    let proof = received.transactions().last().ok_or("missing transfer")?.inclusion_proof();
+    let proof = received
+        .transactions()
+        .last()
+        .ok_or("missing transfer")?
+        .inclusion_proof();
     result["transfer"] = json!(proof.unicity_certificate.unicity_seal.epoch.to_string());
     result["token"] = json!(hex::encode(received.to_cbor()));
     Ok(())
