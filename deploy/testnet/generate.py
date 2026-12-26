@@ -615,7 +615,7 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, rpc
 
 # Earlier generation IDs in the operator guides, faucet reset evidence and
 # public route and validator fixtures. Add each published ID here at release.
-PREVIOUS_CHAIN_IDS = frozenset({31337, 31338, 496562270, 1451541132, 1480579750})
+PREVIOUS_CHAIN_IDS = frozenset({31337, 31338, 496562270, 1418755918, 1451541132, 1480579750, 1634792822})
 
 
 def chain_id_option(value):
