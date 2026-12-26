@@ -2470,12 +2470,12 @@ func (x *ConsensusManager) refreshProposers() {
 }
 
 func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
-	// A historical QC can advance the pacemaker between two join steps.
-	if a := x.recovery.active; a != nil && a.state == nil && x.CurrentRound() <= x.recovery.ToRound() {
-		return
-	}
 	if x.checkpointSilent() {
 		x.holdBack(func(s *silencedRound) { s.propose = true })
+		return
+	}
+	// A historical QC can advance the pacemaker between two join steps.
+	if a := x.recovery.active; a != nil && a.state == nil && x.CurrentRound() <= x.recovery.ToRound() {
 		return
 	}
 	trace, leading := x.step, false
