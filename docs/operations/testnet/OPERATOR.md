@@ -219,6 +219,11 @@ approvals. Check `manifest.json` under `pos` and compare the five addresses with
 `network/vr-input.json` before launch. The ceremony funds the addresses and
 generates validator owner keys. Private rehearsals can omit these options to
 generate development signers.
+Use `--chain-id random` once for a fresh public generation. Record the printed
+decimal ID. If using a pin pre-pass, draw there and pass that exact number as
+`--chain-id` in the final ceremony. Check the ID in the manifest, wallet RPC
+path and faucet network response. Add each published ID to
+`PREVIOUS_CHAIN_IDS` in `generate.py` for future draws.
 The testnet profile uses `--quality-profile 1`. Record the generation's chain
 ID, genesis hash, signed history pin and the assignment in
 `network/pos-genesis-assignment.txt`.
