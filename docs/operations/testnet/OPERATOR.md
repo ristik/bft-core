@@ -404,8 +404,20 @@ sudo env PATH="$PATH" python3 /srv/src/pkg/deploy/testnet/reset.py --old $G --lo
   --keygen /srv/src/pkg/build/tn-keygen --captcha-sitekey SITE_KEY --captcha-secret-file /srv/secrets/hcaptcha-secret
 ```
 Success: `Old balances, transactions and keys destroyed. ...`. Start and verify as in sections 4–5; require a new
-block-zero hash and faucet address. The old pin must get 409 (checked before the captcha); then announce the reset:
-`curl -s -XPOST http://127.0.0.1:8088/api/claim -d "{\"address\":\"0x$(printf %040d 1)\",\"chain_id\":31337,\"genesis_hash\":\"$(jq -r .genesis_hash $G.retired-manifest.json)\"}"`
+block-zero hash and faucet address. Compare `/api/network` with the new manifest
+and check that the wallet RPC URL names the new chain. The old pin must get 409
+before the captcha check. Use the actual retired chain ID and hash.
+
+```sh
+curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:8088/api/claim \
+  -d "$(jq -c '{address:"0x0000000000000000000000000000000000000001",chain_id,genesis_hash}' "$G.retired-manifest.json")"
+```
+
+Run `python3 -m unittest test_gateway` in `deploy/testnet/faucet` for the local
+checks. They use a test captcha and simulated RPC and signer responses. On the
+running generation check `/healthz` for the balance and remaining claims. An
+empty faucet returns 503. Refill from the separate funding account, wait for
+confirmation and check for 200 before announcing the reset.
 
 ## 8. Troubleshooting
 | Symptom / log line | Cause and fix |
