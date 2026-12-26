@@ -79,7 +79,7 @@ class WeightedRosterTest(unittest.TestCase):
         return result.stderr
 
     def test_weighted_profile_refuses_public_and_legacy_generations_before_ceremony(self):
-        for name, flags in (('tn-cp-live-1511-probe', ['--pos']),
+        for name, flags in (('tn-cp-live-1511-probe', []),
                             ('tn-public-weighted', ['--vr-pos', '--governed-genesis', '--quality-profile', '1', '--public-project-name'])):
             with self.subTest(flags=flags):
                 self.assertIn('--vr-weighted-rehearsal needs a private generation', self.generate(name, *flags))
