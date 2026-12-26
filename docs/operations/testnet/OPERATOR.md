@@ -211,6 +211,14 @@ The tools for regen12 are in commit `d8c5ea3435a22878b534916159ff6284beb5c811`.
 For a fresh governed generation follow the [VR package instructions](../../../deploy/testnet/README.md#vr-proof-of-stake-package).
 Use `--vr-pos --utb --governed-genesis` with the selected quality profile,
 the contracts checkout at the `vr-contracts` pin and its independent measurement.
+For a public generation pass `--public-project-name --governor-signers "$ADDRESSES" --governor-threshold 3`.
+Use the same address file for the pre-pass and final ceremony. It contains five
+distinct nonzero Foundation addresses, one per line or comma-separated. Keep
+the signing keys with their holders. The reviewed contract requires three
+approvals. Check `manifest.json` under `pos` and compare the five addresses with
+`network/vr-input.json` before launch. The ceremony funds the addresses and
+generates validator owner keys. Private rehearsals can omit these options to
+generate development signers.
 The testnet profile uses `--quality-profile 1`. Record the generation's chain
 ID, genesis hash, signed history pin and the assignment in
 `network/pos-genesis-assignment.txt`.

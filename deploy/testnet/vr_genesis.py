@@ -134,14 +134,34 @@ def dev_network_word(generation):
     return '0x' + hashlib.sha256(('unicity.dev.vr.' + generation).encode()).hexdigest()
 
 
-def dev_keys(out, n, new_key=None):
-    """Fresh keys for n owners and the five governor signers (DEV only), in out/dev-keys/ (vr_dev_keys: keys.json 0600, O_EXCL)."""
+def dev_keys(out, n, new_key=None, *, governor_signers=None):
+    """Generate owners and, only for the development default, governor signers."""
     import vr_dev_keys
-    return vr_dev_keys.write(out / 'dev-keys', n, **({'new_key': new_key} if new_key else {}))
+    return vr_dev_keys.write(out / 'dev-keys', n, governor_signers=governor_signers,
+                             **({'new_key': new_key} if new_key else {}))
 
 
 def network_word(generation):
     return '0x' + hashlib.sha256(('unicity.testnet.vr.' + generation).encode()).hexdigest()
+
+
+def governor_addresses(path, threshold, generation, *, public):
+    if threshold != 3:
+        raise ValueError('FoundationMultisig fixes --governor-threshold at 3 of 5')
+    if path is None:
+        if public:
+            raise ValueError('public --vr-pos requires --governor-signers with five Foundation addresses; development signers are forbidden')
+        return None
+    try:
+        addresses = path.read_text(encoding='ascii').lower().replace(',', ' ').split()
+    except (OSError, UnicodeError) as error:
+        raise ValueError('cannot read --governor-signers as an ASCII address file') from error
+    if (len(addresses) != 5 or len(set(addresses)) != 5 or
+            any(not re.fullmatch(r'0x[0-9a-f]{40}', addr) or int(addr, 16) == 0 for addr in addresses)):
+        raise ValueError('--governor-signers needs five distinct nonzero 0x addresses only')
+    if public and set(addresses).intersection(dev_signers(generation)):
+        raise ValueError('public --vr-pos forbids development governor signers')
+    return sorted(addresses)
 
 
 def dev_signers(generation):
@@ -377,9 +397,10 @@ def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, root
     quality_args = ["--pos-genesis-principals", ",".join(map(str, ordered)),
                     "--pos-emergency-rounds", a.pos_cadence_rounds,
                     "--pos-emergency-seconds", a.pos_cadence_seconds]
-    keys = dev_keys(home, a.validators)
+    keys = dev_keys(home, a.validators, governor_signers=a.governor_signers)
+    signers = a.governor_signers or [key['address'] for key in keys['signers']]
     balances = {addr: hex(int(value['balance'])) for addr, value in funded['alloc'].items()}
-    balances.update({key['address']: hex(DEV_FUND_WEI) for key in keys['owners'] + keys['signers']})
+    balances.update({addr: hex(DEV_FUND_WEI) for addr in [key['address'] for key in keys['owners']] + signers})
     merge_alloc(funded, {addr: {'balance': balances[addr]} for addr in balances if addr not in funded['alloc']})
     if bridge:
         # the immutable emitter table of the bridge-receipt rule (bft-core#1355): a reserved account, never a funded one
@@ -394,7 +415,7 @@ def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, root
         run(ubft, 'vr-genesis', 'plan', '--trust-base', trust, '--shard-conf', conf, *(['--standing-consent', consent] if consent else []),
             '--bindings', network / 'genesis-bindings.json', '--owners', home / 'dev-keys/owners.json',
             '--b1-profile', profile, '--network-word', dev_network_word(generation),
-            '--governor-signers', (home / 'dev-keys/signers.txt').read_text().strip(), '--limits', ','.join(map(str, limits)),
+            '--governor-signers', ','.join(signers), '--limits', ','.join(map(str, limits)),
             '--fee-collector', FEE_COLLECTOR, '--out-input', network / 'vr-input.json',
             '--out-identities', home / 'genesis-identities.json', '--utb-genesis', home / 'vr-utb.cbor',
             '--utb-genesis-id', home / 'vr-utb.id', '--pos', '--pos-bond-unit', QUALITY_VOTE_UNIT if quality_args else POS_BOND_UNIT,
@@ -469,7 +490,7 @@ def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, root
     deployment = json.loads((network / 'deployment.json').read_text())
     return identity, flags, {'profile': 'vr-pos16', 'registry': VR, 'committee_limits': list(limits), 'contracts': git_commit(contracts),
         'genesis_assignment': assignment[1], 'custody': deployment['custody'], 'election': deployment['election'],
-        'rewardPool': deployment['rewardPool'],
+        'rewardPool': deployment['rewardPool'], 'governor_signers': signers, 'governor_threshold': a.governor_threshold,
         'owner_keys': 'vr-owner-keys', 'cadence_rounds': a.pos_cadence_rounds, 'cadence_seconds': a.pos_cadence_seconds,
         'measurement_sha256': hashlib.sha256(fresh.read_bytes()).hexdigest(), 'measurement_provenance': provenance}
 

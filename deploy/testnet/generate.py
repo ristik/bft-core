@@ -646,6 +646,8 @@ def build_parser(require_all=True):
     p.add_argument('--quality-profile',type=int,choices=(1,2),help='governed validator quality profile (testnet or production)')
     p.add_argument('--quality-genesis-units',help='governed genesis full stake in multiples of 100 UCT per validator, comma separated')
     p.add_argument('--vr-pos',action='store_true',help='governed VR/P85 with 4..16 genesis validators and UTB')
+    p.add_argument('--governor-signers', type=Path, help='file of five public FoundationMultisig addresses, separated by commas or whitespace')
+    p.add_argument('--governor-threshold', type=int, default=3, help='required approvals for the reviewed FoundationMultisig (fixed at 3 of 5)')
     p.add_argument('--vr-weighted-rehearsal',action='store_true',help='select target seven for a private standing-consent rehearsal, with four genesis validators and one lot per identity')
     p.add_argument('--vr-recovery-after',type=int,default=TESTNET_VR_RECOVERY_AFTER,help=f'VR: the generation\'s T_ack, every root\'s `--vr-recovery-after` and the '
                    f'release manifest\'s vr_recovery_after (default {TESTNET_VR_RECOVERY_AFTER}, a trial value; 0 turns the automatic exact recovery off, as the '
@@ -715,6 +717,12 @@ def main():
     a=p.parse_args()
     try:
         check_vr_profile(a.vr_pos, a.utb_rule, a.quality_profile)
+        if a.governor_signers and not a.vr_pos:
+            p.error('--governor-signers requires --vr-pos')
+        if a.vr_pos:
+            target = (a.prepare_for or a.out).resolve().name
+            a.governor_signers = vr_genesis.governor_addresses(
+                a.governor_signers, a.governor_threshold, target, public=compose_guard.is_public(target))
     except ValueError as error:
         p.error(str(error))
     # sudo's secure_path can exclude the operator's installed Foundry.
