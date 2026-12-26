@@ -1115,7 +1115,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			if err != nil {
 				return err
 			}
-			operatorLog.Info("loaded certified-base activation history from checkpoint seed", "bundles", len(checkpointActivations.bundles), "rootEpoch", restoreUC.GetRootEpoch())
+			operatorLog.Info("verified certified-base activation history from checkpoint seed", "rootEpoch", restoreUC.GetRootEpoch())
 		}
 		if freshRestore && flags.TrustHistoryProfile2 {
 			if flags.CertifiedBase {

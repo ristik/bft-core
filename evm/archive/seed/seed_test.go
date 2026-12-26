@@ -757,6 +757,18 @@ func TestResolveShardConfCarriesTheConfigurationThroughTheActivations(t *testing
 	succ := supplied
 	succ.Epoch = 1
 	succHash, _ := succ.Hash(crypto.SHA256)
+	resolveShardConf := func(supplied *types.PartitionDescriptionRecord, target uint64, steps []confStep) ([]byte, error) {
+		path, err := newShardPath(supplied, target)
+		if err != nil {
+			return nil, err
+		}
+		for _, step := range steps {
+			if err := path.advance(step); err != nil {
+				return nil, err
+			}
+		}
+		return path.result()
+	}
 	rootOnly := confStep(func(active []byte) ([]byte, *types.PartitionDescriptionRecord, error) { return active, nil, nil })
 	coupled := confStep(func(active []byte) ([]byte, *types.PartitionDescriptionRecord, error) {
 		require.Equal(t, suppliedHash, active, "the step receives the configuration carried so far")

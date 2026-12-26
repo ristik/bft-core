@@ -25,6 +25,7 @@ import (
 
 // ExportInput is what a synced validator supplies.
 type ExportInput struct {
+	checkpoint bool
 	// UTBBundle is the node's complete signed trust-base history (the GetTrustBase bundle encoding).
 	UTBBundle []byte
 	// GenesisID is the pinned genesis EntryID the exporter checks its own export against.
@@ -218,7 +219,9 @@ func exportEvidence(in ExportInput, tip *ArchiveTip) (*Verified, error) {
 
 	m, payload := assemble(bundle, tipID, in.UTBBundle, tip.UC, tip.TR, &uc, in.GenesisID, in.Now)
 	cp := &m.Checkpoint
-	m.Archive.BundleEpochs = bundleEpochs(in.ArchiveDir)
+	if !in.checkpoint {
+		m.Archive.BundleEpochs = bundleEpochs(in.ArchiveDir)
+	}
 	if len(in.StatusJSON) > 0 {
 		st, err := readNodeStatus(in.StatusJSON)
 		if err != nil {

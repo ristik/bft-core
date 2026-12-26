@@ -4567,6 +4567,20 @@ class Joiner(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'not all in the bootnode lists'): joiner.joiner_services(four,5,'r4','e4')
 
 class Observe(unittest.TestCase):
+    def test_checkpoint_catalog_age_and_missing_index(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            watch = observe.Watch()
+            missing = observe.catalog_health(directory, 100, 60)
+            self.assertIn('checkpoint catalog unavailable', watch.step(self.sample([1], checkpoint_catalog=missing), 0)[0])
+            index = directory / 'index.json'
+            index.write_text('{}')
+            os.utime(index, (100, 100))
+            fresh = observe.catalog_health(directory, 160, 60)
+            self.assertEqual(watch.step(self.sample([2], checkpoint_catalog=fresh), 1), [])
+            stale = observe.catalog_health(directory, 161, 60)
+            self.assertIn('checkpoint catalog stale: 61 s', watch.step(self.sample([3], checkpoint_catalog=stale), 2)[0])
+
     def sample(self,rounds,**kw):
         base={'roots':{str(i+1):{'epoch':1,'round':r} for i,r in enumerate(rounds)},'services':{'root1':{'state':'running','health':None,'restarts':0}},
               'disk_percent':40.0,'gateway':{'healthz':200,'block':self.block},'faucet':{'healthz':200,'body':'{}'}}

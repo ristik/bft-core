@@ -530,7 +530,7 @@ For a deployment that explicitly requires archive proofs, use `--unicity.archive
 
 ### Start a follower from a certified checkpoint
 
-A seatless observer follows without signing. A validator started from a verified checkpoint may vote after the local readiness, signing state, enrollment and activation checks in the [container quick start](#quick-start-with-the-validator-container). Use a recent format 2 checkpoint catalog from the release. Independently confirm the checkpoint's UTB EntryID and compare it with two independently operated mirrors at the same epoch. Use their direct URLs. The comparison counts each normalized scheme, host and port once and does not follow redirects. Save the successful comparison locally.
+A seatless observer follows without signing. A validator started from a verified checkpoint may vote after the local readiness, signing state, enrollment and activation checks in the [container quick start](#quick-start-with-the-validator-container). Use a recent format 3 checkpoint catalog from the release, including its shared activation archive. Independently confirm the checkpoint's UTB EntryID and compare it with two independently operated mirrors at the same epoch. Use their direct URLs. The comparison counts each normalized scheme, host and port once and does not follow redirects. Save the successful comparison locally.
 
 ```bash
 ubft trust-base utb-compare --epoch "$PIN_EPOCH" --network "$NETWORK_ID" \

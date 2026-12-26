@@ -92,6 +92,10 @@ type CheckpointOptions struct {
 	// CheckSelection applies local operator policy before any state is transferred.
 	CheckSelection func(*VerifiedCheckpoint, uint64) error // previous height, if known on explicit replacement
 	Progress       func(cached, transferred, total int64)
+	// Publisher-only state is bound to the same pinned inputs for a watch run.
+	prefix       *verifiedPrefix
+	history      activationSource
+	storeHistory func(uint64, []byte) error
 }
 
 func (o CheckpointOptions) byteLimit() int64 {
@@ -105,12 +109,31 @@ func (o CheckpointOptions) byteLimit() int64 {
 // importer independently authenticates the opaque state using the certified block hash.
 type VerifiedCheckpoint struct {
 	*Verified
-	Pin *RestorePin
+	Pin        *RestorePin
+	activation activationSource
 }
 
-// ActivationBundles returns the verified history in epoch order for admission preflight.
-func (v *VerifiedCheckpoint) ActivationBundles() [][]byte {
-	return checkpointActivations(v.Verified)
+// Activation returns the checkpoint's activation or a single earlier archive
+// record. Consumers verify it again when they replay or install the history.
+func (v *VerifiedCheckpoint) Activation(epoch uint64) ([]byte, error) {
+	return v.activation(epoch)
+}
+
+const activationArchive = "activations"
+
+func archivedActivation(dir string) activationSource {
+	return func(epoch uint64) ([]byte, error) {
+		return ReadFileBounded(filepath.Join(dir, activationName(epoch)), maxActivationBytes)
+	}
+}
+
+// A download keeps the archive beside the snapshot. All digest directories
+// in a publisher's catalog share one archive.
+func localHistory(dir string) activationSource {
+	if validCheckpointDigest(filepath.Base(dir)) {
+		return archivedActivation(filepath.Join(filepath.Dir(dir), activationArchive))
+	}
+	return archivedActivation(dir + ".activations")
 }
 
 // ReadCheckpointPin verifies the metadata needed to restore and gets the certified block
@@ -121,6 +144,7 @@ func ReadCheckpointPin(dir string, opt CheckpointOptions) (*VerifiedCheckpoint, 
 		return nil, err
 	}
 	defer d.Close()
+	opt.history = localHistory(dir)
 	return readCheckpointPin(d, opt)
 }
 
@@ -148,11 +172,11 @@ func readCheckpointEvidence(raw []byte, opt CheckpointOptions, read func(File) (
 		}
 		files[f.Name] = b
 	}
-	v, pin, err := verifyCheckpointEvidence(raw, m, files, opt.Pins, opt.Genesis, opt.Protocol)
+	v, pin, err := verifyCheckpointEvidence(raw, m, files, opt)
 	if err != nil {
 		return nil, err
 	}
-	return &VerifiedCheckpoint{Verified: v, Pin: pin}, nil
+	return &VerifiedCheckpoint{Verified: v, Pin: pin, activation: checkpointSource(v, opt.history)}, nil
 }
 
 // FetchCheckpoint selects the newest certified checkpoint listed at source and downloads
@@ -178,6 +202,7 @@ func FetchCheckpoint(ctx context.Context, source, out string, opt CheckpointOpti
 	}
 	defer lock.Close()
 	stage := out + ".download"
+	opt.history = localHistory(out)
 	var previousHeight uint64
 	if opt.NewCheckpoint {
 		previousHeight, err = resetCheckpointSelection(out, stage, opt)
@@ -290,7 +315,13 @@ func fetchCheckpointStage(ctx context.Context, c *http.Client, source, out, stag
 		}
 	}
 	if v == nil {
-		v, err = newestCheckpoint(ctx, c, source, opt)
+		remote := opt
+		dir := out + ".activations"
+		remote.history = archiveFallback(dir, func(epoch uint64) ([]byte, error) {
+			return get(ctx, c, source+"/"+activationArchive, activationName(epoch), maxActivationBytes)
+		})
+		remote.storeHistory = storeHistory(dir, 0o700, 0o600)
+		v, err = newestCheckpoint(ctx, c, source, remote)
 		if err != nil {
 			return nil, err
 		}
@@ -358,6 +389,35 @@ func fetchCheckpointStage(ctx context.Context, c *http.Client, source, out, stag
 		return nil, err
 	}
 	return v, syncDirectory(filepath.Dir(out))
+}
+
+// A cached record is untrusted exactly like a downloaded one. Only the
+// ordered verifier can add a record to this archive.
+func archiveFallback(dir string, source activationSource) activationSource {
+	read := archivedActivation(dir)
+	return func(epoch uint64) ([]byte, error) {
+		raw, err := read(epoch)
+		if errors.Is(err, os.ErrNotExist) {
+			return source(epoch)
+		}
+		return raw, err
+	}
+}
+
+func storeHistory(dir string, dirMode, fileMode os.FileMode) func(uint64, []byte) error {
+	return func(epoch uint64, raw []byte) error {
+		path := filepath.Join(dir, activationName(epoch))
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err := mkdirCheckpoint(dir, dirMode); err != nil {
+			return err
+		}
+		return writeCheckpointFile(path, fileMode, func(w io.Writer) error {
+			_, err := w.Write(raw)
+			return err
+		})
+	}
 }
 
 func newestCheckpoint(ctx context.Context, c *http.Client, source string, opt CheckpointOptions) (*VerifiedCheckpoint, error) {

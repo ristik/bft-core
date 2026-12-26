@@ -190,6 +190,9 @@ func seedPublishCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if watch {
+				opt = seed.NewPublisher(opt)
+			}
 			if (bundleURL == "") == (bundleFile == "") {
 				return errors.New("give exactly one of --bundle-url and --utb-bundle")
 			}

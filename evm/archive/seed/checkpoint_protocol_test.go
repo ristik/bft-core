@@ -57,17 +57,28 @@ func newActivatedChain(t *testing.T, o q3fixture.Options) *activatedChain {
 	require.NoError(t, err)
 	genesisRaw, err := genesis.MarshalCBOR()
 	require.NoError(t, err)
+	entries := [][]byte{genesisRaw}
+	if o.After != nil {
+		old := o.After.Proof.Endorsement.UTB
+		previous, err := utb.Signed(old.Unsigned, old.Signatures)
+		require.NoError(t, err)
+		entries = append(entries, previous)
+	}
 	endorsed := f.Proof.CommitQC.UTB
-	if f.Proof.Endorsement != nil { // the final rule endorses in the certificate after the commit
+	if f.Proof.Endorsement != nil {
 		endorsed = f.Proof.Endorsement.UTB
 	}
 	successorRaw, err := utb.Signed(endorsed.Unsigned, endorsed.Signatures)
 	require.NoError(t, err)
-	utbRaw, err := types.EncodeTrustBaseBundle([][]byte{genesisRaw, successorRaw})
+	utbRaw, err := types.EncodeTrustBaseBundle(append(entries, successorRaw))
 	require.NoError(t, err)
 	bundle, err := types.DecodeTrustBaseBundle(utbRaw, types.TrustBaseLimits{MaxBytes: len(utbRaw), MaxEntries: 8})
 	require.NoError(t, err)
-	activation, err := q3active.EncodeBundle(q3active.Bundle{Envelope: f.EnvelopeBytes, Snapshot: f.Snapshot, Candidate: f.Candidate})
+	env := f.Envelope
+	env.Links = []q3format.Link{f.Link}
+	raw, err := env.Encode()
+	require.NoError(t, err)
+	activation, err := q3active.EncodeBundle(q3active.Bundle{Envelope: raw, Snapshot: f.Snapshot, Candidate: f.Candidate})
 	require.NoError(t, err)
 	c := &activatedChain{f: f, utbRaw: utbRaw, bundle: bundle, activation: activation}
 	c.genesisID, err = genesis.EntryID()
@@ -77,7 +88,7 @@ func newActivatedChain(t *testing.T, o q3fixture.Options) *activatedChain {
 	return c
 }
 
-// checkpoint is the EVM shard's block `height`, certified in root epoch 2 by the successor committee.
+// checkpoint is the EVM shard's block `height`, certified by the successor committee.
 func (c *activatedChain) checkpoint(t *testing.T, height uint64) (*Manifest, map[string][]byte) {
 	t.Helper()
 	header := checkpointHeader(height)
@@ -91,7 +102,7 @@ func (c *activatedChain) checkpoint(t *testing.T, height uint64) (*Manifest, map
 	trHash, err := tr.Hash()
 	require.NoError(t, err)
 	uc := testcertificates.CreateUnicityCertificate(t, c.f.NewNodes[0].Signer, ir, conf, 20+height, bytes.Repeat([]byte{0xb0}, 32), trHash)
-	uc.UnicitySeal.Epoch, uc.UnicitySeal.NetworkID, uc.UnicitySeal.Signatures = 2, conf.NetworkID, nil
+	uc.UnicitySeal.Epoch, uc.UnicitySeal.NetworkID, uc.UnicitySeal.Signatures = c.bundle.Tip().Epoch, conf.NetworkID, nil
 	for _, n := range c.f.NewNodes {
 		require.NoError(t, uc.UnicitySeal.Sign(n.PeerConf.ID.String(), n.Signer))
 	}
@@ -108,7 +119,7 @@ func (c *activatedChain) checkpoint(t *testing.T, height uint64) (*Manifest, map
 		name string
 		data []byte
 	}{
-		{CheckpointEvidence, evidence}, {activationName(2), c.activation},
+		{CheckpointEvidence, evidence}, {activationName(c.bundle.Tip().Epoch), c.activation},
 		{"state/manifest.json", []byte("opaque execution manifest")}, {"state/state-00000000.bin", []byte("opaque state")},
 	} {
 		m.Files = append(m.Files, File{Name: f.name, Size: int64(len(f.data)), SHA256: sum(f.data)})
@@ -137,24 +148,24 @@ func TestARevisionFourCheckpointIsVerifiedUnderTheDeploymentsPinOnly(t *testing.
 	raw, err := m.Encode()
 	require.NoError(t, err)
 	derived := c.f.Protocol()
-	_, pin, err := verifyCheckpointEvidence(raw, m, files, c.options().Pins, c.f.Old, derived)
+	_, pin, err := verifyCheckpointEvidence(raw, m, files, CheckpointOptions{Pins: c.options().Pins, Genesis: c.f.Old, Protocol: derived})
 	require.NoError(t, err)
 	require.Equal(t, derived, pin.Protocol)
 	require.EqualValues(t, 2, pin.RootEpoch)
 	require.Equal(t, c.f.History.Tip().BodyID(), pin.BodyID)
-	_, _, err = verifyCheckpointEvidence(raw, m, files, c.options().Pins, c.f.Old, q3format.ProtocolConfig{})
+	_, _, err = verifyCheckpointEvidence(raw, m, files, CheckpointOptions{Pins: c.options().Pins, Genesis: c.f.Old, Protocol: q3format.ProtocolConfig{}})
 	require.ErrorContains(t, err, "pin the deployment's tuple", "no pin selects the default")
 	for name, tuple := range map[string]func(uint64, [32]byte) q3format.ProtocolConfig{
 		"the final rule of revision 3": q3format.Q3ConfigUTBFinal,
 	} {
-		_, _, err := verifyCheckpointEvidence(raw, m, files, c.options().Pins, c.f.Old, c.tuple(t, tuple))
+		_, _, err := verifyCheckpointEvidence(raw, m, files, CheckpointOptions{Pins: c.options().Pins, Genesis: c.f.Old, Protocol: c.tuple(t, tuple)})
 		require.ErrorContains(t, err, "the deployment pins", name)
 	}
 	// an epoch-1 checkpoint has no history to name a tuple, and verifies as before
 	m1, files1, opt1 := checkpointFixture(t, 3)
 	raw1, err := m1.Encode()
 	require.NoError(t, err)
-	_, pin, err = verifyCheckpointEvidence(raw1, m1, files1, opt1.Pins, opt1.Genesis, opt1.Protocol)
+	_, pin, err = verifyCheckpointEvidence(raw1, m1, files1, opt1)
 	require.NoError(t, err)
 	require.True(t, pin.Protocol.UTB())
 }
@@ -185,6 +196,50 @@ func TestHistoryProtocolSelectsTheTupleIndependentlyOfTheEvidence(t *testing.T) 
 	require.NoError(t, err)
 	_, err = HistoryProtocol(c.f.Old, c.f.Protocol(), [][]byte{changed})
 	require.ErrorContains(t, err, "the deployment pins")
+}
+
+func TestCheckpointUsesSharedArchiveAndVerifiesOlderActivations(t *testing.T) {
+	first := newRevisionFourChain(t)
+	c := newActivatedChain(t, q3fixture.Options{After: first.f})
+	opt := NewPublisher(c.options())
+	opt.Protocol = c.f.Protocol()
+	ctx := t.Context()
+	in, export, _ := c.replica(t)
+	catalog := filepath.Join(t.TempDir(), "catalog")
+	published, err := PublishCheckpoint(ctx, in, opt, 2, catalog, 1, export)
+	require.NoError(t, err)
+	require.EqualValues(t, 3, published.Pin.RootEpoch)
+	require.Empty(t, published.Manifest.Archive.BundleEpochs)
+	require.NotContains(t, published.Files, activationName(2))
+	require.Contains(t, published.Files, activationName(3))
+	path := filepath.Join(catalog, activationArchive, activationName(2))
+	require.FileExists(t, path)
+	require.NoFileExists(t, filepath.Join(catalog, published.ManifestDigest, activationName(2)))
+	server := httptest.NewServer(http.FileServer(http.Dir(catalog)))
+	t.Cleanup(server.Close)
+	dir := filepath.Join(t.TempDir(), "seed")
+	fetched, err := FetchCheckpoint(ctx, server.URL, dir, c.optionsWithProtocol())
+	require.NoError(t, err)
+	require.Equal(t, published.Pin, fetched.Pin)
+	old, err := fetched.Activation(2)
+	require.NoError(t, err)
+	require.Equal(t, first.activation, old)
+	_, err = ReadCheckpointPin(dir, c.optionsWithProtocol())
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(filepath.Join(dir+".activations", activationName(2))))
+	_, err = ReadCheckpointPin(dir, c.optionsWithProtocol())
+	require.Error(t, err)
+	require.NoError(t, os.WriteFile(path, c.activation, 0o644))
+	_, err = FetchCheckpoint(ctx, server.URL, dir+"-bad", c.optionsWithProtocol())
+	require.Error(t, err)
+	require.NoFileExists(t, filepath.Join(dir+"-bad.activations", activationName(2)))
+	require.NoDirExists(t, dir+"-bad")
+}
+
+func (c *activatedChain) optionsWithProtocol() CheckpointOptions {
+	opt := c.options()
+	opt.Protocol = c.f.Protocol()
+	return opt
 }
 
 // The checkpoint path of a deployment after its first activation: `seed publish` from a replica's archive, `seed fetch --checkpoint` from the
@@ -283,7 +338,14 @@ func (c *activatedChain) replica(t *testing.T) (ExportInput, func(context.Contex
 			OriginalUC: evidence.UC, OriginalTR: evidence.TR, ResultingUC: files[TipUCFile], ResultingTR: files[TipTRFile], Companion: []byte("c")}))
 		context0 = q.Context
 	}
-	_, err = store.PutBundle(archive.BundleRequest{Context: context0, Epoch: 2}, c.activation, nil)
+	if c.f.Prev != nil {
+		prev := c.f.Prev
+		raw, err := q3active.EncodeBundle(q3active.Bundle{Envelope: prev.EnvelopeBytes, Snapshot: prev.Snapshot, Candidate: prev.Candidate})
+		require.NoError(t, err)
+		_, err = store.PutBundle(archive.BundleRequest{Context: context0, Epoch: 2}, raw, nil)
+		require.NoError(t, err)
+	}
+	_, err = store.PutBundle(archive.BundleRequest{Context: context0, Epoch: c.bundle.Tip().Epoch}, c.activation, nil)
 	require.NoError(t, err)
 	in := ExportInput{GenesisID: c.genesisID, UTBBundle: c.utbRaw, ArchiveDir: archiveDir, Now: time.Unix(1, 0),
 		Ureth: func(height uint64, hash string) (*UrethRef, error) {
