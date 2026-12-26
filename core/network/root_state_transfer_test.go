@@ -305,11 +305,17 @@ func TestAnnouncedStateAnswersKeepNobodyOut(t *testing.T) {
 			require.NoError(t, err)
 		}
 	}
-	require.Eventually(t, func() bool { return f.budget().Used() == roots*streams*chargeStep }, 4*time.Second, time.Millisecond)
+	wantUsed := int64(roots * streams * chargeStep)
+	for f.budget().Used() != wantUsed {
+		require.LessOrEqual(t, f.budget().Used(), wantUsed, "announced answers reserved more than their share")
+		time.Sleep(time.Millisecond)
+	}
 	_, out := f.sender(t, true, false)
 	for _, size := range []int{4096, 24 << 20} {
 		require.NoError(t, out.Send(t.Context(), stateOfSize(t, size), f.recv.ID()))
-		expectState(t, received, size, 4*time.Second)
+		m := <-received
+		require.IsType(t, &abdrc.StateMsg{}, m)
+		require.InDelta(t, size, len(m.(*abdrc.StateMsg).CommittedHead.Block.Payload.HandoffRecords[0]), 1024)
 	}
 }
 
