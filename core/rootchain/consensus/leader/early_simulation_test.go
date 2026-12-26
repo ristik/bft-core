@@ -48,7 +48,7 @@ func TestEarlyTimeoutOutage(t *testing.T) {
 					// The only absent signers never sent a message.
 					votes := 0
 					for j, id := range e.members {
-						if mask&(1<<j) != 0 && e.ShouldTimeout(parent, r, id, 1, nil) {
+						if mask&(1<<j) != 0 && e.ShouldTimeout(parent, r, id, 1, nil, nil) {
 							votes++
 						}
 					}
@@ -117,7 +117,7 @@ func TestEarlyTimeoutDistantMember(t *testing.T) {
 				var carried []byte
 				for r := uint64(1); r <= 1500; r++ {
 					for i, id := range e.members {
-						if e.ShouldTimeout(parent, r, id, 1, signed[i]) {
+						if e.ShouldTimeout(parent, r, id, 1, signed[i], nil) {
 							t.Fatalf("n=%d slow=%d epoch=%d r=%d voter=%d last=%d", n, rank, epoch, r, i, signed[i][name])
 						}
 					}

@@ -101,6 +101,21 @@ strictly below 1.5 s. One missed leader can cost two timers, for collection and 
 restart can pause commits for longer. Shard T2 still counts root rounds using the 900 ms block rate. At the
 default rate, 5 s, 18 s and 20 s correspond to 12, 41 and 45 rounds, respectively.
 
+**Silent roots.** With root reputation, a root doesn't wait for a proposer or collector it believes to be off. It sends its
+timeout vote on entering the round if two things hold: the newest max(8, n) certificates lack the member's vote, and the root itself
+has heard nothing from it for more than 2n rounds, with n roots. Once such votes exceed the fault allowance, the other roots
+join. A root whose last commit is more than 4n + 4 rounds old always waits for the timer.
+
+A root that changes epoch in its running process keeps this knowledge for members who stay with the same node ID and signing key. The
+last certificates of the old epoch then count too, and the start of the new epoch counts as a commit. Rounds skipped between
+the epochs don't count as silence. Any verified message from the member in the new epoch, or its vote in a new certificate, ends the
+suspicion. A new member, or one with a new key, gets a full observation window.
+
+This is local to each root. It changes neither the leader schedule nor messages, blocks or state. A root that restarted or recovered its
+state starts without this knowledge: its certificates show who is missing from them, but not whether that root is off or just far away. If
+so many roots restart around an epoch change that those who remember don't exceed the fault allowance, a silent member costs full timeouts
+again until the others have learnt.
+
 **Measured range.** In private four- and sixteen-root trials with 1,500 warm rounds per case, the 3 s timer
 had no false timeout at 0 or 150 ms one way, with one distant root or all links delayed, 10% normal jitter
 on delayed links and no added loss. At 300 ms on all links with 1% packet loss, timeout votes appeared in

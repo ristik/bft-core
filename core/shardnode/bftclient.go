@@ -37,6 +37,8 @@ than only read.
 type RootNetwork interface {
 	Send(ctx context.Context, msg any, receivers ...peer.ID) error
 	ReceivedChannel() <-chan any
+	// Delivered tells the network that a message from ReceivedChannel has been taken over: until then it uses one of its sender's places.
+	Delivered(msg any)
 }
 
 // RoundDriver is what BFTClient hands every accepted certificate to. Round
@@ -681,7 +683,8 @@ func (c *BFTClient) Run(ctx context.Context) error {
 		startupC = startup.C
 	}
 
-	queue := &receiveQueue{ch: c.net.ReceivedChannel()}
+	queue := &receiveQueue{ch: c.net.ReceivedChannel(), delivered: c.net.Delivered}
+	defer queue.release()
 	busyEnd := time.Now() // when this loop last finished a delivery; see logLoopTiming
 	// deliver coalesces what is queued behind first and hands it to the driver one message at a time. While it does, receiveDuring keeps reading the network.
 	deliver := func(first any) (closed bool) {
@@ -739,6 +742,7 @@ func (c *BFTClient) Run(ctx context.Context) error {
 			if !ok {
 				return errors.New("shardnode: network received channel closed")
 			}
+			queue.took(msg)
 			if deliver(msg) {
 				return errors.New("shardnode: network received channel closed")
 			}
