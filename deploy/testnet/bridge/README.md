@@ -21,6 +21,10 @@ with the EVM shard configuration and the deployment plan, and verifies the
 running chain's block-zero hash. It refuses to release a bridge on a generation
 without this table, even for disposable test value. The native recovery, vault
 and ERC20 factory use CREATE nonces 3, 4 and 7 respectively.
+Each new ERC20 vault has a separate outstanding liability limit of 10^27 base
+units (one billion tokens at 18 decimals). The factory fixes this limit for
+all its vaults. The native UCT vault has its own `--qmax` option, which
+defaults to 10^27.
 It deploys `FlatReceipts`, `FlatLineage`,
 `NativeBridgeVerifier11`, `NativeBridgeRecovery11` and `NativeBridgeVault11`.
 It verifies each creation block and reads the registry, all five runtime code
