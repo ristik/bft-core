@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run the pinned reference-wallet smoke through a disposable generation's gateway."""
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -125,8 +126,11 @@ def main():
 
             started = time.monotonic()
             roles = ['holder', 'relay'] if a.phase == 'restore' else ['holder', 'relay', 'pressure', 'checkpoint']
-            for role in roles:
-                fund(invoke('key', role), 20 * 10**18, f'{name}-{role}-funding.json')
+            # The asset lanes have independent vaults and payers, but share one funding nonce.
+            with (work / 'funding.lock').open('a') as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                for role in roles:
+                    fund(invoke('key', role), 20 * 10**18, f'{name}-{role}-funding.json')
             burn = step('prepare', 'holder')
             checkpoint = pressure = None
             if a.phase == 'peak':
