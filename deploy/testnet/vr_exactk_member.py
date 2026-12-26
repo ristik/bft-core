@@ -261,6 +261,7 @@ def joiner_execution_height(rec, pod):
 
 class MemberChange(vr_exactk.ExactK):
     """The exact-K stage of a membership-changing primary: the election it stalls is the one that seats a joiner and drops a retiring member."""
+    same_members = False
 
     def __init__(self, r, helper):
         super().__init__(r, helper)

@@ -272,6 +272,8 @@ def stall_problems(samples, window, quiet, every):
 # --- the stage -----------------------------------------------------------------------------------------------------------------------------
 
 class ExactK:
+    same_members = True   # the stalled election keeps every member, so its result needs another change
+
     def __init__(self, r, helper):
         self.r, self.helper = r, Path(helper)
         self.rec = Recovery(r, 1)
@@ -369,6 +371,9 @@ class ExactK:
         r.expect(all(r.root_epoch(i, self.transport) == 1 for i in self.members), 'the stage starts at root epoch 1, before the first election commits')
         self.old = r.wait('a verified incumbent shard certificate', lambda: rec.verified_uc(self.observer, epoch=1), 120)
         r.expect(self.word(VR_REGISTRY, 'openOutput()') == ZERO, 'no election output is open yet')
+        if self.same_members:
+            import governed_rehearsal   # it imports this module
+            governed_rehearsal.election_work(r, max(self.members), ev / 'new-payee.log')
         self.before = self.custody_state()
         self.idents = {i: genesis_identity(self.gen, i)[0] for i in self.members}
         self.positions_before = {i: rec.position(self.idents[i]) for i in self.members}

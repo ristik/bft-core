@@ -2447,7 +2447,7 @@ def main():
     r.reset_args = {k[len('reset_'):]: v for k, v in vars(a).items() if k.startswith('reset_')}
     wanted = a.stages.split(',')
     # These stages either drive publication themselves or exercise the standing-consent hook alone.
-    r.manual_vr_publication = bool(set(wanted) & {name for name, _ in VR_STAGES + VR_STANDING_STAGES + VR_EXACTK_STAGES})
+    r.manual_vr_publication = bool(set(wanted) & {name for name, _ in VR_STAGES + VR_STANDING_STAGES})
     ordered = STAGES + POS_STAGES + VR_STAGES + VR_STANDING_STAGES + VR_EXACTK_STAGES + UTB_STAGES + CHECKPOINT_LIVE_STAGES + (
         ('vr-bridge-rotate', 'vr_bridge_rotate'),
         ('vr-wait-epoch', 'vr_wait_epoch'),
