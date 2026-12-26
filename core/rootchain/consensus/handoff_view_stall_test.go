@@ -5,6 +5,7 @@ import (
 	"crypto"
 	"errors"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,14 +28,21 @@ import (
 type viewIntents struct {
 	digest        [32]byte
 	round, ucTime uint64
+	// cold: the intent is not in memory; asked counts the calls that would then read it from the execution client
+	cold  *atomic.Bool
+	asked *atomic.Int32
 }
 
 func (v viewIntents) Intent(storage.VRIntentQuery) (storage.VRIntent, bool, error) {
+	v.asked.Add(1)
 	return storage.VRIntent{Digest: v.digest, AnchorRound: v.round, AnchorUCTime: v.ucTime}, true, nil
 }
 
-func (v viewIntents) IntentCached(q storage.VRIntentQuery) (storage.VRIntent, bool, error) {
-	return v.Intent(q)
+func (v viewIntents) IntentCached(storage.VRIntentQuery) (storage.VRIntent, bool, error) {
+	if v.cold.Load() {
+		return storage.VRIntent{}, false, errors.New("not read yet")
+	}
+	return storage.VRIntent{Digest: v.digest, AnchorRound: v.round, AnchorUCTime: v.ucTime}, true, nil
 }
 
 // viewCluster is four roots in epoch 2, in the governed leader order, whose committed state got a validator-registry state by hand. All that
@@ -125,7 +133,7 @@ func newViewCluster(t *testing.T, level uint8) *viewCluster {
 
 	b := c.block(c.round, c.qc, rctypes.Payload{})
 	c.add(b, fourRoots...)
-	c.intents = viewIntents{digest: [32]byte{0x71}, round: c.round, ucTime: types.NewTimestamp() - 100_000}
+	c.intents = viewIntents{digest: [32]byte{0x71}, round: c.round, ucTime: types.NewTimestamp() - 100_000, cold: new(atomic.Bool), asked: new(atomic.Int32)}
 	s := rootregistry.GenesisRootState(2, 4)
 	s.Backoff.Level = level
 	raw, err := s.Encode()
@@ -274,4 +282,30 @@ func TestViewDuringTheWaitOfARestartedRootDoesNotStopTheChain(t *testing.T) {
 	c.services(r.cm)
 	c.runRoot(r)
 	require.Less(t, c.follow(2), uint64(maxViewStandstill))
+}
+
+// A leader tries its own view only when the intent over the parent is in memory: the trial would read it from the execution client.
+func TestALeaderDoesNotWaitForTheIntentOfItsOwnView(t *testing.T) {
+	c := newViewCluster(t, 0)
+	x := c.roots[0].cm
+	o, on, err := x.blockStore().CommittedVROpening()
+	require.NoError(t, err)
+	require.True(t, on)
+	x.vr.opening = func() (storage.VROpening, bool, error) { return o, true, nil } // known at the committed state, not yet at the parent
+	now := time.Now()
+	x.residence = &vrResidence{base: now, clock: func() time.Time { return now }}
+	x.residence.observe(o, now)
+	now = now.Add(time.Hour)
+	propose := func() []rctypes.PosControl {
+		b := c.block(c.round, c.qc, rctypes.Payload{})
+		x.orderHandoffView(t.Context(), b)
+		return b.Payload.PosControls
+	}
+	c.intents.asked.Store(0)
+	c.intents.cold.Store(true)
+	require.Empty(t, propose())
+	require.Zero(t, c.intents.asked.Load(), "the trial waits for the execution client")
+	c.intents.cold.Store(false)
+	require.Len(t, propose(), 1, "the view is ordered once the intent is known")
+	require.NotZero(t, c.intents.asked.Load())
 }

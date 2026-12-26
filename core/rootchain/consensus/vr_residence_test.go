@@ -144,7 +144,7 @@ type coldIntents struct {
 
 func (c *coldIntents) Intent(storage.VRIntentQuery) (storage.VRIntent, bool, error) {
 	c.t.Error("the consensus loop waits for the execution client")
-	return storage.VRIntent{}, false, errors.New("not reached")
+	return c.intent, true, nil
 }
 
 func (c *coldIntents) IntentCached(storage.VRIntentQuery) (storage.VRIntent, bool, error) {
@@ -196,6 +196,7 @@ func TestAnIntentNotReadYetDoesNotStopTheLoop(t *testing.T) {
 	}
 	require.NoError(t, err)
 	require.False(t, deferred)
+
 }
 
 // The deferred-vote lifecycle (sol's review checks): a stale round and an already voted round are dropped, a replacement stops the earlier

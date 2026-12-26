@@ -136,6 +136,7 @@ func (x *ConsensusManager) residenceDefers(block *rctypes.BlockData, stateID []b
 	case !on:
 		return true, fmt.Errorf("residence rule: the committed VR state is unavailable: %v", err)
 	case err != nil:
+		x.log.Debug("residence rule: the intent isn't known yet, the vote waits", "round", block.Round, "error", err)
 		x.deferVote(block, stateID, residenceRecheckMillis) // the intent isn't known here yet: it is read in the background
 		return true, nil
 	}
