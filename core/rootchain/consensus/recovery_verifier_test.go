@@ -51,16 +51,16 @@ func TestRecoveryVerifierCarriesTheRequestHistoryBeforeAnyBlockIsExecuted(t *tes
 	})
 }
 
-// The recovery's replacement verifier is built only through the manager's recoveryVerifier: a direct NewIRChangeReqVerifier in onStateResponse, or the history carried after the
+// The recovery's replacement verifier is built only through the manager's recoveryVerifier: a direct NewIRChangeReqVerifier in acceptAnswer, or the history carried after the
 // recovery blocks are added, brings the legacy dispatch back for exactly the blocks that matter.
-func TestOnStateResponseBuildsItsVerifierOnlyThroughTheManagersRecoveryVerifier(t *testing.T) {
+func TestAcceptAnswerBuildsItsVerifierOnlyThroughTheManagersRecoveryVerifier(t *testing.T) {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, "consensus_manager.go", nil, 0)
 	require.NoError(t, err)
 	var calls []string
 	for _, d := range f.Decls {
 		fn, ok := d.(*ast.FuncDecl)
-		if !ok || fn.Name.Name != "onStateResponse" {
+		if !ok || fn.Name.Name != "acceptAnswer" {
 			continue
 		}
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
@@ -75,7 +75,7 @@ func TestOnStateResponseBuildsItsVerifierOnlyThroughTheManagersRecoveryVerifier(
 			return true
 		})
 	}
-	require.NotEmpty(t, calls, "onStateResponse was not found")
+	require.NotEmpty(t, calls, "acceptAnswer was not found")
 	require.Contains(t, calls, "recoveryVerifier")
 	require.NotContains(t, calls, "newRecoveryVerifier", "the manager's own verifier is the one the replaced history is carried from")
 	require.NotContains(t, calls, "NewIRChangeReqVerifier")

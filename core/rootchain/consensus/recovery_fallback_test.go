@@ -294,6 +294,12 @@ func TestRecoveryFallbackRetargetPreservesRequestDeadline(t *testing.T) {
 	require.NoError(t, root.sendRecoveryRequests(ctx, fresh))
 	require.Same(t, fresh, root.recovery.currentTarget().trigger)
 	require.Same(t, newer, root.recovery.currentTarget().qc)
+	require.Zero(t, root.recovery.requested)
+	for _, batch := range sent {
+		for _, id := range batch {
+			require.False(t, root.AwaitsState(id))
+		}
+	}
 	local := root.blockStore()
 	require.ErrorContains(t, root.onStateResponse(ctx, olderState), "state message not suitable for recovery")
 	require.Same(t, local, root.blockStore())
@@ -562,7 +568,7 @@ func TestRecoveryPausesWhileAnAnswerArrives(t *testing.T) {
 	for range 5 {
 		rs.postpone(tick)
 	}
-	require.Equal(t, len(first), rs.asked, "a pause is not a request")
+	require.Equal(t, len(first), rs.tried, "a pause is not a request")
 	require.Equal(t, tick, rs.tick())
 	rs.Clear()
 	rs.postpone(tick)

@@ -57,8 +57,20 @@ func TestVRHandoffInOneBlock(t *testing.T) {
 	require.Len(t, f.intents.queries, 1)
 	require.Equal(t, f.candRaw, f.intents.queries[0].Candidate, "the intent is derived over the certified candidate")
 
+	// A root that missed the Commit can recover the exact receipts from
+	// the companion named by the committed suffix, without a local index.
+	suffix := f.must(h, f.block(h, 12, 1_010, nil))
+	head := expiryCheckpoint(t, suffix)
+	_, recovered := boltStore(t)
+	companion := h.BlockData.Payload.HandoffRecords[1]
+	hash := sha256.Sum256(companion)
+	require.Equal(t, hash[:], head.Control.FreezeCompanionHash)
+	require.NoError(t, recovered.StoreWitness(companion))
+	got, err := recovered.CommittedFreezeReceipts(head.Control, r)
+	require.NoError(t, err)
+	require.Equal(t, receipts, got)
+
 	// after it: empty blocks only
-	f.must(h, f.block(h, 12, 1_010, nil))
 	_, err = storage.ExtendVerifiedForTest(h, evmBlock(f, h, 12), f.orch, f.auth, f.candidates, f.svc, &evmVerifier{})
 	require.Error(t, err, "no request of the EVM shard")
 	_, err = f.exec(h, f.block(h, 12, 1_010, nil, f.intentView(12, 1)))

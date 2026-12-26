@@ -114,8 +114,10 @@ func testFreshnessActivation(t *testing.T, governed bool) {
 	}
 	roots, rootInfos := rctest.CreateTestNodes(t, count)
 	shardNodes, shardInfos := rctest.CreateTestNodes(t, shardCount)
+	// Keep T2 longer than the test waits. A repeat certificate would make
+	// the single request for ordinary progress stale.
 	pdr := &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 0x00ff0001, PartitionTypeID: 999,
-		TypeIDLen: 8, UnitIDLen: 256, T2Timeout: 5 * time.Second, Validators: shardInfos, EpochStart: 1,
+		TypeIDLen: 8, UnitIDLen: 256, T2Timeout: 2 * time.Minute, Validators: shardInfos, EpochStart: 1,
 		PartitionParams: map[string]string{registrygenesis.ChainIDParam: "1337"}}
 	var ids []assignment.Identity
 	if governed {

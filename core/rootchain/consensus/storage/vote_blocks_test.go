@@ -81,6 +81,10 @@ func TestVoteKeepsItsBlocksInItsOwnWrite(t *testing.T) {
 	require.NoError(t, voteFor(db, "vote 5", b5))
 	require.Equal(t, signing+1, writeTx(t, db), "one transaction")
 	require.Equal(t, []uint64{5}, keptRounds(t, db))
+	require.NoError(t, db.signing.View(func(tx *bbolt.Tx) error {
+		require.Nil(t, tx.Bucket(bucketVoteWitnesses))
+		return nil
+	}))
 
 	// a round this root did not vote in is filled in with the next vote
 	require.NoError(t, voteFor(db, "vote 8", b8, b6, b5))

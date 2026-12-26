@@ -24,8 +24,11 @@ type RecoveryReplay struct {
 	State *abdrc.StateMsg
 	First *abdrc.CommittedBlock
 	// Own is the local high QC if the request was for an older branch.
-	Own      *rctypes.QuorumCert
-	retained []*ExecutedBlock
+	Own         *rctypes.QuorumCert
+	retained    []*ExecutedBlock
+	Witnesses   Witnesses
+	Companion   []byte
+	AdvanceFrom uint64 // a partial replay must advance the local commit
 }
 
 // PrepareRecovery keeps the local commit unless the reply supplies a
@@ -146,7 +149,7 @@ func (x *BlockStore) InstallReplay(p *RecoveryReplay, below uint64) (*BlockStore
 	if p.State.CommittedHead.Anchor != nil {
 		store, err = x.newFromAnchorState(p.State.CommittedHead, db, below)
 	} else {
-		store, err = newFromHead(x.hash, p.State.CommittedHead, db, x.orchestration, x.log, true, x.observed.Load(), x.genesis, below, x.profile)
+		store, err = newFromHead(x.hash, p.State.CommittedHead, db, x.orchestration, x.log, true, x.observed.Load(), x.genesis, below, p.Companion, x.profile)
 	}
 	if err != nil {
 		return nil, err
@@ -258,7 +261,7 @@ with it.
 The staging runs the recovery the way the consensus manager performs it, with what the manager installs (handoff authority, control services, UTB
 binding, the verifier), and intentionally leaves out what only the real store can answer for: the durable UTB retention, the P85 record log (the staging
 store accepts appends without a log; the real store checks continuity, and EnsureRecordPrefix completes it before the head is installed), the control
-cuts, the profile pin of the real store, and the witnesses (the manager fetches those into the live store before it stages).
+cuts and the profile pin of the real store. The replay supplies temporary witnesses for each block it executes.
 */
 func ValidateRecoveryState(hashAlg crypto.Hash, state *abdrc.StateMsg, toRound uint64, orchestration Orchestration, local PersistentStore,
 	newVerifier func(*BlockStore) (IRChangeReqVerifier, error), log *slog.Logger, genesis GenesisPins, networkProfile ...uint64) error {
@@ -350,7 +353,11 @@ func validateRecoveryState(hashAlg crypto.Hash, state *abdrc.StateMsg, toRound u
 				}
 			}
 		}
-		if _, err := staged.Add(b, verifier); err != nil {
+		var witnesses Witnesses
+		if replay != nil {
+			witnesses = replay.Witnesses
+		}
+		if _, err := staged.add(b, verifier, nil, nil, witnesses); err != nil {
 			return fmt.Errorf("pending block %d of round %d: %w", i, b.GetRound(), err)
 		}
 		if first != nil {
@@ -386,6 +393,14 @@ func validateRecoveryState(hashAlg crypto.Hash, state *abdrc.StateMsg, toRound u
 					return err
 				}
 			}
+		}
+	}
+	if replay != nil && replay.AdvanceFrom != 0 {
+		if _, err := staged.ProcessQc(target); err != nil {
+			return fmt.Errorf("staging recovery step: %w", err)
+		}
+		if staged.CommittedRound() <= replay.AdvanceFrom {
+			return fmt.Errorf("%w: recovery step did not advance the commit", abdrc.ErrRecoveryState)
 		}
 	}
 	if replay != nil && replay.Own != nil {

@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"flag"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -236,6 +237,31 @@ func replayFixture(t *testing.T, f fixtureInput) replayed {
 		}
 	}
 	return r
+}
+
+var healthOutput = flag.String("fixture-health-output", "", "write final validator health for the shared fixture generator")
+
+// TestGenerateFixtureHealth supplies just the leader health bytes. The Python
+// model still derives the measurements and encodes the rest of the service.
+func TestGenerateFixtureHealth(t *testing.T) {
+	if *healthOutput == "" {
+		t.Skip("only used by validator_quality/generate.py")
+	}
+	raw, err := os.ReadFile(filepath.Join(vectorDir, "cases.json"))
+	require.NoError(t, err)
+	var source struct{ Cases []fixtureInput }
+	require.NoError(t, json.Unmarshal(raw, &source))
+	health := make(map[string]string, len(source.Cases))
+	for _, f := range source.Cases {
+		if f.ID == "codec-cross-role-node" {
+			continue // Invalid assignment: no service state to replay.
+		}
+		r := replayFixture(t, f)
+		health[f.ID] = hex.EncodeToString(r.state.encodeHealth())
+	}
+	data, err := json.Marshal(health)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(*healthOutput, data, 0600))
 }
 
 func applyFixtureEvent(t *testing.T, r *replayed, e fixtureEvent) {
