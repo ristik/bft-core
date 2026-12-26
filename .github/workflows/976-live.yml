@@ -8,6 +8,7 @@ on:
     paths:
       - 'core/rootchain/consensus/ingress_loss_shard_test.go'
       - 'core/rootchain/consensus/leader_transport*_test.go'
+      - 'core/shardnode/*dissemination*.go'
       - 'core/shardnode/executortest/**'
       - '.github/workflows/976-live.yml'
   workflow_dispatch:

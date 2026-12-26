@@ -14,6 +14,9 @@ import (
 	"github.com/libp2p/go-libp2p/core/peerstore"
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-go-base/types"
+	"go.opentelemetry.io/otel/metric"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/observability"
@@ -23,7 +26,15 @@ import (
 
 type leaderTestObs struct {
 	observability.MeterAndTracer
-	log *slog.Logger
+	log    *slog.Logger
+	meters *sdkmetric.MeterProvider // nil: the embedded one
+}
+
+func (o leaderTestObs) Meter(name string, options ...metric.MeterOption) metric.Meter {
+	if o.meters != nil {
+		return o.meters.Meter(name, options...)
+	}
+	return o.MeterAndTracer.Meter(name, options...)
 }
 
 func (o leaderTestObs) Logger() *slog.Logger { return o.log }
@@ -32,10 +43,15 @@ func (o leaderTestObs) Logger() *slog.Logger { return o.log }
 // all others.
 func disseminators(t *testing.T, n int, lists func(hosts []*network.Peer) map[int]PeerLister) ([]*network.Peer, []*NetDisseminator) {
 	t.Helper()
+	return meteredDisseminators(t, n, nil, lists)
+}
+
+func meteredDisseminators(t *testing.T, n int, meters *sdkmetric.MeterProvider, lists func(hosts []*network.Peer) map[int]PeerLister) ([]*network.Peer, []*NetDisseminator) {
+	t.Helper()
 	factory := testobs.NewFactory(t)
 	mt, err := factory.Observability("", "")
 	require.NoError(t, err)
-	obs := leaderTestObs{MeterAndTracer: mt, log: factory.DefaultLogger()}
+	obs := leaderTestObs{MeterAndTracer: mt, log: factory.DefaultLogger(), meters: meters}
 	hosts := make([]*network.Peer, n)
 	for i := range hosts {
 		hosts[i] = testpeer.CreatePeer(t, testpeer.CreatePeerConfiguration(t))
@@ -325,20 +341,37 @@ func TestBlocksInTransitAreLimited(t *testing.T) {
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 }
 
-// A message over the frame limit is refused before it is read, a body over the block limit after it; the largest block fits.
+// A message over the frame limit is refused before it is read, a body over the block limit after it; the largest block fits. Both refusals are counted.
 func TestBlockFrameLimit(t *testing.T) {
 	const leader, follower = 0, 1
-	hosts, d := disseminators(t, 2, func([]*network.Peer) map[int]PeerLister { return nil })
+	reader := sdkmetric.NewManualReader()
+	refused := func() (n int64) {
+		var all metricdata.ResourceMetrics
+		require.NoError(t, reader.Collect(t.Context(), &all))
+		for _, scope := range all.ScopeMetrics {
+			for _, m := range scope.Metrics {
+				if sum, ok := m.Data.(metricdata.Sum[int64]); ok && m.Name == "p2p.refused_frames" {
+					for _, p := range sum.DataPoints {
+						n += p.Value
+					}
+				}
+			}
+		}
+		return n
+	}
+	hosts, d := meteredDisseminators(t, 2, sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)), func([]*network.Peer) map[int]PeerLister { return nil })
 	block := testBlock(1)
 	block.Raw = make([]byte, maxShardPayloadFrame)
 	require.NoError(t, d[leader].Publish(context.Background(), 1, block))
 	_, err := awaitWithin(d[follower], time.Second, 1, hosts[leader].ID())
 	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.EqualValues(t, 1, refused())
 
 	block.Raw = make([]byte, MaxBlockBytes+1)
 	require.NoError(t, d[leader].Publish(context.Background(), 1, block))
 	_, err = awaitWithin(d[follower], time.Second, 1, hosts[leader].ID())
 	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.EqualValues(t, 2, refused())
 
 	block.Raw = make([]byte, MaxBlockBytes)
 	require.NoError(t, d[leader].Publish(context.Background(), 1, block))
