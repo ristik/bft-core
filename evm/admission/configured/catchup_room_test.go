@@ -337,7 +337,7 @@ func TestCatchUpPlanRetentionFollowsTheCallsOwnContext(t *testing.T) {
 		require.Error(t, err)
 		require.Equal(t, 1, cu.dropped, "the caller is live: a failing executor is not the call running out of time")
 	})
-	t.Run("a call canceled after a committed prefix keeps it", func(t *testing.T) {
+	t.Run("a call canceled in the middle of a page keeps the plan and commits nothing", func(t *testing.T) {
 		fx := newPageFixture(t)
 		cu := &planOnce{entries: fx.entries}
 		ctx, cancel := context.WithCancel(context.Background())
@@ -354,7 +354,7 @@ func TestCatchUpPlanRetentionFollowsTheCallsOwnContext(t *testing.T) {
 		for _, e := range image.Candidates {
 			top = max(top, e.Candidate.Number)
 		}
-		require.EqualValues(t, 2, top, "the prefix is durable")
+		require.EqualValues(t, 1, top, "a page aborted in the middle is neither kept nor partly committed")
 	})
 	t.Run("a refusal of the data wins over a timeout in the same chain", func(t *testing.T) {
 		fx := newPageFixture(t)

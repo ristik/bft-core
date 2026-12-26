@@ -762,6 +762,12 @@ func (r *ExecutionRecovery) admitFetched(ctx context.Context, after shardnode.Bl
 			return fmt.Errorf("%w: peer suffix exceeds byte limit", ErrRecoveryBudget)
 		}
 	}
+	// The archive catch-up page is committed as one journal transaction (bft-core#1867):
+	// either the whole page is durable or none of it is. Every entry is still
+	// verified before anything is written. Other recovery paths keep the per-block
+	// write order, and the live path is unchanged.
+	batch := source == "archive_catchup"
+	var fetched []configuredprogress.FetchedJournalEntry
 	for _, e := range entries {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -771,34 +777,12 @@ func (r *ExecutionRecovery) admitFetched(ctx context.Context, after shardnode.Bl
 			return err
 		}
 		candidate := configuredprogress.JournalCandidate{Round: e.Round, Number: b.Number, ParentNumber: parent.Number, Hash: b.Hash, StateRoot: b.StateRoot, ParentHash: b.ParentHash, ParentState: e.ParentState, Raw: b.Raw, BlockSize: b.BlockSize, StateSize: b.StateSize, AuthorizingUC: e.AuthorizingUC, AuthorizingTR: e.AuthorizingTR}
-		if err := r.Store.PutHistoricalCertifiedJournalCandidate(ctx, r.Context, r.JournalLimits, candidate, e.ResultingUC, e.ResultingTR); err != nil {
-			if errors.Is(err, configuredprogress.ErrConflict) {
-				return fmt.Errorf("%w: peer candidate metadata conflicts with retained body %x: %v", ErrRecoveryUnavailable, b.Hash, err)
-			}
-			return fmt.Errorf("%w: retaining fetched body %x: %w", ErrRecoveryUnavailable, b.Hash, err)
+		if batch {
+			fetched = append(fetched, configuredprogress.FetchedJournalEntry{Candidate: candidate, ResultUC: e.ResultingUC, ResultTR: e.ResultingTR})
+		} else if err := r.retainFetched(ctx, candidate, e, advance); err != nil {
+			return err
 		}
-		if advance {
-			o, authErr := rootinput.AuthenticateHistoricalObservationV2(ctx, r.Context.Observation, e.ResultingUC, e.ResultingTR)
-			if authErr != nil {
-				return authErr
-			}
-			p, _, prepareErr := r.Store.PrepareObservation(ctx, r.Context, o)
-			if prepareErr != nil {
-				return fmt.Errorf("%w: preparing fetched certificate %x: %w", ErrRecoveryUnavailable, b.Hash, prepareErr)
-			}
-			release, gateErr := r.Gate.Hold(ctx, "journal-peer-admission")
-			if gateErr != nil {
-				return gateErr
-			}
-			_, _, gateErr = r.Store.CommitObservation(p)
-			release()
-			if gateErr != nil {
-				return fmt.Errorf("%w: admitting fetched certificate %x: %w", ErrRecoveryUnavailable, b.Hash, gateErr)
-			}
-		} else if err := r.Store.BackfillJournalObservation(ctx, r.Context, r.JournalLimits, e.ResultingUC, e.ResultingTR); err != nil {
-			return fmt.Errorf("%w: backfilling fetched certificate %x: %w", ErrRecoveryUnavailable, b.Hash, err)
-		}
-		if r.Log != nil {
+		if !batch && r.Log != nil {
 			r.Log.InfoContext(ctx, "certificate admitted", slog.String("source", source),
 				slog.String("block", fmt.Sprintf("%x", b.Hash)), slog.Uint64("height", b.Number),
 				slog.Uint64("round", e.ResultingUC.GetRoundNumber()), slog.Uint64("rootRound", e.ResultingUC.GetRootRoundNumber()))
@@ -821,6 +805,99 @@ func (r *ExecutionRecovery) admitFetched(ctx context.Context, after shardnode.Bl
 		if err != nil {
 			return err
 		}
+	}
+	if batch {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		commitErr := func() error {
+			if !advance {
+				return r.Store.CommitFetchedPage(ctx, r.Context, r.JournalLimits, fetched, advance)
+			}
+			release, gateErr := r.Gate.Hold(ctx, "journal-peer-admission")
+			if gateErr != nil {
+				return gateErr
+			}
+			defer release()
+			return r.Store.CommitFetchedPage(ctx, r.Context, r.JournalLimits, fetched, advance)
+		}()
+		if commitErr != nil {
+			if errors.Is(commitErr, configuredprogress.ErrConflict) {
+				return fmt.Errorf("%w: fetched page conflicts with retained journal: %w", ErrRecoveryUnavailable, commitErr)
+			}
+			return fmt.Errorf("%w: retaining fetched page: %w", ErrRecoveryUnavailable, commitErr)
+		}
+		if r.Log != nil {
+			for _, e := range entries {
+				b := e.Block
+				r.Log.InfoContext(ctx, "certificate admitted", slog.String("source", source),
+					slog.String("block", fmt.Sprintf("%x", b.Hash)), slog.Uint64("height", b.Number),
+					slog.Uint64("round", e.ResultingUC.GetRoundNumber()), slog.Uint64("rootRound", e.ResultingUC.GetRootRoundNumber()))
+			}
+		}
+	}
+	return nil
+}
+
+// fitJournalBytes cuts a page at the journal's remaining encoded byte budget
+// (#1867: a block body can be 8 MiB, so a count-only page can exceed the
+// journal's byte limit). It returns an empty slice when even the first entry
+// does not fit; the caller then asks the frontier for room.
+func (r *ExecutionRecovery) fitJournalBytes(entries []shardnode.JournalFetchEntry, target []byte) ([]shardnode.JournalFetchEntry, error) {
+	if r.JournalLimits.Bytes <= 0 || r.Store == nil {
+		return entries, nil
+	}
+	_, _, used, err := r.Store.JournalUsage()
+	if err != nil {
+		return nil, fmt.Errorf("%w: reading journal usage for target %x: %w", ErrRecoveryUnavailable, target, err)
+	}
+	budget := r.JournalLimits.Bytes - used
+	var total int64
+	for i, e := range entries {
+		b := e.Block
+		candidate := configuredprogress.JournalCandidate{Round: e.Round, Number: b.Number, ParentNumber: b.Number - 1, Hash: b.Hash, StateRoot: b.StateRoot, ParentHash: b.ParentHash, ParentState: e.ParentState, Raw: b.Raw, BlockSize: b.BlockSize, StateSize: b.StateSize, AuthorizingUC: e.AuthorizingUC, AuthorizingTR: e.AuthorizingTR}
+		size, sizeErr := configuredprogress.FetchedEntryBytes(candidate, e.ResultingUC, e.ResultingTR)
+		if sizeErr != nil {
+			// A malformed entry is left for the page's normal verification,
+			// which classifies and refuses it (and keeps a canceled call's plan).
+			return entries, nil
+		}
+		if total+size > budget {
+			return entries[:i], nil
+		}
+		total += size
+	}
+	return entries, nil
+}
+
+func (r *ExecutionRecovery) retainFetched(ctx context.Context, candidate configuredprogress.JournalCandidate, e shardnode.JournalFetchEntry, advance bool) error {
+	b := e.Block
+	if err := r.Store.PutHistoricalCertifiedJournalCandidate(ctx, r.Context, r.JournalLimits, candidate, e.ResultingUC, e.ResultingTR); err != nil {
+		if errors.Is(err, configuredprogress.ErrConflict) {
+			return fmt.Errorf("%w: peer candidate metadata conflicts with retained body %x: %v", ErrRecoveryUnavailable, b.Hash, err)
+		}
+		return fmt.Errorf("%w: retaining fetched body %x: %w", ErrRecoveryUnavailable, b.Hash, err)
+	}
+	if advance {
+		o, authErr := rootinput.AuthenticateHistoricalObservationV2(ctx, r.Context.Observation, e.ResultingUC, e.ResultingTR)
+		if authErr != nil {
+			return authErr
+		}
+		p, _, prepareErr := r.Store.PrepareObservation(ctx, r.Context, o)
+		if prepareErr != nil {
+			return fmt.Errorf("%w: preparing fetched certificate %x: %w", ErrRecoveryUnavailable, b.Hash, prepareErr)
+		}
+		release, gateErr := r.Gate.Hold(ctx, "journal-peer-admission")
+		if gateErr != nil {
+			return gateErr
+		}
+		_, _, gateErr = r.Store.CommitObservation(p)
+		release()
+		if gateErr != nil {
+			return fmt.Errorf("%w: admitting fetched certificate %x: %w", ErrRecoveryUnavailable, b.Hash, gateErr)
+		}
+	} else if err := r.Store.BackfillJournalObservation(ctx, r.Context, r.JournalLimits, e.ResultingUC, e.ResultingTR); err != nil {
+		return fmt.Errorf("%w: backfilling fetched certificate %x: %w", ErrRecoveryUnavailable, b.Hash, err)
 	}
 	return nil
 }
