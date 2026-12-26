@@ -118,10 +118,11 @@ func TestLeaderProposesOnTheHighQCOfTheCarriedTC(t *testing.T) {
 	require.Empty(t, s.leader.net.SentMessages(network.ProtocolRootProposal), "no proposal on an older parent")
 	require.Equal(t, before, s.leader.manager.pacemaker.GetCurrentRound(), "the leader has not moved on")
 
-	for _, p := range s.missed {
-		require.NoError(t, s.leader.manager.onProposalMsg(ctx, p))
-	}
-	require.NoError(t, s.leader.manager.onTimeoutMsg(ctx, recodeTimeout(t, s.next)))
+	// The first missed block is the certificate's high QC block. With it the recovery the vote started has nothing left to fetch: the
+	// leader takes the certificate and proposes, and the block of the round which timed out arrives too late.
+	require.NoError(t, s.leader.manager.onProposalMsg(ctx, s.missed[0]))
+	require.False(t, s.leader.manager.recovery.InRecovery())
+	require.ErrorContains(t, s.leader.manager.onProposalMsg(ctx, s.missed[1]), "stale proposal")
 	require.Equal(t, s.round+1, s.leader.manager.pacemaker.GetCurrentRound())
 	sent := s.leader.net.SentMessages(network.ProtocolRootProposal)
 	require.NotEmpty(t, sent, "the leader proposes")
