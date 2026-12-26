@@ -380,7 +380,8 @@ jobs:
           test -s "$raw"
           sudo PYTHONDONTWRITEBYTECODE=1 python3 deploy/testnet/redact_evidence.py "$gen" "$raw"
           if grep -q '^\[log withheld' "$raw"; then echo 'Governed log redaction failed' >&2; exit 1; fi
-          gzip -c "$raw" > "$RUNNER_TEMP/evidence-pos/governed-consensus.log.gz"
+          # The rehearsal creates the evidence directory as root.
+          gzip -c "$raw" | sudo tee "$RUNNER_TEMP/evidence-pos/governed-consensus.log.gz" >/dev/null
       - uses: actions/upload-artifact@v4
         if: always() && inputs.stages == ''
         with:
