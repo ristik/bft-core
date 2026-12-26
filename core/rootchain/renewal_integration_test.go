@@ -168,4 +168,16 @@ func Test_RenewalDoesNotLoopAgainstTheRealHandshake(t *testing.T) {
 		"a certificate this node has not seen renews the subscription even though it could not apply it")
 	require.Less(t, net.handshakes.Load(), before+3,
 		"and renewing on it does not restart the loop either")
+
+	// one handshake for each new certificate, and no more: what the root's limit for handshakes is made for
+	time.Sleep(100 * time.Millisecond)
+	before = net.handshakes.Load()
+	for i := range int64(10) {
+		next := response(7+uint64(i), 43+uint64(i))
+		currentPtr.Store(next)
+		net.received <- next
+		require.Eventually(t, func() bool { return net.handshakes.Load() > before+i }, 5*time.Second, time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	require.Equal(t, before+10, net.handshakes.Load())
 }

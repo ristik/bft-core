@@ -6,11 +6,17 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 )
 
-// A node's handshake is answered with the last certificate and everything it may have missed. A node sends a few when it starts, spaced by
-// seconds, and later one when it has heard nothing for a while, so it never comes near these limits.
+// A node's handshake is answered with the last certificate and everything it may have missed. A refused one may cost the node its
+// subscription, so the limits stay above what a node sends (core/shardnode):
+//   - A validator that submits nothing sends one for each new certificate, and a shard gets at most one certificate in a root round.
+//   - A start sends one, and five more in its first ten seconds while no certificate arrives. A switch of the roots brings four in that time,
+//     and becoming a validator one.
+//   - The others follow a silence of seconds.
 const (
-	handshakeBurst = 10
-	handshakeEvery = time.Second
+	shortestRootRound = 400 * time.Millisecond
+	handshakeEvery    = shortestRootRound / 2 // twice what the certificates need
+	handshakesOfStart = 1 + 5 + 4 + 1
+	handshakeBurst    = 2 * handshakesOfStart // a node may start again at once
 )
 
 // answerLimit bounds the handshakes answered per node: handshakeBurst at once, then one every handshakeEvery. The partition loop owns it.

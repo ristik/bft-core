@@ -27,7 +27,8 @@ import (
 const (
 	// earlyRequestTTL is how long a near-future request is held at most. Commits apply within a few root rounds.
 	earlyRequestTTL = 4 * time.Second
-	// earlyRequestsPerShard bounds the requests held for one shard, over its rounds (one per node and round).
+	// earlyRequestsPerShard bounds the requests held for one shard, over its rounds (one per node and round). A shard with more
+	// validators may have one of each held in every round (heldOrigin.members).
 	earlyRequestsPerShard = 32
 	// earlyRoundsPerShard bounds the distinct rounds held for one shard.
 	earlyRoundsPerShard = 2
@@ -69,6 +70,7 @@ type earlyEntry struct {
 // origin; a re-hold keeps it unchanged, so neither a later epoch nor a later deadline is ever stamped on an old request.
 type heldOrigin struct {
 	from      peer.ID // the host the request came from, empty when unknown
+	members   int     // the validators of the shard under the view that judged the request
 	deadline  time.Time
 	epoch     uint64
 	authority []byte // nil under the legacy dispatch
@@ -208,7 +210,7 @@ func (b *earlyRequests) holdOrigin(req *certification.BlockCertificationRequest,
 			return fmt.Errorf("%w: %d rounds of shard %s-%s", errEarlyFull, len(s.rounds), req.PartitionID, req.ShardID)
 		}
 	}
-	if s.len() >= earlyRequestsPerShard {
+	if s.len() >= max(earlyRequestsPerShard, earlyRoundsPerShard*o.members) {
 		return fmt.Errorf("%w: %d requests of shard %s-%s", errEarlyFull, s.len(), req.PartitionID, req.ShardID)
 	}
 	if set == nil {

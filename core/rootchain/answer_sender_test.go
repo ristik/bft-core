@@ -83,13 +83,13 @@ func TestHeldRequestKeepsItsSender(t *testing.T) {
 	b, from := newEarlyRequests(), generateNodeID(t)
 	req := &certification.BlockCertificationRequest{PartitionID: 1, NodeID: from.String(), InputRecord: &types.InputRecord{Version: 1, RoundNumber: 5}}
 	v := &Node{early: b, consensusManager: mockConsensusManager{}}
-	require.NoError(t, v.holdNearFuture(req, &heldOrigin{from: from}, 0, nil))
+	require.NoError(t, v.holdNearFuture(req, &heldOrigin{from: from}, 0, nil, 1))
 	held := b.take(1, types.ShardID{})
 	require.Len(t, held, 1)
 	require.Equal(t, from, held[0].origin.from)
 }
 
-// A starting node's handshakes are all answered; one that keeps sending them gets an answer a second.
+// A starting node's handshakes are all answered; one that keeps sending them gets one answer in handshakeEvery.
 func TestHandshakesAreAnsweredAtALimitedRate(t *testing.T) {
 	f := newAnswerFixture(t)
 	now := time.Now()
@@ -112,6 +112,32 @@ func TestHandshakesAreAnsweredAtALimitedRate(t *testing.T) {
 	now = now.Add(time.Minute)
 	require.True(t, f.node.handshakes.allow(generateNodeID(t)))
 	require.Len(t, f.node.handshakes.free, 1, "quiet nodes are forgotten")
+}
+
+// A validator that submits nothing gets every certificate of its shard, one in each root round: it renews its subscription with a handshake
+// for each (Test_RenewalDoesNotLoopAgainstTheRealHandshake counts them at the real node), and starts again twice on the way.
+func TestAValidatorThatSubmitsNothingGetsEveryCertificate(t *testing.T) {
+	for _, round := range []time.Duration{shortestRootRound, 480 * time.Millisecond, 800 * time.Millisecond} {
+		t.Run(round.String(), func(t *testing.T) {
+			f := newAnswerFixture(t)
+			now := time.Now()
+			f.node.handshakes.now = func() time.Time { return now }
+			require.NoError(t, f.handshake(f.validator))
+			for i := range int(10 * time.Minute / round) {
+				now = now.Add(round)
+				if i == 100 || i == 102 {
+					for range handshakesOfStart {
+						require.NoError(t, f.handshake(f.validator))
+					}
+				}
+				before := len(f.answers)
+				f.node.subscription.Send(t.Context(), &f.last)
+				f.node.subscription.sending.Wait()
+				require.Len(t, f.answers, before+1, "certificate %d", i)
+				require.NoError(t, f.handshake(f.validator), "certificate %d", i)
+			}
+		})
+	}
 }
 
 func TestShardValidatorsFollowTheSource(t *testing.T) {

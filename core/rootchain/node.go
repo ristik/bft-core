@@ -453,7 +453,7 @@ func (v *Node) admitRequest(ctx context.Context, req *certification.BlockCertifi
 	}
 	if err != nil {
 		if legacyNearFuture(si, req) {
-			herr := v.holdNearFuture(req, origin, snapshot, nil)
+			herr := v.holdNearFuture(req, origin, snapshot, nil, si.MemberCount())
 			if herr == nil {
 				v.traceRequest(ctx, req, "held", slog.Uint64("expectedRound", si.TR.Round))
 				v.log.DebugContext(ctx, fmt.Sprintf("holding the request of round %d until the commit of round %d applies", req.IRRound(), si.TR.Round),
@@ -584,17 +584,18 @@ var errHeldAcrossActivation = errors.New("held near-future request crosses a roo
 // holdNearFuture holds an authentic request for the round after the expected one. A new hold takes its origin from the validation that
 // judged it: the epoch installed when the admission started (it must still be installed now) and the root authority of the view. A
 // re-hold of a replayed request keeps its first origin unchanged and must still match it.
-func (v *Node) holdNearFuture(req *certification.BlockCertificationRequest, origin *heldOrigin, snapshot uint64, authority []byte) error {
+func (v *Node) holdNearFuture(req *certification.BlockCertificationRequest, origin *heldOrigin, snapshot uint64, authority []byte, members int) error {
 	if now := v.rootEpoch(); now != snapshot {
 		return fmt.Errorf("%w: root epoch %d installed during the validation in epoch %d", errHeldAcrossActivation, now, snapshot)
 	}
+	origin.members = members
 	if origin.replay {
 		if err := v.fenceReplay(origin, snapshot, authority); err != nil {
 			return err
 		}
 		return v.early.holdOrigin(req, origin)
 	}
-	fresh := &heldOrigin{from: origin.from, deadline: origin.deadline, epoch: snapshot, authority: bytes.Clone(authority)}
+	fresh := &heldOrigin{from: origin.from, members: members, deadline: origin.deadline, epoch: snapshot, authority: bytes.Clone(authority)}
 	return v.early.holdOrigin(req, fresh)
 }
 
@@ -741,7 +742,7 @@ func (v *Node) collectUnderView(ctx context.Context, req *certification.BlockCer
 	if err != nil && errors.Is(err, storage.ErrStaleRequestContext) && req.IRRound() == view.ExpectedTR().Round+1 {
 		// ValidRequest compares the round only after membership, signature and shard passed under this view: the request is
 		// authentic and exactly one round ahead. It is counted for nothing until it is admitted under the committed context.
-		herr := v.holdNearFuture(req, origin, snapshot, viewAuthority(view))
+		herr := v.holdNearFuture(req, origin, snapshot, viewAuthority(view), view.MemberCount())
 		if herr == nil {
 			v.traceRequestView(ctx, req, view, "held", origin.replay)
 			return nil
