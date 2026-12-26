@@ -732,7 +732,12 @@ func (x *BlockStore) logHandoffOutcome(root *ExecutedBlock) {
 
 // Add adds new round state to pipeline and returns the new state root hash a.k.a. execStateID
 func (x *BlockStore) Add(block *rctypes.BlockData, verifier IRChangeReqVerifier) ([]byte, error) {
-	return x.add(block, verifier, nil)
+	return x.add(block, verifier, nil, nil)
+}
+
+// AddTimed is Add that tells the caller when the block is written: writing is called before the write and the function it returns after it.
+func (x *BlockStore) AddTimed(block *rctypes.BlockData, verifier IRChangeReqVerifier, writing func() func()) ([]byte, error) {
+	return x.add(block, verifier, nil, writing)
 }
 
 // AddReplay attaches a certificate already known when installing the
@@ -744,10 +749,10 @@ func (x *BlockStore) AddReplay(block *rctypes.BlockData, verifier IRChangeReqVer
 	if own != nil && own.GetRound() == block.GetRound() {
 		cert = own
 	}
-	return x.add(block, verifier, cert)
+	return x.add(block, verifier, cert, nil)
 }
 
-func (x *BlockStore) add(block *rctypes.BlockData, verifier IRChangeReqVerifier, cert *rctypes.QuorumCert) ([]byte, error) {
+func (x *BlockStore) add(block *rctypes.BlockData, verifier IRChangeReqVerifier, cert *rctypes.QuorumCert, writing func() func()) ([]byte, error) {
 	if block == nil || block.Payload == nil {
 		return nil, errors.New("missing block or payload")
 	}
@@ -899,6 +904,9 @@ func (x *BlockStore) add(block *rctypes.BlockData, verifier IRChangeReqVerifier,
 		exeBlock.Qc = cert
 	}
 	// append new block
+	if writing != nil {
+		defer writing()()
+	}
 	if err = x.tree().Add(exeBlock); err != nil {
 		return nil, fmt.Errorf("adding block to the tree: %w", err)
 	}

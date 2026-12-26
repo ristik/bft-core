@@ -11,6 +11,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peerstore"
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/handshake"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/internal/testutils/observability"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -81,4 +82,12 @@ func TestRootConsensusNetworkOriginsAndVoteFrameLimit(t *testing.T) {
 	in.originsMu.Lock()
 	require.Empty(t, in.origins, "nothing is kept for a refused frame")
 	in.originsMu.Unlock()
+}
+
+// A node's message to itself can be a value of an unhashable type: it has no origin, and asking for one must not panic.
+func TestTakeOriginOfAValueMessage(t *testing.T) {
+	n := &LibP2PNetwork{}
+	n.TrackOrigins()
+	_, _, ok := n.TakeOrigin(handshake.Handshake{ShardID: types.ShardID{}})
+	require.False(t, ok)
 }

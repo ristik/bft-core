@@ -39,6 +39,7 @@ type activationCatchUp struct {
 	epoch uint64    // the installed root epoch being caught up with, zero when none
 	next  time.Time // when the next catch-up handshake is due
 	sent  int       // catch-up handshakes sent for epoch
+	since time.Time // when the installation was first seen, for the slow step's log line
 }
 
 // activationBackoff is the delay after the n-th catch-up handshake of an epoch: activationHandshakeEvery doubled per handshake, capped at
@@ -72,7 +73,7 @@ func (c *BFTClient) catchUpActivation(ctx context.Context, now time.Time) {
 		return
 	}
 	if c.activation.epoch != installed {
-		c.activation = activationCatchUp{epoch: installed, next: now} // a (further) activation: the first catch-up is immediate
+		c.activation = activationCatchUp{epoch: installed, next: now, since: now} // a (further) activation: the first catch-up is immediate
 		if c.log != nil {
 			c.log.InfoContext(ctx, "root epoch installed beyond the held certificate: asking its roots for the new epoch's certificate",
 				slog.Uint64("installedRootEpoch", installed), slog.Uint64("heldRootEpoch", held))

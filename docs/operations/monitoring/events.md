@@ -63,3 +63,20 @@ Severity is the level the line is logged at.
 The validator lifecycle, in order: `vr.identity.applied` (applied), `vr.identity.admitted`, `vr.intent.derived` (elected), `vr.member.possession`,
 `vr.member.ready` (ready), `vr.member.staged`, `root.epoch.switch` (joined), `shard.handoff.activated` and `vr.identity.active` (active),
 `vr.identity.exit_requested`, `exit.retirement.*` and `vr.identity.exited` (exit), `vr.identity.parked` (parked).
+
+## Slow steps
+
+A step that takes more than 200 ms is logged once, at info level, with the message `slow step`; faster steps log nothing. It is a measurement, not
+an event, so it carries no `event` key. `step` is `proposal` (a root handles a proposal), `proposalBuild` (a leader goes from the certificate to the
+sent proposal), `epochSwitch` (a root changes to the next epoch) or `certificate` (a shard node goes from a certificate to the sent block and
+certification request). `totalMs` is `queuedMs`, plus each phase's `<phase>Ms` (for example `executeMs`, `blockStoreMs`, `operatorLockMs`,
+`buildBlockMs`, `awaitBlockMs`), plus `restMs`, the time no phase accounts for. `queuedMs` is how long the message waited before it was handled (zero for a node's message to itself); for
+`epochSwitch` it is the time since this root saw the handoff committed. A phase inside another is not counted twice. The shard node's intended waits
+(block interval, certified block spacing) show in their phases but do not make a step slow. A `certificate` line may add `afterActivationMs`, the time since the node
+saw the certificate's root epoch installed.
+
+An `epochSwitch` line also says how the root got there, counted from the handoff being final at this root: `finalToOwnSignatureMs` (it signed
+the next trust-base entry), `finalToCertificateMs` (it held a certificate with enough signatures; `certificateFrom` is `ownCollection`,
+`proposal`, `timeoutVote`, `recovery`, `askedPeer` or `other`) and `finalToSwitchStartMs`. `unfinishedProposalSends` is how many of its
+proposals to peers were still being sent when the switch began, `oldestProposalSendMs` how long the oldest of them had run, and
+`cancelledProposalSends` how many the switch cancelled.

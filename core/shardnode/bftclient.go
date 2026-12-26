@@ -23,6 +23,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/handshake"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
+	"github.com/unicitynetwork/bft-core/core/steptrace"
 	"github.com/unicitynetwork/bft-core/core/trustbase/store"
 	"github.com/unicitynetwork/bft-core/monitoring"
 )
@@ -174,6 +175,9 @@ type BFTClient struct {
 	health         *Health  // optional; nil-safe, see health.go
 
 	observeCertification func(certifiedExecutionParent) // set by Node when the signing interval is enabled
+
+	// arrivals is when each response of the delivery in progress was queued, for the slow step's log line; Run alone touches it
+	arrivals map[any]time.Time
 
 	admissionFactory     CertificateAdmissionFactory
 	admissionGate        FinalityBoundary
@@ -648,6 +652,9 @@ func (c *BFTClient) Run(ctx context.Context) error {
 		}()
 	}
 
+	if times, ok := c.net.(originTimes); ok {
+		times.TrackOrigins()
+	}
 	c.wasFollower = c.isFollower()
 	if err := c.initialHandshake(ctx); err != nil {
 		return fmt.Errorf("initial handshake: %w", err)
@@ -689,6 +696,7 @@ func (c *BFTClient) Run(ctx context.Context) error {
 			c.logLoopTiming(ctx, queued, loopTiming{idle: pickedUp.Sub(busyEnd), backlog: backlog, batch: len(batch), coalesce: coalesced, handle: time.Since(handleStart)})
 		}
 		stopReader()
+		clear(c.arrivals)
 		busyEnd = time.Now()
 		return closed
 	}
@@ -1176,7 +1184,14 @@ func (c *BFTClient) coalesceFrom(ctx context.Context, first any, received *recei
 		queued = append(queued, entry)
 	}
 	appendMessage := func(message any) {
+		arrived := c.takeArrival(message)
 		message = c.ingestTrustBaseUpdates(ctx, message) // the authority update first, then the certificate under it
+		if cr, ok := message.(*certification.CertificationResponse); ok && !arrived.IsZero() {
+			if c.arrivals == nil {
+				c.arrivals = make(map[any]time.Time)
+			}
+			c.arrivals[cr] = arrived
+		}
 		entry := queuedCertificationMessage{message: message}
 		cr, ok := message.(*certification.CertificationResponse)
 		if ok && cr != nil {
@@ -1441,6 +1456,11 @@ func (c *BFTClient) handleCertificationResponse(ctx context.Context, cr *certifi
 	if cr == nil {
 		return errors.New("nil certification response")
 	}
+	ctx, logStep := beginCertificateStep(ctx, c.log, c.arrivals[cr], func() []slog.Attr { return c.certificateStepAttrs(cr) })
+	defer logStep()
+	trace := steptrace.From(ctx)
+	endVerify := trace.Phase("verifyCertificate")
+	defer endVerify() // for the returns before the phase is left below
 	c.mu.Lock()
 	admission := c.admission
 	profile2 := c.profile2
@@ -1517,6 +1537,8 @@ func (c *BFTClient) handleCertificationResponse(ctx context.Context, cr *certifi
 		if cr.Partition != c.partitionID || !cr.Shard.Equal(c.shardID) {
 			return fmt.Errorf("certification response for wrong shard %s-%s", cr.Partition, cr.Shard)
 		}
+		endVerify()
+		defer trace.Phase("admission")()
 		return admission.Submit(ctx, &cr.UC, &cr.Technical)
 	}
 
@@ -1548,6 +1570,8 @@ func (c *BFTClient) handleCertificationResponse(ctx context.Context, cr *certifi
 		return fmt.Errorf("verifying unicity certificate: %w", err)
 	}
 
+	endVerify()
+	defer trace.Phase("classify")()
 	c.mu.Lock()
 	prevLUC := c.luc
 	class, err := c.classifyUC(prevLUC, &cr.UC)
@@ -1633,12 +1657,16 @@ func (c *BFTClient) handleCertificationResponse(ctx context.Context, cr *certifi
 	driver := c.driver
 	c.mu.Unlock()
 
+	endRound := trace.Phase("round")
 	err = driver.HandleCertificate(ctx, &cr.UC, &cr.Technical)
+	endRound()
 
 	// Renew before returning. Only a certificate carrying something this node had not already
 	// observed counts: a retry of one it has is not progress, and treating it as progress is what
 	// let a failing application drive a handshake loop.
+	endRenew := trace.Phase("subscriptionRenew")
 	c.renewSubscriptionIfIdle(ctx, &cr.UC, !retryOfFailedApply, 1)
+	endRenew()
 
 	// Record whether this certificate was actually applied, separately from having been observed.
 	// This is the whole of the applied-versus-observed split at this layer: on failure the

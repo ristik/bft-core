@@ -18,6 +18,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
+	"github.com/unicitynetwork/bft-core/core/steptrace"
 )
 
 // Node is a fully wired shard node: a BFTClient (root-chain protocol) and a
@@ -442,7 +443,10 @@ func (p *persistingDriver) HandleCertificate(ctx context.Context, uc *types.Unic
 	if p.store == nil {
 		return nil
 	}
-	if err := p.store.SaveLUC(uc); err != nil {
+	endSave := steptrace.From(ctx).Phase("certificateStore")
+	err := p.store.SaveLUC(uc)
+	endSave()
+	if err != nil {
 		return fmt.Errorf("persisting certificate: %w", err)
 	}
 	return nil

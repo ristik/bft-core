@@ -782,7 +782,7 @@ func TestInProcessSwitchAccountsForEveryManagerField(t *testing.T) {
 		// and so does a resume cross-check that has not completed (#1611): it is the temporary fence of the process start, it compares with
 		// whatever epoch is installed when a peer answers, so an in-process switch moves it along instead of ending it
 		"resume",
-		"switchPublished", "rules", "upgrades", "log", "tracer", "deferredReady", "admitted", "vr", "vrRecordsForRound",
+		"switchPublished", "rules", "step", "arrived", "handover", "sends", "upgrades", "log", "tracer", "deferredReady", "admitted", "vr", "vrRecordsForRound",
 		// the clock measurements of other roots are per-process, keyed by author and dropped by age: a clock is not an epoch's
 		"clockOffsets",
 		"mon", "votesMissed", "proposals", "roundTimeout", "unheard", "handoffRefusedCnt", "handoffStallCnt", "stallNotes", "handoffTrial", "handoffSource", "memberOverride", "leaderCnt", "execMsgCnt", "execMsgDur", "voteCnt", "proposedCR", "qcSize", "qcVoters", "susVotes", "recoveryReq", "frontierFault", "addBlockDur", "withheldCerts",
