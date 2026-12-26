@@ -598,7 +598,7 @@ class GenerationGateway(unittest.TestCase):
             with mock.patch.dict('os.environ', {}, clear=True):
                 self.assertEqual(checkpoint_live_gate.require_private_gateway(gen), '127.0.0.1:9545')
                 self.assertEqual(os.environ['TN_PUBLIC_RPC'], '127.0.0.1:9545')   # the tools a stage spawns read this
-                self.assertEqual(rehearse.PUBLIC_RPC, '127.0.0.1:9545')          # rpc() reads its host at call time, not at import
+                self.assertFalse(hasattr(rehearse, 'PUBLIC_RPC'), 'the rehearsal has no host default at import')
                 self.assertEqual(rehearse.Rehearsal.rpc.__defaults__, (None,))
 
     def test_an_environment_naming_another_gateway_is_refused_not_overridden(self):
@@ -613,8 +613,7 @@ class GenerationGateway(unittest.TestCase):
                 self.assertEqual(checkpoint_live_gate.require_private_gateway(gen), '127.0.0.1:9545')
 
     def test_the_cli_instance_gets_the_gateway_not_an_imported_copy(self):
-        # the CLI runs rehearse.py as __main__: `import rehearse; rehearse.PUBLIC_RPC = ...` never reaches that instance, so the gateway is bound to
-        # the instance the stage is dispatched to as well
+        # the gateway is bound to the instance the stage is dispatched to, not to an imported module
         import rehearse, tempfile
         class Instance:
             rpc_host = '127.0.0.1:8545'
@@ -642,6 +641,81 @@ class GenerationGateway(unittest.TestCase):
         # cp-fresh-identity prepares a validator (joiner.prepare) before its first expectation: the guard runs ahead of it
         body = source[source.index('def cp_fresh_identity'):]
         self.assertLess(body.index('refuse_unless_private(r)'), body.index('joiner_lib.prepare('))
+
+
+class PublishedEndpoints(unittest.TestCase):
+    """Every tool acting on a generation derives its own published ports and refuses a missing port or another network's address."""
+
+    def generation(self, directory, rpc=9545, faucet=9088, prometheus=10090):
+        import rehearse
+        gen = pathlib.Path(directory) / 'tn-x'
+        gen.mkdir()
+        (gen / 'manifest.json').write_text(json.dumps({'validators': 1, 'chain_id': 1, 'genesis_hash': '0x' + '00' * 32}))
+        (gen / 'compose.yaml').write_text(json.dumps({'name': 'tn-x', 'services': {
+            'rpc': {'ports': [f'127.0.0.1:{rpc}:8545']},
+            'faucet': {'ports': [f'127.0.0.1:{faucet}:8080']},
+            'prometheus': {'ports': [f'127.0.0.1:{prometheus}:9090']},
+        }}))
+        return gen
+
+    def test_offset_generation_uses_its_own_ports_without_environment(self):
+        import generation_ports
+        import observe
+        import rehearse
+        with tempfile.TemporaryDirectory() as d:
+            gen = self.generation(d)
+            with mock.patch.dict('os.environ', {}, clear=True):
+                self.assertEqual(generation_ports.resolve(gen, ('rpc', 'faucet', 'prometheus')),
+                                 {'rpc': '127.0.0.1:9545', 'faucet': '127.0.0.1:9088', 'prometheus': '127.0.0.1:10090'})
+                r = rehearse.Rehearsal(gen, pathlib.Path(d) / 'ev', 'cast')
+                self.addCleanup(r.log.close)
+                self.assertEqual((r.rpc_host, r.faucet), ('127.0.0.1:9545', '127.0.0.1:9088'))
+                seen = []
+                def get(host, path, body=None, timeout=10, headers=None):
+                    seen.append((host, path))
+                    return 200, '{"result":"0x7"}'
+                with mock.patch.object(observe, 'get', get), mock.patch('compose_guard.run', return_value=mock.Mock(stdout='')), \
+                        mock.patch.object(observe.shutil, 'disk_usage', return_value=mock.Mock(used=1, total=10)), \
+                        mock.patch.object(observe.subprocess, 'run', return_value=mock.Mock(stdout='')):
+                    sample = observe.collect(gen, type('T', (), {'entities': []})())
+                self.assertEqual(sample['gateway']['block'], 7)
+                self.assertIn(('127.0.0.1:9545', '/healthz'), seen)
+                self.assertIn(('127.0.0.1:9088', '/healthz'), seen)
+
+    def test_environment_naming_another_network_is_refused(self):
+        import generation_ports
+        import rehearse
+        with tempfile.TemporaryDirectory() as d:
+            gen = self.generation(d)
+            with mock.patch.dict('os.environ', {'TN_PUBLIC_RPC': '127.0.0.1:8545'}, clear=True):
+                with self.assertRaisesRegex(RuntimeError, 'own gateway'):
+                    generation_ports.resolve_port(gen, 'rpc')
+                with self.assertRaisesRegex(RuntimeError, 'own gateway'):
+                    rehearse.Rehearsal(gen, pathlib.Path(d) / 'ev', 'cast')
+            with mock.patch.dict('os.environ', {'TN_FAUCET': '127.0.0.1:8088'}, clear=True):
+                with self.assertRaisesRegex(RuntimeError, 'own faucet'):
+                    generation_ports.resolve_port(gen, 'faucet')
+            with mock.patch.dict('os.environ', {'TN_PUBLIC_RPC': 'http://127.0.0.1:9545/',
+                                                 'TN_FAUCET': '127.0.0.1:9088'}, clear=True):
+                self.assertEqual(generation_ports.resolve(gen), {'rpc': '127.0.0.1:9545', 'faucet': '127.0.0.1:9088'})
+
+    def test_generation_without_published_ports_stops_with_the_message(self):
+        import generation_ports
+        import rehearse
+        with tempfile.TemporaryDirectory() as d:
+            gen = pathlib.Path(d) / 'tn-none'
+            gen.mkdir()
+            (gen / 'manifest.json').write_text(json.dumps({'validators': 1, 'chain_id': 1, 'genesis_hash': '0x' + '00' * 32}))
+            (gen / 'compose.yaml').write_text(json.dumps({'name': 'tn-none', 'services': {}}))
+            with mock.patch.dict('os.environ', {}, clear=True):
+                with self.assertRaisesRegex(RuntimeError, 'publishes 0 JSON-RPC gateway ports'):
+                    generation_ports.resolve_port(gen, 'rpc')
+                with self.assertRaisesRegex(RuntimeError, 'publishes 0 JSON-RPC gateway ports'):
+                    rehearse.Rehearsal(gen, pathlib.Path(d) / 'ev', 'cast')
+            missing = pathlib.Path(d) / 'tn-missing'
+            missing.mkdir()
+            with self.assertRaisesRegex(RuntimeError, 'cannot be derived'):
+                generation_ports.resolve_port(missing, 'rpc')
 
 
 class TheDispatchPreflight(unittest.TestCase):

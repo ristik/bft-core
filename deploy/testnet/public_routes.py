@@ -38,6 +38,8 @@ import sys
 import tempfile
 from pathlib import Path, PurePosixPath
 
+import generation_ports
+
 # A wallet page fires its reads in parallel (a plan's return: about fifteen eth_getCode at once, then eth_getBlockByNumber; the aggregator and
 # trust-base calls likewise), so the routes admit a burst of 60 from one address, as the gateway does (gateway.RPC_LIMIT, AGG_LIMIT), and many
 # requests at once: /rpc 32 (20 parallel calls from one page all pass; the gateway holds gateway.SOCKETS), the other routes on tn_conn 16.
@@ -67,8 +69,10 @@ def loopback_port(compose, service, container_port):
 
 def upstreams(gen):
     """{'rpc', 'faucet'}: the loopback ports of GEN's compose file."""
-    compose = json.loads((gen / 'compose.yaml').read_text())
-    return {'rpc': loopback_port(compose, 'rpc', 8545), 'faucet': loopback_port(compose, 'faucet', 8080)}
+    try:
+        return {service: int(generation_ports.resolve_port(gen, service).rsplit(':', 1)[1]) for service in ('rpc', 'faucet')}
+    except RuntimeError as error:
+        raise SystemExit(str(error))
 
 
 def routes(ports, web_root, generation, chain_id):

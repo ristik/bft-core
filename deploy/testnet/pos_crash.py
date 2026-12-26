@@ -167,7 +167,7 @@ def scenario(r, tag, parts, epoch):
             return count if count == r.view(deployment['custody'], 'recordCursor()(uint64)')[0] else None
 
         r.expect(r.wait('the custody has applied every root record', lambda: applied() is not None, 300), 'recordCursor equals recordCount after the crash', str(applied()))
-        r.wait('the public gateway is healthy again', lambda: r.http(sys.modules[type(r).__module__].PUBLIC_RPC, 'GET', '/healthz')[0] == 200, 180)
+        r.wait('the public gateway is healthy again', lambda: r.http(r.rpc_host, 'GET', '/healthz')[0] == 200, 180)
         gateway = json.loads(r.send_via_gateway('0x' + '66' * 20))
         r.expect(gateway['status'] == '0x1', f'a transaction through the public gateway succeeds after entity {i} was crashed', gateway['transactionHash'])
         for j in range(1, r.n + 1):
