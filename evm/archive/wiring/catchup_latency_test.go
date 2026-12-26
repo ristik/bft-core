@@ -25,11 +25,13 @@ import (
 )
 
 // latencyHost delays a client's archive exchanges in process, as a WAN link would: one round trip to open a stream (protocol negotiation)
-// and one from the request to the first byte of its answer. Bandwidth is not limited. exchanges counts the archive streams opened.
+// and one from the request to the first byte of its answer. Bandwidth is not limited. exchanges counts the archive streams opened;
+// simulated accumulates the link delay it waited (not the machine's own CPU time), for checks that must not depend on machine speed.
 type latencyHost struct {
 	shardnode.EvidenceHost
 	rtt       time.Duration
 	exchanges *atomic.Int64
+	simulated *atomic.Int64
 }
 
 func (h latencyHost) CreateStream(ctx context.Context, id peer.ID, protocolID string) (libp2pnetwork.Stream, error) {
@@ -39,19 +41,23 @@ func (h latencyHost) CreateStream(ctx context.Context, id peer.ID, protocolID st
 	if err := sleepCtx(ctx, h.rtt); err != nil {
 		return nil, err
 	}
+	if h.simulated != nil {
+		h.simulated.Add(int64(h.rtt))
+	}
 	s, err := h.EvidenceHost.CreateStream(ctx, id, protocolID)
 	if err != nil {
 		return nil, err
 	}
-	return &latencyStream{Stream: s, rtt: h.rtt}, nil
+	return &latencyStream{Stream: s, rtt: h.rtt, simulated: h.simulated}, nil
 }
 
 type latencyStream struct {
 	libp2pnetwork.Stream
-	rtt      time.Duration
-	mu       sync.Mutex
-	written  bool
-	deadline time.Time
+	rtt       time.Duration
+	simulated *atomic.Int64
+	mu        sync.Mutex
+	written   bool
+	deadline  time.Time
 }
 
 func (s *latencyStream) SetDeadline(t time.Time) error {
@@ -68,6 +74,16 @@ func (s *latencyStream) Write(p []byte) (int, error) {
 	return s.Stream.Write(p)
 }
 
+func (s *latencyStream) wait(wait time.Duration) {
+	if wait <= 0 {
+		return
+	}
+	time.Sleep(wait)
+	if s.simulated != nil {
+		s.simulated.Add(int64(wait))
+	}
+}
+
 func (s *latencyStream) Read(p []byte) (int, error) {
 	s.mu.Lock()
 	wait, deadline := s.written, s.deadline
@@ -76,10 +92,10 @@ func (s *latencyStream) Read(p []byte) (int, error) {
 	if wait && s.rtt > 0 {
 		if !deadline.IsZero() && time.Until(deadline) < s.rtt {
 			// the answer would arrive after the stream's deadline, as on a real link
-			time.Sleep(time.Until(deadline))
+			s.wait(time.Until(deadline))
 			return 0, os.ErrDeadlineExceeded
 		}
-		time.Sleep(s.rtt)
+		s.wait(s.rtt)
 	}
 	return s.Stream.Read(p)
 }
