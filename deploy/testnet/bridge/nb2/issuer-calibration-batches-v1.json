@@ -8,10 +8,65 @@
         "maxCalls": 1024,
         "maxReplacementsPerNonce": 2,
         "maxRunCalls": 604,
-        "ordinaryAttempts": 0,
+        "ordinaryAttempts": 1,
         "reserveSegments": 256,
         "settlementRetries": 2
       },
+      "ordinaryRanges": [
+        {
+          "execution": "3401988",
+          "maxEvidenceBytes": 56000,
+          "maxGaps": "0",
+          "maxGas": "5502522",
+          "maxOperations": 2,
+          "maxSignedBytes": 56400
+        }
+      ],
+      "ordinaryWork": [
+        {
+          "calls": [
+            {
+              "afterGas": 163903,
+              "childGas": 2980195,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 3653
+            },
+            {
+              "afterGas": 142,
+              "childGas": 2581,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 5
+            },
+            {
+              "afterGas": 315,
+              "childGas": 2581,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 5
+            },
+            {
+              "afterGas": 181,
+              "childGas": 25674,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 5
+            },
+            {
+              "afterGas": 117,
+              "childGas": 581,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 5
+            },
+            {
+              "afterGas": 412,
+              "childGas": 581,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 5
+            }
+          ],
+          "coldGas": 143200,
+          "memoryWords": 1788,
+          "ownGas": 21502
+        }
+      ],
       "payoutLogs": [
         {
           "dataLength": 32,
@@ -2113,10 +2168,65 @@
         "maxCalls": 1024,
         "maxReplacementsPerNonce": 2,
         "maxRunCalls": 604,
-        "ordinaryAttempts": 0,
+        "ordinaryAttempts": 1,
         "reserveSegments": 256,
         "settlementRetries": 2
       },
+      "ordinaryRanges": [
+        {
+          "execution": "3399248",
+          "maxEvidenceBytes": 56000,
+          "maxGaps": "0",
+          "maxGas": "5499234",
+          "maxOperations": 2,
+          "maxSignedBytes": 56400
+        }
+      ],
+      "ordinaryWork": [
+        {
+          "calls": [
+            {
+              "afterGas": 164600,
+              "childGas": 2977180,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 3648
+            },
+            {
+              "afterGas": 142,
+              "childGas": 2515,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 5
+            },
+            {
+              "afterGas": 315,
+              "childGas": 2515,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 5
+            },
+            {
+              "afterGas": 181,
+              "childGas": 25608,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 5
+            },
+            {
+              "afterGas": 117,
+              "childGas": 515,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 5
+            },
+            {
+              "afterGas": 412,
+              "childGas": 515,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 5
+            }
+          ],
+          "coldGas": 143200,
+          "memoryWords": 1785,
+          "ownGas": 21493
+        }
+      ],
       "payoutLogs": [
         {
           "dataLength": 32,

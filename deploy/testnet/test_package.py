@@ -3663,6 +3663,17 @@ class NB2Release(unittest.TestCase):
             ranges = measurements[template]['ranges']
             self.assertEqual(ranges[:len(baseline)], baseline)
             self.assertTrue(any(r['max']['operations'] == 16 and r['minReceiptBytes'] == 1 for r in ranges))
+            self.assertEqual(measurements[template]['bounds']['ordinaryAttempts'], 1)
+            self.assertEqual(measurements[template]['ordinaryRanges'], batches['measurements'][template]['ordinaryRanges'])
+            self.assertNotIn('ordinaryWork', measurements[template])
+        row = batches['measurements']['FixedSupplyToken']['ordinaryRanges'][0]
+        for field, invalid in [('maxGas', '16777217'), ('maxGas', '5000000'), ('maxSignedBytes', 56196),
+                               ('execution', '1'), ('maxGaps', '1')]:
+            original = row[field]
+            row[field] = invalid
+            with self.assertRaises(SystemExit):
+                publish_admission.verify_issuer_measurements(batches, batches['scope'], ingress)
+            row[field] = original
 
     def test_v2_native_release_binds_exact_review_and_block_profile(self):
         import importlib.util
@@ -3739,7 +3750,7 @@ class NB2Release(unittest.TestCase):
             self.assertFalse(m.b1_admission.valid_bounds({**bounds, 'settlementRetries': True}, False))
             wuct_bounds = {**bounds, 'assetClass': 'erc20-exact', 'advanceBatch': 3}
             self.assertTrue(m.b1_admission.valid_bounds(wuct_bounds, True))
-            for change in ({'ordinaryAttempts': 1}, {'advanceBatch': 4}, {'maxRunCalls': 605}):
+            for change in ({'ordinaryAttempts': 2}, {'advanceBatch': 4}, {'maxRunCalls': 605}):
                 self.assertFalse(m.b1_admission.valid_bounds({**wuct_bounds, **change}, True))
             for bad_release in ({**provisional, 'realValueAuthorized': True}, {**provisional, 'fundingQualified': 0}):
                 with self.assertRaisesRegex(SystemExit, 'funding-disabled v2'):

@@ -114,7 +114,10 @@ token and its factory activation from certified data.
 
 For the batch planner, use `issuer-calibration-batches-v1.json`, its reviewed
 SHA-256 and a distinct output path. The current generation can publish this
-profile if its finalized factory, execution and receipt pins match. Keep both
+profile if its finalized factory, execution and receipt pins match. This profile
+allows one ordinary return for a mint and burn with no sealed gaps and at most
+56,000 evidence bytes. The recovery schedule still covers 256 future seals.
+Keep both
 profile files available with their digests. A wallet opened under the original
 profile can finish its saved returns with a wallet release that supports both
 planners. Open a separate wallet against the new profile to use its batch quotes.
@@ -157,7 +160,7 @@ and return, then checks the second handoff and restarts at epoch 3.
 For manual setup or restore of a native v2 test-only wallet, pass
 `--release-sha256 HEX` to `init` or `resume`. Use the 64 lowercase hex
 characters published by the operator for the exact `nb2-release.json`.
-[Reference wallet guide](https://github.com/ristik/native-bridge-plugins/blob/e2ccfc84dc4527290e3e6f24e1bbae3053cb5d83/docs/nb2-wallet-guide.md)
+[Reference wallet guide](https://github.com/ristik/native-bridge-plugins/blob/dd15981bb36d9806d3ea13620942399f00259d73/docs/nb2-wallet-guide.md)
 
 ## Shared files
 
