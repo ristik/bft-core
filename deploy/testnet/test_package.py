@@ -1183,6 +1183,19 @@ class Aggregator(unittest.TestCase):
             with self.subTest(result=result), self.assertRaisesRegex(ValueError, 'get_block_height'):
                 probe.check_height({'result': result})
 
+    def test_live_validation_refuses_another_generation_before_a_request(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('validate_aggregator', generate.HERE/'validate-aggregator.py')
+        probe = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(probe)
+        with tempfile.TemporaryDirectory() as d:
+            gen = Path(d) / 'tn-x'
+            gen.mkdir()
+            (gen / 'compose.yaml').write_text(json.dumps({'name': 'tn-x', 'services': {'rpc': {'ports': ['127.0.0.1:9545:8545']}}}))
+            with patch.dict('os.environ', {}, clear=True), patch('urllib.request.urlopen', side_effect=AssertionError('a request was sent')):
+                with self.assertRaisesRegex(RuntimeError, 'own gateway'):
+                    probe.validate_live(gen, Path('/nonexistent/ubft'), 'http://127.0.0.1:8545', Path(d) / 'evidence')
+
     def test_the_workflows_build_the_pinned_aggregator_go(self):
         for name in ('testnet-package.yml','testnet-rehearsal.yml','testnet-bridge.yml'):
             workflow=(generate.REPO/'.github/workflows'/name).read_text()
@@ -4013,6 +4026,8 @@ class NB2DriverKeys(unittest.TestCase):
         gen=Path(tmp)/'gen';(gen/'faucet-secrets').mkdir(parents=True)
         (gen/'faucet-secrets/password').write_text('not-a-real-faucet-password\n')
         (gen/'manifest.json').write_text(json.dumps({'generation':'tn-x','chain_id':31337,'genesis_hash':'0x'+'ab'*32,'validators':4}))
+        (gen/'compose.yaml').write_text(json.dumps({'name':'tn-x','services':{'rpc':{'ports':['127.0.0.1:9545:8545']},
+                                                                         'faucet':{'ports':['127.0.0.1:9088:8080']}}}))
         return gen
     def run_main(self,m,gen,evidence,*extra):
         out=__import__('io').StringIO()
@@ -5189,12 +5204,13 @@ class Observe(unittest.TestCase):
     def test_the_block_request_carries_the_forwarded_address_the_gateway_requires(self):
         seen={}
         def fake(host,path,body=None,timeout=10,headers=None):
-            seen['headers']=headers;return 200,'{"result":"0x7"}'
+            seen['headers']=headers;seen['host']=host;return 200,'{"result":"0x7"}'
         with patch.object(observe,'get',fake), patch.object(observe.shutil,'disk_usage',lambda p:type('U',(),{'used':1,'total':10})()), patch.object(observe.subprocess,'run',lambda *a,**k:type('R',(),{'stdout':''})()):
             with tempfile.TemporaryDirectory() as d:
-                g=Path(d).resolve()/'tn-p';g.mkdir();(g/'compose.yaml').write_text(json.dumps({'name':'tn-p','services':{}}))
+                g=Path(d).resolve()/'tn-p';g.mkdir()
+                (g/'compose.yaml').write_text(json.dumps({'name':'tn-p','services':{'rpc':{'ports':['127.0.0.1:9545:8545']},'faucet':{'ports':['127.0.0.1:9088:8080']}}}))
                 sample=observe.collect(g,type('T',(),{'entities':[]})(),faucet=False)
-        self.assertEqual(seen['headers'],{'X-Forwarded-For':observe.CLIENT_IP});self.assertEqual(sample['gateway']['block'],7)
+        self.assertEqual(seen['headers'],{'X-Forwarded-For':observe.CLIENT_IP});self.assertEqual(seen['host'],'127.0.0.1:9545');self.assertEqual(sample['gateway']['block'],7)
     def test_a_service_with_no_container_is_an_alert_and_ps_is_read_in_both_forms(self):
         self.assertTrue(any('signer has no container' in a for a in observe.Watch().step(self.sample([1],missing=['signer']),0)))
         row={'Service':'root1','State':'running','ID':'x'}
@@ -5296,14 +5312,16 @@ class PosSample(unittest.TestCase):
                      pos_sample.SELECTORS['recordCursor']:word(4),pos_sample.SELECTORS['liveCount']:word(4),pos_sample.SELECTORS['thresholds']:word(500)+word(300)[2:],
                      pos_sample.SELECTORS['openResult']:word(0),pos_sample.SELECTORS['available']:word(10**18),pos_sample.SELECTORS['totalCredits']:word(2),
                      pos_sample.SELECTORS['accounted']:word(10**18+2),pos_sample.SELECTORS['nextStart']:word(1000)}
-        refuse=set()
-        def fake(method,params):
+        refuse=set();hosts=[]
+        def fake(host,method,params):
+            hosts.append(host)
             if method=='eth_getBalance': return hex(10**18+2)
             data=params[0]['data']
             if data in refuse: raise ValueError('eth_call: 403 forbidden')
             return by_selector[data]
         with tempfile.TemporaryDirectory() as d:
             Path(d,'network').mkdir();Path(d,'network','pos-deployment.json').write_text(json.dumps({'custody':'0xc','election':'0xe','rewardPool':'0xp'}))
+            Path(d,'compose.yaml').write_text(json.dumps({'services':{'rpc':{'ports':['127.0.0.1:9545:8545']},'faucet':{'ports':['127.0.0.1:9088:8080']}}}))
             with patch.object(pos_sample,'eth',fake):
                 got=pos_sample.pos_collect(d)
                 refuse.add(pos_sample.SELECTORS['recordCursor'])
@@ -5311,17 +5329,18 @@ class PosSample(unittest.TestCase):
         self.assertEqual((got['progress'],got['recordCount'],got['recordCursor'],got['openResult'],got['thresholds']),(7,4,4,None,['500','300']))
         self.assertEqual(got['pool'],{'available':str(10**18),'totalCredits':'2','accounted':str(10**18+2),'nextStart':'1000','balance':str(10**18+2)},'wei amounts are decimal strings')
         self.assertEqual(got['errors'],[])
+        self.assertTrue(hosts and set(hosts)=={'127.0.0.1:9545'},hosts)
         self.assertNotIn('recordCursor',bad);self.assertEqual(bad['errors'],['recordCursor: eth_call: 403 forbidden'])
     def test_a_rate_limited_call_is_retried_and_a_persistent_refusal_is_named(self):
         answers=[(429,'{"error":"rate limit"}'),(429,'{"error":"rate limit"}'),(200,'{"result":"0x01"}')]
         sleeps=[]
         with patch.object(observe,'get',lambda *a,**k:answers.pop(0)), patch.object(pos_sample.time,'sleep',sleeps.append):
-            self.assertEqual(pos_sample.eth('eth_blockNumber',[]),'0x01')
+            self.assertEqual(pos_sample.eth('127.0.0.1:9545','eth_blockNumber',[]),'0x01')
         self.assertEqual(len(answers),0);self.assertGreaterEqual(sleeps.count(1),2,'a 429 waits a second before the retry')
         calls=[]
         def refuse(*a,**k): calls.append(1);return 429,'{"error":"rate limit"}'
         with patch.object(observe,'get',refuse), patch.object(pos_sample.time,'sleep',lambda s:None):
-            with self.assertRaises(ValueError) as e: pos_sample.eth('eth_blockNumber',[])
+            with self.assertRaises(ValueError) as e: pos_sample.eth('127.0.0.1:9545','eth_blockNumber',[])
         self.assertIn('429',str(e.exception));self.assertEqual(len(calls),pos_sample.RETRIES+1,'bounded retries')
     def test_not_healthy_lists_services_whose_healthcheck_has_not_reported_healthy(self):
         rows=[{'Service':'rpc','Health':'starting'},{'Service':'root1','Health':'healthy'},{'Service':'shard1','Health':''},{'Service':'x'},{'Service':'ureth1','Health':'unhealthy'}]
