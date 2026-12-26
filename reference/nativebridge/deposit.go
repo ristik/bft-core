@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/binary"
 	"math"
 	"math/big"
 	"slices"
 
 	gethtypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/rlp"
+	"github.com/unicitynetwork/bft-core/reference/sealregistry"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -71,6 +73,37 @@ func (p *DepositProof) Bytes() []byte {
 	return CArr(CUint(V2Version), CBytes(p.UC), CBytes(p.Header), CUint(p.TxIndex), CUint(p.LogIndex), CArr(nodes...))
 }
 
+// HistoryWitnessBytes is the size of a history witness, u64(epoch) || s[0] || ... || s[31].
+const HistoryWitnessBytes = 8 + 32*b1ref.HistoryDepth
+
+// HistoryWitness places a block in the registry's block-hash history: the epoch record it is proven against and its siblings.
+type HistoryWitness struct {
+	Epoch    uint64
+	Siblings [b1ref.HistoryDepth][32]byte
+}
+
+func (w *HistoryWitness) Bytes() []byte {
+	out := binary.BigEndian.AppendUint64(make([]byte, 0, HistoryWitnessBytes), w.Epoch)
+	for _, s := range w.Siblings {
+		out = append(out, s[:]...)
+	}
+	return out
+}
+
+func DecodeHistoryWitness(b []byte) (*HistoryWitness, error) {
+	if len(b) != HistoryWitnessBytes {
+		return nil, ErrRootAllocation
+	}
+	w := &HistoryWitness{Epoch: binary.BigEndian.Uint64(b)}
+	for i := range w.Siblings {
+		w.Siblings[i] = [32]byte(b[8+32*i:])
+	}
+	return w, nil
+}
+
+// PathReceiptVersion is the version of the receipt container [2, b(witness), b(headerRLP), txIndex, logIndex, [b(node), ...]].
+const PathReceiptVersion = 2
+
 // ReceiptBacking is the decoded mint reason J = tag(39051, [1, b(D), n, b(r), DepositProof]).
 type ReceiptBacking struct {
 	D     [32]byte
@@ -123,7 +156,7 @@ func DecodeReceiptBacking(b []byte) (*ReceiptBacking, error) {
 	if err := fields[3].fixed(j.R[:]); err != nil {
 		return nil, err
 	}
-	p, err := readDepositProof(&s, 2)
+	p, _, err := readDepositProof(&s, 2, false)
 	if err != nil {
 		return nil, err
 	}
@@ -136,18 +169,25 @@ func DecodeReceiptBacking(b []byte) (*ReceiptBacking, error) {
 
 // DecodeDepositProof strictly decodes a standalone DepositProof container (a seal receipt).
 func DecodeDepositProof(b []byte) (*DepositProof, error) {
+	p, _, err := decodeReceiptProof(b, false)
+	return p, err
+}
+
+// decodeReceiptProof decodes a receipt proof that travels by itself. With paths it can also be a version 2 container, for which
+// the witness is returned.
+func decodeReceiptProof(b []byte, paths bool) (*DepositProof, *HistoryWitness, error) {
 	if len(b) > MaxJustificationBytes {
-		return nil, ErrInputTooLarge
+		return nil, nil, ErrInputTooLarge
 	}
 	s := scanner{b: b}
-	p, err := readDepositProof(&s, 0)
+	p, w, err := readDepositProof(&s, 0, paths)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if s.pos != len(b) {
-		return nil, ErrTrailing
+		return nil, nil, ErrTrailing
 	}
-	return p, nil
+	return p, w, nil
 }
 
 func receiptArray(s *scanner, size uint64) error {
@@ -174,60 +214,67 @@ func receiptScalar(s *scanner, major byte, depth int) (item, error) {
 // Read the fixed receipt shape without allocating generic CBOR children.
 // In particular, the node-count limit applies to its declared head before
 // any node body is read or the node slice is allocated.
-func readDepositProof(s *scanner, depth int) (*DepositProof, error) {
+func readDepositProof(s *scanner, depth int, paths bool) (*DepositProof, *HistoryWitness, error) {
 	if err := receiptArray(s, 6); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var fields [5]item
 	for i, major := range [...]byte{majUint, majBytes, majBytes, majUint, majUint} {
 		it, err := receiptScalar(s, major, depth+1)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		fields[i] = it
 	}
-	if err := fields[0].version(V2Version); err != nil {
-		return nil, err
-	}
-	p := &DepositProof{UC: fields[1].data, Header: fields[2].data}
-	if len(p.UC) > MaxEVMUCBytes || len(p.Header) > MaxHeaderBytes {
-		return nil, ErrInputTooLarge
-	}
+	p := &DepositProof{Header: fields[2].data}
+	var w *HistoryWitness
 	var err error
+	if paths && fields[0].arg == PathReceiptVersion {
+		if w, err = DecodeHistoryWitness(fields[1].data); err != nil {
+			return nil, nil, err
+		}
+	} else if err = fields[0].version(V2Version); err != nil {
+		return nil, nil, err
+	} else {
+		p.UC = fields[1].data
+	}
+	if len(p.UC) > MaxEVMUCBytes || len(p.Header) > MaxHeaderBytes {
+		return nil, nil, ErrInputTooLarge
+	}
 	if p.TxIndex, err = fields[3].uintIn(0, MaxIndex); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if p.LogIndex, err = fields[4].uintIn(0, MaxIndex); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	major, count, err := s.head()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if major != majArray {
-		return nil, ErrShape
+		return nil, nil, ErrShape
 	}
 	if count > MaxReceiptNodes {
-		return nil, ErrInputTooLarge
+		return nil, nil, ErrInputTooLarge
 	}
 	if count > uint64(len(s.b)-s.pos) {
-		return nil, ErrTruncated
+		return nil, nil, ErrTruncated
 	}
 	for i := uint64(0); i < count; i++ {
 		n, err := receiptScalar(s, majBytes, depth+2)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		max := MaxReceiptBranchNodeLen
 		if i+1 == count {
 			max = MaxReceiptLeafNodeLen
 		}
 		if len(n.data) > max {
-			return nil, ErrInputTooLarge
+			return nil, nil, ErrInputTooLarge
 		}
 		p.Nodes = append(p.Nodes, n.data)
 	}
-	return p, nil
+	return p, w, nil
 }
 
 // ReceiptLog is the authenticated log a receipt proof selects.
@@ -256,6 +303,11 @@ func verifyReceiptLog(emitter [20]byte, p *DepositProof, uc *types.UnicityCertif
 	if err != nil {
 		return nil, err
 	}
+	return receiptLog(emitter, p, header)
+}
+
+// receiptLog selects the log of a receipt under a header whose authority was checked.
+func receiptLog(emitter [20]byte, p *DepositProof, header *gethtypes.Header) (*ReceiptLog, error) {
 	value, err := mptVerify([32]byte(header.ReceiptHash), rlpUintKey(p.TxIndex), p.Nodes)
 	if err != nil {
 		if err := fail(ErrReceiptPath); err != nil {
@@ -294,7 +346,22 @@ func verifyReceiptLog(emitter [20]byte, p *DepositProof, uc *types.UnicityCertif
 // withdrawals, no blob gas, a nonzero u64 base fee, at most 32 extra bytes, number below 2^63, canonical re-encoding)
 // (DepositHeader). It is bridgeprofile's bindHeader plus the field count, which bridgeprofile does not check.
 func bindHeader(raw []byte, uc *types.UnicityCertificate) (*gethtypes.Header, error) {
+	h, err := decodeHeader(raw)
+	if err != nil {
+		return nil, err
+	}
 	ir := uc.InputRecord
+	bh := HE(raw)
+	if !bytes.Equal(bh[:], ir.BlockHash) || !bytes.Equal(h.Root[:], ir.Hash) {
+		if err := fail(ErrDepositHeader); err != nil {
+			return nil, err
+		}
+	}
+	return h, nil
+}
+
+// decodeHeader is bindHeader without the two comparisons with the certificate.
+func decodeHeader(raw []byte) (*gethtypes.Header, error) {
 	var h gethtypes.Header
 	if err := rlp.DecodeBytes(raw, &h); err != nil || h.Number == nil || !h.Number.IsUint64() {
 		return nil, ErrDepositHeader
@@ -305,12 +372,6 @@ func bindHeader(raw []byte, uc *types.UnicityCertificate) (*gethtypes.Header, er
 	// Exactly the 20 Cancun fields: go-ethereum also decodes a 21st (Prague requestsHash) into an optional field.
 	if it, err := rlpDecode(raw); err != nil || !it.list || len(it.kids) != 20 || h.RequestsHash != nil {
 		return nil, ErrDepositHeader
-	}
-	bh := HE(raw)
-	if !bytes.Equal(bh[:], ir.BlockHash) || !bytes.Equal(h.Root[:], ir.Hash) {
-		if err := fail(ErrDepositHeader); err != nil {
-			return nil, err
-		}
 	}
 	if h.Number.Uint64() > math.MaxInt64 || h.UncleHash != gethtypes.EmptyUncleHash || h.Difficulty == nil || h.Difficulty.Sign() != 0 ||
 		h.BaseFee == nil || h.BaseFee.Sign() <= 0 || !h.BaseFee.IsUint64() || h.WithdrawalsHash == nil || *h.WithdrawalsHash != gethtypes.EmptyWithdrawalsHash ||

@@ -235,6 +235,12 @@ func (n *Net) TakeOrigin(msg any) (peer.ID, uint64, bool) {
 	return "", 0, false
 }
 
+// ConnectedTo is the wrapped network's answer. Without one every member counts as connected, and nothing is passed on.
+func (n *Net) ConnectedTo(id peer.ID) bool {
+	inner, ok := n.inner.(interface{ ConnectedTo(peer.ID) bool })
+	return !ok || inner.ConnectedTo(id)
+}
+
 func (n *Net) SetRootConsensusGate(gate network.RootConsensusGate) {
 	if inner, ok := n.inner.(interface {
 		SetRootConsensusGate(network.RootConsensusGate)

@@ -98,6 +98,20 @@ func (x *StateMsg) CheckStructure() error {
 	return nil
 }
 
+func (x *LinkReportMsg) CheckStructure() error {
+	if x == nil {
+		return missing("link report")
+	}
+	return nil
+}
+
+func (x *PassOnVoteMsg) CheckStructure() error {
+	if x == nil {
+		return missing("vote to pass on")
+	}
+	return x.Vote.CheckStructure()
+}
+
 func (x *CommitCertRequestMsg) CheckStructure() error {
 	if x == nil {
 		return missing("commit certificate request")

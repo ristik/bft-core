@@ -1,11 +1,13 @@
 package consensus
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 )
@@ -89,8 +91,29 @@ func TestRegisterNeverCombinesDifferentEndorsements(t *testing.T) {
 		require.NoError(t, err)
 		_, err = r.InsertVote(utbVote(t, "n1", []byte("B")), q)
 		require.ErrorContains(t, err, "equivocating vote")
-		_, err = r.InsertVote(utbVote(t, "n1", nil), q)
-		require.ErrorContains(t, err, "equivocating vote")
+	})
+	t.Run("a copy with the endorsement removed neither replaces the vote nor accuses the voter", func(t *testing.T) {
+		for _, stripped := range []string{"first", "last"} {
+			r := NewVoteRegister()
+			copies := []*abdrc.VoteMsg{utbVote(t, "n1", nil), utbVote(t, "n1", []byte("A"))}
+			if stripped == "last" {
+				slices.Reverse(copies)
+			}
+			for _, v := range copies {
+				qc, err := r.InsertVote(v, q)
+				require.NoError(t, err)
+				require.Nil(t, qc)
+				_, err = r.InsertVote(v, q)
+				require.ErrorIs(t, err, quorumweight.ErrDuplicateSigner, "once in each group")
+			}
+			qc, err := r.InsertVote(utbVote(t, "n2", []byte("A")), q)
+			require.NoError(t, err)
+			require.Nil(t, qc, "the author counts once")
+			qc, err = r.InsertVote(utbVote(t, "n3", []byte("A")), q)
+			require.NoError(t, err)
+			require.NotNil(t, qc)
+			require.Len(t, qc.UTB.Signatures, 3)
+		}
 	})
 	t.Run("an endorsement outside the version 3 envelope", func(t *testing.T) {
 		v := utbVote(t, "n1", []byte("A"))
