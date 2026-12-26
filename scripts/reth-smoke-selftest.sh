@@ -360,7 +360,7 @@ mode=\$1
 . ./helper.sh
 . scripts/lib/portable.sh
 validators=2 negativeReths="reth-wrong reth-laterfork"
-rootStallWatchPid= laneStallDumpSecs=0 nb2DriverPid=
+rootStallWatchPid= laneStallDumpSecs=0
 . ./paired-cleanup.sh
 # The cleanup takes a while, as stopping real clients does (2s here). A supervisor that signals the
 # group again during it cuts it short, and then no "ran" marker is written — deterministically, where
