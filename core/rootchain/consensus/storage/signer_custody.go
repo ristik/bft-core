@@ -51,7 +51,9 @@ type SigningState struct {
 	HighestVotedRound uint64
 	HighestQcRound    uint64
 	// HighQC is the certificate of HighestQcRound when a retained block carries it (the key's lock)
-	HighQC   []byte
+	HighQC []byte
+	// RoundTC is the last timeout certificate kept with a signature.
+	RoundTC  []byte
 	Proposal ProposalRecord
 	// LastVote is the complete message of the vote (or timeout) the store kept beside the marks, nil when it keeps none, and LastVoteKind its
 	// kind. It is what a signing decision reads to see whether the message of a slot is still there; the Decisions carry every one retained.
@@ -208,6 +210,7 @@ func readSigningState(tx *bbolt.Tx, st *SigningState) error {
 	if err := readSigningSummary(tx, st); err != nil {
 		return err
 	}
+	st.RoundTC = bytes.Clone(tx.Bucket(bucketSafety).Get(keyRoundTC))
 	return scanSigningDecisions(tx, func(k, statement, message []byte) {
 		st.Decisions = append(st.Decisions, RecordedDecision{Kind: DecisionKind(k[0]), Epoch: beUint64(k[1:9]), Round: beUint64(k[9:17]),
 			Statement: bytes.Clone(statement), Message: bytes.Clone(message)})

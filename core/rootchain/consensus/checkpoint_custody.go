@@ -976,9 +976,17 @@ func (x *ConsensusManager) checkpointSilent() bool {
 	return x.voting == nil || x.voting.admitSigning(x.InstalledRootEpoch()) != nil
 }
 
+// VerifyTransferRoundTC checks the certificate against the verified epoch and its anchor.
+func VerifyTransferRoundTC(tc *drctypes.TimeoutCert, trust *trustbase.TrustBaseStore, anchor *drctypes.EpochAnchor) error {
+	if err := validateTimeoutCertParent(tc, anchor); err != nil {
+		return err
+	}
+	return tc.Verify(trust)
+}
+
 // TransferSigningState is a root store's fenced signing state in the form a transfer package carries it.
 func TransferSigningState(st storage.SigningState) signerjournal.SigningState {
-	out := signerjournal.SigningState{Epoch: st.Epoch, Marks: signerjournal.Marks{Voted: st.HighestVotedRound, QCRound: st.HighestQcRound, QC: st.HighQC},
+	out := signerjournal.SigningState{Epoch: st.Epoch, RoundTC: st.RoundTC, Marks: signerjournal.Marks{Voted: st.HighestVotedRound, QCRound: st.HighestQcRound, QC: st.HighQC},
 		Proposal: signerjournal.Proposal{Epoch: st.Proposal.Epoch, Round: st.Proposal.Round, Hash: st.Proposal.Hash}}
 	for _, d := range st.Decisions {
 		out.Decisions = append(out.Decisions, signerjournal.Decision{Kind: signerjournal.DecisionKind(d.Kind), Epoch: d.Epoch, Round: d.Round,
