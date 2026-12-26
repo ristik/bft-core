@@ -505,7 +505,8 @@ the empty PoP list of the unsigned candidate included (§0).
 
 **Freeze v5** companion: `CBOR(["UNICITY_VR_FREEZE", 5, [candidate bstr, ViewCertificate, RuleSupportEvidence, witness bstr]])`, the
 candidate equal to the certificate's `Assembly.Candidate`, the witness over exactly one account (VR at the pinned address and code
-hash), and
+hash). Since protocol revision 5 it travels with the Commit record, in the one block that orders the handoff
+([ADR 0006](../../adr/0006-epoch-handoff-state-machine.md)); "Freeze" below means that block.
 
 ```
 RuleSupportEvidence = [refs [bstr32], fresh [SupportCommitment], kReadiness [Readiness]]

@@ -64,7 +64,7 @@ apply a terminal repeat as a timeout or reject a subsequent new UC.
    faulty leader could order one for an unendorsed body: the Prepare-time
    freeze **lapses by itself** unless a Freeze for that attempt is ordered
    through round `p+L` inclusive, where `p` is the Prepare round. Before revision
-   4, `L` is 24. Revision 4 fixes `L` at Prepare as
+   4, `L` is 24. Revision 4 and later fix `L` at Prepare as
    `max(24, ceil(3 × EVM interval / nominal root-round duration))`. Both inputs
    come from the EVM shard configuration installed at the Prepare's parent.
    `min_certified_block_interval` absent or zero selects the 24-round minimum.
@@ -76,7 +76,7 @@ apply a terminal repeat as a timeout or reject a subsequent new UC.
    to commit, operator polling and endorsement delivery, and missed turns
    before an honest leader can order Freeze.
 
-   Revision 4 sets Prepare activation to `p+L+8`. Freeze repeats it and is
+   Since revision 4 the rules set Prepare activation to `p+L+8`. Freeze repeats it and is
    refused if the body's `A_min` is later. Commit sets activation to
    `max(p+L+8, h+8)`, where `h` is the Commit round. Block validation enforces
    both activation rounds (`ErrActivationRound`), so a leader cannot choose an
@@ -249,3 +249,66 @@ before it accepts or endorses a plan, and by block validation of the Freeze.
   would pick the same validator again, so the registry itself has to refuse
   such a node ID when a validator registers or rebinds. That is a change of
   the contract, and takes effect with the next generation.
+
+## Amendment: one block orders the handoff of a registry result
+
+Protocol revision 5. On a chain with a validator registry one root block orders
+the whole handoff of an election result. The block holds H (kind `commit`) and
+the Freeze v5 companion: the candidate, the proof of the result, the readiness
+certificate and the rule support. Prepare and Freeze records for a registry
+result no longer exist.
+
+Why this is possible: the Prepare existed so that the committee in office could
+sign over a fixed EVM block. The readiness certificate names no EVM block, and
+the committee in office signs nothing for a registry result. Its votes for the
+block are its consent.
+
+**Rule.** Block B at round `o` is valid only if all of this holds on the state
+of its parent:
+
+1. A Prepare could be ordered: control is `idle`, `aborted`, or a lapsed
+   Prepare after its cooldown; no block is protected after an Abort; the EVM
+   acknowledged the previous handoff.
+2. The last certification of the EVM shard is committed. The shard's reference
+   is known, not inherited, and not the parent block itself. The EVM block it
+   names is the frozen parent P.
+3. H names this network, epoch and round, the current body and the open attempt.
+4. H names the body derived from the companion at P, the frozen commitment to
+   that body, P, candidate, attempt and predecessor, and the activation round
+   `o+L+8`. The body's earliest activation is not later.
+5. The registry admission passes, with the time of B as the time of the Prepare.
+6. H names the successor record hash of the companion's candidate, and the
+   first block of the new epoch executes on the resulting state.
+7. B holds no request or timeout of the EVM shard and no handoff view.
+
+B then commits the schedule, records the pending assignment and moves control
+to `committed`. Every root stores the body, the receipts, the candidate and the
+companion with a synced write before it votes. The suffix rule is unchanged:
+after B its branch carries empty blocks only.
+
+**Why it is safe.**
+
+- *One record per epoch.* A second handoff on the same branch is not empty, so
+  the suffix rule refuses it. Two branches cannot both commit: that is the
+  safety of the consensus, whose voting, locking and commit rules are unchanged.
+- *P is final and stays the last EVM block.* Check 2 makes its certification
+  committed before B. Neither B nor a later block of the old epoch certifies the
+  EVM shard. The activation proof therefore covers P.
+- *An abandoned B changes nothing.* It has no effect outside its own branch, so
+  there is nothing to abort. The next leader orders the handoff in a new block
+  with its own round, activation round and frozen commitment.
+
+**Leader policy**, not a block rule: a leader proposes an ordinary block in the
+round after a timeout, so that a handoff block that failed to gather votes does
+not follow itself in every round.
+
+**Unchanged.** Operator handoffs on a chain without a registry. The exact
+recovery, which keeps Prepare, Freeze and Commit because the committee in office
+signs it after it sees the Prepare; its lapse, cooldown, expiry and Abort rules
+stay with it.
+
+**Cost.** The block is as large as one of the two companions was before: about
+109 kB with 16 members and 55 kB with 7. The limit stays 1 MiB.
+
+**Versions.** The encodings are the same and the block rules are not. Binaries of
+revision 4 and 5 refuse each other's protocol pin at startup.
