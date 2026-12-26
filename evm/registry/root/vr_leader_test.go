@@ -13,6 +13,7 @@ import (
 	"net"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -269,6 +270,88 @@ func TestTheProofOfTheNewestEVMStateIsFetchedNext(t *testing.T) {
 	require.Equal(t, [32]byte{5}, <-started, "and is asked for again")
 	release <- nil
 	require.Eventually(t, func() bool { return held(5) }, 5*time.Second, time.Millisecond)
+}
+
+// How late a leader may get the registry's proof while the EVM shard certifies a new block as often as it can. A leader asks for the proof
+// when it executes the block that certifies the EVM state, and two rounds later the handoff can take the turn of the EVM's next request. A proof
+// that takes longer never fits, because every ordinary block in that turn certifies the next state. The handoff then waits for a quiet EVM.
+func TestALateProofLosesTheRaceAgainstABusyEVM(t *testing.T) {
+	const firstRound, busyRounds, roundTime = 11, 40, time.Second
+	for _, tc := range []struct {
+		name    string
+		latency time.Duration
+		misses  int
+		ordered uint64
+	}{
+		{"within two rounds", roundTime * 3 / 2, 0, firstRound + 2},
+		{"later than two rounds", roundTime * 5 / 2, busyRounds/2 - 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := vrhandofffix.New(t)
+			f.RC.Installed.Epoch, f.RC.Installed.EpochStart = 0, 1 // as the executor's parent has it
+			f.BC.Config = q3format.Q3ConfigDerived(vrhandofffix.Network, f.RC.Genesis)
+			w := &vrWorld{Fixture: f}
+			w.in, w.d = f.Intent()
+			_, w.ids = f.Incumbents()
+			_, parent := w.Executor([32]byte{0x01}, nil)
+			evm := types.PartitionShardID{PartitionID: w.RC.Installed.PartitionID, ShardID: w.RC.Installed.ShardID.Key()}
+			svc := w.planned()
+			synctest.Test(t, func(t *testing.T) {
+				v := &Coordinator{svc: svc, prefetch: make(chan vrschedule.CertifiedEVM, 100), cfg: VRHandoffConfig{EVM: evm,
+					Witness: func(_ context.Context, at, _ [32]byte, _ vrword.Word) ([]byte, error) {
+						time.Sleep(tc.latency)
+						return at[:], nil
+					}}}
+				prepareCoordinator(v)
+				v.cfg.Intents.Outputs = vrschedule.NewOutputs()
+				misses := 0 // in a row, in turns that the handoff could have taken
+				v.leader = func(p vrschedule.PreparePlan, parent *storage.ExecutedBlock, qc *rctypes.QuorumCert, round uint64, evm types.PartitionShardID,
+					witness func(p, root [32]byte) ([]byte, error), hash crypto.Hash) (vrschedule.LeaderStep, error) {
+					return vrschedule.LeaderRecords(p, parent, qc, round, evm, func(p, root [32]byte) ([]byte, error) {
+						raw, err := witness(p, root)
+						if err != nil {
+							misses++
+						}
+						return raw, err
+					}, hash)
+				}
+				// run is the rounds from a first one on, until a leader orders the handoff
+				run := func(first, rounds uint64, busy bool) uint64 {
+					for round := first; round < first+rounds; round++ {
+						qc := &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: round - 1}, LedgerCommitInfo: &types.UnicitySeal{RootChainRoundNumber: round - 2, Epoch: 1}}
+						if round > firstRound { // the first round is the EVM's
+							records, err := v.PlanVRRecordsForRound(round, parent, qc)
+							require.NoError(t, err)
+							if len(records) != 0 {
+								return round
+							}
+						}
+						si := *parent.ShardState.States[evm]
+						si.Reference = si.Reference.Next(qc)
+						if busy && !si.Reference.Inherited { // the EVM's next request
+							at, ir := [32]byte{31: byte(round)}, *si.IR
+							ir.BlockHash, ir.Hash = at[:], at[:]
+							si.IR = &ir
+							si.Reference.Own = true
+						}
+						parent = &storage.ExecutedBlock{BlockData: &rctypes.BlockData{Round: round, Epoch: 1},
+							ShardState: storage.ShardStates{Control: parent.ShardState.Control, States: map[types.PartitionShardID]*storage.ShardInfo{evm: &si}}}
+						v.onExecuted(parent)
+						time.Sleep(roundTime)
+					}
+					return 0
+				}
+				ordered := run(firstRound, busyRounds, true)
+				require.Equal(t, tc.ordered, ordered)
+				require.Equal(t, tc.misses, misses)
+				if ordered == 0 {
+					require.NotZero(t, run(firstRound+busyRounds, 5, false), "a quiet EVM ends the race")
+				}
+				synctest.Wait()
+				time.Sleep(time.Minute) // the last fetch ends
+			})
+		})
+	}
 }
 
 // Two blocks executed in a row: the leader of the next round finds the proof at the state of its parent, whichever of them that is.
