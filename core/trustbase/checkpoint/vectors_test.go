@@ -244,8 +244,6 @@ func buildVectors(t *testing.T) vectors {
 	wrongCodec.VoteCodec = votesig.EnvelopeUTB
 	consentOnly := checkpointed
 	consentOnly.QuorumProfile = q3format.QuorumProfileConsentOnly
-	retired := checkpointed
-	retired.Revision = q3format.ConfigRevisionThreeBlocks
 	for _, c := range []struct {
 		name             string
 		c                q3format.ProtocolConfig
@@ -253,8 +251,7 @@ func buildVectors(t *testing.T) vectors {
 	}{{"revision 2", legacy, true, true},
 		{"revision 3, codec 4", final, true, true}, {"revision 5 without the checkpoint profile", derived, true, false},
 		{"revision 5 with the checkpoint profile", checkpointed, true, true}, {"amended selector on revision 3", wrongRevision, false, false},
-		{"revision 5 with codec 3", wrongCodec, false, false}, {"revision 5 with the consent-only profile", consentOnly, false, false},
-		{"retired revision 4 (three-block handoffs)", retired, false, false}} {
+		{"revision 5 with codec 3", wrongCodec, false, false}, {"revision 5 with the consent-only profile", consentOnly, false, false}} {
 		preimage := raw(types.Cbor.Marshal([]any{"UNICITY_Q3_PROTOCOL_CONFIG", []any{c.c.Revision, c.c.Network, c.c.Genesis[:], c.c.SigningScheme, c.c.VoteCodec, c.c.QuorumProfile,
 			c.c.LeaderPolicy, c.c.EVMRequestPolicy, c.c.AggregatorPolicy}}))
 		id := c.c.Identity()
@@ -291,7 +288,6 @@ func buildVectors(t *testing.T) vectors {
 	deployment("no genesis entry pin", "", "profile", f.trusted, f.genesis, nil, tuple(checkpointed))
 	deployment("a tuple without signed entries", "", "profile", f.trusted, f.genesis, genesisID[:], tuple(q3format.Q3Config(network, root)))
 	deployment("an unknown tuple revision", "", "profile", f.trusted, f.genesis, genesisID[:], revision(6))
-	deployment("the retired revision 4", "", "profile", f.trusted, f.genesis, genesisID[:], tuple(retired))
 	deployment("the tuple of another network", "", "profile", f.trusted, f.genesis, genesisID[:], tuple(checkpoint.Config(network+1, root)))
 	deployment("the tuple of another genesis", "", "profile", f.trusted, f.genesis, genesisID[:], tuple(checkpoint.Config(network, rootGenesisOf(t, otherTB))))
 	deployment("trust base and entry of another genesis", "", "profile", otherTB, otherEntry, genesisID[:], tuple(checkpointed))

@@ -351,8 +351,10 @@ EOF
   vrb_wait 300 "a complete verified certificate is held" vrb_logs_have 'a complete verified certificate is held' || return 1
   grep -h 'VR handoff member' test-nodes/root*/debug.log >"$VR_EVIDENCE/member-steps.log" 2>/dev/null || true
   [ "${VR_RESTART_MEMBER:-0}" = 1 ] && { vrb_restart_member || return 1; }
-  # 5. the block that orders the handoff, the epoch switch, the shard's acknowledgement and the Boundary
-  vrb_wait 300 "a leader ordered the handoff" vrb_logs_have 'VR handoff: ordering the handoff' || return 1
+  # 5. Prepare, Freeze v5, H, the epoch switch, the shard's acknowledgement and the Boundary
+  vrb_wait 300 "a leader ordered the Prepare" vrb_logs_have 'VR handoff: ordering the prepare' || return 1
+  vrb_wait 300 "a leader ordered the Freeze v5" vrb_logs_have 'VR handoff: ordering the freeze' || return 1
+  vrb_wait 300 "a leader ordered H" vrb_logs_have 'VR handoff: ordering the commit' || return 1
   vrb_wait 600 "the roots switched to J (epoch 2)" vrb_root_epoch2 || return 1
   if [ "${SIGNING:-local}" = authority ]; then   # each authority signs for one scope: the incumbents' and the joiner's move into J's (root epoch 2, shard epoch 1) before the shard acknowledges
     [ "${VR_JOINER:-0}" = 1 ] || source scripts/vr-joiner-steps.sh

@@ -652,9 +652,9 @@ class UtbProfile(unittest.TestCase):
                 utb_protocol.generation_pin(network, utb, config_sha256=digest)
             self.assertIsNone(utb_protocol.generation_pin(network, None, config_sha256={}))
 
-    def test_a_revision_4_generation_is_refused_by_name(self):
+    def test_a_revision_4_generation_is_refused(self):
         for utb in ({'protocol_revision': 4, 'protocol_config_id': 'x'}, {'protocol_revision': 4, 'protocol_config_id': 'x', 'quorum_profile': 'D3-checkpoint-quality-v1'}):
-            with self.assertRaisesRegex(ValueError, 'of protocol revision 4'):
+            with self.assertRaisesRegex(ValueError, 'unsupported'):
                 utb_protocol.generation_rule(utb)
 
     def test_revision5_rehearsal_refuses_a_mixed_pin_before_compose(self):

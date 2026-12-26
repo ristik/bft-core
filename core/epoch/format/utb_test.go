@@ -91,7 +91,7 @@ func TestUTBTupleIsTheOnlyOtherValidProtocolConfig(t *testing.T) {
 		c.Revision = q3format.ConfigRevisionDerived
 		require.ErrorIs(t, c.Validate(), q3format.ErrConfig, "revision 5 with vote codec %d", c.VoteCodec)
 	}
-	for _, revision := range []uint64{q3format.ConfigRevisionThreeBlocks, 6} {
+	for _, revision := range []uint64{4, 6} {
 		unknown := final
 		unknown.Revision = revision
 		require.ErrorIs(t, unknown.Validate(), q3format.ErrConfig, "revision %d", revision)

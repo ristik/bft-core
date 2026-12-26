@@ -117,8 +117,6 @@ def generation_rule(utb):
             raise ValueError('generation UTB requires a protocol config pin')
         return None
     revision = utb.get('protocol_revision', TUPLES[FINAL_HANDOFF][0])  # existing revision 3 releases
-    if revision == 4:
-        raise ValueError('the generation is of protocol revision 4, whose validator handoffs take three root blocks: use the package it was made with')
     if 'quorum_profile' in utb:
         if revision != TUPLES[GOVERNED_GENESIS][0] or utb['quorum_profile'] != PROFILES[GOVERNED_GENESIS]:
             raise ValueError('unsupported explicit quorum profile')

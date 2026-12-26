@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"crypto"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -47,9 +46,6 @@ func pinnedProtocol(genesis *types.RootTrustBaseV1, utb, v3 bool, pin string) (q
 		}
 		return cfg, nil
 	}
-	if id, err := genesis.Hash(crypto.SHA256); err == nil && q3format.ThreeBlocks(uint64(genesis.NetworkID), [32]byte(id), [32]byte(want)) {
-		return none, fmt.Errorf("the protocol tuple pin %s is of protocol revision %d, whose validator handoffs take three root blocks: it is of no tuple this binary knows (revision %d: one root block); "+
-			"run this network with a binary of its own revision, or generate a new network", pin, q3format.ConfigRevisionThreeBlocks, q3format.ConfigRevisionDerived)
-	}
-	return none, fmt.Errorf("the protocol tuple pin %s is of no tuple this binary knows for network %d and its root genesis", pin, genesis.NetworkID)
+	return none, fmt.Errorf("the protocol tuple pin %s is of no tuple this binary knows for network %d and its root genesis (it knows protocol revision %d for a network with a validator registry): "+
+		"run the network with a binary of its own revision, or generate a new one", pin, genesis.NetworkID, requiredRevision)
 }

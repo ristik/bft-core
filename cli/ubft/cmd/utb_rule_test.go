@@ -96,8 +96,7 @@ func TestTheProtocolPinSelectsTheEndorsementRule(t *testing.T) {
 		require.Equal(t, tc.want, got, tc.name)
 	}
 
-	// The networks of the revision before, whose registry handoffs take three blocks, are named in the refusal. Their binaries know no tuple of this
-	// revision either: the identities differ.
+	// A network of the revision before is refused, and its binaries know no tuple of this revision either: the identities differ.
 	for _, tuple := range []func(uint64, [32]byte) q3format.ProtocolConfig{q3format.Q3ConfigCheckpointConsent, q3format.Q3ConfigGovernedGenesis} {
 		now, err := q3format.ConfigOf(tb, tuple)
 		require.NoError(t, err)
@@ -108,7 +107,7 @@ func TestTheProtocolPinSelectsTheEndorsementRule(t *testing.T) {
 		id := before.Identity()
 		require.NotEqual(t, now.Identity(), id)
 		_, err = pinnedProtocol(tb, true, true, fmt.Sprintf("0x%x", id))
-		require.ErrorContains(t, err, "is of protocol revision 4, whose validator handoffs take three root blocks")
+		require.ErrorContains(t, err, "is of no tuple this binary knows")
 	}
 
 	for _, protocol := range []q3format.ProtocolConfig{finalTuple, derivedTuple} {
