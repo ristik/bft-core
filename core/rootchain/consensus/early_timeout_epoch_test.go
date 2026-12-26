@@ -8,9 +8,11 @@ import (
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/leader"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 )
 
@@ -68,14 +70,46 @@ func TestEarlyTimeoutAcrossAnEpochSwitch(t *testing.T) {
 	}
 }
 
+// checkCarriedActivity runs in the manager's own loop, right after a switch. It
+// repeats the carry-over for a root that restarted shortly before the switch,
+// then a state recovery, and leaves everything as it was.
+func checkCarriedActivity(t *testing.T, x *ConsensusManager) func() {
+	var closed *leader.EpochReputation
+	return func() {
+		current := x.leaderSelector.(*leader.EpochReputation)
+		defer func() { closed = current }()
+		if closed == nil {
+			return
+		}
+		carried, slot := x.activity, x.epochAnchor.Slot
+		defer func() { x.activity = carried }()
+		assert.NotNil(t, carried.previous)
+		b, err := x.blockStore().Block(slot)
+		if !assert.NoError(t, err) {
+			return
+		}
+		last := b.ShardState.Leader.Records[len(b.ShardState.Leader.Records)-1].Round
+		x.activity = &leaderActivity{since: slot + 1, signed: map[string]uint64{}}
+		x.carryLeaderActivity(&closedActivity{leaderActivity: leaderActivity{since: last - 2}, selector: closed, last: last})
+		assert.NotNil(t, x.activity.previous)
+		assert.Equal(t, slot-2, x.activity.since, "its observation still starts with the restart")
+		x.resetLeaderActivity()
+		assert.Nil(t, x.activity.previous, "a recovered root starts without the old epoch")
+		assert.Equal(t, x.pacemaker.GetCurrentRound(), x.activity.since)
+		assert.Empty(t, x.activity.signed)
+	}
+}
+
 func silentAcrossSwitch(t *testing.T, n int, carried bool) int {
 	// Virtual time starts in 2000, before any valid seal.
 	time.Sleep(time.Until(time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)))
 	c := newRulesClusterWith(t, q3format.Q3ConfigCheckpointConsent, nil, false, func(c *rulesCluster) {
 		c.rootSeats, c.localTimeout = n, NewConsensusParams().LocalTimeout
 	})
-	if !carried {
-		for _, r := range c.roots {
+	for _, r := range c.roots {
+		if carried {
+			r.cm.switchPublished = checkCarriedActivity(t, r.cm)
+		} else {
 			r.cm.switchPublished = func() { r.cm.resetLeaderActivity() } // what every epoch started with before
 		}
 	}
