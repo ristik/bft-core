@@ -2,7 +2,7 @@
 """vr-exactk-auto: the exact-K recovery of a committed but unacknowledged primary with no operator command (design exactk-auto-recovery v2.1 §3,
 §6, §9).
 
-The election is stalled exactly as `vr-exactk-recover` stalls it -- its Freeze is held with the vrdev marker, enough shard nodes stop that J's EVM
+The election is stalled exactly as `vr-exactk-recover` stalls it -- its handoff is held with the vrdev marker, enough shard nodes stop that J's EVM
 quorum cannot form, J activates, and a window observes that nothing certifies. Then nothing is asked for: the roots' own policy must recover, once
 the canonical root progress is `T_ack` past the pending primary's H (the generation's `vr_recovery_after`, 240 in a packaged testnet generation).
 So this stage refuses a generation whose manifest turns the automation off, where `vr-exactk-recover` requires it.

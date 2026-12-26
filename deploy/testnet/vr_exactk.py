@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""vr-exactk-recover: exact-K recovery of a committed but unacknowledged assignment on the governed revision-4 profile.
+"""vr-exactk-recover: exact-K recovery of a committed but unacknowledged assignment on the governed profile.
 
 Run on a fresh generation made with `generate.py --vr-pos --utb --governed-genesis --quality-profile 1 ...` (quorumProfile D3-checkpoint-quality-v1) from a
-vrdev build of ubft (the stage uses the vrdev `vr-freeze.hold` marker and no other hook), after the `up` stage:
+vrdev build of ubft (the stage uses the vrdev `vr-handoff.hold` marker and no other hook), after the `up` stage:
 
     rehearse.py --generation G --evidence E --ubft UBFT --checkpoint-evidence BIN --stages up,vr-exactk-recover
 
 BIN is `go build -o BIN ./deploy/testnet/checkpoint-evidence` from the same source tree. See docs/ci-lanes.md for what it takes and costs.
 
-1. The first election commits a primary J: the roots order its Prepare, and the stage holds the Freeze (the vrdev marker) while it stops the
+1. The first election publishes a primary J and its successor is staged; the stage holds the handoff (the vrdev marker) while it stops the
    shard nodes of enough members that J's EVM quorum cannot form (no product hook stalls the acknowledgement; the host lanes stop the EVM
-   services the same way). The Freeze is then released; the roots commit it and activate root epoch 2. J's shard certifies no block.
+   services the same way). The handoff is then released; the roots commit it and activate root epoch 2. J's shard certifies no block.
 2. The stall is observed (stall-window.json) before anything is asked of the roots: root rounds, the EVM, anything waiting on an operator.
 3. The operator asks for the exact recovery (the plan request `{"vrRecovery": true}`, what `ubft root handoff propose --vr-recovery` sends),
    the intents go to every root and J's root quorum endorses. The recovery activates root epoch 3.
@@ -46,6 +46,8 @@ STALL_QUIET = 45          # seconds J must certify nothing before the stall coun
 STALL_SAMPLE_SLACK = 25   # seconds a gap may exceed two configured intervals by: a sample costs several seconds of probes
 RECOVERY_ASK_SECONDS = 420
 LOG_KEYWORDS = ('VR recovery', 'VR handoff', 'handoff', 'abort', 'lapse', 'refus', 'unacknowledged', 'epoch')
+
+CERTIFICATE_HELD = 'VR handoff: a complete verified certificate is held'
 
 
 # --- pure parts (unit tested in test_vr_exactk.py) -----------------------------------------------------------------------------------------
@@ -195,6 +197,11 @@ def last_vote_round(log_text):
     return found
 
 
+def certified_roots(logs):
+    """The roots whose log lines report a complete certificate of a successor: {root: lines} -> set of roots."""
+    return {i for i, lines in logs.items() if any(CERTIFICATE_HELD in line for line in lines)}
+
+
 def stall_summary(samples):
     """What a stall window shows, from its samples: each is {'t', 'roots': {i: status | None}, 'votes': {i: last signed-vote round | None},
     'evmBlock', 'ack'}. Observation only."""
@@ -235,7 +242,7 @@ def stall_problems(samples, window, quiet, every):
     if failed:
         problems.append(f'{len(failed)} of {len(samples)} observations failed (first at +{failed[0]["t"]} s), none counts as "no certificate"')
     if any(s.get('ack') is True for s in samples):
-        problems.append('the acknowledgement child of the Freeze parent was certified')
+        problems.append('the acknowledgement child of the frozen parent was certified')
     good = [s for s in samples if s.get('ack') is False and s.get('evmBlock') is not None]
     if not good:
         return problems + ['no successful observation']
@@ -273,7 +280,7 @@ class ExactK:
         self.ev.mkdir(parents=True, exist_ok=True)
         self.times = {}
         self.members = r.members()
-        self.markers = [self.gen / f'validator{i}/root/vr-freeze.hold' for i in self.members]
+        self.markers = [self.gen / f'validator{i}/root/vr-handoff.hold' for i in self.members]
         self.verified_entries = None   # (directory, epoch) of the history this run verified and split
         self.created = []   # the markers this run made: the only ones it removes
         self.stopped = []
@@ -322,6 +329,18 @@ class ExactK:
             out[i] = [l for l in text.splitlines() if any(k.lower() in l.lower() for k in LOG_KEYWORDS)]
         return out
 
+    def held_successor(self, observer, transport, seconds):
+        """Wait until the election's successor is staged and every genesis root holds its complete certificate, so the handoff is due and only
+        the hold keeps it back."""
+        since = self.times['handoff-hold-set']
+
+        def held():
+            staged = (self.r.q3_status(observer, transport) or {}).get('staged') or {}
+            if staged.get('attempt') is None or not certified_roots(self.logs(since)) >= set(self.members):
+                return None
+            return staged
+        return self.r.wait('every root holds the complete certificate of the election\'s successor, its handoff held', held, seconds, every=2)
+
     # steps
     def run(self):
         self.baseline()
@@ -340,8 +359,8 @@ class ExactK:
         r.expect(self.helper.is_file(), 'the checkpoint evidence helper is built (--checkpoint-evidence)', str(self.helper.name))
         network = self.gen / 'network'
         manifest = json.loads((network / utb_protocol.MANIFEST).read_text())['derived']
-        r.expect((r.manifest.get('pos') or {}).get('profile') == 'vr-pos16' and manifest.get('protocolRevision') == 4
-                 and manifest.get('quorumProfile') == PROFILE, f'the generation pins --vr-pos with revision 4 and {PROFILE}')
+        r.expect((r.manifest.get('pos') or {}).get('profile') == 'vr-pos16' and manifest.get('protocolRevision') == utb_protocol.TUPLES[utb_protocol.GOVERNED_GENESIS][0]
+                 and manifest.get('quorumProfile') == PROFILE, f'the generation pins --vr-pos and {PROFILE}')
         self.transport = rec.transport
         self.trust = r.previous_trust_base()
         self.weights, self.threshold = handoff_ops.incumbent_quorum(self.transport, self.transport.entities, self.trust)
@@ -373,30 +392,27 @@ class ExactK:
         (self.ev / 'times.json').write_text(json.dumps(self.times, indent=1) + '\n')
 
     def stall_and_recover(self, observer, transport, trust, genesis_roots, old, before, positions_before, seats_before, election_wait, idents):
-        """The stage: hold the election's Freeze and stall J's shard, observe the window, ask for the recovery, and conclude on it. A stage whose
+        """The stage: hold the election's handoff and stall J's shard, observe the window, ask for the recovery, and conclude on it. A stage whose
         recovery must not be asked for (the automatic policy does it) overrides `recover` only."""
         stall = self.hold_and_stall(observer, transport, old, before, election_wait)
         self.recover(stall)
         self.conclude(stall, genesis_roots, before, positions_before, seats_before, idents)
 
     def hold_and_stall(self, observer, transport, old, before, election_wait):
-        """Steps 1 and 2: the election commits a primary with its Freeze held, J's shard is stalled so J cannot certify, J activates, and the
+        """Steps 1 and 2: the election's handoff is held, J's shard is stalled so J cannot certify, the roots commit J and it activates, and the
         window observes that nothing certifies. Returns the stall, which `recover` and `conclude` extend."""
         r, rec, ev = self.r, self.rec, self.ev
-        # 1. the election commits a primary: hold its Freeze, then stall J's shard
-        r.expect(all(not m.exists() for m in self.markers), 'the freeze markers are absent')
+        # 1. the election publishes a primary: hold its handoff, then stall J's shard
+        r.expect(all(not m.exists() for m in self.markers), 'the hold markers are absent')
         for marker in self.markers:
             marker.touch(exist_ok=False)
             self.created.append(marker)
-        self.mark('freeze-hold-set')
+        self.mark('handoff-hold-set')
 
-        def prepared():
-            staged = (r.q3_status(observer, transport) or {}).get('staged') or {}
-            return staged if staged.get('attempt') is not None else None
-        staged = r.wait('the roots certify the election\'s Prepare with the Freeze held', prepared, election_wait)
-        self.mark('prepare-certified')
+        staged = self.held_successor(observer, transport, election_wait)
+        self.mark('successor-staged')
         result = self.word(VR_REGISTRY, 'openOutput()').lower()
-        r.expect(result != ZERO, 'Prepare froze a published result (the committed primary J)', result)
+        r.expect(result != ZERO, 'the election published its result (the primary J)', result)
         frozen_at = self.evm_block(observer)
         stopped = stop_set({i: 1 for i in self.members}, len(self.members) * 2 // 3 + 1)
         self.stopped = stopped
@@ -408,14 +424,14 @@ class ExactK:
         for marker in self.created:
             marker.unlink()
         self.created = []
-        self.mark('freeze-released')
+        self.mark('handoff-released')
         target = 2
         activation = r.wait('the verified activation of root epoch 2 (J)', lambda: rec.activation_record(observer, target), election_wait)
         (ev / 'activation-2.json').write_text(json.dumps(activation, indent=1) + '\n')
         self.mark('j-activated')
         parent_j = certified_freeze_parent(activation, target)
-        frozen = r.wait('the certified Freeze parent is served', lambda: r.ureth(observer, 'eth_getBlockByHash', [parent_j, False]), 120)
-        r.expect(int(frozen['number'], 16) >= frozen_at, 'the Freeze parent is at or after the block the Prepare froze', f'{int(frozen["number"], 16)} vs {frozen_at}')
+        frozen = r.wait('the certified frozen parent is served', lambda: r.ureth(observer, 'eth_getBlockByHash', [parent_j, False]), 120)
+        r.expect(int(frozen['number'], 16) >= frozen_at, 'the handoff names a block at or after the one seen during the hold', f'{int(frozen["number"], 16)} vs {frozen_at}')
         frozen = {'hash': frozen['hash'], 'number': frozen['number']}
 
         # 2. the stall window: observation only
@@ -429,7 +445,7 @@ class ExactK:
         (ev / 'stall-probes.json').write_text(json.dumps({'samples': len(samples), 'successful': sum(s['ack'] is False and s['evmBlock'] is not None for s in samples),
                                                           'failed': sum(s['ack'] is None or s['evmBlock'] is None for s in samples), 'firstT': samples[0]['t'],
                                                           'lastT': samples[-1]['t'], 'window': STALL_WINDOW, 'problems': problems}, indent=1) + '\n')
-        r.expect(not problems, 'J\'s shard certifies no block of its epoch: every probe succeeded through the window and the acknowledgement child of the Freeze parent never certified',
+        r.expect(not problems, 'J\'s shard certifies no block of its epoch: every probe succeeded through the window and the acknowledgement child of the frozen parent never certified',
                  '; '.join(problems) or f'{len(samples)} successful samples, +{samples[0]["t"]} s to +{samples[-1]["t"]} s of a {STALL_WINDOW} s window')
         after_stall = self.custody_state()
         r.expect(after_stall['lastAckedAssignment'] == before['lastAckedAssignment'] and after_stall['openOutput'] == result,
@@ -503,7 +519,7 @@ class ExactK:
                                                     'times': self.times}, indent=1) + '\n')
 
     def observe_ack(self, observer, epoch, shard_epoch, frozen):
-        """True when the child of the Freeze parent is certified, False when a successful read found no such block, None when the probe failed."""
+        """True when the child of the frozen parent is certified, False when a successful read found no such block, None when the probe failed."""
         height = int(frozen['number'], 16) + 1
         try:
             block = block_or_absent(self.evm_call(observer, 'eth_getBlockByNumber', [hex(height), False]))

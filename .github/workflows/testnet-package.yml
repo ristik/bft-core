@@ -101,7 +101,7 @@ jobs:
           source_dir=$(PYTHONPATH=deploy/testnet python3 -c 'import sys; from bridge.ci_generation import ceremony_source; print(ceremony_source(sys.argv[1]))' "$BFT_PIN")
           package=deploy/testnet
           if [[ "$source_dir" == . ]]; then
-            echo '::notice::Pre-table pin rejected as expected. Running all offline ceremonies with the candidate tools.'
+            echo '::notice::The release pin is of an older protocol revision and was refused as expected. Running all offline ceremonies with the candidate tools.'
             source_dir="$RUNNER_TEMP/ceremony-bft"
             git worktree add --detach "$source_dir" HEAD
             package="$source_dir/deploy/testnet"
@@ -113,14 +113,14 @@ jobs:
           # Only the isolated fixture package follows the candidate tools.
           # Both tools must be built before repinning changes its clean checkout.
           if [[ "$package" != deploy/testnet ]]; then
-            # The candidate's native closure records have different IDs. Only
-            # the fixture and its reverse pin may differ from the release.
+            # The candidate may name newer contract fixtures. The contracts
+            # themselves must be the ones of the release.
             fixture_pin=$(python3 -c 'import json; print(json.load(open("xrepo/fixtures.json"))["contracts"]["commit"])')
             [[ "$fixture_pin" =~ ^[0-9a-f]{40}$ ]]
             if [[ "$fixture_pin" != "$(git -C pinned-contracts rev-parse HEAD)" ]]; then
               git -C pinned-contracts fetch --depth 1 --no-recurse-submodules origin "$fixture_pin"
               git -C pinned-contracts diff --exit-code HEAD "$fixture_pin" -- . \
-                ':!test/p85/fixtures/xrepo-go-native-closure.json' ':!xrepo/bft-core-pin.json'
+                ':!test' ':!xrepo' ':!.github'
               git -C pinned-contracts checkout --detach "$fixture_pin"
             fi
             python3 "$package/repin_governed.py" --bft "$source_dir" --contracts pinned-contracts --ureth pinned-ureth

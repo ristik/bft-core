@@ -12,16 +12,16 @@ the consolidated and the long-history redemptions) and the native-bridge-plugins
 original token is now a certificate of the aggregator's. Nothing is relaxed for CI. The differences are the inputs (pins, below), Linux portability, and where the
 evidence goes.
 
-The lane exercises protocol revision 3 only: no `--successor-derivation`, no protocol pin and no standing VR build. Exact-K recovery on the amended
-revision-4 (standing, `D3-checkpoint-quality-v1`) profile is the testnet-package stage `vr-exactk-recover`, below.
+The lane exercises protocol revision 3 only: no `--successor-derivation`, no protocol pin and no standing VR build. Exact-K recovery on the current
+(standing, `D3-checkpoint-quality-v1`) profile is the testnet-package stage `vr-exactk-recover`, below.
 
-## Exact-K recovery on revision 4 (manual package stage)
+## Exact-K recovery (manual package stage)
 
 `deploy/testnet/rehearse.py --stages up,vr-exactk-recover` (`deploy/testnet/vr_exactk.py`) runs on a fresh generation made with `--vr-pos --utb --governed-genesis --quality-profile 1 --vr-recovery-after 0`
-from a vrdev `ubft` (its `vr-freeze.hold` marker holds the election's Freeze; no other hook is used) and the helper
+from a vrdev `ubft` (its `vr-handoff.hold` marker holds the election's handoff; no other hook is used) and the helper
 `go build -o BIN ./deploy/testnet/checkpoint-evidence` (`--checkpoint-evidence BIN`). It is **manual, not in CI**: it needs the vrdev build, which no hosted workflow
 builds, and one whole generation of its own. The first election commits J; the stage stops the shard nodes of enough members that J's EVM quorum cannot form (no product
-hook stalls the acknowledgement), releases the Freeze, observes a 3 minute stall window (`exactk/stall-window.json`: root rounds, EVM, anything waiting for an operator),
+hook stalls the acknowledgement), releases the handoff, observes a 3 minute stall window (`exactk/stall-window.json`: root rounds, EVM, anything waiting for an operator),
 then asks the roots for the exact recovery (the plan request `ubft root handoff propose --vr-recovery` sends) and asserts: exactly K is restored (recovery kind, K's
 identities, superseding J, no proofs, no readiness), the recovery epoch activates and acknowledges, custody's positions are unchanged, the election and VR show J's result
 as Recovered, and the recovery's UTB entry opens with `ubft trust-base checkpoint-export` / `checkpoint-open`. Run time after `up`: see the PR that added it. Evidence:
@@ -31,18 +31,18 @@ stage refuses otherwise): at the observed 2 rounds/s the packaged 240-unit deadl
 `--stages up,vr-exactk-member` (`deploy/testnet/vr_exactk_member.py`) is the same stall on a primary whose members differ from K's -- the case `vr-exactk-recover`
 cannot have, since there J and K share their members, so the stops that deny J also take K's own quorum away. On its own fresh generation it binds a joiner into
 the registry and lets the next election seat it (the committee becomes K, five seats); a second joiner then binds while an election is already reserved, and the
-seated one requests retirement, so the next election's roster is K without the retiring member and with the new one. That election's Freeze is held with the vrdev
+seated one requests retirement, so the next election's roster is K without the retiring member and with the new one. That election's handoff is held with the vrdev
 marker, which is set only once a boundary has settled -- the election held is the first reserved after the retirement, never one already in flight. The stops are
 chosen from the weights of K's installed shard configuration (both installed committees are asserted to carry unit weights), and every sample of the stall window
 re-reads the shard services that run and states both sides -- J below its request threshold, K at or above its own -- so an EVM that stays flat because K lost its
-quorum cannot pass for the Freeze. The recovery must then restore exactly K -- the retiring member still seated (retention) -- and the same assertions as above follow. Manual for the
+quorum cannot pass for the handoff. The recovery must then restore exactly K -- the retiring member still seated (retention) -- and the same assertions as above follow. Manual for the
 same reasons, and it needs a fresh generation of its own, made with `--vr-recovery-after 0` as the stage above: its stall window is longer than the packaged
 automatic-recovery deadline (240 units, about 120 s at the observed rate), so an automatic recovery would fire inside it; the stage refuses a generation whose
 manifest does not say `vr_recovery_after: 0`. Evidence: `<evidence>/exactk-member/`.
 
 `--stages up,vr-exactk-auto` (`deploy/testnet/vr_exactk_auto.py`) is the same stall with **no operator command**: it requires a generation that leaves the automatic
 exact recovery on (`--vr-recovery-after N`, N > 0; it refuses `0`, the mirror of the two stages above) and never asks for anything. It first throws the same stall
-away (Freeze held, J's shard quorum denied, K's own kept up), then asserts from the roots' own evidence that the recovery came from the policy: `vr.recovery.due`
+away (handoff held, J's shard quorum denied, K's own kept up), then asserts from the roots' own evidence that the recovery came from the policy: `vr.recovery.due`
 on every incumbent with the generation's deadline (`afterProgress` = `vr_recovery_after`, `age` >= it), the recovery's Prepare and its H committed no earlier than
 H + that deadline, `vr.recovery.endorsed` from the incumbents, and then the same exact-K facts as `vr-exactk-recover` (kind, K's identities, superseding J, no
 proofs, no changes, the acknowledgement as the Freeze parent's direct child, custody unchanged, the UTB entry, J's result Recovered). Progress is recorded at H, at

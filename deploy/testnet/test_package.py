@@ -153,7 +153,7 @@ class ElectionParticipants(unittest.TestCase):
         import rehearse
         r = object.__new__(rehearse.Rehearsal)
         r.n, r.chain_id, r.target = 4, 31337, 2
-        r.manifest = {'pos': {'profile': 'vr-pos16'}, 'utb': {'protocol_revision': 4,
+        r.manifest = {'pos': {'profile': 'vr-pos16'}, 'utb': {'protocol_revision': 5,
                       'protocol_config_id': 'pin', 'quorum_profile': 'D3-checkpoint-quality-v1'}}
         r.say, r.keep_redacted, r.check_compose_protocol = Mock(), Mock(), Mock()
         r.evh = Mock(return_value=Path('fixture'))
@@ -223,7 +223,7 @@ class ElectionParticipants(unittest.TestCase):
         poa = generate.topology(Path('tn-fixture'), 4, ids, images, 'captcha')['services']
         self.assertFalse(any(name.startswith('participant') for name in poa))
 
-    def test_a_revision_4_authority_pins_its_standing_policy_at_start(self):
+    def test_a_revision_5_authority_pins_its_standing_policy_at_start(self):
         images = {name: 'sha256:' + 'a' * 64 for name in ('node', 'rpc', 'guard', 'signer')}
         ids = {'root': [f'r{i}' for i in range(4)], 'evm': [f'e{i}' for i in range(4)]}
         for standing in (False, True):
@@ -527,9 +527,9 @@ class UtbProfile(unittest.TestCase):
             meta = {'genesis_id': self.PIN, 'protocol_config_id': pin}
             self.assertEqual(utb_protocol.generation_pin(network, meta), pin)
             # a label and an identity of different tuples: the retired consent-only identity under the amended label (#1572)
-            retired, _ = utb_manifest(4, 4, self.PIN, 'D3-checkpoint-consent-v1')
-            amended, amended_doc = utb_manifest(4, 4, self.PIN, utb_protocol.PROFILES[utb_protocol.SUCCESSOR_DERIVATION])
-            r4 = {'genesis_id': self.PIN, 'protocol_config_id': amended, 'protocol_revision': 4}
+            retired, _ = utb_manifest(5, 4, self.PIN, 'D3-checkpoint-consent-v1')
+            amended, amended_doc = utb_manifest(5, 4, self.PIN, utb_protocol.PROFILES[utb_protocol.SUCCESSOR_DERIVATION])
+            r4 = {'genesis_id': self.PIN, 'protocol_config_id': amended, 'protocol_revision': 5}
             manifest.write_text(json.dumps(amended_doc))
             self.assertEqual(utb_protocol.generation_pin(network, r4), amended)
             amended_doc['derived']['protocolConfigId'] = retired
@@ -547,9 +547,9 @@ class UtbProfile(unittest.TestCase):
 
     def test_governed_genesis_pin_requires_its_profile_and_reaches_the_shard(self):
         profile = utb_protocol.PROFILES[utb_protocol.GOVERNED_GENESIS]
-        pin, doc = utb_manifest(4, 4, self.PIN, profile)
+        pin, doc = utb_manifest(5, 4, self.PIN, profile)
         meta = {'genesis_id': self.PIN, 'protocol_config_id': pin,
-                'protocol_revision': 4, 'quorum_profile': profile}
+                'protocol_revision': 5, 'quorum_profile': profile}
         with tempfile.TemporaryDirectory() as tmp:
             network = Path(tmp)
             (network / utb_protocol.MANIFEST).write_text(json.dumps(doc))
@@ -589,19 +589,30 @@ class UtbProfile(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'root-reputation-v3 package pin'):
                 utb_protocol.require_binary('ubft', utb_protocol.FINAL_HANDOFF)
 
-    def test_offline_ceremony_requires_the_exact_pre_table_pin_and_diagnostic(self):
+    def test_a_binary_of_another_protocol_revision_is_refused_for_a_registry_network(self):
+        from bridge import ci_generation as ci
+        rule = utb_protocol.GOVERNED_GENESIS
+        flags = ' x\n'.join(('', f'  {rule}', f'  {utb_protocol.NODE_FLAG}', f'  {utb_protocol.AUTHORITY_FLAG}', '  --check-stop', '  root-reputation-v3', ''))
+        with patch.object(subprocess, 'check_output', return_value=flags + 'protocol revision 4'):
+            with self.assertRaises(ValueError) as refused:
+                utb_protocol.require_binary('ubft', rule)
+            self.assertEqual(ci.REFUSAL, f'generate.py: error: {refused.exception}')
+        with patch.object(subprocess, 'check_output', return_value=flags + 'protocol revision 5'):
+            utb_protocol.require_binary('ubft', rule)
+
+    def test_offline_ceremony_requires_the_exact_old_pin_and_diagnostic(self):
         from bridge import ci_generation as ci
         with patch.object(utb_protocol, 'require_binary') as check:
             self.assertEqual('pinned-bft', ci.ceremony_source('next'))
             with self.assertRaises(SystemExit):
-                ci.ceremony_source(ci.PRE_TABLE_PIN)
+                ci.ceremony_source(ci.OLD_REVISION_PIN)
             check.side_effect = ValueError(ci.REFUSAL.removeprefix('generate.py: error: '))
-            self.assertEqual('.', ci.ceremony_source(ci.PRE_TABLE_PIN))
+            self.assertEqual('.', ci.ceremony_source(ci.OLD_REVISION_PIN))
             with self.assertRaises(ValueError):
                 ci.ceremony_source('next')
             check.side_effect = ValueError('other failure')
             with self.assertRaises(ValueError):
-                ci.ceremony_source(ci.PRE_TABLE_PIN)
+                ci.ceremony_source(ci.OLD_REVISION_PIN)
 
     def test_bridge_generation_only_skips_on_the_exact_old_pin_refusal(self):
         from bridge import ci_generation
@@ -643,11 +654,16 @@ class UtbProfile(unittest.TestCase):
                 utb_protocol.generation_pin(network, utb, config_sha256=digest)
             self.assertIsNone(utb_protocol.generation_pin(network, None, config_sha256={}))
 
-    def test_revision4_rehearsal_refuses_a_mixed_pin_before_compose(self):
+    def test_a_revision_4_generation_is_refused_by_name(self):
+        for utb in ({'protocol_revision': 4, 'protocol_config_id': 'x'}, {'protocol_revision': 4, 'protocol_config_id': 'x', 'quorum_profile': 'D3-checkpoint-quality-v1'}):
+            with self.assertRaisesRegex(ValueError, 'of protocol revision 4'):
+                utb_protocol.generation_rule(utb)
+
+    def test_revision5_rehearsal_refuses_a_mixed_pin_before_compose(self):
         import rehearse
 
-        pin, doc = utb_manifest(4, 4, self.PIN, 'D3-checkpoint-consent-v2')
-        utb = {'genesis_id': self.PIN, 'protocol_config_id': pin, 'protocol_revision': 4}
+        pin, doc = utb_manifest(5, 4, self.PIN, 'D3-checkpoint-consent-v2')
+        utb = {'genesis_id': self.PIN, 'protocol_config_id': pin, 'protocol_revision': 5}
         derived = doc['derived']
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/'tn-fixture'
@@ -705,7 +721,7 @@ class UtbProfile(unittest.TestCase):
                     verify.assert_called_once_with(native, check=True, stdin=subprocess.DEVNULL, timeout=30)
                 launch.assert_not_called()
 
-    def test_revision4_install_validates_a_reused_override_before_the_first_stop(self):
+    def test_revision5_install_validates_a_reused_override_before_the_first_stop(self):
         import rehearse
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -713,8 +729,8 @@ class UtbProfile(unittest.TestCase):
             work = path / 'network' / 'handoff'
             work.mkdir(parents=True)
             (work / 'v3-body-id.txt').write_text('ab' * 32)
-            pin, doc = utb_manifest(4, 4, self.PIN, 'D3-checkpoint-consent-v2')
-            manifest = {'utb': {'genesis_id': self.PIN, 'protocol_config_id': pin, 'protocol_revision': 4}}
+            pin, doc = utb_manifest(5, 4, self.PIN, 'D3-checkpoint-consent-v2')
+            manifest = {'utb': {'genesis_id': self.PIN, 'protocol_config_id': pin, 'protocol_revision': 5}}
             (path / 'network' / utb_protocol.MANIFEST).write_text(json.dumps(doc))
             ids = {'root': ['r1', 'r2'], 'evm': ['s1', 's2']}
             compose = generate.topology(path, 2, ids, self.images, 'captcha', utb=self.PIN, utb_protocol_pin=pin)
@@ -742,7 +758,7 @@ class UtbProfile(unittest.TestCase):
             self.assertEqual((launch.call_args.kwargs['timeout'], launch.call_args.kwargs['check']), (600, True))
             self.assertFalse({'COMPOSE_PROJECT_NAME', 'COMPOSE_FILE', 'COMPOSE_PROFILES'} & set(launch.call_args.kwargs['env']))
 
-    def test_revision4_refuses_standalone_pos_before_generation(self):
+    def test_revision5_refuses_standalone_pos_before_generation(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / 'tn-standalone'
             result = subprocess.run([sys.executable, '-B', generate.__file__,
@@ -750,10 +766,10 @@ class UtbProfile(unittest.TestCase):
                                      '--captcha-sitekey', 'fixture', '--captcha-secret-file', str(out / 'secret')],
                                     capture_output=True, text=True, timeout=15)
             self.assertEqual(result.returncode, 2, result.stderr)
-            self.assertIn('revision 4 requires --vr-pos for standing consent', result.stderr)
+            self.assertIn('revision 5 requires --vr-pos for standing consent', result.stderr)
             self.assertFalse(out.exists())
 
-    def test_reset_retains_revision4_and_refuses_an_older_binary_before_teardown(self):
+    def test_reset_retains_revision5_and_refuses_an_older_binary_before_teardown(self):
         import os
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -761,8 +777,8 @@ class UtbProfile(unittest.TestCase):
             old = base/'tn-old'
             network = old/'network'
             network.mkdir(parents=True)
-            pin, doc = utb_manifest(4, 4, self.PIN, 'D3-checkpoint-consent-v2')
-            old_utb = {'genesis_id': self.PIN, 'protocol_config_id': pin, 'protocol_revision': 4}
+            pin, doc = utb_manifest(5, 4, self.PIN, 'D3-checkpoint-consent-v2')
+            old_utb = {'genesis_id': self.PIN, 'protocol_config_id': pin, 'protocol_revision': 5}
             (old/'manifest.json').write_text(json.dumps({'genesis_hash': '0x1', 'utb': old_utb}))
             (old/'compose.yaml').write_text('{}')
             (network/utb_protocol.MANIFEST).write_text(json.dumps(doc))
@@ -785,7 +801,7 @@ class UtbProfile(unittest.TestCase):
             old_binary = reset()
             self.assertEqual(old_binary.returncode, 2, old_binary.stderr)
             self.assertIn('lacks trust-base utb-manifest --successor-derivation', old_binary.stderr)
-            ubft.write_text('#!/bin/sh\ncat <<EOF\n  --governed-genesis  root-reputation-v3\n  --successor-derivation\n  --utb-protocol-config-id\n'
+            ubft.write_text('#!/bin/sh\ncat <<EOF\n  --governed-genesis  root-reputation-v3 protocol revision 5\n  --successor-derivation\n  --utb-protocol-config-id\n'
                             '  --lineage-protocol-config-id\n  --check-stop\nEOF\n')
             go = base/'go'
             go.write_text('#!/bin/sh\nprintf "\\tvcs.revision=unpublished\\n\\tvcs.modified=false\\n"\n')
@@ -816,7 +832,7 @@ class UtbProfile(unittest.TestCase):
         class R: pass
         for manifest,want in (({},['--no-utb']),
                               ({'utb':{'aggregator':'upstream','protocol_config_id':self.PIN}},['--utb','--utb-aggregator','upstream','--final-handoff-endorsement']),
-                              ({'utb':{'protocol_config_id':self.PIN,'protocol_revision':4}},
+                              ({'utb':{'protocol_config_id':self.PIN,'protocol_revision': 5}},
                                ['--utb','--utb-aggregator','integration','--successor-derivation']),
                               ({'utb':{'protocol_config_id':self.PIN}},['--utb','--utb-aggregator','integration','--final-handoff-endorsement'])):
             r=R(); r.manifest=manifest
@@ -1209,7 +1225,7 @@ class GovernedRemoval(unittest.TestCase):
         self.r.expect.side_effect = lambda ok, what, detail='': self.assertTrue(ok, what)
         self.r.n = 5
         self.r.manifest = {'pos': {'profile': 'vr-pos16', 'registry': 'vr', 'cadence_rounds': 600, 'cadence_seconds': 1200},
-                           'utb': {'protocol_revision': 4, 'protocol_config_id': 'pin', 'quorum_profile': 'D3-checkpoint-quality-v1'}}
+                           'utb': {'protocol_revision': 5, 'protocol_config_id': 'pin', 'quorum_profile': 'D3-checkpoint-quality-v1'}}
         self.r.gen = Path('/srv/tn-rehearsal-pos')
         self.assertTrue(callable(rehearse.Rehearsal.governed_removal))
         self.before = dict(acknowledged=True, caughtUp=True, operational=True, rootEpoch=1, shardEpoch=1,
@@ -2440,7 +2456,7 @@ class HandoffWrapper(unittest.TestCase):
     def test_a_proposal_selects_the_preceding_trust_base_for_the_wrapper(self):
         with tempfile.TemporaryDirectory() as tmp:
             generation = Path(tmp)
-            (generation / 'manifest.json').write_text(json.dumps({'utb': {'protocol_revision': 4, 'protocol_config_id': 'selected'}}))
+            (generation / 'manifest.json').write_text(json.dumps({'utb': {'protocol_revision': 5, 'protocol_config_id': 'selected'}}))
             network = generation / 'network'
             (network / 'handoff').mkdir(parents=True)
             old = network / 'handoff' / 'trust-base-epoch2.json'
@@ -2468,7 +2484,7 @@ class HandoffWrapper(unittest.TestCase):
                     with self.assertRaisesRegex(handoff_ops.HandoffError, f'need {threshold}'):
                         wrapper.propose(b'REQUEST')
 
-    def test_revision4_intents_must_cover_the_full_incumbent_weight_threshold(self):
+    def test_revision5_intents_must_cover_the_full_incumbent_weight_threshold(self):
         fake = self.Fake([1, 2, 3, 4])
         original = fake.post
 
@@ -2486,7 +2502,7 @@ class HandoffWrapper(unittest.TestCase):
         self.assertEqual(list(rows[-1]['unavailable']), [4])
         self.assertFalse(any(path.endswith('/endorse') for _, path, _ in fake.calls))
 
-    def test_revision4_counts_endorsement_weight_when_an_incumbent_stops_answering(self):
+    def test_revision5_counts_endorsement_weight_when_an_incumbent_stops_answering(self):
         fake = self.Fake([1, 2, 3, 4], endorse_script={3: [(422, b'endorsement refused')]})
         original = fake.post
 
@@ -2504,7 +2520,7 @@ class HandoffWrapper(unittest.TestCase):
         self.assertEqual(list(rows[-1]['unavailable']), [4])
         self.assertEqual(rows[-1]['refusals'], ['entity 3: 422 endorsement refused'])
 
-    def test_revision4_hold_distributes_to_an_incumbent_quorum_and_only_one_endorses(self):
+    def test_revision5_hold_distributes_to_an_incumbent_quorum_and_only_one_endorses(self):
         fake = self.Fake([1, 2, 3, 4])
         original = fake.post
 
@@ -4282,7 +4298,7 @@ class NB2DriverKeys(unittest.TestCase):
 
     def test_nb2_checks_the_registry_for_the_exact_revision_four_profile(self):
         m = self.deploy_module()
-        ordinary = {'protocol_revision': 4, 'protocol_config_id': '0x' + '11' * 32}
+        ordinary = {'protocol_revision': 5, 'protocol_config_id': '0x' + '11' * 32}
         governed = dict(ordinary, quorum_profile=m.utb_protocol.PROFILES[m.utb_protocol.GOVERNED_GENESIS])
         legacy = json.loads((m.REPO / 'scripts/nb2-t7/pins.json').read_bytes())['registryRuntimeKeccak']
         quality = json.loads((m.REPO / 'evm/registry/artifact/quality-seal-registry.json').read_bytes())['codeHash']
@@ -5383,14 +5399,14 @@ class PosSample(unittest.TestCase):
 class CheckpointPublication(unittest.TestCase):
     genesis = '0x' + 'ab' * 32
 
-    def stage(self, release, revision4=True, bad_protocol=False):
+    def stage(self, release, revision5=True, bad_protocol=False):
         utb = {'genesis_id': self.genesis}
         files = {'utb-genesis.id': self.genesis + '\n', 'trust-base.json': '{}',
                  'full-shard-conf.json': '{}', 'genesis.json': '{}'}
-        if revision4:
+        if revision5:
             profile = utb_protocol.PROFILES[utb_protocol.SUCCESSOR_DERIVATION]
-            protocol, manifest = utb_manifest(4, 4, self.genesis, profile)
-            utb.update(protocol_revision=4, protocol_config_id=protocol)
+            protocol, manifest = utb_manifest(5, 4, self.genesis, profile)
+            utb.update(protocol_revision=5, protocol_config_id=protocol)
             if bad_protocol:
                 manifest['derived']['utbGenesisEntryId'] = '0x' + 'ef' * 32
         else:
@@ -5408,7 +5424,7 @@ class CheckpointPublication(unittest.TestCase):
         return ['--release', str(release), '--release-sha256', digest, '--archive', 'full archive',
                 '--eth-rpc', 'http://localhost:8545', '--datadir', 'execution', '--max-checkpoint-bytes', '4096']
 
-    def test_revision4_watch_uses_the_release_pins_and_served_catalog(self):
+    def test_revision5_watch_uses_the_release_pins_and_served_catalog(self):
         import publish_checkpoints
         with tempfile.TemporaryDirectory() as tmp:
             release = Path(tmp)
@@ -5428,7 +5444,7 @@ class CheckpointPublication(unittest.TestCase):
         import publish_checkpoints
         with tempfile.TemporaryDirectory() as tmp:
             release = Path(tmp)
-            digest, protocol = self.stage(release, revision4=False)
+            digest, protocol = self.stage(release, revision5=False)
             with patch.object(publish_checkpoints.os, 'execvp') as launch:
                 publish_checkpoints.main(self.args(release, digest) + ['--bundle-url', 'http://localhost:8011'])
             command = launch.call_args.args[1]
@@ -5726,8 +5742,8 @@ class StagingKnobs(unittest.TestCase):
             self.assertFalse((good / root_keys.FILE).exists(), 'a generation that pins no retired-key list ships none')
             self.assertFalse((good / 'vr-participant.py').exists())
             profile = utb_protocol.PROFILES[utb_protocol.GOVERNED_GENESIS]
-            config, governed_doc = utb_manifest(4, 4, pin, profile)
-            governed = {'utb': dict(manifest['utb'], protocol_revision=4, protocol_config_id=config, quorum_profile=profile),
+            config, governed_doc = utb_manifest(5, 4, pin, profile)
+            governed = {'utb': dict(manifest['utb'], protocol_revision=5, protocol_config_id=config, quorum_profile=profile),
                         'config_sha256': manifest['config_sha256'].copy()}
             inputs = {utb_protocol.MANIFEST: json.dumps(governed_doc).encode(),
                       **{name: name.encode() for name in vr_release.GOVERNED_FILES}}
@@ -6004,7 +6020,7 @@ class RootCpus(unittest.TestCase):
 
 
 class PosReadiness(unittest.TestCase):
-    def test_revision4_submits_a_verified_quorum_while_one_member_is_silent(self):
+    def test_revision5_submits_a_verified_quorum_while_one_member_is_silent(self):
         import rehearse
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -6014,7 +6030,7 @@ class PosReadiness(unittest.TestCase):
             run.evidence.mkdir()
             run.n, run.target, run.joiners = 4, 2, set()
             run.ubft = run.gen / 'ubft'
-            run.manifest = {'utb': {'protocol_revision': 4, 'protocol_config_id': 'selected'}}
+            run.manifest = {'utb': {'protocol_revision': 5, 'protocol_config_id': 'selected'}}
             messages = []
             run.say = messages.append
             run.keep_redacted = lambda path, text: path.write_text(text)
@@ -6165,7 +6181,7 @@ class PosAbort(unittest.TestCase):
     def setUp(self):
         self.gen = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / 'tn-abort-fixture'
         self.gen.mkdir()
-        self.manifest = {'utb': {'protocol_revision': 4, 'protocol_config_id': 'selected'}, 'pos': {'owner_keys': 'unused'}}
+        self.manifest = {'utb': {'protocol_revision': 5, 'protocol_config_id': 'selected'}, 'pos': {'owner_keys': 'unused'}}
         generate.write(self.gen / 'manifest.json', self.manifest)
         network = self.gen / 'network'
         network.mkdir()

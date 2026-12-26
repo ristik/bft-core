@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Live private qualification of checkpoint-started voting (design section 4, live gate): one private four-seat revision-4 VR/UTB generation on
+# Live private qualification of checkpoint-started voting (design section 4, live gate): one private four-seat revision-5 VR/UTB generation on
 # a lane slot, its package built for that one generation (the checkpoint-voting allowlist), and the stages of
 # deploy/testnet/checkpoint_live_gate.py. Linux dev host, as root (generate.py assigns UID 10001). Never slot 0.
 #

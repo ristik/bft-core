@@ -14,9 +14,9 @@ QUALITY_REQUIRED = 'VR contracts with quality rules require governed genesis (fo
 # Fresh codec-4 networks use the order authenticated by the pinned binary.
 CODEC4_ORDER = 'root-reputation-v3'
 # (protocol revision, vote codec, signing scheme) from the runtime's manifest.
-TUPLES = {FINAL_HANDOFF: (3, 4, 2), SUCCESSOR_DERIVATION: (4, 4, 2), GOVERNED_GENESIS: (4, 4, 2)}
-# The quorum profile a manifest names: revision 4 exists only as the amended tuple (checkpoint commitments with standing consent); a manifest of the
-# pre-amendment revision 4 ("D3", omitted) is refused, and an older tuple names none.
+TUPLES = {FINAL_HANDOFF: (3, 4, 2), SUCCESSOR_DERIVATION: (5, 4, 2), GOVERNED_GENESIS: (5, 4, 2)}
+# The quorum profile a manifest names: revision 5 has checkpoint commitments with standing consent, and an older tuple names none. Revision 4, whose
+# registry handoffs took three root blocks, is refused.
 PROFILES = {FINAL_HANDOFF: None, SUCCESSOR_DERIVATION: 'D3-checkpoint-consent-v2', GOVERNED_GENESIS: 'D3-checkpoint-quality-v1'}
 
 
@@ -25,10 +25,10 @@ def add_rule_args(parser):
     rules.add_argument(FINAL_HANDOFF, dest='utb_rule', action='store_const', const=FINAL_HANDOFF,
                        help='endorse the next trust-base entry after handoff finality (revision 3, vote codec 4)')
     rules.add_argument(SUCCESSOR_DERIVATION, dest='utb_rule', action='store_const', const=SUCCESSOR_DERIVATION,
-                       help='derive and check the successor before committing the handoff (revision 4, vote codec 4)')
+                       help='derive and check the successor before committing the handoff (revision 5, vote codec 4)')
 
     rules.add_argument(GOVERNED_GENESIS, dest='utb_rule', action='store_const', const=GOVERNED_GENESIS,
-                       help='weighted domain-bound genesis and reputation v3 with revision-4 handoffs')
+                       help='weighted domain-bound genesis and reputation v3 with revision-5 handoffs')
 
 
 def derived(rule):
@@ -59,6 +59,8 @@ def require_binary(ubft, rule):
             raise ValueError(f'the pinned ubft lacks {" ".join(path)} {required}')
         if path == ('trust-base', 'utb-manifest') and CODEC4_ORDER not in output:
             raise ValueError(f'fresh UTB networks require ubft and the matching {CODEC4_ORDER} package pin')
+        if path == ('trust-base', 'utb-manifest') and derived(rule) and f'protocol revision {TUPLES[rule][0]}' not in output:
+            raise ValueError(f'the pinned ubft is not of protocol revision {TUPLES[rule][0]}, which a network with a validator registry requires')
 
 
 def _cbor(value):
@@ -115,8 +117,10 @@ def generation_rule(utb):
             raise ValueError('generation UTB requires a protocol config pin')
         return None
     revision = utb.get('protocol_revision', TUPLES[FINAL_HANDOFF][0])  # existing revision 3 releases
+    if revision == 4:
+        raise ValueError('the generation is of protocol revision 4, whose validator handoffs take three root blocks: use the package it was made with')
     if 'quorum_profile' in utb:
-        if revision != 4 or utb['quorum_profile'] != PROFILES[GOVERNED_GENESIS]:
+        if revision != TUPLES[GOVERNED_GENESIS][0] or utb['quorum_profile'] != PROFILES[GOVERNED_GENESIS]:
             raise ValueError('unsupported explicit quorum profile')
         return GOVERNED_GENESIS
     for rule in (FINAL_HANDOFF, SUCCESSOR_DERIVATION):

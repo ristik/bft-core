@@ -279,7 +279,7 @@ def require_nonce(gen, target, deployer, nonce, label):
 
 
 def check_registry(utb, runtime_hash):
-    # Both profiles use revision 4. Only the governed tuple installs the quality registry.
+    # Both profiles use revision 5. Only the governed tuple installs the quality registry.
     governed = utb_protocol.generation_rule(utb) == utb_protocol.GOVERNED_GENESIS
     name = 'quality-seal-registry.json' if governed else 'seal-registry.json'
     path = 'evm/registry/artifact/' + name
