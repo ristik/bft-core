@@ -4017,6 +4017,8 @@ class NB2DriverKeys(unittest.TestCase):
                 smoke = checkout / 'smoke.ts'
                 smoke.write_bytes(b'// Native wallet smoke fixture\n')
                 smoke.chmod(0o600)
+                for module in ('lineage.ts', 'meter.ts', 'proof.ts', 'pressure.ts'):
+                    (checkout / module).write_bytes(b'// Private checkout module\n')
                 evidence = Path(tmp) / 'evidence'
                 argv = ['smoke_nb2.py', str(gen), '--evidence', str(evidence)]
                 network = 'container:' + pod if vr_pos else 'generation_validators'
@@ -4026,16 +4028,17 @@ class NB2DriverKeys(unittest.TestCase):
                 phases = iter(['0x1234', '{"stage":"mint"}', '{"stage":"return"}'])
                 staged = []
 
-                def check_output(command, *, text):
+                def check_output(command, *, text, timeout=None):
                     # Apply subprocess's path-like argument contract to the generated argv.
                     for arg in command:
                         os.fsencode(arg)
                     if command[:2] != ['docker', 'run']:
                         return next(inspect)
-                    suffix = f':{smoke_nb2.NBP}/tests/live/nb2lane/smoke.ts:ro'
+                    suffix = f':{smoke_nb2.NBP}/tests/live/nb2lane:ro'
                     mounts = [arg.removesuffix(suffix) for arg in command if arg.endswith(suffix)]
                     self.assertEqual(len(mounts), 1)
-                    copy = Path(mounts[0])
+                    copy = Path(mounts[0]) / 'smoke.ts'
+                    self.assertEqual({p.name for p in copy.parent.iterdir()}, {p.name for p in checkout.iterdir()})
                     self.assertNotEqual(copy, smoke)
                     self.assertEqual(copy.read_bytes(), smoke.read_bytes())
                     self.assertEqual(copy.stat().st_mode & 0o777, 0o644)
@@ -5301,6 +5304,25 @@ class StagingKnobs(unittest.TestCase):
             for zone in set(re.findall(r'zone=(\w+)',routes))|set(re.findall(r'limit_conn (\w+)',routes)):
                 self.assertIn(f'zone={zone}:',zones)
             with self.assertRaises(SystemExit), patch('sys.stderr'): public_routes.main([str(gen),'--hostname','pos.staging.unicity.network'])   # never overwrites
+    def test_random_chain_id_skips_previous_generations(self):
+        previous = [31337, 31338, 496562270, 1451541132, 1480579750]
+        with patch.object(generate.secrets, 'randbelow', side_effect=[n - 1 for n in previous] + [900000000]):
+            self.assertEqual(generate.random_chain_id(), 900000001)
+        parser = generate.build_parser(require_all=False)
+        self.assertEqual(parser.parse_args(['--chain-id', 'random']).chain_id, 'random')
+        self.assertEqual(parser.parse_args(['--chain-id', '31337']).chain_id, 31337)
+        self.assertEqual(parser.parse_args([]).chain_id, 31337)
+
+    def test_random_chain_id_printed_before_wallet_url_check(self):
+        argv = ['generate.py', '--out', 'tn-fixture', '--first-generation', '--chain-id', 'random',
+                '--public-rpc-url', 'https://pos.example.org/rpc/31337',
+                '--captcha-sitekey', 'fixture', '--captcha-secret-file', 'absent']
+        with patch.object(sys, 'argv', argv), patch.object(generate, 'random_chain_id', return_value=900000001), \
+                patch('builtins.print') as output, patch('sys.stderr') as errors, self.assertRaises(SystemExit):
+            generate.main()
+        output.assert_called_once_with('EVM chain ID: 900000001', flush=True)
+        self.assertIn('/rpc/900000001', errors.write.call_args.args[0])
+
     def test_wallet_rpc_url_binds_the_generation_chain_id(self):
         origin = 'https://pos.example.org'
         for url in (origin, origin + '/', origin + '/rpc', origin + '/rpc/70'):

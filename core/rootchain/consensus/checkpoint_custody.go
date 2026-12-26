@@ -549,7 +549,10 @@ func (s *custodySafetyStore) setHighestVotedRound(round uint64) error {
 	if err := s.journal.RaiseMarks(epoch, signerjournal.MarkRaise{Voted: round, TC: tc}); err != nil {
 		return err
 	}
-	return s.root.SetHighestVotedRound(round)
+	if err := s.root.SetHighestVotedRound(round); err != nil {
+		return uncertainWrite("persisting voting rounds", err)
+	}
+	return nil
 }
 
 func (s *custodySafetyStore) GetHighestQcRound() (uint64, error) {
@@ -644,7 +647,10 @@ func (s *custodySafetyStore) setHighestQcRound(qcRound, votedRound uint64) error
 	if err := s.journal.RaiseMarks(epoch, signerjournal.MarkRaise{Voted: votedRound, QCRound: qcRound, TC: tc}); err != nil {
 		return err
 	}
-	return s.root.SetHighestQcRound(qcRound, votedRound)
+	if err := s.root.SetHighestQcRound(qcRound, votedRound); err != nil {
+		return uncertainWrite("persisting voting rounds", err)
+	}
+	return nil
 }
 
 // RecordLock keeps the certificate of the key's lock with its round, so a transfer carries it and admission can reconcile it with the chain.
@@ -706,7 +712,7 @@ func (s *custodySafetyStore) recordSignedDecision(kind storage.DecisionKind, epo
 		return nil, err
 	}
 	if _, err := s.root.RecordSignedDecision(kind, epoch, round, statement, recorded); err != nil {
-		return nil, err
+		return nil, uncertainWrite("recording the journal decision", err)
 	}
 	return recorded, nil
 }
@@ -826,7 +832,7 @@ func (s *custodySafetyStore) decide(kind storage.DecisionKind, epoch, round, qcR
 	}
 	if epoch != current {
 		if _, err := s.root.RecordSignedDecision(kind, epoch, round, statement, recorded); err != nil {
-			return nil, err
+			return nil, uncertainWrite("recording the journal decision", err)
 		}
 		return recorded, nil
 	}
@@ -842,19 +848,19 @@ type journalMirror interface {
 func (s *custodySafetyStore) mirrorDecision(kind storage.DecisionKind, epoch, round uint64, statement, recorded []byte, qcRound, votedRound uint64, prior bool) ([]byte, error) {
 	if m, ok := s.root.(journalMirror); prior && ok {
 		if err := m.MirrorJournalDecision(s.journal, kind, epoch, round, qcRound, votedRound); err != nil {
-			return nil, err
+			return nil, uncertainWrite("recording the journal decision", err)
 		}
 		return recorded, nil
 	}
 	var err error
 	if r, ok := s.root.(RoundsDecisionStorage); ok {
 		if _, err := r.RecordSignedDecisionWithRounds(kind, epoch, round, statement, recorded, qcRound, votedRound); err != nil {
-			return nil, err
+			return nil, uncertainWrite("recording the journal decision", err)
 		}
 		return recorded, nil
 	}
 	if _, err := s.root.RecordSignedDecision(kind, epoch, round, statement, recorded); err != nil {
-		return nil, err
+		return nil, uncertainWrite("recording the journal decision", err)
 	}
 	if kind == storage.DecisionVote {
 		err = s.root.SetHighestQcRound(qcRound, votedRound)
@@ -862,7 +868,7 @@ func (s *custodySafetyStore) mirrorDecision(kind storage.DecisionKind, epoch, ro
 		err = s.root.SetHighestVotedRound(votedRound)
 	}
 	if err != nil {
-		return nil, err
+		return nil, uncertainWrite("recording the journal decision", err)
 	}
 	return recorded, nil
 }

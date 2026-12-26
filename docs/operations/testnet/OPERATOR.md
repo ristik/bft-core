@@ -211,6 +211,19 @@ The tools for regen12 are in commit `d8c5ea3435a22878b534916159ff6284beb5c811`.
 For a fresh governed generation follow the [VR package instructions](../../../deploy/testnet/README.md#vr-proof-of-stake-package).
 Use `--vr-pos --utb --governed-genesis` with the selected quality profile,
 the contracts checkout at the `vr-contracts` pin and its independent measurement.
+For a public generation pass `--public-project-name --governor-signers "$ADDRESSES" --governor-threshold 3`.
+Use the same address file for the pre-pass and final ceremony. It contains five
+distinct nonzero Foundation addresses, one per line or comma-separated. Keep
+the signing keys with their holders. The reviewed contract requires three
+approvals. Check `manifest.json` under `pos` and compare the five addresses with
+`network/vr-input.json` before launch. The ceremony funds the addresses and
+generates validator owner keys. Private rehearsals can omit these options to
+generate development signers.
+Use `--chain-id random` once for a fresh public generation. Record the printed
+decimal ID. If using a pin pre-pass, draw there and pass that exact number as
+`--chain-id` in the final ceremony. Check the ID in the manifest, wallet RPC
+path and faucet network response. Add each published ID to
+`PREVIOUS_CHAIN_IDS` in `generate.py` for future draws.
 The testnet profile uses `--quality-profile 1`. Record the generation's chain
 ID, genesis hash, signed history pin and the assignment in
 `network/pos-genesis-assignment.txt`.
@@ -391,8 +404,20 @@ sudo env PATH="$PATH" python3 /srv/src/pkg/deploy/testnet/reset.py --old $G --lo
   --keygen /srv/src/pkg/build/tn-keygen --captcha-sitekey SITE_KEY --captcha-secret-file /srv/secrets/hcaptcha-secret
 ```
 Success: `Old balances, transactions and keys destroyed. ...`. Start and verify as in sections 4–5; require a new
-block-zero hash and faucet address. The old pin must get 409 (checked before the captcha); then announce the reset:
-`curl -s -XPOST http://127.0.0.1:8088/api/claim -d "{\"address\":\"0x$(printf %040d 1)\",\"chain_id\":31337,\"genesis_hash\":\"$(jq -r .genesis_hash $G.retired-manifest.json)\"}"`
+block-zero hash and faucet address. Compare `/api/network` with the new manifest
+and check that the wallet RPC URL names the new chain. The old pin must get 409
+before the captcha check. Use the actual retired chain ID and hash.
+
+```sh
+curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:8088/api/claim \
+  -d "$(jq -c '{address:"0x0000000000000000000000000000000000000001",chain_id,genesis_hash}' "$G.retired-manifest.json")"
+```
+
+Run `python3 -m unittest test_gateway` in `deploy/testnet/faucet` for the local
+checks. They use a test captcha and simulated RPC and signer responses. On the
+running generation check `/healthz` for the balance and remaining claims. An
+empty faucet returns 503. Refill from the separate funding account, wait for
+confirmation and check for 200 before announcing the reset.
 
 ## 8. Troubleshooting
 | Symptom / log line | Cause and fix |

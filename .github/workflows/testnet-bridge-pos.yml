@@ -182,9 +182,27 @@ jobs:
       - name: 8. The roots' signed history (utb-live)
         if: steps.generation.outputs.generated == 'true'
         run: sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/8-utb-live" --ubft pinned-bft/build/ubft --stages utb-live
-      - name: 9. Return an issuer ERC20 in one transaction through the pinned wallet
+      - name: 9. Return an issuer ERC20 and recover long histories under seal load
         if: steps.generation.outputs.generated == 'true'
-        run: sudo -E env "PATH=$PATH" python3 deploy/testnet/bridge/nb2/smoke_nb2.py /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/9-issuer" --phase issuer
+        shell: bash
+        run: |
+          smoke() {
+            sudo -E env "PATH=$PATH" python3 deploy/testnet/bridge/nb2/smoke_nb2.py /srv/tn-bridge-pos \
+              --evidence "$RUNNER_TEMP/evidence/$1" "${@:2}"
+          }
+          recover() {
+            smoke "10-restore-$1" --phase restore --asset "$1" &&
+            smoke "11-peak-$1" --phase peak --asset "$1"
+          }
+          # Keep each vault's payments ordered. The issuer profile has a single writer.
+          recover native &
+          native=$!
+          (smoke 9-issuer --phase issuer && recover issuer) &
+          issuer=$!
+          status=0
+          wait "$native" || status=1
+          wait "$issuer" || status=1
+          exit "$status"
       - name: The tester wallets' key removed (whichever step stopped)
         if: always() && steps.generation.outputs.generated != 'false'
         run: sudo rm -f /srv/tn-bridge-pos/bridge/pos-tester.key /srv/tn-bridge-pos/bridge/nb2/driver.env
