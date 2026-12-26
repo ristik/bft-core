@@ -11,7 +11,8 @@ import utb_protocol
 import vr_genesis
 import vr_late_joiner
 import vr_recover
-from vr_exactk import RECORD_ACK, SEAL_REGISTRY, decode_record
+from vr_contracts import SEAL_REGISTRY, VR_REGISTRY
+from vr_exactk import RECORD_ACK, decode_record
 from vr_exactk_member import UNIT_WEI, enroll_joiner, root_threshold
 
 
@@ -67,7 +68,7 @@ def acknowledged_roster(r, deployment, call, first_index, h_round, boundary):
         return None
 
     result = ack['data'][0]
-    registry = call(deployment['registry'], 'lastAcked()')
+    registry = call(VR_REGISTRY, 'lastAcked()')
     custody = call(deployment['custody'], 'lastAckedAssignment()')
     domain = r.cast_run('keccak', 'unicity.p85.primary-assignment')
     r.expect(registry == result, 'VR lastAcked matches the primary Ack for this handoff')

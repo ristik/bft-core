@@ -348,6 +348,10 @@ jobs:
             --vr-pos --utb --governed-genesis --quality-profile 1 \
             --pos-cadence-rounds "$ROUNDS" --pos-cadence-seconds "$SECONDS_UC" --pos-contracts pinned-contracts \
             --vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json
+      - name: Check the rehearsal calls against the pinned contracts
+        run: |
+          (cd pinned-contracts && forge build --offline --no-lint script/VRPosGenesis.s.sol src/SealRegistry.sol src/vr/pos/build/ValidatorRegistryPos.sol)
+          python3 deploy/testnet/check_rehearsal_abi.py pinned-contracts
       - name: Governed PoS, remove a silent voter and verify continued certification
         if: matrix.profile == 'governed'
         run: |

@@ -1184,6 +1184,13 @@ class GovernedRemoval(unittest.TestCase):
                 patch.object(self.stage.checkpoint_live_gate, 'require_private_gateway') as guard:
             self.stage.require_profile(self.r)
             guard.assert_called_once_with(self.r.gen, self.r)
+            self.r.gen = Path('/srv/testnet/tn-regen13-rehearsal-pos-31415')
+            with self.assertRaises(ValueError):
+                self.stage.require_profile(self.r)
+            with patch.object(handoff_ops, 'compose_project', return_value=self.r.gen.name):
+                self.stage.require_profile(self.r)
+                guard.assert_called_with(self.r.gen, self.r)
+            self.r.gen = Path('/srv/tn-rehearsal-pos')
             self.r.manifest['pos']['cadence_seconds'] = 60
             with self.assertRaises(ValueError):
                 self.stage.run(self.r)
@@ -4697,11 +4704,17 @@ class PosSample(unittest.TestCase):
                      pos_sample.SELECTORS['recordCursor']:word(4),pos_sample.SELECTORS['liveCount']:word(4),pos_sample.SELECTORS['thresholds']:word(500)+word(300)[2:],
                      pos_sample.SELECTORS['openResult']:word(0),pos_sample.SELECTORS['available']:word(10**18),pos_sample.SELECTORS['totalCredits']:word(2),
                      pos_sample.SELECTORS['accounted']:word(10**18+2),pos_sample.SELECTORS['nextStart']:word(1000)}
+        from vr_contracts import SEAL_REGISTRY
+        targets = {pos_sample.SELECTORS[name]: address for address, names in (
+            (SEAL_REGISTRY, ('progress', 'ucTime', 'recordCount')), ('0xc', ('recordCursor',)),
+            ('0xe', ('liveCount', 'thresholds', 'openResult')), ('0xp', ('available', 'totalCredits', 'accounted', 'nextStart'))
+        ) for name in names}
         refuse=set();hosts=[]
         def fake(host,method,params):
             hosts.append(host)
             if method=='eth_getBalance': return hex(10**18+2)
             data=params[0]['data']
+            self.assertEqual(params[0]['to'], targets[data])
             if data in refuse: raise ValueError('eth_call: 403 forbidden')
             return by_selector[data]
         with tempfile.TemporaryDirectory() as d:

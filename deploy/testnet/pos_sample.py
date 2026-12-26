@@ -25,13 +25,15 @@ import generation_ports   # noqa: E402
 import handoff_ops   # noqa: E402
 import observe   # noqa: E402
 
-REGISTRY = '0xff00000000000000000000000000000000000003'
+from vr_contracts import SEAL_REGISTRY  # noqa: E402
+
 # the 4-byte selectors (`cast sig`); test_package pins them against cast when it is installed
 SELECTORS = {
     'progress': '0x577bd336', 'ucTime': '0x88fe2650', 'recordCount': '0x900407bc', 'recordCursor': '0xca01c983', 'openResult': '0x5552dcb8',
     'thresholds': '0xcda43b3a', 'liveCount': '0xfc474d62', 'available': '0x48a0d754', 'totalCredits': '0xb5bd3eb9', 'accounted': '0x19f8dcf1', 'nextStart': '0x25ce3eee',
 }
 ZERO_WORD = '00' * 32
+POOL_VIEWS = ('available', 'totalCredits', 'accounted', 'nextStart')
 
 
 GAP = 0.12        # seconds between two gateway calls: the gateway answered 429 above 10 requests per second per client address (now 20/s, burst 60; a sample makes a dozen)
@@ -111,9 +113,9 @@ def pos_collect(generation, gateway=None):
             out[key] = fn()
         except (ValueError, OSError) as error:
             errors.append(f'{key}: {str(error)[:140]}')
-    get('progress', lambda: number(view(gateway, REGISTRY, 'progress')[0]))
-    get('ucTime', lambda: number(view(gateway, REGISTRY, 'ucTime')[0]))
-    get('recordCount', lambda: number(view(gateway, REGISTRY, 'recordCount')[0]))
+    get('progress', lambda: number(view(gateway, SEAL_REGISTRY, 'progress')[0]))
+    get('ucTime', lambda: number(view(gateway, SEAL_REGISTRY, 'ucTime')[0]))
+    get('recordCount', lambda: number(view(gateway, SEAL_REGISTRY, 'recordCount')[0]))
     get('recordCursor', lambda: number(view(gateway, custody, 'recordCursor')[0]))
     get('liveCount', lambda: number(view(gateway, election, 'liveCount')[0]))
     get('thresholds', lambda: [str(number(w)) for w in view(gateway, election, 'thresholds', 2)])
@@ -122,7 +124,7 @@ def pos_collect(generation, gateway=None):
         return None if word == ZERO_WORD else '0x' + word
     get('openResult', open_result)
     books = {}
-    for key in ('available', 'totalCredits', 'accounted', 'nextStart'):
+    for key in POOL_VIEWS:
         try:
             books[key] = str(number(view(gateway, pool, key)[0]))
         except (ValueError, OSError) as error:

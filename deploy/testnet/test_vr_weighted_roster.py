@@ -11,7 +11,8 @@ import governed_join
 import joiner
 import vr_exactk_member
 import vr_weighted_roster
-from vr_exactk import RECORD_ACK, SEAL_REGISTRY, word_hex
+from vr_contracts import SEAL_REGISTRY, VR_REGISTRY
+from vr_exactk import RECORD_ACK, word_hex
 
 
 class WeightedRosterTest(unittest.TestCase):
@@ -187,7 +188,7 @@ class WeightedRosterTest(unittest.TestCase):
                 return word_hex(len(records))
             if (address, signature) == (SEAL_REGISTRY, 'recordAt(uint64)'):
                 return records[int(args[0])]
-            if (address, signature) == ('vr', 'lastAcked()'):
+            if (address, signature) == (VR_REGISTRY, 'lastAcked()'):
                 return last_acked
             if (address, signature) == ('custody', 'lastAckedAssignment()'):
                 return custody

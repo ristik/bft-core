@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -14,6 +15,7 @@ import pos_owner
 import utb_protocol
 import vr_genesis
 import vr_recover
+from vr_contracts import SEAL_REGISTRY, VR_REGISTRY
 from vr_weighted_roster import DepartureWatch, assert_weights, frozen_members
 
 CADENCE = {'rounds': 600, 'ucSeconds': 1200}
@@ -27,11 +29,13 @@ POOR_SERVICE = 4
 
 def require_profile(r, cadence=CADENCE):
     pos = r.manifest.get('pos') or {}
-    if (r.gen.name != 'tn-rehearsal-pos' or handoff_ops.compose_project(r.gen) != r.gen.name
+    name = r.gen.name
+    if (not re.fullmatch(r'tn-(?:rehearsal-pos|regen13-rehearsal-pos-[0-9]+)', name)
+            or handoff_ops.compose_project(r.gen) != name
             or r.n != 5 or pos.get('profile') != 'vr-pos16'
             or (pos.get('cadence_rounds'), pos.get('cadence_seconds')) != (cadence['rounds'], cadence['ucSeconds'])
             or utb_protocol.generation_rule(r.manifest.get('utb') or {}) != utb_protocol.GOVERNED_GENESIS):
-        raise ValueError('governed removal and raise require tn-rehearsal-pos with five voters, governed genesis and their test clocks')
+        raise ValueError('governed removal and raise require a private rehearsal with five voters, governed genesis and their test clocks')
     checkpoint_live_gate.require_private_gateway(r.gen, r)
 
 
@@ -152,13 +156,13 @@ def run(r):
 
     later = r.wait('five more certified EVM blocks and advancing root rounds with validator5 offline', progressed, 300)
 
-    def read(signature):
+    def read(address, signature):
         data = r.cast_run('calldata', signature)
-        return r.ureth(1, 'eth_call', [{'to': r.manifest['pos']['registry'], 'data': data},
+        return r.ureth(1, 'eth_call', [{'to': address, 'data': data},
                                        {'blockHash': later['uc']['blockHash'], 'requireCanonical': True}])
 
-    ack = read('lastAcked()')
-    decoded = json.loads(r.cast_run('abi-decode', ASSESSMENT, read('lastAssessment()'), '--json'))
+    ack = read(VR_REGISTRY, 'lastAcked()')
+    decoded = json.loads(r.cast_run('abi-decode', ASSESSMENT, read(VR_REGISTRY, 'lastAssessment()'), '--json'))
     exists, assessment = decoded['data'] if isinstance(decoded, dict) else decoded
     r.expect(exists, 'the certified block carries the service assessment')
     check_removal(r, before, after, victim['ident'], ack, assessment)
@@ -273,7 +277,7 @@ def restart(rec, trust, shard, old_session):
     r.vr_wait_epoch()
     custody = rec.deployment['custody']
     r.wait('custody applied the root records after restart',
-           lambda: r.view(custody, 'recordCursor()(uint64)')[0] == r.view(rec.deployment['registry'], 'recordCount()(uint64)')[0], 180)
+           lambda: r.view(custody, 'recordCursor()(uint64)')[0] == r.view(SEAL_REGISTRY, 'recordCount()(uint64)')[0], 180)
     fence(rec, shard, old_session)
 
     # Only the disposable rehearsal may start a fresh store under the same identity.
@@ -295,7 +299,7 @@ def restart(rec, trust, shard, old_session):
     governed_join.check_vote(rec, 2, trust, rec.transport.root_node_id(2), 3, r.evh(), 'rebuilt-vote.json')
     r.vr_wait_epoch()
     r.wait('custody caught up after the rebuild',
-           lambda: r.view(custody, 'recordCursor()(uint64)')[0] == r.view(rec.deployment['registry'], 'recordCount()(uint64)')[0], 180)
+           lambda: r.view(custody, 'recordCursor()(uint64)')[0] == r.view(SEAL_REGISTRY, 'recordCount()(uint64)')[0], 180)
 
 
 def fence(rec, shard, old_session):

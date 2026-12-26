@@ -3,9 +3,9 @@ import json
 
 import handoff_ops
 import utb_protocol
+from vr_contracts import VR_REGISTRY
 from vr_recover import Recovery, assert_ack_child, certified_freeze_parent
 
-REGISTRY = '0xff00000000000000000000000000000000000003'
 ZERO = '0x' + '00' * 32
 PROFILE = utb_protocol.PROFILES[utb_protocol.GOVERNED_GENESIS]
 
@@ -36,8 +36,8 @@ def run(r):
         data = r.cast_run('calldata', signature)
         return r.ureth(observer, 'eth_call', [{'to': address, 'data': data}, 'latest'])
 
-    r.expect(word(REGISTRY, 'openOutput()') == ZERO, 'no election has started before the minority stops')
-    previous_result = word(REGISTRY, 'lastAcked()')
+    r.expect(word(VR_REGISTRY, 'openOutput()') == ZERO, 'no election has started before the minority stops')
+    previous_result = word(VR_REGISTRY, 'lastAcked()')
     service = f'root{silent}'
     try:
         r.compose('stop', service)
@@ -61,7 +61,7 @@ def run(r):
         r.expect(roots == {transport.root_node_id(i) for i in weights},
                  'the new trust base keeps the full roster, including the silent successor')
         result = r.wait('VR acknowledges the result',
-                        lambda: (rid := word(REGISTRY, 'lastAcked()')) and rid != previous_result and rid, 90)
+                        lambda: (rid := word(VR_REGISTRY, 'lastAcked()')) and rid != previous_result and rid, 90)
         assignment_domain = r.cast_run('keccak', 'unicity.p85.primary-assignment')
         assignment_id = r.cast_run('keccak', assignment_domain + result[2:])
         r.wait('custody acknowledges the same result',

@@ -33,6 +33,7 @@ import start_generation
 import service_lifecycle
 import pos_sample
 import utb_protocol
+from vr_contracts import SEAL_REGISTRY, VR_REGISTRY
 
 # How long the survivors may take to mine a transaction while one validator is down (pod_restart). 240 s is what the PoA package (root epoch 1) needs many times over.
 # Rotated epochs wait the design's one-stage ceiling for a fault transition (bft-core #886, briefs: 360 s), so a red there means that ceiling was
@@ -577,8 +578,6 @@ class Rehearsal:
         self.wait('every validator has the same sender nonce', lambda: len({self.ureth(i, 'eth_getTransactionCount', [sender, 'latest']) for i in range(1, self.n + 1)}) == 1, 120)
         self.expect(True, 'every validator agrees on the sender nonce after the load', str(nonces))
 
-    REGISTRY = '0xff00000000000000000000000000000000000003'
-
     def view(self, to, signature, *args, block='latest'):
         """A contract view through the public gateway: eth_call with cast-encoded data, decoded by cast. `signature` is cast's 'name(inputs)(outputs)'."""
         return [int(line.split()[0]) for line in self.view_text(to, signature, *args, block=block).splitlines()]
@@ -597,18 +596,18 @@ class Rehearsal:
         net = self.gen / 'network'
         self.expect((net / 'pos-genesis-assignment.txt').read_text().strip() == pos['genesis_assignment'], 'the shipped genesis assignment id is the manifest one', pos['genesis_assignment'])
         deployment = json.loads((net / 'deployment.json').read_text())
-        ids = json.loads(self.view_text(deployment['registry'], 'committeeIds()(uint64[])'))
+        ids = json.loads(self.view_text(VR_REGISTRY, 'committeeIds()(uint64[])'))
         self.expect(len(ids) == self.n, f'VR has {self.n} genesis members', str(ids))
-        for name, address in (('registry', self.REGISTRY), ('custody', deployment['custody']), ('election', deployment['election'])):
+        for name, address in (('seal registry', SEAL_REGISTRY), ('validator registry', VR_REGISTRY), ('custody', deployment['custody']), ('election', deployment['election'])):
             code = self.call('eth_getCode', [address, 'latest'])
             self.expect(len(code) > 100, f'the {name} contract has code at its genesis address', f'{address} {(len(code) - 2) // 2} bytes')
-        first = self.view(self.REGISTRY, 'progress()(uint64)')[0]
+        first = self.view(SEAL_REGISTRY, 'progress()(uint64)')[0]
         self.say(f'  registry progress {first}')
-        later = self.wait('the election clock rises (the registry progress)', lambda: (lambda v: v if v > first else None)(self.view(self.REGISTRY, 'progress()(uint64)')[0]), 240)
+        later = self.wait('the election clock rises (the registry progress)', lambda: (lambda v: v if v > first else None)(self.view(SEAL_REGISTRY, 'progress()(uint64)')[0]), 240)
         self.expect(later > first, 'the registry progress rises on the running chain', f'{first} -> {later}')
         self.say('  election thresholds (rounds, seconds): ' + ' '.join(map(str, self.view(deployment['election'], 'thresholds()(uint256,uint256)'))))
         def applied():
-            count = self.view(self.REGISTRY, 'recordCount()(uint64)')[0]
+            count = self.view(SEAL_REGISTRY, 'recordCount()(uint64)')[0]
             return count if count == self.view(deployment['custody'], 'recordCursor()(uint64)')[0] else None
         self.expect(self.wait('the custody has applied every root record', lambda: applied() is not None, 240), 'recordCursor equals recordCount', str(applied()))
         names = [f'{role}{i}' for i in range(1, self.n + 1) for role in ('root', 'shard')]
