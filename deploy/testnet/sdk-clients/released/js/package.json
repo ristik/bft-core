@@ -1,0 +1,6 @@
+{
+  "private": true,
+  "dependencies": {
+    "@unicitylabs/state-transition-sdk": "3.0.1"
+  }
+}

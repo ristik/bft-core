@@ -619,6 +619,10 @@ class Rehearsal:
         import governed_rehearsal
         governed_rehearsal.bridge_rotation(self)
 
+    def pos_released_sdks(self):
+        import released_sdks
+        released_sdks.run(self)
+
     def vr_wait_epoch(self):
         """Observe the automatic handoff without taking over from the VR participants."""
         pos = self.manifest.get('pos') or {}
@@ -1275,6 +1279,7 @@ def main():
     ordered = STAGES + POS_STAGES + VR_STAGES + VR_STANDING_STAGES + VR_EXACTK_STAGES + UTB_STAGES + CHECKPOINT_LIVE_STAGES + (
         ('vr-bridge-rotate', 'vr_bridge_rotate'),
         ('vr-wait-epoch', 'vr_wait_epoch'),
+        ('pos-released-sdks', 'pos_released_sdks'),
         ('vr-weighted-roster', 'vr_weighted_roster'),
         ('governed-removal', 'governed_removal'),
         ('governed-raise', 'governed_raise'),
@@ -1311,7 +1316,7 @@ def main():
         p.error('cp-returning-crossing runs instead of cp-returning, not with it')
     if {name for name, _ in VR_STANDING_STAGES} <= set(wanted):
         p.error('run the two standing-consent stages on separate fresh generations')
-    if {'vr-pos-advance', 'vr-wait-epoch', 'vr-bridge-rotate'} & set(wanted):
+    if {'vr-pos-advance', 'vr-wait-epoch', 'vr-bridge-rotate', 'pos-released-sdks'} & set(wanted):
         r.target = a.vr_target_epoch
     code = 0
     try:
