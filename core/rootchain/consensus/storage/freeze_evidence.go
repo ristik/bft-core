@@ -24,7 +24,7 @@ var (
 // companion and the registry support state produced on that branch.
 type FreezeEvidenceRef struct {
 	Block, Companion, Body, Support [32]byte
-	Epoch, Attempt                  uint64
+	Epoch, Attempt, Round           uint64
 }
 
 // FreezeEvidence is validator storage. Its companion contains precisely the
@@ -64,17 +64,18 @@ func freezeEvidenceRef(block *ExecutedBlock) (FreezeEvidenceRef, bool, error) {
 		return FreezeEvidenceRef{}, false, ErrHandoffRecord
 	}
 	return FreezeEvidenceRef{Block: [32]byte(id), Companion: companion, Body: [32]byte(r.NextBodyID),
-		Support: sha256.Sum256(control.VR), Epoch: r.Epoch, Attempt: r.Attempt}, true, nil
+		Support: sha256.Sum256(control.VR), Epoch: r.Epoch, Attempt: r.Attempt, Round: r.OrderedRound}, true, nil
 }
 
 func (r FreezeEvidenceRef) stageKey() []byte {
-	key := append(stagedFreezePrefix(r.Epoch, r.Attempt), r.Block[:]...)
+	key := append(stagedFreezePrefix(r.Epoch, r.Attempt, r.Round), r.Block[:]...)
 	return append(key, r.Companion[:]...)
 }
 
-func stagedFreezePrefix(epoch, attempt uint64) []byte {
+func stagedFreezePrefix(epoch, attempt, round uint64) []byte {
 	key := binary.BigEndian.AppendUint64(bytes.Clone(keyStagedFreeze), epoch)
-	return binary.BigEndian.AppendUint64(key, attempt)
+	key = binary.BigEndian.AppendUint64(key, attempt)
+	return binary.BigEndian.AppendUint64(key, round)
 }
 
 func (e FreezeEvidence) encode() ([]byte, error) {
@@ -163,13 +164,16 @@ func finalizeFreezeTx(meta metadataBucket, ref FreezeEvidenceRef) error {
 	return nil
 }
 
-// Prune abandoned attempts and, when closed, the current attempt. The
-// finalized index and its witness were written in the same transaction.
-func pruneStagedFreezes(meta metadataBucket, epoch, attempt uint64, closed bool) error {
-	limit := stagedFreezePrefix(epoch, attempt)
+// Prune what the commit of the block of a round leaves without use: every
+// attempt before the open one, and the blocks up to that round, which can no
+// longer be committed. So a leader that orders handoffs and withholds them
+// cannot fill the disk. The finalized index and its witness were written in the
+// same transaction.
+func pruneStagedFreezes(meta metadataBucket, epoch, attempt, round uint64) error {
+	limit := stagedFreezePrefix(epoch, attempt, round+1)
 	c := meta.Cursor()
 	for k, _ := c.Seek(keyStagedFreeze); bytes.HasPrefix(k, keyStagedFreeze); k, _ = c.Seek(keyStagedFreeze) {
-		if bytes.Compare(k, limit) >= 0 && (!closed || !bytes.HasPrefix(k, limit)) {
+		if bytes.Compare(k, limit) >= 0 {
 			break
 		}
 		if err := meta.Delete(k); err != nil {

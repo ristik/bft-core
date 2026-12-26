@@ -309,7 +309,10 @@ func (db BoltDB) commitBlock(block *ExecutedBlock, recs []rootrecords.Record, cu
 			}
 		}
 		if pruneEpoch != 0 {
-			if err := pruneStagedFreezes(meta, pruneEpoch, pruneAttempt, closed); err != nil {
+			if closed {
+				pruneAttempt++
+			}
+			if err := pruneStagedFreezes(meta, pruneEpoch, pruneAttempt, block.GetRound()); err != nil {
 				return err
 			}
 		}
