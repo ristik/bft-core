@@ -20,18 +20,26 @@ def require_profile(r):
     checkpoint_live_gate.require_private_gateway(r.gen, r)
 
 
-def decisive_vote(qc, trust, voter, stopped):
-    """Recompute both quorums from the installed weights and the same committed QC."""
+def quorum_without(qc, trust, absent):
+    """Recompute the committed quorum from the installed weights."""
     weights = {row['nodeId']: row['stake'] for row in trust['rootNodes']}
     signed = {row['nodeId']: row['weight'] for row in qc['signers']}
     threshold = trust['quorumThreshold']
     total = sum(signed.values())
     return (len(weights) == len(trust['rootNodes']) and len(signed) == len(qc['signers'])
             and qc['epoch'] == trust['epoch'] and qc['quorum']
-            and voter in signed and stopped in weights and stopped not in signed
+            and absent in weights and absent not in signed
             and all(weights.get(node) == weight for node, weight in signed.items())
             and threshold == root_threshold(sum(weights.values())) == qc['threshold']
-            and total == qc['signedTotal'] and total - weights[voter] < threshold <= total)
+            and total == qc['signedTotal'] and threshold <= total)
+
+
+def decisive_vote(qc, trust, voter, stopped):
+    """The same committed QC would fall short without the tested voter."""
+    if not quorum_without(qc, trust, stopped):
+        return False
+    return any(s['nodeId'] == voter and qc['signedTotal'] - s['weight'] < qc['threshold']
+               for s in qc['signers'])
 
 
 def check_vote(rec, epoch, trust, voter, index, directory, filename):

@@ -267,6 +267,7 @@ def raise_stake(r):
     restart(rec, trust, q['shardEpoch'], old_session)
     claim_rewards(rec, home, payee)
     pos_owner.retire(rec)
+    check_empty_store(rec, trust, q['shardEpoch'])
 
 
 def restart(rec, trust, shard, old_session):
@@ -280,10 +281,32 @@ def restart(rec, trust, shard, old_session):
            lambda: r.view(custody, 'recordCursor()(uint64)')[0] == r.view(SEAL_REGISTRY, 'recordCount()(uint64)')[0], 180)
     fence(rec, shard, old_session)
 
-    # Only the disposable rehearsal may start a fresh store under the same identity.
+    # Recreate the container from the generation's Compose file, keeping its store.
+    rec.dc('up', '-d', '--no-deps', '--force-recreate', 'root2')
+    cid = rec.dc('ps', '-q', 'root2').stdout.strip()
+    entry = json.loads(subprocess.check_output(['docker', 'inspect', '--format', '{{json .Config.Entrypoint}}', cid],
+                                               timeout=30))
+    r.expect('--install-handoff-epoch' not in entry, 'the recreated root starts without the install flag')
+    try:
+        r.wait('the recreated root serves epoch 2', lambda: rec.verified_uc(2, 2), 240)
+    except Exception:
+        r.keep_redacted(r.evh() / 'recreate-root.log', r.compose(
+            'logs', '--no-color', '--tail', '120', 'root2', check=False))
+        raise
+    governed_join.check_vote(rec, 2, trust, rec.transport.root_node_id(2), 3, r.evh(), 'recreated-vote.json')
+    r.vr_wait_epoch()
+    r.wait('custody caught up after recreation',
+           lambda: r.view(custody, 'recordCursor()(uint64)')[0] == r.view(SEAL_REGISTRY, 'recordCount()(uint64)')[0], 180)
+
+
+def check_empty_store(rec, trust, shard):
+    """End the disposable run with root2 fenced. Never start the old store again."""
+    r = rec.r
+    voter = rec.transport.root_node_id(2)
+    r.expect(not rec.root_view(2).get('signingFault'), 'root2 starts this check without a signing conflict')
     root = r.gen / 'validator2/root'
     saved = root.with_name('root-epoch2')
-    r.expect(not saved.exists() and not root.is_symlink(), 'a single fresh root rebuild')
+    r.expect(not saved.exists() and not root.is_symlink(), 'a single empty-store trial')
     rec.dc('stop', 'root2')
     root.rename(saved)
     root.mkdir(mode=0o700)
@@ -291,15 +314,35 @@ def restart(rec, trust, shard, old_session):
     for name in ('keys.json', 'node-info.json'):
         (saved / name).rename(root / name)
     rec.dc('up', '-d', '--no-deps', '--force-recreate', 'root2')
-    cid = rec.dc('ps', '-q', 'root2').stdout.strip()
-    entry = json.loads(subprocess.check_output(['docker', 'inspect', '--format', '{{json .Config.Entrypoint}}', cid],
-                                               timeout=30))
-    r.expect('--install-handoff-epoch' not in entry, 'the rebuilt root starts without the install flag')
-    r.wait('the empty root catches up to epoch 2', lambda: rec.verified_uc(2, 2), 240)
-    governed_join.check_vote(rec, 2, trust, rec.transport.root_node_id(2), 3, r.evh(), 'rebuilt-vote.json')
-    r.vr_wait_epoch()
-    r.wait('custody caught up after the rebuild',
-           lambda: r.view(custody, 'recordCursor()(uint64)')[0] == r.view(SEAL_REGISTRY, 'recordCount()(uint64)')[0], 180)
+    r.expect(rec.transport.root_node_id(2) == voter, 'the empty store uses the same root identity')
+    try:
+        fault = r.wait('the empty store conflicts with a certificate signed by root2',
+                       lambda: rec.root_view(2).get('signingFault'), 180)
+        r.expect(fault['id'] and not fault.get('cleared') and fault['round'] > 0,
+                 'root2 reports an uncleared signing conflict')
+
+        def head():
+            uc = rec.verified_uc(1, 2)
+            code, data = rec.transport.post(1, '/api/v1/q3/signers', b'{}')
+            if uc and uc['shardEpoch'] == shard and code == 200:
+                return dict(uc=uc, height=int(rec.block(uc['blockHash'])['number'], 16), qc=json.loads(data))
+
+        before = r.wait('a certified head after the fault', head, 90)
+
+        def advanced():
+            now = head()
+            if (now and now['height'] > before['height'] and now['uc']['rootRound'] > before['uc']['rootRound']
+                    and now['qc']['round'] > before['qc']['round']
+                    and governed_join.quorum_without(now['qc'], trust, voter)):
+                return now
+
+        after = r.wait('a later certified block and a new root quorum without root2', advanced, 180)
+        r.expect(rec.root_view(2).get('signingFault') == fault, 'the same conflict still fences root2')
+        (r.evh() / 'empty-store.json').write_text(json.dumps(dict(voter=voter, fault=fault, before=before, after=after), indent=2))
+    except Exception:
+        r.keep_redacted(r.evh() / 'empty-store.log', r.compose(
+            'logs', '--no-color', '--tail', '120', 'root2', check=False))
+        raise
 
 
 def fence(rec, shard, old_session):

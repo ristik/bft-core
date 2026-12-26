@@ -22,12 +22,15 @@ class WeightedRosterTest(unittest.TestCase):
         signers = [dict(nodeId=k, weight=weights[k]) for k in 'acde']
         qc = dict(epoch=2, threshold=37, signers=signers, signedTotal=44, quorum=True)
         self.assertTrue(governed_join.decisive_vote(qc, trust, 'e', 'b'))
+        self.assertTrue(governed_join.quorum_without(qc, trust, 'b'))
+        self.assertFalse(governed_join.quorum_without(qc, trust, 'e'))
         for bad in (dict(epoch=1), dict(threshold=34), dict(signedTotal=43), dict(quorum=False),
                     dict(signers=signers + [signers[-1]], signedTotal=54),
                     dict(signers=[dict(nodeId='a', weight=13), *signers[1:]], signedTotal=43),
                     dict(signers=signers + [dict(nodeId='b', weight=10)], signedTotal=54)):
             with self.subTest(bad=bad):
                 self.assertFalse(governed_join.decisive_vote(dict(qc, **bad), trust, 'e', 'b'))
+                self.assertFalse(governed_join.quorum_without(dict(qc, **bad), trust, 'b'))
         self.assertFalse(governed_join.decisive_vote(qc, trust, 'b', 'e'))
 
     def test_joiner_cannot_be_counted_as_decisive_when_the_other_signers_already_have_quorum(self):

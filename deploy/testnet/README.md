@@ -966,8 +966,10 @@ epoch boundary; after the next routine election the new weight must be in the
 frozen result, the trust base, the shard configuration and `validator status`.
 Five seats are needed: with four, the quarter limit leaves every seat one equal
 share. The job restarts two validators, checks session fencing and requires a
-vote from a root rebuilt with an empty store. It funds and settles the reward
-pool, checks two claims and ends with retirement and premature maturity checks.
+decisive vote after recreating a root container with its original store. It
+funds and settles the reward pool, checks two claims, retirement and premature
+maturity. Finally, the disposable run starts the old identity with an empty
+store. It must report a signing conflict while the other roots keep certifying.
 See `testnet-rehearsal-raise-evidence`.
 
 **Governed join** starts with four equal voters and runs the participant command from the rehearsal.

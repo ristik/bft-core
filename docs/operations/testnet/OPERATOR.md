@@ -322,6 +322,10 @@ acknowledgement, the restored seats and renewed certification.
 For a normal restart use the generated Compose configuration and preserve the
 root database, signing state and protocol pin. The automatic switch needs no
 install override. Never restart a signing authority as part of a pod restart.
+If the root store is lost, keep that identity offline and follow the
+[lost-store procedure](../h6/authority-loss.md#2-cloned-or-restored-disks-concurrent-old-and-new-hosts).
+An empty store cannot account for earlier signatures. A conflicting certificate
+fences the root from signing.
 For a package without automatic authority follow, `vr_advance.py` verifies
 activation proofs through each authority and restarts the shard clients.
 
