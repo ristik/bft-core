@@ -133,11 +133,15 @@ type fxOpts struct {
 	params     map[string]string // the PDR's partition parameters
 	committed  map[string]string // different parameters on the committed ShardInfo (a stale or forged policy selection)
 	shardRound uint64
+	validators int // 0: four
 }
 
 func newFixture(t *testing.T, o fxOpts) *fixture {
 	t.Helper()
-	nodes, infos := testutils.CreateTestNodes(t, 4)
+	if o.validators == 0 {
+		o.validators = 4
+	}
+	nodes, infos := testutils.CreateTestNodes(t, o.validators)
 	// the coupled assignment's validators and root bindings are strictly ordered by node id
 	order := make([]int, len(infos))
 	for i := range order {
@@ -281,7 +285,7 @@ func (f *fixture) sentCount() int {
 }
 
 func (f *fixture) submit(req *certification.BlockCertificationRequest) error {
-	return f.node.onBlockCertificationRequest(context.Background(), req)
+	return requestOfItself(f.node, context.Background(), req)
 }
 
 // counted is how many requests the buffer holds for the shard.

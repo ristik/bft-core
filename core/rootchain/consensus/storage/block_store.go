@@ -1002,6 +1002,18 @@ func (x *BlockStore) ShardInfo(partition types.PartitionID, shard types.ShardID)
 	return x.tree().Root().committedShard(types.PartitionShardID{PartitionID: partition, ShardID: shard.Key()})
 }
 
+// ShardMembers lists the validators of all shards in the committed root; one that serves several shards appears several times.
+func (x *BlockStore) ShardMembers() (nodeIDs []string) {
+	x.lock.RLock()
+	defer x.lock.RUnlock()
+	for _, si := range x.tree().Root().ShardState.States {
+		for id := range si.trustBase {
+			nodeIDs = append(nodeIDs, id)
+		}
+	}
+	return nodeIDs
+}
+
 // committedRootID is the block hash of one committed root block.
 type committedRootID struct {
 	block *ExecutedBlock

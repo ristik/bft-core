@@ -75,6 +75,10 @@ type (
 		// Ingress, with MaxFrameSize, reserves each frame's bytes before they are read and keeps the reservation
 		// while the message is queued, until the consumer takes it from ReceivedChannel. Register it before ReceivedChannel is called.
 		Ingress *IngressBudget
+		// IngressOther, when set, is the budget of the peers Known does not name, and Ingress is only for those it names. Known is asked
+		// for every frame; a message stays charged where it was when its peer's standing changes.
+		IngressOther *IngressBudget
+		Known        func(peer.ID) bool
 		// Grace and MinRate, when set, replace the fixed read deadline of a stream for frames that may take long: a sender that at any time
 		// after Grace is behind MinRate bytes per second is cut off.
 		Grace   time.Duration
@@ -121,6 +125,8 @@ type LibP2PNetwork struct {
 	// malformedLog limits the log lines about messages refused for their structure (StructureChecker)
 	malformedLog rateLimitedLog
 
+	// shardValidators, on a root's network for the shards, names the hosts with places of their own (SetShardValidators)
+	shardValidators atomic.Pointer[func(peer.ID) bool]
 	// rootGate, on a root consensus network, admits and prioritizes received proposals (SetRootConsensusGate, #1113)
 	rootGate *rootGate
 	// framesHook, when set (tests), observes the per dispatch certification frames cache
@@ -171,7 +177,7 @@ func (n *LibP2PNetwork) TrackOrigins() {
 
 // TakeOrigin returns and forgets the origin of a received message: its authenticated sender and frame payload size.
 func (n *LibP2PNetwork) TakeOrigin(msg any) (from peer.ID, size uint64, ok bool) {
-	if !n.originsOn.Load() {
+	if !n.originsOn.Load() || !fromStream(msg) {
 		return "", 0, false
 	}
 	n.originsMu.Lock()
@@ -657,7 +663,7 @@ func (n *LibP2PNetwork) Delivered(msg any) {
 }
 
 func (n *LibP2PNetwork) streamHandlerForProtocol(p ReceiveProtocolDescription) libp2pNetwork.StreamHandler {
-	protocolID, ctor, maxFrame, admit, revalidate, ingress := p.ProtocolID, p.TypeFn, p.MaxFrameSize, p.AdmitPeer, p.RevalidatePeer, p.Ingress
+	protocolID, ctor, maxFrame, admit, revalidate := p.ProtocolID, p.TypeFn, p.MaxFrameSize, p.AdmitPeer, p.RevalidatePeer
 	return func(s libp2pNetwork.Stream) {
 		success := false
 		defer func() {
@@ -695,6 +701,10 @@ func (n *LibP2PNetwork) streamHandlerForProtocol(p ReceiveProtocolDescription) l
 				return
 			}
 			msg := ctor()
+			ingress := p.Ingress
+			if p.IngressOther != nil && !p.Known(remote) {
+				ingress = p.IngressOther
+			}
 			var charge ingressCharge
 			var frame uint64
 			switch {
@@ -865,12 +875,18 @@ func (n *LibP2PNetwork) registerReceiveProtocol(protoc ReceiveProtocolDescriptio
 		return fmt.Errorf("data struct constructor must return pointer to struct but returns %s", typ)
 	}
 
+	if protoc.IngressOther != nil && (protoc.Ingress == nil || protoc.Known == nil) {
+		return errors.New("an ingress budget for other hosts needs one for the known hosts and a way to tell them")
+	}
 	if protoc.Ingress != nil {
 		if protoc.MaxFrameSize == 0 {
 			return errors.New("an ingress budget needs a frame limit")
 		}
 		n.ingressMu.Lock()
 		n.ingress = append(n.ingress, protoc.Ingress)
+		if protoc.IngressOther != nil {
+			n.ingress = append(n.ingress, protoc.IngressOther)
+		}
 		n.ingressMu.Unlock()
 	}
 	n.self.RegisterProtocolHandler(protoc.ProtocolID, n.streamHandlerForProtocol(protoc))
