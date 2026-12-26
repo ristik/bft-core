@@ -1084,6 +1084,15 @@ frozen result, the trust base, the shard configuration and `validator status`.
 Five seats are needed: with four, the quarter limit leaves every seat one equal
 share. See `testnet-rehearsal-raise-evidence`.
 
+**Governed join** starts with four equal voters and uses manual publication.
+The first bidder joins with 100 UCT. With root 2 stopped, a new certified block
+and a committed quorum certificate must show the fifth root signing. Removing
+its weight from that certificate must put the remaining weight below quorum.
+Root 2 must then catch up and sign again. The next election seats a 200 UCT
+bidder with ten votes. The service margin rules out the larger entry awards,
+so the old `WeightChurn` refusal does not apply. Both handoffs must appear in
+the served history verified from genesis. See `testnet-rehearsal-join-evidence`.
+
 CI runs gateway refusal/topology tests, existing faucet tests, two fresh genesis
 ceremonies with fixture image IDs, Compose validation, Prometheus rule/config
 validation and RPC-image build. It does not run four ureths. Native previous

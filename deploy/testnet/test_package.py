@@ -1347,10 +1347,13 @@ class GovernedRaise(unittest.TestCase):
         import rehearse
         workflow = (generate.REPO / '.github/workflows/testnet-rehearsal.yml').read_text()
         self.assertTrue(callable(rehearse.Rehearsal.governed_raise))
-        self.assertIn('["pos","governed","raise"]', workflow)
+        self.assertIn('["pos","governed","raise","join"]', workflow)
         self.assertIn('--stages up,governed-raise\n', workflow)
         for name, key in (('ROUNDS', 'rounds'), ('SECONDS_UC', 'ucSeconds')):
-            self.assertIn(f"{name}: ${{{{ matrix.profile == 'raise' && '{stage.RAISE_CADENCE[key]}' || '{stage.CADENCE[key]}' }}}}", workflow)
+            self.assertIn(f"{name}: ${{{{ matrix.profile == 'governed' && '{stage.CADENCE[key]}' || '{stage.RAISE_CADENCE[key]}' }}}}", workflow)
+        self.assertIn("VALIDATORS: ${{ matrix.profile == 'join' && '4' || '5' }}", workflow)
+        self.assertIn('--stages up,identity,first-tx,governed-join,utb-live', workflow)
+        self.assertIn(('governed-join', 'governed_join'), rehearse.VR_STAGES)
 
 
 class GovernedRaiseBoundary(unittest.TestCase):

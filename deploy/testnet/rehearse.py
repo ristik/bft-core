@@ -679,6 +679,10 @@ class Rehearsal:
         import vr_recover
         vr_recover.vr_pos_publish(self)
 
+    def governed_join(self):
+        import governed_join
+        governed_join.run(self)
+
     def governed_raise(self):
         import governed_rehearsal
         governed_rehearsal.raise_stake(self)
@@ -2429,7 +2433,8 @@ CHECKPOINT_LIVE_STAGES = (('cp-returning', 'cp_returning'), ('cp-returning-cross
                           ('cp-activation-crash', 'cp_activation_crash'), ('cp-twin', 'cp_twin'), ('cp-timing', 'cp_timing'),
                           ('cp-fresh-identity', 'cp_fresh_identity'), ('cp-gate-off', 'cp_gate_off'))
 # Run vr-reject alone on a running VR/P85 generation dedicated to that stage. It creates its own joiner and waits out the output lifetime.
-VR_STAGES = (('vr-pos-publish', 'vr_pos_publish'), ('vr-pos-advance', 'vr_pos_advance'), ('vr-pos-recover', 'vr_pos_recover'), ('vr-late-joiner', 'vr_late_joiner'), ('vr-joiner-exit', 'vr_joiner_exit'), ('vr-finalizer', 'vr_finalizer'), ('vr-reject', 'vr_reject'), ('vr-pop-miss', 'vr_pop_miss'))
+VR_STAGES = (('vr-pos-publish', 'vr_pos_publish'), ('vr-pos-advance', 'vr_pos_advance'), ('vr-pos-recover', 'vr_pos_recover'), ('vr-late-joiner', 'vr_late_joiner'), ('vr-joiner-exit', 'vr_joiner_exit'), ('vr-finalizer', 'vr_finalizer'), ('vr-reject', 'vr_reject'), ('vr-pop-miss', 'vr_pop_miss'),
+             ('governed-join', 'governed_join'))
 
 
 def main():

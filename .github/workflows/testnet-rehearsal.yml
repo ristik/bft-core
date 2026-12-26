@@ -297,17 +297,17 @@ jobs:
           path: ${{ runner.temp }}/evidence
 
   rehearse-pos:
-    name: ${{ matrix.profile == 'pos' && 'Rehearse PoS' || matrix.profile == 'raise' && 'Rehearse governed stake raise' || 'Rehearse governed PoS' }}
+    name: ${{ matrix.profile == 'pos' && 'Rehearse PoS' || matrix.profile == 'raise' && 'Rehearse governed stake raise' || matrix.profile == 'join' && 'Rehearse governed join' || 'Rehearse governed PoS' }}
     strategy:
       fail-fast: false
       matrix:
         # Keep manual dispatch on its original profiles. Only labelled PRs run the governed ones.
-        profile: ${{ fromJSON(github.event_name == 'pull_request' && '["pos","governed","raise"]' || '["pos"]') }}
+        profile: ${{ fromJSON(github.event_name == 'pull_request' && '["pos","governed","raise","join"]' || '["pos"]') }}
     needs: images
     if: ${{ github.event_name != 'push' && inputs.stages == '' && inputs.join_stages == '' }}
     # ubuntu-22.04 as the build job: the same runtime as before the split (one profile per runner, after the same image build).
     runs-on: ubuntu-22.04
-    timeout-minutes: 240
+    timeout-minutes: ${{ matrix.profile == 'join' && 45 || 240 }}
     steps:
       - uses: actions/checkout@v4
       - name: Free disk (the loaded images and the generations)
@@ -355,15 +355,16 @@ jobs:
       - name: Governed PoS genesis with the test election clocks
         if: matrix.profile != 'pos'
         env:
-          # the raise needs one routine election and takes the bridge profile's shorter clocks
-          ROUNDS: ${{ matrix.profile == 'raise' && '300' || '600' }}
-          SECONDS_UC: ${{ matrix.profile == 'raise' && '600' || '1200' }}
+          # Join and raise use the bridge profile's shorter clocks. Genesis defaults to one bond per validator.
+          VALIDATORS: ${{ matrix.profile == 'join' && '4' || '5' }}
+          ROUNDS: ${{ matrix.profile == 'governed' && '600' || '300' }}
+          SECONDS_UC: ${{ matrix.profile == 'governed' && '1200' || '600' }}
         run: |
           sudo install -o 10001 -m 0400 /tmp/captcha-secret /tmp/governed-captcha
-          sudo -E env "PATH=$PATH" python3 deploy/testnet/generate.py --first-generation --out /srv/tn-rehearsal-pos --validators 5 --chain-id 31337 \
+          sudo -E env "PATH=$PATH" python3 deploy/testnet/generate.py --first-generation --out /srv/tn-rehearsal-pos --validators "$VALIDATORS" --chain-id 31337 \
             --ubft pinned-bft/build/ubft --b1genesis /tmp/tn-b1genesis --keygen /tmp/tn-keygen --port-offset 1000 \
             --captcha-sitekey rehearsal-sitekey --captcha-secret-file /tmp/governed-captcha \
-            --vr-pos --utb --governed-genesis --quality-profile 1 --quality-genesis-units 1,1,1,1,1 \
+            --vr-pos --utb --governed-genesis --quality-profile 1 \
             --pos-cadence-rounds "$ROUNDS" --pos-cadence-seconds "$SECONDS_UC" --pos-contracts pinned-contracts \
             --vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json
       - name: Governed PoS, remove a silent voter and verify continued certification
@@ -376,6 +377,11 @@ jobs:
         run: |
           sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-rehearsal-pos --evidence "$RUNNER_TEMP/evidence-pos" \
             --ubft pinned-bft/build/ubft --stages up,governed-raise
+      - name: Governed PoS, admit two bidders and verify the first joiner's vote
+        if: matrix.profile == 'join'
+        run: |
+          sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-rehearsal-pos --evidence "$RUNNER_TEMP/evidence-pos" \
+            --ubft pinned-bft/build/ubft --stages up,identity,first-tx,governed-join,utb-live
       - name: PoS profile, generation
         if: matrix.profile == 'pos'
         run: |
@@ -414,7 +420,9 @@ jobs:
           gen=/srv/tn-rehearsal-pos
           raw=$(mktemp "$RUNNER_TEMP/governed.XXXXXXXX")
           trap 'rm -f "$raw"' EXIT
-          sudo docker compose -f "$gen/compose.yaml" logs --no-color --timestamps root{1..5} shard{1..5} > "$raw" 2>&1
+          files=(-f "$gen/compose.yaml")
+          if sudo test -f "$gen/compose.joiner.json"; then files+=(-f "$gen/compose.joiner.json"); fi
+          sudo docker compose "${files[@]}" logs --no-color --timestamps > "$raw" 2>&1
           test -s "$raw"
           sudo PYTHONDONTWRITEBYTECODE=1 python3 deploy/testnet/redact_evidence.py "$gen" "$raw"
           if grep -q '^\[log withheld' "$raw"; then echo 'Governed log redaction failed' >&2; exit 1; fi
