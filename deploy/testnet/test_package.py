@@ -6115,6 +6115,10 @@ class PosReadiness(unittest.TestCase):
                         if not submitted.wait(10):
                             raise rehearse.Failure('silent member was waited on')
                         raise rehearse.Failure('silent member produced no receipt')
+                    # The executor may cancel queued work as soon as the quorum forms.
+                    # Make the silent probe in flight before any receipt can finish.
+                    if not silent.wait(10):
+                        raise AssertionError('the silent probe never started')
                     return json.dumps({'nodeId': service})
                 if args[0] == 'cat':
                     return b'{"signingScheme":2}' if args[-1].endswith('/config.json') else b'candidate'
