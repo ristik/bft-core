@@ -33,6 +33,10 @@ func (v viewIntents) Intent(storage.VRIntentQuery) (storage.VRIntent, bool, erro
 	return storage.VRIntent{Digest: v.digest, AnchorRound: v.round, AnchorUCTime: v.ucTime}, true, nil
 }
 
+func (v viewIntents) IntentCached(q storage.VRIntentQuery) (storage.VRIntent, bool, error) {
+	return v.Intent(q)
+}
+
 // viewCluster is four roots in epoch 2, in the governed leader order, whose committed state got a validator-registry state by hand. All that
 // follows from it is the executor's, and every vote and timeout is signed by the safety module of its root.
 type viewCluster struct {

@@ -135,6 +135,69 @@ func TestResidenceAnAlreadyMatureCommitDoesNotRestartTheWait(t *testing.T) {
 	x.deferred.timer.Stop()
 }
 
+// coldIntents has nothing until known is set, and must never be asked in the way that waits for the execution client.
+type coldIntents struct {
+	t      *testing.T
+	intent storage.VRIntent
+	known  bool
+}
+
+func (c *coldIntents) Intent(storage.VRIntentQuery) (storage.VRIntent, bool, error) {
+	c.t.Error("the consensus loop waits for the execution client")
+	return storage.VRIntent{}, false, errors.New("not reached")
+}
+
+func (c *coldIntents) IntentCached(storage.VRIntentQuery) (storage.VRIntent, bool, error) {
+	if !c.known {
+		return storage.VRIntent{}, false, errors.New("not read yet")
+	}
+	return c.intent, true, nil
+}
+
+// An intent this root hasn't read yet never stops the consensus loop: neither at a commit nor in a proposal, and a vote that depends on it
+// is held back and cast once the intent is known.
+func TestAnIntentNotReadYetDoesNotStopTheLoop(t *testing.T) {
+	x := newPlanFixture(t).cm
+	head, err := x.blockStore().Block(x.blockStore().GetHighQc().GetRound())
+	require.NoError(t, err)
+	raw, err := rootregistry.GenesisRootState(1, 4).Encode()
+	require.NoError(t, err)
+	head.ShardState.Control.VR = raw
+	intents := &coldIntents{t: t, intent: storage.VRIntent{Digest: [32]byte{7}}}
+	x.SetPosServices(&storage.PosServices{Registry: &storage.VRServices{Intents: intents}})
+	x.vr = &vrProposalState{}
+
+	now := time.Now()
+	x.residence = &vrResidence{base: now, clock: func() time.Time { return now }}
+	x.observeVR()
+	require.False(t, x.residence.have)
+	block := &rctypes.BlockData{Epoch: 1, Round: 2, Payload: &rctypes.Payload{}}
+	never := func(*rctypes.BlockData) error { t.Error("nothing to order"); return nil }
+	x.orderHandoffViewWith(t.Context(), block, never)
+	x.orderPoPRequestWith(t.Context(), block, never)
+	require.Empty(t, block.Payload.PosControls)
+
+	block.Payload.PosControls = []rctypes.PosControl{{Registry: true, Op: rctypes.OpHandoffView, View: &rctypes.ViewContext{IntentDigest: [32]byte{7}, View: 1}}}
+	deferred, err := x.residenceDefers(block, nil)
+	require.NoError(t, err)
+	require.True(t, deferred)
+	require.NotNil(t, x.deferred, "the vote is looked at again")
+	x.deferred.timer.Stop()
+
+	intents.known = true
+	x.observeVR()
+	require.True(t, x.residence.have, "the residence period starts when the intent is known")
+	wait, ok := backoff.ViewResidenceWaitMillis(0, 0, 4)
+	require.True(t, ok)
+	now = now.Add(time.Duration(wait+50) * time.Millisecond)
+	deferred, err = x.residenceDefers(block, nil)
+	if x.deferred != nil {
+		x.deferred.timer.Stop()
+	}
+	require.NoError(t, err)
+	require.False(t, deferred)
+}
+
 // The deferred-vote lifecycle (sol's review checks): a stale round and an already voted round are dropped, a replacement stops the earlier
 // timer, and an epoch reset stops the timer and forgets the tracker.
 func TestResidenceDeferredVoteLifecycle(t *testing.T) {

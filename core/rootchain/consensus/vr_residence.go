@@ -132,8 +132,12 @@ func (x *ConsensusManager) residenceDefers(block *rctypes.BlockData, stateID []b
 		return false, nil
 	}
 	o, on, err := x.blockStore().CommittedVROpening()
-	if err != nil || !on {
+	switch {
+	case !on:
 		return true, fmt.Errorf("residence rule: the committed VR state is unavailable: %v", err)
+	case err != nil:
+		x.deferVote(block, stateID, residenceRecheckMillis) // the intent isn't known here yet: it is read in the background
+		return true, nil
 	}
 	now := x.residenceNow()
 	if x.residence == nil {

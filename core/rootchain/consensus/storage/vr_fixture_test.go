@@ -137,6 +137,10 @@ func (i *vxIntents) Intent(q storage.VRIntentQuery) (storage.VRIntent, bool, err
 	return i.in, i.ok, i.err
 }
 
+func (i *vxIntents) IntentCached(q storage.VRIntentQuery) (storage.VRIntent, bool, error) {
+	return i.Intent(q)
+}
+
 func vxStakingID(id uint64) []byte { w := vrword.U64(id); return w[:] }
 
 func (f *vxFixture) identity(id uint64) handoffassign.Identity {
