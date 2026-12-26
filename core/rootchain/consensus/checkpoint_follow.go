@@ -192,7 +192,7 @@ func (x *ConsensusManager) beginPolledRecovery(rsp *abdrc.StateMsg, origin messa
 	if err := rsp.CanRecoverToRound(qc.GetRound()); err != nil {
 		return false, err
 	}
-	return x.recovery.setTarget(recoveryTarget{qc: qc, trigger: qc}), nil
+	return x.recovery.setTarget(recoveryTarget{qc: qc, trigger: qc, poll: true}), nil
 }
 
 // replayToPolled brings this root to a verified certificate above its highest one with the blocks it kept with its votes.

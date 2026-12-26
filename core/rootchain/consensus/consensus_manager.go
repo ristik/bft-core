@@ -1071,13 +1071,13 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 			}
 			x.shadow.begin(msg, x.msgSeq, x.pacemaker.GetCurrentRound())
 			handled := time.Now()
-			var polledRecovery, used bool
+			var used bool
 			var err error
 			switch rsp := msg.(type) {
 			case *abdrc.StateMsg:
 				x.checkResumeState(ctx, rsp, origin) // a resume cross-check reads every peer state it is given, solicited or not (#1611)
 				if x.states.answered(origin.from, now) {
-					polledRecovery, err = x.beginPolledRecovery(rsp, origin)
+					_, err = x.beginPolledRecovery(rsp, origin)
 				}
 			case *abdrc.StateRequestMsg:
 				err = origin.names(rsp.NodeId)
@@ -1091,13 +1091,10 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 			}
 			if rsp, ok := msg.(*abdrc.StateMsg); ok && err == nil {
 				used = true
-				err = x.acceptAnswer(ctx, &recoveryAnswer{state: rsp, sender: origin.from, polled: polledRecovery, done: make(chan error, 1)})
+				err = x.acceptAnswer(ctx, &recoveryAnswer{state: rsp, sender: origin.from, done: make(chan error, 1)})
 			}
 			if err == nil && !used {
 				err = x.handleRootNetMsg(ctx, msg)
-			}
-			if polledRecovery && err != nil {
-				x.recovery.Clear()
 			}
 			if errors.Is(err, errRecoveryWrite) && x.IsCheckpointFollower() {
 				return err
@@ -2814,6 +2811,7 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 
 func (x *ConsensusManager) acceptAnswer(ctx context.Context, a *recoveryAnswer) (rErr error) {
 	rsp := a.state
+	defer x.recovery.finishPoll()
 	defer x.handover.arrivesFrom(certificateRecovery)()
 	ctx, span := x.tracer.Start(ctx, "ConsensusManager.onStateResponse")
 	defer span.End()

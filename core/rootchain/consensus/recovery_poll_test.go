@@ -1,0 +1,97 @@
+package consensus
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/stretchr/testify/require"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
+	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+)
+
+func TestRecoveryPollAndLiveTarget(t *testing.T) {
+	for _, live := range []bool{false, true} {
+		for _, mode := range []string{"complete", "refused", "waiting"} {
+			name := map[bool]string{false: "poll", true: "live"}[live]
+			t.Run(name+"/"+mode, func(t *testing.T) {
+				c := newAnchorCluster(t)
+				state := clone(t, c.pastTheFirstSuccessor())
+				root := restartedRoot(t, firstReplica(c.replicas))
+				defer root.recovery.Clear()
+				root.checkpointEntry[0] = 1
+				requests := 0
+				root.net = &recoveryRequestNet{RootNet: root.net, send: func(req *abdrc.StateRequestMsg, _ []peer.ID) error {
+					require.Equal(t, root.recovery.ToRound(), req.Round)
+					requests++
+					return nil
+				}}
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				started, err := root.beginPolledRecovery(state, messageOrigin{known: true, from: root.Validators()[0]})
+				require.NoError(t, err)
+				require.True(t, started)
+				release := make(chan struct{})
+				root.stageEvidence = func(ctx context.Context, _ *drctypes.BlockData, _ *handoffstate.ControlState) storage.StagedEvidence {
+					select {
+					case <-release:
+					case <-ctx.Done():
+					}
+					return storage.StagedEvidence{}
+				}
+				a := &recoveryAnswer{state: state, done: make(chan error, 1)}
+				require.NoError(t, root.acceptAnswer(ctx, a))
+				require.Same(t, a, root.recovery.active)
+				require.Nil(t, root.recovery.tick())
+				if live {
+					for range 3 {
+						require.ErrorContains(t, root.onProposalMsg(ctx, c.advance()), "triggers recovery")
+					}
+					require.NotNil(t, root.recovery.tick())
+					require.Equal(t, 1, requests)
+				}
+				if mode == "waiting" {
+					c.advance()
+					next := &recoveryAnswer{state: clone(t, c.state()), done: make(chan error, 1)}
+					require.NoError(t, root.acceptAnswer(ctx, next))
+					require.Same(t, next, root.recovery.waiting)
+				}
+				close(release)
+				select {
+				case err = <-root.recovery.results():
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+				if mode != "complete" {
+					err = errors.New("unavailable")
+				}
+				err = root.finishFetch(ctx, err)
+				if mode == "refused" {
+					require.Error(t, err)
+				} else {
+					require.NoError(t, err)
+				}
+				if mode == "waiting" {
+					require.NotNil(t, root.recovery.active)
+					select {
+					case <-root.recovery.results():
+						require.Error(t, root.finishFetch(ctx, errors.New("unavailable")))
+					case <-ctx.Done():
+						t.Fatal(ctx.Err())
+					}
+				}
+				require.Nil(t, root.recovery.active)
+				require.Equal(t, live, root.recovery.InRecovery())
+				require.Equal(t, live, root.recovery.tick() != nil)
+				if live && mode == "complete" {
+					require.Equal(t, 2, requests)
+					require.Equal(t, state.CommittedHead.GetRound(), root.blockStore().CommittedRound())
+				}
+			})
+		}
+	}
+}

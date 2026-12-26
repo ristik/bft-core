@@ -21,6 +21,7 @@ const lockRecoveryPause = 5 * time.Second
 type recoveryTarget struct {
 	qc      *drctypes.QuorumCert
 	trigger any
+	poll    bool // a one-shot checkpoint answer, until a live message raises the target
 	// lock marks a recovery this root starts by itself, towards the certificate of its own lock (lock_recovery.go). Perhaps no other root
 	// can answer it, so it ends once all are asked, and yields to any recovery the network's messages ask for.
 	lock bool
@@ -170,17 +171,19 @@ func (rs *recoveryState) lockPass() (passes int, due bool) {
 	return rs.lockPasses, rs.target.qc == nil && !time.Now().Before(rs.lockAgain)
 }
 
-// setTarget takes a QC already authenticated by the consensus worker. It reports entry into recovery.
+// setTarget takes an authenticated QC. A live target starts requests on
+// entry or when it supersedes a one-shot poll, keeping any existing timer.
 func (rs *recoveryState) setTarget(target recoveryTarget) bool {
 	rs.m.Lock()
 	defer rs.m.Unlock()
 
-	entering := rs.target.qc == nil
-	if entering || rs.target.lock || target.qc.GetRound() > rs.target.qc.GetRound() {
-		rs.contenders = nil
-		rs.target = target
+	if rs.target.qc != nil && !rs.target.lock && target.qc.GetRound() <= rs.target.qc.GetRound() {
+		return false
 	}
-	return entering
+	start := rs.target.qc == nil || rs.target.poll
+	rs.contenders = nil
+	rs.target = target
+	return start
 }
 
 func recoveryQC(msg any) (*drctypes.QuorumCert, error) {

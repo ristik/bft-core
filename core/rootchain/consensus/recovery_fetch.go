@@ -18,7 +18,6 @@ type recoveryAnswer struct {
 	state     *abdrc.StateMsg
 	sender    peer.ID
 	rank      uint64
-	polled    bool
 	done      chan error
 	cancel    context.CancelFunc
 	batch     witnessBatch
@@ -35,8 +34,17 @@ func (r *recoveryState) results() <-chan error {
 	return r.active.done
 }
 
+// A poll owns the whole exchange, including a replacement answer. A live
+// retarget changes its ownership and starts the ordinary retry rotation.
+func (r *recoveryState) finishPoll() {
+	if r.active == nil && r.waiting == nil && r.currentTarget().poll {
+		r.Clear()
+	}
+}
+
 func (x *ConsensusManager) finishFetch(ctx context.Context, err error) error {
 	r := x.recovery
+	defer r.finishPoll()
 	a := r.active
 	if a.cancel != nil {
 		a.cancel()
@@ -54,9 +62,6 @@ func (x *ConsensusManager) finishFetch(ctx context.Context, err error) error {
 		return x.acceptAnswer(ctx, next)
 	}
 	r.cached = witnessBatch{}
-	if a.polled && r.currentTarget().qc == a.state.CommittedHead.CommitQc {
-		r.Clear()
-	}
 	return err
 }
 
