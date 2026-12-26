@@ -22,6 +22,7 @@ type Trace struct {
 	start   time.Time
 	queued  time.Duration
 	excused time.Duration
+	worked  bool
 	names   []string // in the order first entered
 	spent   map[string]time.Duration
 	open    []openPhase
@@ -88,10 +89,17 @@ func (t *Trace) Excuse(d time.Duration) {
 	}
 }
 
-// ExcuseQueued keeps the time queued from making the step count as slow, for a step that had nothing to do when its turn came (a copy
-// of a message already handled). The time stays in the line of a step that is slow for another reason.
-func (t *Trace) ExcuseQueued() {
+// Worked notes that the step had something to do when its turn came, so that the time it was queued counts.
+func (t *Trace) Worked() {
 	if t != nil {
+		t.worked = true
+	}
+}
+
+// ExcuseQueued keeps the time queued from making the step count as slow, unless the step has Worked: it had nothing to do when its turn
+// came (a copy of a message already handled). The time stays in the line of a step that is slow for another reason.
+func (t *Trace) ExcuseQueued() {
+	if t != nil && !t.worked {
 		t.excused += t.queued
 	}
 }

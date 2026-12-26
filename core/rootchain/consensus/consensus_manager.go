@@ -1781,6 +1781,7 @@ func (x *ConsensusManager) onTimeoutMsg(ctx context.Context, vote *abdrc.Timeout
 	}()
 	endCheck := trace.Phase("check")
 	if vote.Timeout.Round < x.pacemaker.GetCurrentRound() {
+		trace.ExcuseQueued() // the votes behind the quorum one of a round wait while it is handled, and then change nothing
 		x.observeSignature(vote.Author, vote.Timeout.Epoch, vote.Timeout.Round, func() error { return x.verifyTimeoutVote(vote) })
 		return fmt.Errorf("%w for round %d from %s", errStaleTimeoutVote, vote.Timeout.Round, vote.Author)
 	}

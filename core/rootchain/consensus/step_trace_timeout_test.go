@@ -55,4 +55,10 @@ func TestSlowTimeoutCertificateIsNotCountedAsQueued(t *testing.T) {
 	require.Contains(t, lines[0], "step=timeoutVote")
 	require.Contains(t, lines[0], "queuedMs=5 ")
 	require.Regexp(t, `certificateMs=[2-9]\d\d `, lines[0])
+
+	// a vote of that round that waited behind it changes nothing, so its wait is not logged
+	buf.Reset()
+	cm.waited = time.Second
+	require.ErrorIs(t, cm.onTimeoutMsg(context.Background(), vote), errStaleTimeoutVote)
+	require.NotContains(t, buf.String(), steptrace.Message)
 }

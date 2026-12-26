@@ -1422,6 +1422,7 @@ func (c *BFTClient) deliverConfigured(ctx context.Context, uc *types.UnicityCert
 	c.mu.Unlock()
 
 	health.updateCertificate(cursor.GetRoundNumber(), cursor.GetRootRoundNumber(), driverTR.Leader, c.nodeID)
+	steptrace.From(ctx).Worked()
 	err = sink.HandleCertificate(ctx, driverUC, driverTR)
 	c.mu.Lock()
 	switch {
@@ -1464,12 +1465,9 @@ func (c *BFTClient) handleCertificationResponse(ctx context.Context, cr *certifi
 	ctx, logStep := beginCertificateStep(ctx, c.log, c.arrived, func() []slog.Attr { return c.certificateStepAttrs(cr) })
 	trace := steptrace.From(ctx)
 	// The copies of a certificate from the other subscribed roots wait while the first one's round waits for its block interval: that
-	// wait is not their slowness, so queued time counts only for a certificate that is handed to the round.
-	drives := false
+	// wait is not their slowness, so queued time counts only for a certificate that is handed to the round, here or by the admission.
 	defer func() {
-		if !drives {
-			trace.ExcuseQueued()
-		}
+		trace.ExcuseQueued()
 		logStep()
 	}()
 	endVerify := trace.Phase("verifyCertificate")
@@ -1670,7 +1668,7 @@ func (c *BFTClient) handleCertificationResponse(ctx context.Context, cr *certifi
 	driver := c.driver
 	c.mu.Unlock()
 
-	drives = true
+	trace.Worked()
 	endRound := trace.Phase("round")
 	err = driver.HandleCertificate(ctx, &cr.UC, &cr.Technical)
 	endRound()
