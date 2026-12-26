@@ -2,6 +2,7 @@ package network
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -354,7 +355,12 @@ func TestAnnouncedStateAnswersKeepNobodyOut(t *testing.T) {
 	}
 	_, out := f.sender(t, true, false)
 	for _, size := range []int{4096, 24 << 20} {
-		require.NoError(t, out.Send(t.Context(), stateOfSize(t, size), f.recv.ID()))
+		// The answer before can arrive a moment before its sender is done with it, and a peer gets one at a time.
+		err := out.Send(t.Context(), stateOfSize(t, size), f.recv.ID())
+		for ; errors.Is(err, ErrSendLimit); err = out.Send(t.Context(), stateOfSize(t, size), f.recv.ID()) {
+			time.Sleep(time.Millisecond)
+		}
+		require.NoError(t, err)
 		m := <-received
 		require.IsType(t, &abdrc.StateMsg{}, m)
 		require.InDelta(t, size, len(m.(*abdrc.StateMsg).CommittedHead.Block.Payload.HandoffRecords[0]), 1024)
