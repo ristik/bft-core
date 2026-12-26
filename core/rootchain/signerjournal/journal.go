@@ -784,12 +784,17 @@ func keepRoundTC(tx *bbolt.Tx, r MarkRaise, voted uint64) (bool, error) {
 	return true, b.Put(bucketRoundTC, r.TC)
 }
 
+func readRoundTC(tx *bbolt.Tx) []byte {
+	if b := tx.Bucket(bucketRoundTC); b != nil {
+		return bytes.Clone(b.Get(bucketRoundTC))
+	}
+	return nil
+}
+
 // RoundTC is the last timeout certificate kept with a signature of the round it led to, nil if there is none.
 func (j *Journal) RoundTC() (tc []byte, err error) {
 	err = j.db.View(func(tx *bbolt.Tx) error {
-		if b := tx.Bucket(bucketRoundTC); b != nil {
-			tc = bytes.Clone(b.Get(bucketRoundTC))
-		}
+		tc = readRoundTC(tx)
 		return nil
 	})
 	return tc, err

@@ -15,6 +15,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-core/core/rootchain/signerjournal"
 	testnetwork "github.com/unicitynetwork/bft-core/internal/testutils/network"
 )
 
@@ -419,6 +420,135 @@ func TestHardStopKeepsTheRoundOfAVote(t *testing.T) {
 		require.NoError(t, err)
 	}
 	require.NotZero(t, checked, "somebody voted in the round after the timeout")
+}
+
+func TestMoveSignerAfterVoteFollowingTimeout(t *testing.T) {
+	for _, empty := range []bool{false, true} {
+		t.Run(fmt.Sprintf("empty store %v", empty), func(t *testing.T) {
+			replicas, anchor, _ := newAnchorReplicasWith(t, anchorOptions{splitDB: true}, 4)
+			c := startAnchorCluster(t, replicas, anchor)
+			moved := firstReplica(replicas)
+			path := lockImage(t, moved.dbPath)
+			for range 5 {
+				c.advance()
+			}
+			if !empty {
+				path = lockImage(t, moved.dbPath)
+			}
+			advanceByTimeouts(c)
+			proposal := c.proposals[len(c.proposals)-1]
+			round := proposal.Block.Round
+			require.NotNil(t, proposal.LastRoundTc)
+			for _, r := range replicas {
+				require.NoError(t, r.manager.onProposalMsg(t.Context(), proposal))
+				require.Equal(t, round, mustRound(t, r.db.GetHighestVotedRound))
+				r.manager.pacemaker.Stop()
+			}
+			journal := moveSignerWithRoundTC(t, moved, proposal.LastRoundTc)
+			header, err := journal.Header()
+			require.NoError(t, err)
+			require.NoError(t, journal.SetGate(true, header.Binding.Generation))
+			permitCheckpointVoting(t, header.Binding.Generation)
+			for _, r := range replicas {
+				image := path
+				if r != moved {
+					image = lockImage(t, r.dbPath)
+				}
+				m, db := startFrom(t, r, image, nil)
+				if r == moved {
+					require.Less(t, mustRound(t, db.GetHighestVotedRound), round)
+					if empty {
+						require.Nil(t, m.blockStore().GetHighQc())
+					}
+					m.safety.storage = &custodySafetyStore{root: db, journal: journal}
+				}
+				require.NoError(t, restoreOnly(t, m))
+				require.NoError(t, m.startContext(t.Context()))
+				require.Equal(t, round, m.pacemaker.GetCurrentRound())
+				r.manager = m
+				r.net = m.net.(*testnetwork.MockNet)
+			}
+			m := moved.manager
+			require.Equal(t, round, mustRound(t, m.safety.storage.GetHighestVotedRound))
+			require.Equal(t, revBytes(t, proposal.LastRoundTc), revBytes(t, m.pacemaker.LastRoundTC()))
+			require.ErrorIs(t, m.safety.isSafeToVote(proposal.Block, m.pacemaker.LastRoundTC()), ErrAlreadyVotedForRound)
+			if empty {
+				// The checkpoint has no parent block. Recover it before checking
+				// the conflicting vote so the voted mark is what refuses it.
+				m.requestLock(t.Context())
+				for _, r := range replicas {
+					if r != moved && m.recovery.InRecovery() {
+						_ = m.onStateResponse(t.Context(), clone(t, revState(t, r.manager)))
+					}
+				}
+				require.False(t, m.recovery.InRecovery())
+			}
+			gate := &votingGate{
+				journal: journal, binding: header.Binding, trust: moved.store,
+				installed: m.InstalledRootEpoch,
+				committed: func() (uint64, uint64) { return anchor.Epoch, m.blockStore().CommittedRound() },
+				highQC:    func() *rctypes.QuorumCert { return m.blockStore().GetHighQc() },
+				duties:    dutiesFunc(func(uint64, uint64) error { return nil }),
+			}
+			m.safety.voting = gate
+			m.safety.signer = gate.signer(ordinaryConsensus)
+			vote, err := m.safety.MakeVote(proposal.Block, make([]byte, 32), m.blockStore().GetHighQc(), m.pacemaker.LastRoundTC())
+			require.ErrorIs(t, err, ErrAlreadyVotedForRound)
+			require.Nil(t, vote)
+			rev2Timeouts(t, replicas)
+			for _, r := range replicas {
+				require.Equal(t, round+1, r.manager.pacemaker.GetCurrentRound())
+			}
+		})
+	}
+}
+
+func moveSignerWithRoundTC(t *testing.T, r *anchorReplica, tc *rctypes.TimeoutCert) *signerjournal.Journal {
+	t.Helper()
+	dir := t.TempDir()
+	_, err := signerjournal.InitHome(dir)
+	require.NoError(t, err)
+	dest, err := signerjournal.PrepareImport(dir)
+	require.NoError(t, err)
+	state, err := r.db.FenceSignerTransfer(dest)
+	require.NoError(t, err)
+	require.Equal(t, revBytes(t, tc), state.RoundTC)
+	key := r.manager.safety.signer
+	verifier, err := key.Verifier()
+	require.NoError(t, err)
+	pub, err := verifier.MarshalPublicKey()
+	require.NoError(t, err)
+	binding := signerjournal.Binding{Network: 5, Generation: [32]byte{1}, NodeID: r.manager.id.String(), Key: pub}
+	transfer := TransferSigningState(state)
+	verify := func(tc *rctypes.TimeoutCert) error {
+		return VerifyTransferRoundTC(tc, r.store, r.manager.epochAnchor)
+	}
+	for name, damage := range map[string]func(*rctypes.TimeoutCert){
+		"signature": func(tc *rctypes.TimeoutCert) { firstVote(tc).Signature[0] ^= 1 },
+		"epoch":     func(tc *rctypes.TimeoutCert) { tc.Timeout.Epoch++ },
+		"round":     func(tc *rctypes.TimeoutCert) { tc.Timeout.Round++ },
+		"quorum":    func(tc *rctypes.TimeoutCert) { tc.Signatures = nil },
+	} {
+		bad := clone(t, tc)
+		damage(bad)
+		transfer.RoundTC = revBytes(t, bad)
+		pkg, err := signerjournal.BuildTransfer(binding, key, transfer, dest)
+		require.NoError(t, err)
+		_, err = signerjournal.ImportWithRoundTC(dir, pkg, binding, verify)
+		require.ErrorIs(t, err, signerjournal.ErrNotATransfer, name)
+	}
+	transfer.RoundTC = []byte{0xff}
+	badPkg, err := signerjournal.BuildTransfer(binding, key, transfer, dest)
+	require.NoError(t, err)
+	_, err = signerjournal.ImportWithRoundTC(dir, badPkg, binding, verify)
+	require.ErrorIs(t, err, signerjournal.ErrNotATransfer)
+	transfer.RoundTC = state.RoundTC
+	pkg, err := signerjournal.BuildTransfer(binding, key, transfer, dest)
+	require.NoError(t, err)
+	j, err := signerjournal.ImportWithRoundTC(dir, pkg, binding, verify)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, j.Close()) })
+	return j
 }
 
 // A root that timed out in a round without a vote there is in that round again after an unclean stop, also if it did not vote for the block of

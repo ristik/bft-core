@@ -772,6 +772,8 @@ class LiveGate:
         r.expect(bool(r.checkpoint_evidence and r.checkpoint_archive and r.ubft),
                  'the stage has --checkpoint-evidence, --checkpoint-archive and --ubft')
         self.checkpoint_home(boundary)
+        home = self.host_home()
+        r.expect((home / 'q3-journal.db').is_file(), 'the checkpoint home has its Q3 journal before the signer moves')
         dest = self.ubft('root-node', 'signer-custody', 'import-prepare', '--home', '/w/home').stdout.strip()
         r.expect(re.fullmatch(r'0x[0-9a-f]{64}', dest) is not None, 'the new home prepared its one-time receiving key', dest[:18])
         # the old host stops; its ordinary home transfers the key and the signing state and is fenced
@@ -783,12 +785,11 @@ class LiveGate:
         (self.ev / 'export.json').write_text(exported.stdout)
         self.mark('exported')
         # the new host's transport key: the old home's keys.json, from which export removed the consensus key
-        home = self.host_home()
         shutil.copyfile(old / 'keys.json', home / 'keys.json')
         os.chmod(home / 'keys.json', 0o600)
         self.chown(home)
         imported = self.ubft('root-node', 'signer-custody', 'import', '--home', '/w/home', '--package', '/w/transfer.pkg',
-                             '--utb-genesis-id', self.gid)
+                             '--utb-genesis-id', self.gid, '--utb-protocol-config-id', self.config_id)
         (self.ev / 'import.json').write_text(imported.stdout)
         self.mark('imported')
         # the gate is the build's to open: the package's allowlist names this generation, so no refusal to work around here
