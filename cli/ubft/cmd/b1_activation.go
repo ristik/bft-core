@@ -9,6 +9,8 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -774,7 +776,15 @@ func newB1PairConfig(p b1state.Profile, rt *q3active.Runtime, ethURL string, tim
 func attachRecordsFeed(cfg *b1paired.Config, host recordsfeed.Libp2p, roots []libp2ppeer.AddrInfo, role *rootFreeRole, cuts recordsfeed.CutStore, onPersistErr func(error)) error {
 	opener := recordsfeed.FromLibp2p(host)
 	remotes := make([]recordsfeed.Remote, 0, len(roots)+recordsMirrorSlots)
-	for _, r := range roots {
+	// Spread the first requests across the configured roots, preserving the
+	// cyclic order and leaving mirrors as backup.
+	var start uint64
+	if self, ok := host.(interface{ ID() libp2ppeer.ID }); ok && len(roots) > 0 {
+		hash := sha256.Sum256([]byte(self.ID()))
+		start = binary.BigEndian.Uint64(hash[:8]) % uint64(len(roots))
+	}
+	for i := range roots {
+		r := roots[(int(start)+i)%len(roots)]
 		remotes = append(remotes, recordsfeed.RoleRemote{Opener: opener, Roots: []libp2ppeer.ID{r.ID}, NonActive: role.nonActive})
 	}
 	for i := range recordsMirrorSlots {

@@ -662,6 +662,19 @@ func TestTheVerifyCommandTakesADevPremine(t *testing.T) {
 	require.ErrorContains(t, err, "is not the network word")
 }
 
+func TestGovernedGenesisVotingCeiling(t *testing.T) {
+	v := vrFixtureInput(t)
+	v.input.QualityProfile = 2
+	for _, pool := range []uint32{7, 8} {
+		v.input.Limits.VMax = pool
+		_, err := vrVerify(v)
+		require.ErrorIs(t, err, ErrVRGenesis)
+		require.ErrorContains(t, err, "vMax above 8")
+	}
+	v.input.Limits.VMax = 9
+	require.NoError(t, v.input.Limits.checkVotingCeiling(2))
+}
+
 func TestGovernedGenesisPlanRetainsFullPrincipalAndCappedVotes(t *testing.T) {
 	t.Run("legacy", func(t *testing.T) { checkGovernedGenesisPlan(t, 100, []uint64{2, 2, 2, 1, 1}) })
 	t.Run("fine", func(t *testing.T) { checkGovernedGenesisPlan(t, 10, []uint64{20, 20, 20, 10, 10}) })
@@ -706,6 +719,13 @@ func checkGovernedGenesisPlan(t *testing.T, voteUCT int64, votes []uint64) {
 	require.NoError(t, err)
 	pos := &vrInputPos{BondUnit: unit.String(), Treasury: v.input.Fees.FeeCollector, RootNetwork: uint64(tb.NetworkID), RootGenesis: lowerHex(rootID), AssignmentID: "0x" + strings.Repeat("11", 32), RewardFunding: "0", RewardRate: "0", CadenceRounds: 600, CadenceSeconds: 1200}
 	plan := vrPlanInput{tb: tb, conf: v.full, bindings: bindings, profile: v.profile, network: [32]byte(word), governorSigners: v.input.GovernorSigners, limits: vrInputLimits{NMin: 4, NTarget: 5, NMax: 5}, fees: v.input.Fees, pos: pos, principals: principalText, authorQualityPin: true}
+	_, _, err = vrPlan(plan)
+	require.ErrorIs(t, err, ErrVRGenesis)
+	require.ErrorContains(t, err, "vMax above 8, got 8")
+
+	// Five members can start with a larger candidate pool.
+	v.full.PartitionParams["validator_registry_code_hash"] = lowerHex(b1state.VRBuildPos16.RegistryCodeHash[:])
+	plan.limits.NMax = 6
 	input, ids, err := vrPlan(plan)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, input.QualityProfile)

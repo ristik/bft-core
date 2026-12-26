@@ -55,7 +55,7 @@
     },
     "aggregator-go": {
       "repository": "https://github.com/ristik/aggregator-go.git",
-      "commit": "5718ae3960cf1e17dde04b8da26b6cbf6340e498",
+      "commit": "f0214e05078a9c7b3fef39ec896af859b102664c",
       "branch": "integration/enshrined-evm"
     },
     "contracts": {
