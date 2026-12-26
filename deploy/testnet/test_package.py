@@ -943,7 +943,7 @@ class UtbProfile(unittest.TestCase):
     def test_the_signed_history_is_on_by_default_and_no_utb_is_the_escape_hatch(self):
         source=(Path(generate.__file__)).read_text()
         self.assertRegex(source,r"add_argument\('--utb',action=argparse\.BooleanOptionalAction,default=True",'--utb defaults on; argparse adds --no-utb')
-        for wf, flag in (('testnet-rehearsal.yml','--no-utb'),('testnet-bridge.yml','--utb'),('testnet-bridge-pos.yml','--utb')):
+        for wf in ('testnet-rehearsal.yml','testnet-bridge.yml','testnet-bridge-pos.yml'):
             text=(Path(generate.__file__).resolve().parents[2]/'.github/workflows'/wf).read_text()
             calls = re.findall(r"deploy/testnet/generate\.py[ \t]+.*?(?=\n\s*- name:|\n\s*\n|\Z)",text,re.S)
             self.assertTrue(calls, wf)
@@ -953,8 +953,13 @@ class UtbProfile(unittest.TestCase):
                 if '--governed-genesis' in call:
                     self.assertIn('--vr-pos --utb', call)
                     self.assertNotIn('--no-utb', call)
+                elif '--pos ' in call:
+                    self.assertIn('--no-utb', call, wf)
                 else:
-                    self.assertIn(flag,call,wf)
+                    self.assertIn('--utb', call, wf)
+                    self.assertNotIn('--no-utb', call, wf)
+                    poa = text.split('  rehearse-poa:', 1)[1].split('  rehearse-pos:', 1)[0]
+                    self.assertIn('--ubft pinned-bft/build/ubft', poa.split('deploy/testnet/rehearse.py', 1)[1])
     def test_the_aggregator_gets_the_pin_and_a_writable_store_of_its_own(self):
         agg=self.topo(4,self.PIN)['services']['aggregator']
         env=agg['environment']
@@ -1008,7 +1013,7 @@ class UtbProfile(unittest.TestCase):
         import rehearse
         for name,method in rehearse.UTB_STAGES:
             self.assertTrue(callable(getattr(rehearse.Rehearsal,method)),name)
-            self.assertNotIn(name,[n for n,_ in rehearse.STAGES+rehearse.POS_STAGES],'the hosted rehearsal package has no signed history: its default run must not name them')
+            self.assertNotIn(name,[n for n,_ in rehearse.STAGES+rehearse.POS_STAGES],'the post-handoff check is opt-in')
     def utb_live_fixture(self,roots_epoch=3,served_tip=3,replay_tip=None,wrong_snapshot_answers_history=False,verifier_accepts_tampered=False,wrong_snapshot_answers_reserialised=False,genesis_epoch=None,first_epoch=1):
         """A Rehearsal whose gateway and offline verifier are fakes: the served history is a pure function of (tip, query). Returns (instance, calls)."""
         import rehearse
@@ -1047,6 +1052,20 @@ class UtbProfile(unittest.TestCase):
         fake,calls=self.utb_live_fixture(**kw)
         with patch('rehearse.handoff_ops.DockerTransport',lambda gen: None): fake.utb_live()
         return fake,calls
+    def test_poa_verifies_the_served_genesis_against_the_generation_pin(self):
+        import rehearse
+        fake, calls = self.utb_live_fixture(roots_epoch=1, served_tip=1)
+        fake.manifest['utb']['genesis_id'] = '0x' + '01' * 32
+        with patch.object(fake, 'utb_verify', wraps=fake.utb_verify) as verify:
+            fake.poa_history()
+            self.assertEqual(calls, ['from=1&maxEntries=64'])
+            self.assertEqual(verify.call_args.args[1], fake.manifest['utb']['genesis_id'])
+        fake.manifest['utb']['genesis_id'] = self.PIN
+        with self.assertRaisesRegex(rehearse.Failure, 'exactly the pinned genesis'):
+            fake.poa_history()
+        fake.ubft = None
+        with self.assertRaisesRegex(rehearse.Failure, 'needs --ubft'):
+            fake.poa_history()
     def test_utb_live_accepts_a_tip_ahead_of_the_roots_epoch_and_does_not_count_log_lines(self):
         fake,calls=self.run_utb_live(roots_epoch=3,served_tip=4)   # a finalized future entry: tip 4 while the roots certify at 3
         steps=json.loads((fake.evh()/'utb-live-steps.json').read_text())
@@ -1196,6 +1215,19 @@ class Aggregator(unittest.TestCase):
                        {}, {'blockNumber': 'unknown'}, None):
             with self.subTest(result=result), self.assertRaisesRegex(ValueError, 'get_block_height'):
                 probe.check_height({'result': result})
+
+    def test_live_validation_refuses_another_generation_before_a_request(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('validate_aggregator', generate.HERE/'validate-aggregator.py')
+        probe = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(probe)
+        with tempfile.TemporaryDirectory() as d:
+            gen = Path(d) / 'tn-x'
+            gen.mkdir()
+            (gen / 'compose.yaml').write_text(json.dumps({'name': 'tn-x', 'services': {'rpc': {'ports': ['127.0.0.1:9545:8545']}}}))
+            with patch.dict('os.environ', {}, clear=True), patch('urllib.request.urlopen', side_effect=AssertionError('a request was sent')):
+                with self.assertRaisesRegex(RuntimeError, 'own gateway'):
+                    probe.validate_live(gen, Path('/nonexistent/ubft'), 'http://127.0.0.1:8545', Path(d) / 'evidence')
 
     def test_the_workflows_build_the_pinned_aggregator_go(self):
         for name in ('testnet-package.yml','testnet-rehearsal.yml','testnet-bridge.yml'):
@@ -2885,6 +2917,25 @@ class PublicRPC(unittest.TestCase):
             (method, [registry, slot, {**block, 'blockHash': '0x0'}]),
         ])
 
+    def test_block_history_reads_are_public_and_exact(self):
+        self.server.rpc_limit = self.server.heavy_limit = gateway.Limiter(1000, 1000, 1000)
+        path, proof = 'unicity_getBlockHistoryProofV1', 'eth_getProof'
+        block = {'blockHash': '0x' + 'ab' * 32, 'requireCanonical': True}
+        words = ['0x' + '11' * 32, '0x' + '22' * 32]
+        for case in [(path, ['0x0']), (path, ['0x1f']), (path, ['0x1f', '0x2']), (proof, [gateway.B1_REGISTRY, words, block])]:
+            self.assertEqual(self.call(*case)[0], 200, case)
+            self.assertEqual(self.relay.calls[-1], case)
+        self.refused([(path, []), (path, [31]), (path, ['latest']), (path, ['0x01']), (path, ['0x1', None]), (path, ['0x1', 2]),
+                      (path, ['0x1', '0x2', '0x3']), (path, [block['blockHash']]),
+                      (proof, [gateway.B1_REGISTRY, words[:1], block]), (proof, [gateway.B1_REGISTRY, [words[0]] * 2, block]),
+                      (proof, [gateway.B1_REGISTRY, [*words, '0x' + '33' * 32], block]), (proof, [gateway.B1_REGISTRY, ['0x1', '0x2'], block]),
+                      (proof, [gateway.B1_REGISTRY, words, 'latest']), (proof, [gateway.B1_REGISTRY, words, block, words]),
+                      (proof, ['0x' + '44' * 20, words, block])])
+        self.assertEqual(self.call(path, ['0x1f', 'latest'])[1]['error'],
+                         f'{path}: params must be exactly [hex block number] or [hex block number, hex root epoch]')
+        self.server.heavy_limit = gateway.Limiter(0, 1, 0, 1)
+        self.assertEqual([self.call(path, ['0x1f'])[0] for _ in range(2)], [200, 429])
+
     def test_log_filter_edges_are_refused_before_any_upstream_call(self):
         self.server.rpc_limit=self.server.heavy_limit=gateway.Limiter(1000,1000,1000)
         vault='0x'+'cd'*20; h='0x'+'11'*32
@@ -3549,9 +3600,8 @@ class NB2Release(unittest.TestCase):
             graph['readbackCheckpoints'] = [{'validator': i, 'blockHash': block, 'blockNumber': 14} for i in range(1, 5)]
             manifest.write_text(json.dumps(package))
             (gen / 'compose.yaml').write_text(json.dumps({'services': self.services()}))
-            premerge = '5bf66e3b34089542fb50321abdf1f75c15bc4d78'
             image = json.loads((art / 'bridge-images.json').read_bytes())
-            image['sources']['contracts'] = premerge
+            image['sources']['contracts'] = publish_admission.ISSUER_CONTRACTS
             (art / 'bridge-images.json').write_text(json.dumps(image))
             native = self.build(gen, art, graph)
             profile_hash = '0x' + '33' * 32
@@ -4009,6 +4059,8 @@ class NB2DriverKeys(unittest.TestCase):
         gen=Path(tmp)/'gen';(gen/'faucet-secrets').mkdir(parents=True)
         (gen/'faucet-secrets/password').write_text('not-a-real-faucet-password\n')
         (gen/'manifest.json').write_text(json.dumps({'generation':'tn-x','chain_id':31337,'genesis_hash':'0x'+'ab'*32,'validators':4}))
+        (gen/'compose.yaml').write_text(json.dumps({'name':'tn-x','services':{'rpc':{'ports':['127.0.0.1:9545:8545']},
+                                                                         'faucet':{'ports':['127.0.0.1:9088:8080']}}}))
         return gen
     def run_main(self,m,gen,evidence,*extra):
         out=__import__('io').StringIO()
@@ -4294,16 +4346,22 @@ class NB2DriverKeys(unittest.TestCase):
         spec.loader.exec_module(module)
         return module
 
-    def test_nb2_checks_the_registry_for_the_exact_revision_four_profile(self):
+    def test_nb2_deploys_only_on_the_registry_with_the_block_history(self):
         m = self.deploy_module()
         ordinary = {'protocol_revision': 5, 'protocol_config_id': '0x' + '11' * 32}
         governed = dict(ordinary, quorum_profile=m.utb_protocol.PROFILES[m.utb_protocol.GOVERNED_GENESIS])
-        legacy = json.loads((m.REPO / 'scripts/nb2-t7/pins.json').read_bytes())['registryRuntimeKeccak']
-        quality = json.loads((m.REPO / 'evm/registry/artifact/quality-seal-registry.json').read_bytes())['codeHash']
-        for utb, expected, wrong in ((ordinary, legacy, quality), (governed, quality, legacy)):
-            m.check_registry(utb, expected)
-            with self.assertRaisesRegex(SystemExit, 'native seal registry runtime'):
-                m.check_registry(utb, wrong)
+        older = json.loads((m.REPO / 'evm/registry/artifact/seal-registry.json').read_bytes())
+        quality = json.loads((m.REPO / 'evm/registry/artifact/quality-seal-registry.json').read_bytes())
+        functions = lambda artifact: {entry.get('name') for entry in artifact['abi']}
+        self.assertIn('blockInHistory', functions(quality))
+        self.assertNotIn('blockInHistory', functions(older))
+        self.assertEqual(json.loads((m.REPO / 'scripts/nb2-t7/pins.json').read_bytes())['registryRuntimeKeccak'], quality['codeHash'])
+        m.check_registry(governed, quality['codeHash'])
+        with self.assertRaisesRegex(SystemExit, 'native seal registry runtime'):
+            m.check_registry(governed, older['codeHash'])
+        for artifact in (older, quality):
+            with self.assertRaisesRegex(SystemExit, 'registry with the block history'):
+                m.check_registry(ordinary, artifact['codeHash'])
 
     def test_nb2_deployment_pins_the_verified_vault_for_the_gateway_and_guards(self):
         m = self.deploy_module()
@@ -4338,7 +4396,7 @@ class NB2DriverKeys(unittest.TestCase):
             self.assertEqual(cert['ureth'], pins['ureth'])
             self.assertEqual(hashes['semantic-profile'], '0x' + hashlib.sha256(profile).hexdigest())
             # The deployed configuration and the paired wallets pin these exact bytes.
-            self.assertEqual(hashes['semantic-profile'], '0x63158aeb61ee273e6c319c19f1663ec3910d6b5403b7affc90dec31813514e7e')
+            self.assertEqual(hashes['semantic-profile'], '0xf6429a83c08cf153557cd90d89e425ead2c5565ce933eb644ddeee5eaf63ca6d')
             self.assertEqual(json.loads(profile)['b1ExecutionRevision'], 2)
             index = (gen / 'public/descriptors/build-index.json').read_bytes()
             self.assertEqual(hashes['build-index'], '0x' + hashlib.sha256(index).hexdigest())
@@ -5179,12 +5237,13 @@ class Observe(unittest.TestCase):
     def test_the_block_request_carries_the_forwarded_address_the_gateway_requires(self):
         seen={}
         def fake(host,path,body=None,timeout=10,headers=None):
-            seen['headers']=headers;return 200,'{"result":"0x7"}'
+            seen['headers']=headers;seen['host']=host;return 200,'{"result":"0x7"}'
         with patch.object(observe,'get',fake), patch.object(observe.shutil,'disk_usage',lambda p:type('U',(),{'used':1,'total':10})()), patch.object(observe.subprocess,'run',lambda *a,**k:type('R',(),{'stdout':''})()):
             with tempfile.TemporaryDirectory() as d:
-                g=Path(d).resolve()/'tn-p';g.mkdir();(g/'compose.yaml').write_text(json.dumps({'name':'tn-p','services':{}}))
+                g=Path(d).resolve()/'tn-p';g.mkdir()
+                (g/'compose.yaml').write_text(json.dumps({'name':'tn-p','services':{'rpc':{'ports':['127.0.0.1:9545:8545']},'faucet':{'ports':['127.0.0.1:9088:8080']}}}))
                 sample=observe.collect(g,type('T',(),{'entities':[]})(),faucet=False)
-        self.assertEqual(seen['headers'],{'X-Forwarded-For':observe.CLIENT_IP});self.assertEqual(sample['gateway']['block'],7)
+        self.assertEqual(seen['headers'],{'X-Forwarded-For':observe.CLIENT_IP});self.assertEqual(seen['host'],'127.0.0.1:9545');self.assertEqual(sample['gateway']['block'],7)
     def test_a_service_with_no_container_is_an_alert_and_ps_is_read_in_both_forms(self):
         self.assertTrue(any('signer has no container' in a for a in observe.Watch().step(self.sample([1],missing=['signer']),0)))
         row={'Service':'root1','State':'running','ID':'x'}
@@ -5286,14 +5345,16 @@ class PosSample(unittest.TestCase):
                      pos_sample.SELECTORS['recordCursor']:word(4),pos_sample.SELECTORS['liveCount']:word(4),pos_sample.SELECTORS['thresholds']:word(500)+word(300)[2:],
                      pos_sample.SELECTORS['openResult']:word(0),pos_sample.SELECTORS['available']:word(10**18),pos_sample.SELECTORS['totalCredits']:word(2),
                      pos_sample.SELECTORS['accounted']:word(10**18+2),pos_sample.SELECTORS['nextStart']:word(1000)}
-        refuse=set()
-        def fake(method,params):
+        refuse=set();hosts=[]
+        def fake(host,method,params):
+            hosts.append(host)
             if method=='eth_getBalance': return hex(10**18+2)
             data=params[0]['data']
             if data in refuse: raise ValueError('eth_call: 403 forbidden')
             return by_selector[data]
         with tempfile.TemporaryDirectory() as d:
             Path(d,'network').mkdir();Path(d,'network','pos-deployment.json').write_text(json.dumps({'custody':'0xc','election':'0xe','rewardPool':'0xp'}))
+            Path(d,'compose.yaml').write_text(json.dumps({'services':{'rpc':{'ports':['127.0.0.1:9545:8545']},'faucet':{'ports':['127.0.0.1:9088:8080']}}}))
             with patch.object(pos_sample,'eth',fake):
                 got=pos_sample.pos_collect(d)
                 refuse.add(pos_sample.SELECTORS['recordCursor'])
@@ -5301,17 +5362,18 @@ class PosSample(unittest.TestCase):
         self.assertEqual((got['progress'],got['recordCount'],got['recordCursor'],got['openResult'],got['thresholds']),(7,4,4,None,['500','300']))
         self.assertEqual(got['pool'],{'available':str(10**18),'totalCredits':'2','accounted':str(10**18+2),'nextStart':'1000','balance':str(10**18+2)},'wei amounts are decimal strings')
         self.assertEqual(got['errors'],[])
+        self.assertTrue(hosts and set(hosts)=={'127.0.0.1:9545'},hosts)
         self.assertNotIn('recordCursor',bad);self.assertEqual(bad['errors'],['recordCursor: eth_call: 403 forbidden'])
     def test_a_rate_limited_call_is_retried_and_a_persistent_refusal_is_named(self):
         answers=[(429,'{"error":"rate limit"}'),(429,'{"error":"rate limit"}'),(200,'{"result":"0x01"}')]
         sleeps=[]
         with patch.object(observe,'get',lambda *a,**k:answers.pop(0)), patch.object(pos_sample.time,'sleep',sleeps.append):
-            self.assertEqual(pos_sample.eth('eth_blockNumber',[]),'0x01')
+            self.assertEqual(pos_sample.eth('127.0.0.1:9545','eth_blockNumber',[]),'0x01')
         self.assertEqual(len(answers),0);self.assertGreaterEqual(sleeps.count(1),2,'a 429 waits a second before the retry')
         calls=[]
         def refuse(*a,**k): calls.append(1);return 429,'{"error":"rate limit"}'
         with patch.object(observe,'get',refuse), patch.object(pos_sample.time,'sleep',lambda s:None):
-            with self.assertRaises(ValueError) as e: pos_sample.eth('eth_blockNumber',[])
+            with self.assertRaises(ValueError) as e: pos_sample.eth('127.0.0.1:9545','eth_blockNumber',[])
         self.assertIn('429',str(e.exception));self.assertEqual(len(calls),pos_sample.RETRIES+1,'bounded retries')
     def test_not_healthy_lists_services_whose_healthcheck_has_not_reported_healthy(self):
         rows=[{'Service':'rpc','Health':'starting'},{'Service':'root1','Health':'healthy'},{'Service':'shard1','Health':''},{'Service':'x'},{'Service':'ureth1','Health':'unhealthy'}]

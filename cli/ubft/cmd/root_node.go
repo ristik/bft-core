@@ -703,9 +703,8 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 	if flags.HandoffProfile || flags.PosDeploymentFile != "" || flags.VRDeploymentFile != "" {
 		// the witnesses of a block's controls, and the successor body and candidate a handoff's H needs (bft-core#1381), are fetched by hash
 		// from the other root nodes before the block is executed: every profile-3 deployment admits assignment Freezes
-		options = append(options, consensus.WithWitnessFetcher(func(ctx context.Context, hash [32]byte, peers []peer.ID, maxBytes int) ([]byte, error) {
-			return poswitness.Fetch(ctx, poswitness.FromLibp2p(host), peers, hash, maxBytes)
-		}))
+		fetcher := poswitness.NewFetcher(poswitness.FromLibp2p(host))
+		options = append(options, consensus.WithWitnessFetcher(fetcher.Fetch))
 	}
 	if flags.EvidenceJournalFile != "" {
 		evidenceDB, dbErr := boltdb.New(flags.EvidenceJournalFile)
@@ -980,9 +979,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 		}
 		// PR 2: a root that does not hold the commit itself (a joiner, a follower, a member that lagged) asks a root peer for the bundle, as
 		// its install restart does; the manager authenticates it against this root's own history before anything is staged
-		epochSwitch.Fetch = func(ctx context.Context, from peer.ID, epoch uint64) (q3active.Bundle, error) {
-			return q3delivery.Request(ctx, host, from, epoch)
-		}
+		epochSwitch.Fetch = q3delivery.NewFetcher(host, log)
 		networkID := uint64(trustBase.GetNetworkID())
 		epochSwitch.After = func(ctx context.Context, epoch uint64) error {
 			if err := selectRootQ3RequestHistory(q3rt, cm, orchestration, networkID); err != nil {

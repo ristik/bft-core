@@ -52,6 +52,11 @@ type freshTree struct {
 	siblings func(uint64) [][32]byte
 }
 
+// freshERC20Profile is the profile hash in the configuration of the published nb2-fresh-history-v1 vectors. It is the one of wire
+// version 0x0101.
+// No verifier interprets it, and the contracts and the wallet hold byte-identical copies of the vectors.
+var freshERC20Profile = [32]byte(mustHex("f05dd5c3563165d73c1cf91a5af79ec7afcaa77edc90061c6e7666bf53a8b0b6"))
+
 func newFreshFixture(t *testing.T, name string, erc20 bool) *freshFixture {
 	t.Helper()
 	f := &freshFixture{t: t, name: name, context: "native", blocks: map[uint64][32]byte{}, next: map[uint64]uint64{}, trees: map[uint64]freshTree{}}
@@ -61,7 +66,7 @@ func newFreshFixture(t *testing.T, name string, erc20 bool) *freshFixture {
 		require.NoError(t, err)
 		cfg := *world.Cfg
 		token, generation, pins := Recipient20("erc20-a"), HU([]byte("erc20-generation")), HU([]byte("erc20-pins"))
-		cfg.SemanticProfileHash = erc20SemanticProfileHash
+		cfg.SemanticProfileHash = freshERC20Profile
 		cfg.ERC20 = &ERC20Config{token, generation, pins}
 		cfg.Asset, cfg.Ty, cfg.Aid = ERC20AssetIDs(cfg.ChainID, token, cfg.ExecutionGenesis)
 		cfg.Vault = Recipient20("erc20-vault")

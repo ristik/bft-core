@@ -648,7 +648,7 @@ class ExactK:
             (raw / f'shard-conf-{n}.json').write_bytes(content)
             shard_epoch += 1
         r.expect(shard_epoch >= 2, 'the roots served their shard configurations', str(shard_epoch))
-        public = 'http://' + os.environ.get('TN_PUBLIC_RPC', '127.0.0.1:8545')
+        public = 'http://' + r.rpc_host
         built = self.run_helper('build', '--epoch', epoch, '--raw', raw, '--entries', entries, '--out', out, '--rpc', public)
         (out / 'build.out').write_text(built)
         r.expect('DERIVATION' in built and 'library==entry:true independent==entry:true' in built,

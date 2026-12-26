@@ -93,8 +93,11 @@ func (p q3BundleProvider) Q3Bundle(ctx context.Context, epoch uint64) (q3active.
 	link, head, candidate, err := p.cm.Q3ActivationEvidence(epoch)
 	if err != nil {
 		// After installation the journal should have served this epoch even if the old tip is gone.
-		if errors.Is(err, consensus.ErrQ3NoHandoff) && epoch > p.cm.InstalledRootEpoch() {
+		installed := p.cm.InstalledRootEpoch()
+		if errors.Is(err, consensus.ErrQ3NoHandoff) && epoch > installed {
 			err = fmt.Errorf("%w: %w", q3delivery.ErrNotYetCommitted, err)
+		} else if errors.Is(err, consensus.ErrQ3EvidenceAbsent) && epoch <= installed {
+			err = fmt.Errorf("%w: %w", q3delivery.ErrNotRetained, err)
 		}
 		return q3active.Bundle{}, err
 	}
@@ -216,8 +219,9 @@ func installQ3EpochsInto(ctx context.Context, log *slog.Logger, host handoffdeli
 		bundle, wait, err := q3InstallBundle(ctx, log, epoch, own, retry, member, inProcessSwitch, func(ctx context.Context, retry installRetry) (q3active.Bundle, error) {
 			// each answer is authenticated against this root's history and install checks before it is chosen (Authenticate stages
 			// nothing), so one peer serving an invalid bundle cannot mask a later honest one; Activate then re-verifies the chosen one
+			fetch := q3delivery.NewFetcher(host, log)
 			return awaitFromRootPeers(ctx, retry, peers, func(ctx context.Context, id peer.ID) (q3active.Bundle, error) {
-				return q3delivery.Request(ctx, host, id, epoch)
+				return fetch(ctx, id, epoch)
 			}, func(b q3active.Bundle) error { return acceptActivation(target, b) }, installWaitLogger(log, "activation", epoch))
 		})
 		if err != nil {
