@@ -15,3 +15,11 @@ COPY released/java/SdkClient.java src/main/java/acceptance/
 ENV SDK_JAR=/sdk.jar
 RUN chmod 0644 /sdk.jar && jar xf /gradle.zip && sh gradle-8.8/bin/gradle --no-daemon installDist
 ENTRYPOINT ["/client/build/install/client/bin/client"]
+
+FROM rust:1.90-bookworm@sha256:3914072ca0c3b8aad871db9169a651ccfce30cf58303e5d6f2db16d1d8a7e58f AS rust
+WORKDIR /client
+COPY released/rust/ ./
+# There is no registry checksum to commit while the package is unpublished.
+# Resolve the exact release once and retain the lock alongside the evidence.
+RUN cargo generate-lockfile && cargo build --locked
+ENTRYPOINT ["/client/target/debug/released-token-client"]

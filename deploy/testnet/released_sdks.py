@@ -7,6 +7,7 @@ to establish the epoch, without converting it into an SDK trust base.
 import json
 from pathlib import Path
 import subprocess
+import tomllib
 import urllib.error
 import urllib.request
 
@@ -16,27 +17,43 @@ CLIENTS = Path(__file__).parent / 'sdk-clients'
 GATEWAY = 'http://rpc:8545/aggregator'
 
 
-def rust_publication():
+def rust_checksum():
     # The Rust tag names this crate, but a tag alone is not a registry release.
     url = 'https://index.crates.io/un/ic/unicity-token'
     try:
         with urllib.request.urlopen(url, timeout=20) as index:
-            if any(json.loads(line)['vers'] == '3.0.1' for line in index):
-                raise ValueError('unicity-token 3.0.1 published: pin its checksum and add the Rust client')
+            for line in index:
+                release = json.loads(line)
+                if release['vers'] == '3.0.1':
+                    return release['cksum']
     except urllib.error.HTTPError as error:
         if error.code != 404:
             raise
-    return {'error': 'unicity-token 3.0.1 absent from crates.io'}
+    return None
 
 
 def client(r, lang, epoch, previous):
     out = r.evidence / f'epoch-{epoch}'
     iid = out / f'{lang}.iid'
     if previous is None:
+        if lang == 'rust':
+            checksum = rust_checksum()
+            if not checksum:
+                return {'unavailable': 'unicity-token 3.0.1 absent from crates.io'}
         with (out / f'{lang}-build.log').open('w') as log:
             subprocess.run(['docker', 'build', '--iidfile', str(iid), '--target', lang,
                             '-f', str(CLIENTS / 'released/Dockerfile'), str(CLIENTS)],
                            stdout=log, stderr=subprocess.STDOUT, check=True, timeout=600)
+        if lang == 'rust':
+            lock = subprocess.check_output(['docker', 'run', '--rm', '--network', 'none',
+                                            '--entrypoint', 'cat', iid.read_text().strip(),
+                                            '/client/Cargo.lock'], text=True, timeout=30)
+            (out / 'Cargo.lock').write_text(lock)
+            r.expect(any(p['name'] == 'unicity-token' and p['version'] == '3.0.1'
+                         and p.get('checksum') == checksum for p in tomllib.loads(lock)['package']),
+                     'Cargo locked the published 3.0.1 checksum')
+    elif previous.get('unavailable'):
+        return previous
     else:
         iid.write_text((r.evidence / f'epoch-{epoch - 1}' / iid.name).read_text())
     base = r.gen / 'network/trust-base.json'
@@ -63,18 +80,22 @@ def run(r):
     pin = r.manifest['utb']['genesis_id']
     tip, _, _ = r.utb_history(f'released-{epoch}', pin, wait=True)
     r.expect(tip >= epoch, 'the verified gateway history reaches the target epoch', str(tip))
+    prior = None
+    if not before:
+        prior = json.loads((r.evidence / f'epoch-{epoch - 1}' / 'results.json').read_text())
+        r.expect(prior['pin'] == pin and prior['epoch'] == epoch - 1,
+                 'the first observation belongs to this generation')
     results = {}
     for lang in ('js', 'java', 'rust'):
         try:
-            if lang == 'rust':
-                result = rust_publication()
-            else:
-                previous = None if before else results_before(r, lang, epoch)
-                result = client(r, lang, epoch, previous)
-                if not before and not previous.get('token'):
-                    result['reverifyError'] = 'no verified token from the previous epoch'
+            previous = None if before else prior['clients'][lang]
+            result = client(r, lang, epoch, previous)
+            if not before and not previous.get('token'):
+                result['reverifyError'] = 'no verified token from the previous epoch'
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             result = {'error': str(error)}
+        result['pass'] = bool(result.get('token') and result.get('mint') == result.get('transfer') == str(epoch)
+                              and (before or (previous.get('pass') and result.get('reverified') is True)))
         results[lang] = result
         r.say(f'  {lang} 3.0.1 {json.dumps({k: v for k, v in result.items() if k != "token"})}')
     (out / 'results.json').write_text(json.dumps({'pin': pin, 'epoch': epoch, 'clients': results}, indent=2) + '\n')
@@ -82,14 +103,6 @@ def run(r):
              'all roots still certify at the target epoch', str(epoch))
     # Keep the second observation even if no client could certify a token in the first.
     if not before:
-        for lang, result in results.items():
-            r.expect(result.get('token') and result.get('reverified') is True
-                     and result.get('mint') == result.get('transfer') == str(epoch),
-                     f'{lang} verified both transfers and reverified the earlier token')
-
-
-def results_before(r, lang, epoch):
-    prior = json.loads((r.evidence / f'epoch-{epoch - 1}' / 'results.json').read_text())
-    r.expect(prior['pin'] == r.manifest['utb']['genesis_id'] and prior['epoch'] == epoch - 1,
-             'the first observation belongs to this generation')
-    return prior['clients'][lang]
+        failed = [lang for lang, result in results.items() if not result['pass']]
+        r.expect(not failed, 'released clients verified both transfers and reverified the earlier token',
+                 ', '.join(failed))

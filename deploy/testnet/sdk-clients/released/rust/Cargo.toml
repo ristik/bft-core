@@ -1,0 +1,9 @@
+[package]
+name = "released-token-client"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+unicity-token = { version = "=3.0.1", features = ["http"] }
+hex = "0.4"
+serde_json = "1"
