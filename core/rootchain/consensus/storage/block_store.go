@@ -33,7 +33,10 @@ type (
 		profile       uint64
 		genesis       GenesisPins
 		handoffAuth   handoffAuthority
-		controlMu     sync.RWMutex  // protects reads and updates of pos and the published handoff authority
+		controlMu     sync.RWMutex // protects reads and updates of pos and the published handoff authority
+		offered       Witnesses
+		proposed      Witnesses
+		offerSize     int
 		pos           *PosServices  // the P85 control executor's collaborators; nil refuses every control
 		prefixSource  RecordFetcher // where a checkpoint's missing source-log prefix is fetched from
 		lock          sync.RWMutex
@@ -124,7 +127,7 @@ func (refusedBeforeWrite) Is(target error) bool { return target == ErrRefusedBef
 // NewFromState installs the committed head of a peer's state message as the root of a new store. The head is validated completely before anything is
 // written (newRootBlock with recovery set).
 func NewFromState(hash crypto.Hash, block *abdrc.CommittedBlock, db PersistentStore, orchestration Orchestration, log *slog.Logger, genesis GenesisPins, networkProfile ...uint64) (*BlockStore, error) {
-	return newFromHead(hash, block, db, orchestration, log, true, nil, genesis, 0, networkProfile...)
+	return newFromHead(hash, block, db, orchestration, log, true, nil, genesis, 0, nil, networkProfile...)
 }
 
 // RecoverFromState installs the certified head on the existing database, preserving observation and record fetching.
@@ -136,7 +139,7 @@ func (x *BlockStore) RecoverFromState(block *abdrc.CommittedBlock) (*BlockStore,
 // below+1 was reached over rounds this store never executed, and a restart must be able to see that. below zero says the caller is not
 // replacing a position this store held (a genesis or handoff install), not that the head was executed in order.
 func (x *BlockStore) RecoverFromStateAt(block *abdrc.CommittedBlock, below uint64) (*BlockStore, error) {
-	store, err := newFromHead(x.hash, block, x.storage, x.orchestration, x.log, true, x.observed.Load(), x.genesis, below, x.profile)
+	store, err := newFromHead(x.hash, block, x.storage, x.orchestration, x.log, true, x.observed.Load(), x.genesis, below, nil, x.profile)
 	if err != nil {
 		return nil, err
 	}
@@ -148,10 +151,10 @@ func (x *BlockStore) RecoverFromStateAt(block *abdrc.CommittedBlock, below uint6
 // epoch genesis, which carry no QC of the checkpoint block itself) as the root of a new store. It is not for a state message of a peer: that is
 // NewFromState, which also binds the head to its QCs and last responses.
 func NewFromCheckpoint(hash crypto.Hash, block *abdrc.CommittedBlock, db PersistentStore, orchestration Orchestration, log *slog.Logger, genesis GenesisPins, networkProfile ...uint64) (*BlockStore, error) {
-	return newFromHead(hash, block, db, orchestration, log, false, nil, genesis, 0, networkProfile...)
+	return newFromHead(hash, block, db, orchestration, log, false, nil, genesis, 0, nil, networkProfile...)
 }
 
-func newFromHead(hash crypto.Hash, block *abdrc.CommittedBlock, db PersistentStore, orchestration Orchestration, log *slog.Logger, recovery bool, observed *basetypes.PartitionShardID, genesis GenesisPins, below uint64, networkProfile ...uint64) (*BlockStore, error) {
+func newFromHead(hash crypto.Hash, block *abdrc.CommittedBlock, db PersistentStore, orchestration Orchestration, log *slog.Logger, recovery bool, observed *basetypes.PartitionShardID, genesis GenesisPins, below uint64, companion []byte, networkProfile ...uint64) (*BlockStore, error) {
 	if db == nil {
 		return nil, refusedBeforeWrite{errors.New("storage is nil")}
 	}
@@ -179,6 +182,10 @@ func newFromHead(hash crypto.Hash, block *abdrc.CommittedBlock, db PersistentSto
 	var obs []ObservationInput
 	if rootNode.GetRound() != rctypes.GenesisRootRound && !isEpochAnchorRoot(rootNode) {
 		obs = observationsOf([]*ExecutedBlock{rootNode}, observed)
+	}
+	if len(companion) != 0 {
+		rootNode.witnesses = Witnesses{sha256.Sum256(companion): companion}
+		defer func() { rootNode.witnesses = nil }()
 	}
 	blTree, err := newBlockTreeFromHead(rootNode, db, obs, below, log)
 	if err != nil {
@@ -309,7 +316,7 @@ func (x *BlockStore) ClosureControls(parentRound, epoch, round uint64) ([]rctype
 			return nil, errors.Join(ErrWitnessUnavailable, err)
 		}
 		// the proposer retains the witness before it proposes: its own validation of the block reads it back by hash
-		if err := x.StoreWitness(witness); err != nil {
+		if err := x.OfferWitness(witness); err != nil {
 			return nil, err
 		}
 		controls = append(controls, c)
@@ -453,6 +460,9 @@ func (x *BlockStore) StoreWitness(data []byte) error {
 
 // Witness is the WitnessSource of the retained control witnesses.
 func (x *BlockStore) Witness(hash [32]byte) ([]byte, error) {
+	if data := x.OfferedWitness(hash); data != nil {
+		return data, nil
+	}
 	store, ok := x.storage.(WitnessStore)
 	if !ok {
 		return nil, ErrNoWitnessStore
@@ -514,6 +524,9 @@ func (x *BlockStore) Records(from uint64, max int) ([]rootrecords.Record, error)
 
 // HasWitness reports whether the witness with this hash is retained.
 func (x *BlockStore) HasWitness(hash [32]byte) bool {
+	if x.OfferedWitness(hash) != nil {
+		return true
+	}
 	store, ok := x.storage.(WitnessStore)
 	if !ok {
 		return false
@@ -732,27 +745,27 @@ func (x *BlockStore) logHandoffOutcome(root *ExecutedBlock) {
 
 // Add adds new round state to pipeline and returns the new state root hash a.k.a. execStateID
 func (x *BlockStore) Add(block *rctypes.BlockData, verifier IRChangeReqVerifier) ([]byte, error) {
-	return x.add(block, verifier, nil, nil)
+	return x.add(block, verifier, nil, nil, nil)
 }
 
 // AddTimed is Add that tells the caller when the block is written: writing is called before the write and the function it returns after it.
-func (x *BlockStore) AddTimed(block *rctypes.BlockData, verifier IRChangeReqVerifier, writing func() func()) ([]byte, error) {
-	return x.add(block, verifier, nil, writing)
+func (x *BlockStore) AddTimed(block *rctypes.BlockData, verifier IRChangeReqVerifier, writing func() func(), witnesses Witnesses) ([]byte, error) {
+	return x.add(block, verifier, nil, writing, witnesses)
 }
 
 // AddReplay attaches a certificate already known when installing the
 // block. The recovered head's commit QC is the new tree's high QC, so
 // ProcessQc would treat it as stale when the child is later committed.
 // The local high QC must likewise survive every intervening write.
-func (x *BlockStore) AddReplay(block *rctypes.BlockData, verifier IRChangeReqVerifier, own *rctypes.QuorumCert) ([]byte, error) {
+func (x *BlockStore) AddReplay(block *rctypes.BlockData, verifier IRChangeReqVerifier, own *rctypes.QuorumCert, witnesses Witnesses) ([]byte, error) {
 	cert := x.GetHighQc()
 	if own != nil && own.GetRound() == block.GetRound() {
 		cert = own
 	}
-	return x.add(block, verifier, cert, nil)
+	return x.add(block, verifier, cert, nil, witnesses)
 }
 
-func (x *BlockStore) add(block *rctypes.BlockData, verifier IRChangeReqVerifier, cert *rctypes.QuorumCert, writing func() func()) ([]byte, error) {
+func (x *BlockStore) add(block *rctypes.BlockData, verifier IRChangeReqVerifier, cert *rctypes.QuorumCert, writing func() func(), witnesses Witnesses) ([]byte, error) {
 	if block == nil || block.Payload == nil {
 		return nil, errors.New("missing block or payload")
 	}
@@ -827,7 +840,8 @@ func (x *BlockStore) add(block *rctypes.BlockData, verifier IRChangeReqVerifier,
 		}
 	}
 	// Extend state from parent block
-	exeBlock, err := parentBlock.extendWithAuthority(block, verifier, x.orchestration, x.hash, x.log, x.handoffAuth, x, x.PosServices(), x.leaders)
+	svc, selected := x.blockServices(block, witnesses)
+	exeBlock, err := parentBlock.extendWithAuthority(block, verifier, x.orchestration, x.hash, x.log, x.handoffAuth, x, svc, x.leaders)
 	if err != nil {
 		return nil, fmt.Errorf("error processing block round %v, %w", block.Round, err)
 	}
@@ -907,6 +921,7 @@ func (x *BlockStore) add(block *rctypes.BlockData, verifier IRChangeReqVerifier,
 	if writing != nil {
 		defer writing()()
 	}
+	exeBlock.witnesses = selected
 	if err = x.tree().Add(exeBlock); err != nil {
 		return nil, fmt.Errorf("adding block to the tree: %w", err)
 	}

@@ -197,7 +197,7 @@ type (
 		utbConfig        func(epoch uint64) (votesig.Config, error) // test seam: the authenticated signing configuration the binding consults; nil is the trust base store's
 		recoveryHistory  *trusthistorystore.Store
 		// stageRecovery, when set (tests), replaces the staged validation of a recovery state
-		stageRecovery func(*abdrc.StateMsg, *drctypes.QuorumCert) error
+		stageRecovery func(*storage.RecoveryReplay, *drctypes.QuorumCert) error
 		lockCerts     []*drctypes.QuorumCert // the certificates in the signing records at the start, highest first (restoreLock)
 		// recoveryBeforeSwap, when set (tests), runs after a recovered head is written and before its store replaces the one in memory
 		recoveryBeforeSwap atomic.Pointer[func() error]
@@ -1967,7 +1967,8 @@ func (x *ConsensusManager) onProposalMsg(ctx context.Context, proposal *abdrc.Pr
 	x.processTC(ctx, proposal.LastRoundTc)
 	// the witnesses of the block's controls are not in the proposal: fetch what is missing from the root nodes, the author first
 	endWitnesses := trace.Phase("witnessFetch")
-	err = x.fetchWitnesses(ctx, x.blockStore(), proposal.Block)
+	batch := witnessBatch{store: x.blockStore()}
+	err = x.fetchWitnesses(ctx, &batch, proposal.Block)
 	endWitnesses()
 	if err != nil {
 		return fmt.Errorf("proposal controls: %w", err)
@@ -1979,7 +1980,7 @@ func (x *ConsensusManager) onProposalMsg(ctx context.Context, proposal *abdrc.Pr
 	// execute proposed payload
 	start := time.Now()
 	endExecute := trace.Phase("execute")
-	execStateId, err := x.blockStore().AddTimed(proposal.Block, x.irReqVerifier, func() func() { return trace.Phase("blockStore") })
+	execStateId, err := x.blockStore().AddTimed(proposal.Block, x.irReqVerifier, func() func() { return trace.Phase("blockStore") }, batch.data)
 	endExecute()
 	x.addBlockDur.Record(ctx, time.Since(start).Seconds())
 	if err != nil {
@@ -2681,6 +2682,10 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 		x.log.InfoContext(ctx, "proposal construction stopped before signing", logger.Error(err))
 		return
 	}
+	if err := x.blockStore().PinProposal(block); err != nil {
+		x.log.WarnContext(ctx, "cannot serve proposal witnesses", logger.Error(err))
+		return
+	}
 	endPayload()
 	// Safety validates and reserves the exact proposal before signing.
 	endSign := trace.Phase("proposalSign")
@@ -2823,16 +2828,14 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 		return fmt.Errorf("recovery head: %w", err)
 	}
 	rsp = replay.State
-	// the complete recovery is staged and validated in memory first: nothing is written, installed or advanced unless the head and every
-	// pending block are consistent with the QCs and with what executing them gives, including a suffix over a verified epoch anchor.
-	// The staging executes the pending blocks as the replay will, so the witnesses of their controls must be held when it does, exactly as the replay
-	// fetches them before each Add (witnesses are content-addressed and hash-checked: holding them early changes nothing else). Without this a root that
-	// lacks a witness would refuse a state it could recover from.
+	// The same private bytes serve staging and replay.
+	batch := witnessBatch{store: x.blockStore()}
 	for i, block := range rsp.Pending {
-		if err := x.fetchWitnessesWithin(ctx, x.blockStore(), block, outsideRoundFetchBudget); err != nil {
+		if err := x.fetchWitnessesWithin(ctx, &batch, block, outsideRoundFetchBudget); err != nil {
 			return fmt.Errorf("recovery block %d controls: %w", i, err)
 		}
 	}
+	replay.Witnesses = batch.data
 	// A head past a Freeze names a body (and, assignment-bearing, a candidate) this root may never have retained: it did not execute the
 	// Freeze. They are fetched into memory, the staging reads them as the replay will, and they are retained only once the staging has
 	// authenticated the head (#1381).
@@ -2841,14 +2844,14 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 		evidence = x.recoveryEvidenceFor(ctx, rsp)
 	}
 	if x.stageRecovery != nil {
-		err = x.stageRecovery(rsp, target.qc)
+		err = x.stageRecovery(replay, target.qc)
 	} else {
 		err = x.validateRecoveryState(replay, target.qc, evidence)
 	}
 	if err != nil {
 		return fmt.Errorf("recovery state validation failed: %w", err)
 	}
-	companion, err := x.fetchCheckpointFreeze(ctx, rsp.CommittedHead)
+	replay.Companion, err = x.fetchCheckpointFreeze(ctx, rsp.CommittedHead)
 	if err != nil {
 		return fmt.Errorf("recovery: committed Freeze companion: %w", err)
 	}
@@ -2876,12 +2879,6 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	if err := x.promoteRecoveryEvidence(evidence); err != nil {
 		recoveryWriteStarted = false
 		return err
-	}
-	if len(companion) != 0 {
-		if err := x.blockStore().StoreWitness(companion); err != nil {
-			recoveryWriteStarted = false
-			return fmt.Errorf("recovery: retaining the committed Freeze companion: %w", err)
-		}
 	}
 	// The round this store stands at before the head replaces it: the head's install commits it together with the fact that a head above
 	// below+1 was reached over rounds this store never executed, so a crash cannot separate the two and a restart cannot claim a jump was
@@ -2950,10 +2947,7 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 			}
 			x.pacemaker.AdvanceRoundQC(ctx, block.Qc)
 		}
-		if err = x.fetchWitnessesWithin(ctx, blockStore, block, outsideRoundFetchBudget); err != nil {
-			return fmt.Errorf("recovery block %d controls: %w", i, err)
-		}
-		if _, err = blockStore.AddReplay(block, reqVerifier, replay.Own); err != nil {
+		if _, err = blockStore.AddReplay(block, reqVerifier, replay.Own, replay.Witnesses); err != nil {
 			return fmt.Errorf("failed to add recovery block %d: %w", i, err)
 		}
 		if first := replay.First; first != nil && block.GetRound() == first.CommitQc.GetRound() {
@@ -3165,13 +3159,14 @@ func (x *ConsensusManager) voteAfterRecovery(ctx context.Context, prop *abdrc.Pr
 	// is the proposed block: Add compares the hashes of the complete blocks if the round exists, returns the stored root for the same block,
 	// executes the proposal if the round is not there, and fails otherwise. In case of failure the node does not vote (the vote state is not
 	// touched) and waits for the timeout or the next proposal, as the node cannot sign the proposal with a state it did not compute for it.
+	batch := witnessBatch{store: x.blockStore()}
 	if _, berr := x.blockStore().Block(prop.Block.Round); berr != nil {
 		// not stored: the witnesses of its payload are fetched before it is executed
-		if err := x.fetchWitnessesWithin(ctx, x.blockStore(), prop.Block, outsideRoundFetchBudget); err != nil {
+		if err := x.fetchWitnessesWithin(ctx, &batch, prop.Block, outsideRoundFetchBudget); err != nil {
 			return fmt.Errorf("recovery failed to execute proposal: %w", err)
 		}
 	}
-	stateHash, err := x.blockStore().Add(prop.Block, x.irReqVerifier)
+	stateHash, err := x.blockStore().AddTimed(prop.Block, x.irReqVerifier, nil, batch.data)
 	if err != nil {
 		return fmt.Errorf("recovery failed to execute proposal: %w", err)
 	}
@@ -3467,20 +3462,41 @@ func messageID(msg any) string {
 	return fmt.Sprintf("%x", sum)
 }
 
-// witnessHolder is the part of the block store that retains control witnesses.
+// A batch is private to the proposal or replay. It never writes to the store.
+type witnessBatch struct {
+	store *storage.BlockStore
+	data  storage.Witnesses
+}
+
+func (b *witnessBatch) HasWitness(hash [32]byte) bool {
+	if b.data[hash] != nil {
+		return true
+	}
+	if data := b.store.OfferedWitness(hash); data != nil {
+		if b.data == nil {
+			b.data = make(storage.Witnesses)
+		}
+		b.data[hash] = data
+		return true
+	}
+	return b.store.HasWitness(hash)
+}
+
+func (b *witnessBatch) StoreWitness(data []byte) error {
+	if b.data == nil {
+		b.data = make(storage.Witnesses)
+	}
+	b.data[sha256.Sum256(data)] = data
+	return nil
+}
+
 type witnessHolder interface {
 	HasWitness(hash [32]byte) bool
 	StoreWitness(data []byte) error
 }
 
-// fetchWitnesses makes the witnesses of the block's controls available to the store before the block is executed. The block's author
-// is asked first (it built the controls and retains their witnesses), then the other root nodes of the block's epoch. A witness that
-// cannot be had refuses the block as unavailable, never as invalid: the node does not vote, and asks again when it recovers.
-//
-// It runs on the consensus loop, so the whole step has one deadline, half the local timeout: a peer that trickles bytes cannot keep the
-// node from voting on, or timing out, the round. A control whose envelope cannot be valid in this block (another deployment, another
-// position, a malformed item) is refused before anything is fetched or stored, so a Byzantine author cannot make voters retain bytes
-// for a block the executor would refuse anyway.
+// A block shares one deadline across its controls. An unavailable witness
+// prevents execution until it can be obtained.
 func (x *ConsensusManager) fetchWitnesses(ctx context.Context, store witnessHolder, block *drctypes.BlockData) error {
 	return x.fetchWitnessesWithin(ctx, store, block, x.witnessFetchBudget())
 }

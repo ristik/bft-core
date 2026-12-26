@@ -230,10 +230,11 @@ func (x *ConsensusManager) addVotedBlock(ctx context.Context, store *storage.Blo
 			return err
 		}
 	}
-	if err := x.fetchWitnessesWithin(ctx, store, block, outsideRoundFetchBudget); err != nil {
+	batch := witnessBatch{store: store}
+	if err := x.fetchWitnessesWithin(ctx, &batch, block, outsideRoundFetchBudget); err != nil {
 		return err
 	}
-	_, err := store.Add(block, x.irReqVerifier)
+	_, err := store.AddTimed(block, x.irReqVerifier, nil, batch.data)
 	return err
 }
 

@@ -54,11 +54,16 @@ func (db BoltDB) StoreWitness(hash [32]byte, data []byte) error {
 		return fmt.Errorf("%w: %d bytes do not hash to %x", ErrWitnessStore, len(data), hash)
 	}
 	return db.updateReplica(func(_ *bbolt.Tx, b metadataBucket) error {
-		if b.Get(witnessKey(hash)) != nil {
-			return nil // the key is the hash of the bytes: the same witness
-		}
-		return b.Put(witnessKey(hash), data)
+		return putWitness(b, hash, data)
 	})
+}
+
+func putWitness(b metadataBucket, hash [32]byte, data []byte) error {
+	key := witnessKey(hash)
+	if b.Get(key) != nil {
+		return nil
+	}
+	return b.Put(key, data)
 }
 
 // HasWitness reports whether a witness is retained under the hash.

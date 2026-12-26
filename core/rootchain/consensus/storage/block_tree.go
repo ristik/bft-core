@@ -368,6 +368,7 @@ func (bt *BlockTree) Add(block *ExecutedBlock) error {
 
 	bt.m.Lock()
 	defer bt.m.Unlock()
+	block.witnesses = nil
 	n := newNode(block)
 	parent.addChild(n)
 	bt.roundToNode[round] = n

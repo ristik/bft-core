@@ -515,6 +515,10 @@ func TestClosureIsMandatoryInTheSuccessorsFirstOrdinaryBlock(t *testing.T) {
 	none, err := f.store.ClosureControls(5, 1, 6)
 	require.NoError(t, err)
 	require.Empty(t, none, "a suffix round of the old epoch needs none")
+	require.NoError(t, f.store.PinProposal(&rctypes.BlockData{Payload: &rctypes.Payload{PosControls: cs}}))
+	for i := range 128 {
+		require.NoError(t, f.store.OfferWitness([]byte{byte(i)}))
+	}
 	kept, err := f.store.Witness(sha256.Sum256(witness))
 	require.NoError(t, err, "the proposer retained the witness before it proposed")
 	require.Equal(t, witness, kept)
@@ -549,7 +553,23 @@ func TestClosureIsMandatoryInTheSuccessorsFirstOrdinaryBlock(t *testing.T) {
 	c, err := control(1, 2, h.genesis.Start)
 	require.NoError(t, err)
 	with := &rctypes.BlockData{Version: 3, Round: h.genesis.Start, Epoch: 2, Timestamp: 1_000, Payload: &rctypes.Payload{Version: 3, PosControls: []rctypes.PosControl{c}}, Anchor: anchor}
-	_, err = s.Add(with, nil)
+	svc.Witnesses = s
+	hash := sha256.Sum256(witness)
+	batch := Witnesses{hash: witness}
+	invalid := *with
+	badPayload := *with.Payload
+	badPayload.PosControls = []rctypes.PosControl{c}
+	badPayload.PosControls[0].Data = bytes.Clone(c.Data)
+	badPayload.PosControls[0].Data[0] ^= 1
+	invalid.Payload = &badPayload
+	_, err = s.AddTimed(&invalid, nil, nil, batch)
+	require.Error(t, err)
+	require.False(t, s.HasWitness(hash))
+	_, err = s.AddTimed(with, nil, nil, batch)
+	require.NoError(t, err)
+	require.True(t, s.HasWitness(hash))
+	require.Same(t, s, s.PosServices().Witnesses)
+	_, err = s.AddTimed(with, nil, nil, batch)
 	require.NoError(t, err)
 	b7 := mustBlock(t, s, h.genesis.Start)
 	require.Len(t, b7.ShardState.Records, 1)

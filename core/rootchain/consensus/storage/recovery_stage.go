@@ -24,8 +24,10 @@ type RecoveryReplay struct {
 	State *abdrc.StateMsg
 	First *abdrc.CommittedBlock
 	// Own is the local high QC if the request was for an older branch.
-	Own      *rctypes.QuorumCert
-	retained []*ExecutedBlock
+	Own       *rctypes.QuorumCert
+	retained  []*ExecutedBlock
+	Witnesses Witnesses
+	Companion []byte
 }
 
 // PrepareRecovery keeps the local commit unless the reply supplies a
@@ -146,7 +148,7 @@ func (x *BlockStore) InstallReplay(p *RecoveryReplay, below uint64) (*BlockStore
 	if p.State.CommittedHead.Anchor != nil {
 		store, err = x.newFromAnchorState(p.State.CommittedHead, db, below)
 	} else {
-		store, err = newFromHead(x.hash, p.State.CommittedHead, db, x.orchestration, x.log, true, x.observed.Load(), x.genesis, below, x.profile)
+		store, err = newFromHead(x.hash, p.State.CommittedHead, db, x.orchestration, x.log, true, x.observed.Load(), x.genesis, below, p.Companion, x.profile)
 	}
 	if err != nil {
 		return nil, err
@@ -350,7 +352,11 @@ func validateRecoveryState(hashAlg crypto.Hash, state *abdrc.StateMsg, toRound u
 				}
 			}
 		}
-		if _, err := staged.Add(b, verifier); err != nil {
+		var witnesses Witnesses
+		if replay != nil {
+			witnesses = replay.Witnesses
+		}
+		if _, err := staged.add(b, verifier, nil, nil, witnesses); err != nil {
 			return fmt.Errorf("pending block %d of round %d: %w", i, b.GetRound(), err)
 		}
 		if first != nil {
