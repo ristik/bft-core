@@ -162,10 +162,16 @@ func expectState(t *testing.T, ch <-chan any, size int, wait time.Duration) {
 	}
 }
 
-// awaitState waits for the state answer itself, without a wall-clock limit: the size and rate are what these tests check.
+// awaitState waits for the state answer itself: the size and rate are what these tests check. The five-minute timeout is only a guard
+// against a hung test, not a time limit the test checks.
 func awaitState(t *testing.T, ch <-chan any, size int) {
 	t.Helper()
-	requireState(t, <-ch, size)
+	select {
+	case m := <-ch:
+		requireState(t, m, size)
+	case <-time.After(5 * time.Minute):
+		t.Fatal("within 5 minutes the state answer was not delivered")
+	}
 }
 
 func requireState(t *testing.T, m any, size int) {

@@ -101,10 +101,13 @@ func TestRootTakesTheRequestsOfItsShardsValidators(t *testing.T) {
 	}, time.Minute, 50*time.Millisecond, "the root takes the shard's configuration")
 
 	// Wait until the committed root holds the shard, then send each request once and wait for its own event: an answer, or the network's
-	// refusal. A negative wait for an answer could pass merely because the answer was slow on a loaded machine.
+	// refusal. A negative wait for an answer could pass merely because the answer was slow on a loaded machine. The five-minute timers
+	// below are only guards against a hung test, not time limits the test checks.
 	awaitCommittedShard(t, ctx, rpc, 1)
 	fromOther(0)
 	var smallAnswered, smallProcessed bool
+	smallGuard := time.NewTimer(5 * time.Minute)
+	defer smallGuard.Stop()
 	for !smallAnswered || !smallProcessed {
 		select {
 		case <-refused:
@@ -116,10 +119,14 @@ func TestRootTakesTheRequestsOfItsShardsValidators(t *testing.T) {
 			smallProcessed = true
 		case <-ctx.Done():
 			t.Fatal("the root did not answer for the shard")
+		case <-smallGuard.C:
+			t.Fatal("within 5 minutes the root did not answer and process a small request from a host that is no validator")
 		}
 	}
 	const large = 5 << 20 // one host may have at most half of the 8 MiB for hosts that are no validators
 	fromOther(large)
+	largeGuard := time.NewTimer(5 * time.Minute)
+	defer largeGuard.Stop()
 	select {
 	case <-refused:
 		// refused before its payload was read, so it neither reaches the node nor is answered
@@ -130,6 +137,8 @@ func TestRootTakesTheRequestsOfItsShardsValidators(t *testing.T) {
 		t.Fatal("the root answered a large request from a host that is no validator")
 	case <-ctx.Done():
 		t.Fatal("the root neither refused nor queued a large request from a host that is no validator")
+	case <-largeGuard.C:
+		t.Fatal("within 5 minutes the root neither refused nor queued a large request from a host that is no validator")
 	}
 	select {
 	case <-processed:
@@ -139,6 +148,8 @@ func TestRootTakesTheRequestsOfItsShardsValidators(t *testing.T) {
 		t.Fatal("the root answered a large request from a host that is no validator")
 	default:
 	}
+	validatorGuard := time.NewTimer(5 * time.Minute)
+	defer validatorGuard.Stop()
 	for {
 		fromValidator(large)
 		select {
@@ -150,10 +161,14 @@ func TestRootTakesTheRequestsOfItsShardsValidators(t *testing.T) {
 			select {
 			case <-ctx.Done():
 				t.Fatal("the root did not answer a validator's large request")
+			case <-validatorGuard.C:
+				t.Fatal("within 5 minutes the root did not answer a validator's large request")
 			case <-time.After(200 * time.Millisecond):
 			}
 		case <-ctx.Done():
 			t.Fatal("the root did not answer a validator's large request")
+		case <-validatorGuard.C:
+			t.Fatal("within 5 minutes the root did not answer a validator's large request")
 		}
 	}
 }
@@ -163,6 +178,8 @@ func awaitCommittedShard(t *testing.T, ctx context.Context, rpc string, partitio
 	t.Helper()
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
+	guard := time.NewTimer(5 * time.Minute) // only a guard against a hung test, not a time limit this test checks
+	defer guard.Stop()
 	for {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+rpc+"/api/v1/roundInfo", nil)
 		require.NoError(t, err)
@@ -182,6 +199,8 @@ func awaitCommittedShard(t *testing.T, ctx context.Context, rpc string, partitio
 		select {
 		case <-ctx.Done():
 			t.Fatal("the root did not commit the shard's configuration")
+		case <-guard.C:
+			t.Fatal("within 5 minutes the root did not commit the shard's configuration")
 		case <-ticker.C:
 		}
 	}

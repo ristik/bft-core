@@ -99,7 +99,7 @@ func committedEpoch(r *q3Replica) (epoch, round uint64) {
 }
 
 // awaitSuccessorCommit waits until every replica has committed a block of epoch 2 and returns how long that took. A positive within
-// guards the wait; zero waits for the condition itself, until the test ends.
+// bounds the wait; zero waits for the condition itself, with a five-minute guard that is only a guard against a hung test.
 func awaitSuccessorCommit(t *testing.T, c *q3Live, start time.Time, within time.Duration) time.Duration {
 	t.Helper()
 	committed := func() bool {
@@ -117,10 +117,14 @@ func awaitSuccessorCommit(t *testing.T, c *q3Live, start time.Time, within time.
 	}
 	ticker := time.NewTicker(10 * time.Millisecond)
 	defer ticker.Stop()
+	guard := time.NewTimer(5 * time.Minute) // only a guard against a hung test, not a time limit this test checks
+	defer guard.Stop()
 	for !committed() {
 		select {
 		case <-t.Context().Done():
 			t.Fatal("every member commits a block of the successor epoch")
+		case <-guard.C:
+			t.Fatal("within 5 minutes every member commits a block of the successor epoch")
 		case <-ticker.C:
 		}
 	}
