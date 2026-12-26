@@ -10,10 +10,11 @@ import { toHex } from '../../../packages/native-bridge-plugin/src/bytes.js';
 import { addressWord, decodeStateReturn, SELECTOR } from '../../../packages/native-bridge-plugin/src/nb2/abi.js';
 import { ascii } from '../../../packages/native-bridge-plugin/src/nb2/cbor.js';
 import { HE } from '../../../packages/native-bridge-plugin/src/nb2/crypto.js';
+import { PayerCertificationPendingError } from '../../../packages/native-bridge-plugin/src/nb2/errors.js';
 import { LocalKeySigner } from '../../../packages/native-bridge-plugin/src/nb2/evm.js';
 import { bytesOf, EvmReader, HttpJsonRpc } from '../../../packages/native-bridge-plugin/src/nb2/rpc.js';
 import {
-  burn, GatewayAggregator, mint, planDeposit, planReturn, redeem, resumePayout, sendDeposit, split, transfer, readRetrying, Wallet,
+  burn, GatewayAggregator, mint, planDeposit, planReturn, redeem, resumePayout, sendDeposit, split, transfer, readRetrying, retry, Wallet,
 } from '../../../wallet/core.js';
 import type { PayerPolicy } from '../../../wallet/recovery.js';
 
@@ -147,19 +148,24 @@ async function issuerReturn(reader: EvmReader, gatewayAgg: GatewayAggregator, ag
   const locator = created.match(/--token (0x[0-9a-fA-F]{40}) --creation-tx (0x[0-9a-fA-F]{64})/);
   assert(locator, 'issuer creation locator');
   const [, token, creationTx] = locator;
-  const activated = cli('issuer-activate', '--token', token, '--creation-tx', creationTx);
-  const activation = activated.match(/transaction (0x[0-9a-fA-F]{64})/);
-  assert(activation, 'issuer activation locator');
+  const hints = ['--token', token, '--creation-tx', creationTx];
+  cli('issuer-activate', ...hints);
+  // Finality alone does not supply the child block carrying the activation certificate.
+  const exported = JSON.parse(cli('issuer-export', ...hints));
+  assert.equal(exported.token.toLowerCase(), token.toLowerCase());
+  assert.equal(exported.creationTx, creationTx);
   const release = join(work, 'issuer-deployment.json');
   writeFileSync(release, JSON.stringify({ schema: 'unicity-nb2-issuer-wallet-v1', issuerProfileSha256: profile.sha256,
-    token: token.toLowerCase(), creationTx, activationTx: activation[1] }), { flag: 'wx', mode: 0o600 });
+    token: exported.token.toLowerCase(), creationTx: exported.creationTx, activationTx: exported.activationTx }), { flag: 'wx', mode: 0o600 });
   const wallet = new Wallet(join(work, 'issuer'), secret, {
     release, issuerProfile: profile, trustBundle: join(pub, 'trust-base.bundle.cbor'),
     trustPin: join(pub, 'trust-base.genesis.entryid'), rpc, aggregator,
   });
-  await wallet.open({ aggregator: gatewayAgg });
+  // A different gateway reader can still be catching up to the certified export.
+  await retry(() => wallet.open({ aggregator: gatewayAgg }), undefined, 30, 2000, ['CompanionUnknown', 'Unconfirmed']);
   await planDeposit(wallet, 'coin', amount, amount);
-  const deposit = await sendDeposit(wallet, 'coin');
+  // Resume only the journaled deposit intent if its approval or deposit receipt is still pending.
+  const deposit = await retry(() => sendDeposit(wallet, 'coin'), undefined, 30, 2000, ['Unconfirmed'], false);
   assert.equal((await mint(wallet, 'coin')).amount, amount);
   const recipient = randomBytes(20);
   const policy = payerPolicy(wallet);
@@ -169,7 +175,10 @@ async function issuerReturn(reader: EvmReader, gatewayAgg: GatewayAggregator, ag
   assert(ordinary, 'the immediate return must fit the batch profile');
   const before = await reader.nonce(holder, deposit.blockNumber);
   for (let attempt = 0; attempt < 120; ++attempt) {
-    const paid = await resumePayout(wallet, record, policy);
+    const paid = await resumePayout(wallet, record, policy).catch(error => {
+      if (!(error instanceof PayerCertificationPendingError)) throw error;
+      return { state: 'pending' } as const;
+    });
     if (paid.state === 'pending') {
       await delay(2000);
       continue;
@@ -188,7 +197,7 @@ async function issuerReturn(reader: EvmReader, gatewayAgg: GatewayAggregator, ag
     assert.equal(BigInt(balance), amount, 'recipient token balance at the paid block');
     const gasUsed = BigInt(receipt!.gasUsed!);
     assert(gasUsed > 0n && gasUsed < BigInt(ordinary.gas), `ERC20 gas ${gasUsed} outside quote ${ordinary.gas}`);
-    return { stage: 'issuer', token, deposit: hex(deposit.txHash), recipient: hex(recipient),
+    return { stage: 'issuer', token, activation: exported.activationTx, deposit: hex(deposit.txHash), recipient: hex(recipient),
       amount, transactions: Number(transactions), tx, gasUsed, gasLimit: ordinary.gas };
   }
   throw new Error('ordinary issuer payout did not certify');
