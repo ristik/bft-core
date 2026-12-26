@@ -91,10 +91,11 @@ func (x *ConsensusManager) pollCheckpointState(ctx context.Context, now time.Tim
 }
 
 // askWhenStuck runs at every local timeout. When all roots stop hard at once, the certificate of the last commit can survive on a root that
-// signs nothing until the others have moved on. Nobody sends it to them, so a member whose round has been open for two deadlines asks one
-// other root for it, and the next one at each further deadline of the round.
+// signs nothing until the others have moved on. Nobody sends it to them, so a root whose round has been open for two deadlines asks one
+// other root for it, and the next one at each further deadline of the round. A root that is not in the committee asks too: nobody sends it
+// anything, and the answer is how it learns of a later epoch.
 func (x *ConsensusManager) askWhenStuck(ctx context.Context, now time.Time) {
-	if !x.pacemaker.overdue(now) || x.IsCheckpointFollower() || !x.isCommitteeMember() {
+	if !x.pacemaker.overdue(now) || x.IsCheckpointFollower() {
 		return
 	}
 	x.askCommitCert(ctx, now, maxRoundTimeout)

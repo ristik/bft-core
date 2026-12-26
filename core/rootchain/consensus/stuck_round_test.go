@@ -202,9 +202,8 @@ func TestStuckRoundAsksOneRootAtATime(t *testing.T) {
 		require.Len(t, timeout(r), 1, "also in a recovery: only this answer tells that the others left the epoch")
 		r.manager.recovery.Clear()
 		r.manager.memberOverride = func() bool { return false }
-		require.Empty(t, timeout(r), "not a member")
+		require.Len(t, timeout(r), 1, "a root outside the committee asks too, no more often than a member")
 		r.manager.memberOverride = nil
-		require.Len(t, timeout(r), 1)
 	}
 }
 

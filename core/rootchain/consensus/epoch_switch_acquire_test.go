@@ -15,6 +15,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
+	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
@@ -405,6 +406,52 @@ func TestMissedEpochLearnsFromPolledCommit(t *testing.T) {
 			require.NoError(t, r.rt.Gate(t.Context(), f.Claim))
 		})
 	}
+}
+
+// A root that an epoch left out receives nothing of the later ones. Its round stays open, so it asks for the commit certificate, one root at
+// a time, and installs the next epoch as a follower.
+func TestLeftOutRootFollowsTheNextEpochByPolling(t *testing.T) {
+	first := q3fixture.New(t, q3fixture.Options{})
+	second := q3fixture.New(t, q3fixture.Options{After: first, Weights: []uint64{1, 1, 6, 1}})
+	fetch := &peerFetch{serve: func(_ peer.ID, epoch uint64) (q3active.Bundle, error) {
+		if epoch == 3 {
+			return secondBundle(second), nil
+		}
+		return q3active.Bundle{}, errors.New("no such epoch")
+	}}
+	r := newQ3Replica(t, first, first.OldNodes[3])
+	r.noCheckpoint, r.durable = true, true
+	r.switchFor = acquiringSwitch(fetch)
+	r.mustOpen(true)
+	t.Cleanup(r.close)
+	require.NoError(t, r.rt.Recover(t.Context()))
+	require.NoError(t, r.rt.Activate(t.Context(), q3active.Bundle{Envelope: first.EnvelopeBytes, Snapshot: first.Snapshot, Candidate: first.Candidate}))
+	r.close()
+	r.mustOpen(true)
+	require.NoError(t, r.rt.Recover(context.Background()))
+	m := r.manager
+	require.EqualValues(t, 2, m.InstalledRootEpoch())
+	require.False(t, m.isCommitteeMember())
+
+	poll := func() int {
+		r.net.ResetSentMessages(network.ProtocolRootCommitCertReq)
+		m.onLocalTimeout(t.Context())
+		return len(r.net.SentMessages(network.ProtocolRootCommitCertReq))
+	}
+	m.pacemaker.roundStart = time.Now()
+	require.Zero(t, poll(), "a round that is not overdue")
+	for range 5 {
+		m.pacemaker.roundStart = time.Now().Add(-time.Hour)
+		require.Equal(t, 1, poll(), "one root at each further deadline")
+	}
+
+	vote := *second.Proof.CommitQC.VoteInfo
+	vote.Epoch = 3
+	qc := *second.Proof.CommitQC
+	qc.VoteInfo = &vote
+	require.NoError(t, m.onCommitCert(t.Context(), &abdrc.CommitCertMsg{CommitQc: &qc}, messageOrigin{from: m.follow.requested, known: true}, time.Now()))
+	runAlone(t, r)
+	require.Eventually(t, func() bool { return m.SwitchState().Epoch == 3 }, 10*time.Second, 10*time.Millisecond)
 }
 
 // A polled answer of a root two epochs ahead leads through both activations, one after the other.
