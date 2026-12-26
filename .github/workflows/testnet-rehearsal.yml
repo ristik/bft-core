@@ -265,7 +265,7 @@ jobs:
           echo rehearsal-not-a-real-secret > /tmp/captcha-secret
           sudo -E env "PATH=$PATH" python3 deploy/testnet/generate.py --first-generation --out /srv/tn-rehearsal-1 --validators 4 --chain-id 31337 \
             --ubft pinned-bft/build/ubft --b1genesis /tmp/tn-b1genesis --keygen /tmp/tn-keygen --block-interval-ms 0 \
-            --captcha-sitekey rehearsal-sitekey --captcha-secret-file /tmp/captcha-secret --no-utb
+            --captcha-sitekey rehearsal-sitekey --captcha-secret-file /tmp/captcha-secret --utb
       - name: Rehearse
         if: ${{ inputs.pos_stages == '' && inputs.join_stages == '' }}
         env:
@@ -273,6 +273,7 @@ jobs:
           STAGES: ${{ inputs.stages }}
         run: |
           sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-rehearsal-1 --evidence "$RUNNER_TEMP/evidence" \
+            --ubft pinned-bft/build/ubft \
             --reset-out /srv/tn-rehearsal-2 --reset-ubft pinned-bft/build/ubft --reset-b1genesis /tmp/tn-b1genesis --reset-keygen /tmp/tn-keygen \
             --reset-captcha-sitekey rehearsal-sitekey --reset-captcha-secret-file /tmp/captcha-secret ${STAGES:+--stages "$STAGES"}
       - name: Resources and logs
