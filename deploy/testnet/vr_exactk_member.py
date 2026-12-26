@@ -296,6 +296,9 @@ class MemberChange(vr_exactk.ExactK):
     # --- the joiners -----------------------------------------------------------------------------------------------------------------------
     def enroll(self, label, *, reserved_first=False):
         def reserve_before_bond():
+            import governed_rehearsal
+            # the election that misses the joiner needs a change of its own, or it publishes no result
+            governed_rehearsal.election_work(self.r, max(self.members), self.ev / f'{label}-new-payee.log')
             self.r.wait(f'{label}: an election is reserved before its bond (that one misses it)',
                         lambda: (lambda v: v if v.lower() != ZERO else None)(
                             self.word(self.rec.deployment['election'], 'openResult()')), self.election_wait, every=3)
