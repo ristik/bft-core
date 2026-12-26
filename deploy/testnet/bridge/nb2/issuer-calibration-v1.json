@@ -4,7 +4,7 @@
       "bounds": {
         "advanceBatch": 3,
         "assetClass": "erc20-exact",
-        "evidenceSha256": "0x28df559a7297234ea5b04d9ac069fa3dc8b25b1393d4246e092c54bcc5cc2e74",
+        "evidenceSha256": "0xd0c8166bb93127deede00cafd2b0b5b671d8e2695fc64b59d14e6f643ff3ebfa",
         "maxCalls": 1024,
         "maxReplacementsPerNonce": 2,
         "maxRunCalls": 604,
@@ -20,7 +20,7 @@
       ],
       "ranges": [
         {
-          "execution": "12729892",
+          "execution": "12362864",
           "max": {
             "calldataBytes": 101700,
             "entry": "run",
@@ -30,12 +30,12 @@
             "pages": 17,
             "receiptBytes": 0
           },
-          "maxGas": "16924071",
+          "maxGas": "16483637",
           "maxSignedBytes": 101888,
           "minReceiptBytes": 0
         },
         {
-          "execution": "13822621",
+          "execution": "12616834",
           "max": {
             "calldataBytes": 120228,
             "entry": "run",
@@ -45,12 +45,12 @@
             "pages": 17,
             "receiptBytes": 26489
           },
-          "maxGas": "18531794",
+          "maxGas": "17084849",
           "maxSignedBytes": 120416,
           "minReceiptBytes": 1
         },
         {
-          "execution": "915437",
+          "execution": "724823",
           "max": {
             "calldataBytes": 26916,
             "entry": "advanceGaps",
@@ -60,12 +60,12 @@
             "pages": 0,
             "receiptBytes": 26489
           },
-          "maxGas": "1550181",
+          "maxGas": "1321444",
           "maxSignedBytes": 27102,
           "minReceiptBytes": 1
         },
         {
-          "execution": "917545",
+          "execution": "726931",
           "max": {
             "calldataBytes": 27172,
             "entry": "advanceGaps",
@@ -75,12 +75,12 @@
             "pages": 0,
             "receiptBytes": 26489
           },
-          "maxGas": "1556806",
+          "maxGas": "1328070",
           "maxSignedBytes": 27358,
           "minReceiptBytes": 1
         },
         {
-          "execution": "919653",
+          "execution": "729054",
           "max": {
             "calldataBytes": 27428,
             "entry": "advanceGaps",
@@ -90,12 +90,12 @@
             "pages": 0,
             "receiptBytes": 26489
           },
-          "maxGas": "1563432",
+          "maxGas": "1334713",
           "maxSignedBytes": 27614,
           "minReceiptBytes": 1
         },
         {
-          "execution": "1402347",
+          "execution": "1214426",
           "max": {
             "calldataBytes": 26628,
             "entry": "redeemRecovered",
@@ -105,12 +105,12 @@
             "pages": 0,
             "receiptBytes": 26489
           },
-          "maxGas": "2629865",
+          "maxGas": "2404360",
           "maxSignedBytes": 26814,
           "minReceiptBytes": 1
         },
         {
-          "execution": "1402761",
+          "execution": "1214765",
           "max": {
             "calldataBytes": 26916,
             "entry": "redeemRecovered",
@@ -120,12 +120,12 @@
             "pages": 0,
             "receiptBytes": 26489
           },
-          "maxGas": "2634970",
+          "maxGas": "2409374",
           "maxSignedBytes": 27102,
           "minReceiptBytes": 1
         },
         {
-          "execution": "1405565",
+          "execution": "1217686",
           "max": {
             "calldataBytes": 27172,
             "entry": "redeemRecovered",
@@ -135,7 +135,7 @@
             "pages": 0,
             "receiptBytes": 26489
           },
-          "maxGas": "2642430",
+          "maxGas": "2416976",
           "maxSignedBytes": 27358,
           "minReceiptBytes": 1
         }
@@ -144,63 +144,63 @@
         {
           "calls": [
             {
-              "afterGas": 385574,
-              "childGas": 8419625,
+              "afterGas": 375032,
+              "childGas": 6999671,
               "overheadGas": 100,
               "peakFrameMemoryWords": 32768
             },
             {
               "afterGas": 2867,
-              "childGas": 706128,
+              "childGas": 439984,
               "overheadGas": 100,
               "peakFrameMemoryWords": 0
             }
           ],
           "coldGas": 10000,
           "memoryWords": 32768,
-          "ownGas": 865188
+          "ownGas": 2221564
         },
         {
           "calls": [
             {
-              "afterGas": 3907,
-              "childGas": 2753822,
+              "afterGas": 3941,
+              "childGas": 2575824,
               "overheadGas": 100,
               "peakFrameMemoryWords": 32768
             },
             {
-              "afterGas": 292541,
-              "childGas": 296008,
+              "afterGas": 240244,
+              "childGas": 296040,
               "overheadGas": 100,
               "peakFrameMemoryWords": 0
             },
             {
-              "afterGas": 327578,
-              "childGas": 5797560,
+              "afterGas": 251658,
+              "childGas": 4544374,
               "overheadGas": 100,
               "peakFrameMemoryWords": 32768
             },
             {
-              "afterGas": 3505,
-              "childGas": 500200,
+              "afterGas": 2867,
+              "childGas": 265032,
               "overheadGas": 100,
               "peakFrameMemoryWords": 0
             }
           ],
           "coldGas": 10000,
           "memoryWords": 32768,
-          "ownGas": 1493268
+          "ownGas": 2109071
         },
         {
           "calls": [
             {
-              "afterGas": 3937,
-              "childGas": 572078,
+              "afterGas": 3971,
+              "childGas": 384378,
               "overheadGas": 100,
-              "peakFrameMemoryWords": 2487
+              "peakFrameMemoryWords": 910
             },
             {
-              "afterGas": 7241,
+              "afterGas": 7272,
               "childGas": 296040,
               "overheadGas": 100,
               "peakFrameMemoryWords": 0
@@ -213,13 +213,13 @@
         {
           "calls": [
             {
-              "afterGas": 3937,
-              "childGas": 572078,
+              "afterGas": 3971,
+              "childGas": 384378,
               "overheadGas": 100,
-              "peakFrameMemoryWords": 2487
+              "peakFrameMemoryWords": 910
             },
             {
-              "afterGas": 9349,
+              "afterGas": 9380,
               "childGas": 296040,
               "overheadGas": 100,
               "peakFrameMemoryWords": 0
@@ -232,13 +232,13 @@
         {
           "calls": [
             {
-              "afterGas": 3937,
-              "childGas": 572078,
+              "afterGas": 3971,
+              "childGas": 384378,
               "overheadGas": 100,
-              "peakFrameMemoryWords": 2487
+              "peakFrameMemoryWords": 910
             },
             {
-              "afterGas": 11457,
+              "afterGas": 11503,
               "childGas": 296040,
               "overheadGas": 100,
               "peakFrameMemoryWords": 0
@@ -251,13 +251,13 @@
         {
           "calls": [
             {
-              "afterGas": 3795,
-              "childGas": 572141,
+              "afterGas": 3829,
+              "childGas": 384390,
               "overheadGas": 100,
-              "peakFrameMemoryWords": 2487
+              "peakFrameMemoryWords": 910
             },
             {
-              "afterGas": 195885,
+              "afterGas": 196006,
               "childGas": 296040,
               "overheadGas": 100,
               "peakFrameMemoryWords": 0
@@ -293,20 +293,20 @@
               "peakFrameMemoryWords": 5
             }
           ],
-          "coldGas": 275600,
+          "coldGas": 278100,
           "memoryWords": 865,
-          "ownGas": 6673
+          "ownGas": 6828
         },
         {
           "calls": [
             {
-              "afterGas": 3795,
-              "childGas": 572141,
+              "afterGas": 3829,
+              "childGas": 384390,
               "overheadGas": 100,
-              "peakFrameMemoryWords": 2487
+              "peakFrameMemoryWords": 910
             },
             {
-              "afterGas": 196299,
+              "afterGas": 196345,
               "childGas": 296040,
               "overheadGas": 100,
               "peakFrameMemoryWords": 0
@@ -342,20 +342,20 @@
               "peakFrameMemoryWords": 5
             }
           ],
-          "coldGas": 275600,
+          "coldGas": 278100,
           "memoryWords": 865,
-          "ownGas": 6673
+          "ownGas": 6828
         },
         {
           "calls": [
             {
-              "afterGas": 3795,
-              "childGas": 572141,
+              "afterGas": 3829,
+              "childGas": 384390,
               "overheadGas": 100,
-              "peakFrameMemoryWords": 2487
+              "peakFrameMemoryWords": 910
             },
             {
-              "afterGas": 199103,
+              "afterGas": 199266,
               "childGas": 296040,
               "overheadGas": 100,
               "peakFrameMemoryWords": 0
@@ -391,9 +391,9 @@
               "peakFrameMemoryWords": 5
             }
           ],
-          "coldGas": 275600,
+          "coldGas": 278100,
           "memoryWords": 865,
-          "ownGas": 6673
+          "ownGas": 6828
         }
       ]
     },
@@ -401,7 +401,7 @@
       "bounds": {
         "advanceBatch": 3,
         "assetClass": "erc20-exact",
-        "evidenceSha256": "0x28df559a7297234ea5b04d9ac069fa3dc8b25b1393d4246e092c54bcc5cc2e74",
+        "evidenceSha256": "0xd0c8166bb93127deede00cafd2b0b5b671d8e2695fc64b59d14e6f643ff3ebfa",
         "maxCalls": 1024,
         "maxReplacementsPerNonce": 2,
         "maxRunCalls": 604,
@@ -417,7 +417,7 @@
       ],
       "ranges": [
         {
-          "execution": "12729892",
+          "execution": "12362864",
           "max": {
             "calldataBytes": 101700,
             "entry": "run",
@@ -427,12 +427,12 @@
             "pages": 17,
             "receiptBytes": 0
           },
-          "maxGas": "16924071",
+          "maxGas": "16483637",
           "maxSignedBytes": 101888,
           "minReceiptBytes": 0
         },
         {
-          "execution": "13822621",
+          "execution": "12616834",
           "max": {
             "calldataBytes": 120228,
             "entry": "run",
@@ -442,12 +442,12 @@
             "pages": 17,
             "receiptBytes": 26489
           },
-          "maxGas": "18531794",
+          "maxGas": "17084849",
           "maxSignedBytes": 120416,
           "minReceiptBytes": 1
         },
         {
-          "execution": "915437",
+          "execution": "724823",
           "max": {
             "calldataBytes": 26916,
             "entry": "advanceGaps",
@@ -457,12 +457,12 @@
             "pages": 0,
             "receiptBytes": 26489
           },
-          "maxGas": "1550181",
+          "maxGas": "1321444",
           "maxSignedBytes": 27102,
           "minReceiptBytes": 1
         },
         {
-          "execution": "917545",
+          "execution": "726931",
           "max": {
             "calldataBytes": 27172,
             "entry": "advanceGaps",
@@ -472,12 +472,12 @@
             "pages": 0,
             "receiptBytes": 26489
           },
-          "maxGas": "1556806",
+          "maxGas": "1328070",
           "maxSignedBytes": 27358,
           "minReceiptBytes": 1
         },
         {
-          "execution": "919653",
+          "execution": "729054",
           "max": {
             "calldataBytes": 27428,
             "entry": "advanceGaps",
@@ -487,12 +487,12 @@
             "pages": 0,
             "receiptBytes": 26489
           },
-          "maxGas": "1563432",
+          "maxGas": "1334713",
           "maxSignedBytes": 27614,
           "minReceiptBytes": 1
         },
         {
-          "execution": "1402347",
+          "execution": "1214426",
           "max": {
             "calldataBytes": 26628,
             "entry": "redeemRecovered",
@@ -502,12 +502,12 @@
             "pages": 0,
             "receiptBytes": 26489
           },
-          "maxGas": "2629865",
+          "maxGas": "2404360",
           "maxSignedBytes": 26814,
           "minReceiptBytes": 1
         },
         {
-          "execution": "1402761",
+          "execution": "1214765",
           "max": {
             "calldataBytes": 26916,
             "entry": "redeemRecovered",
@@ -517,12 +517,12 @@
             "pages": 0,
             "receiptBytes": 26489
           },
-          "maxGas": "2634970",
+          "maxGas": "2409374",
           "maxSignedBytes": 27102,
           "minReceiptBytes": 1
         },
         {
-          "execution": "1405565",
+          "execution": "1217686",
           "max": {
             "calldataBytes": 27172,
             "entry": "redeemRecovered",
@@ -532,7 +532,7 @@
             "pages": 0,
             "receiptBytes": 26489
           },
-          "maxGas": "2642430",
+          "maxGas": "2416976",
           "maxSignedBytes": 27358,
           "minReceiptBytes": 1
         }
@@ -541,63 +541,63 @@
         {
           "calls": [
             {
-              "afterGas": 385574,
-              "childGas": 8419625,
+              "afterGas": 375032,
+              "childGas": 6999671,
               "overheadGas": 100,
               "peakFrameMemoryWords": 32768
             },
             {
               "afterGas": 2867,
-              "childGas": 706128,
+              "childGas": 439984,
               "overheadGas": 100,
               "peakFrameMemoryWords": 0
             }
           ],
           "coldGas": 10000,
           "memoryWords": 32768,
-          "ownGas": 865188
+          "ownGas": 2221564
         },
         {
           "calls": [
             {
-              "afterGas": 3907,
-              "childGas": 2753822,
+              "afterGas": 3941,
+              "childGas": 2575824,
               "overheadGas": 100,
               "peakFrameMemoryWords": 32768
             },
             {
-              "afterGas": 292541,
-              "childGas": 296008,
+              "afterGas": 240244,
+              "childGas": 296040,
               "overheadGas": 100,
               "peakFrameMemoryWords": 0
             },
             {
-              "afterGas": 327578,
-              "childGas": 5797560,
+              "afterGas": 251658,
+              "childGas": 4544374,
               "overheadGas": 100,
               "peakFrameMemoryWords": 32768
             },
             {
-              "afterGas": 3505,
-              "childGas": 500200,
+              "afterGas": 2867,
+              "childGas": 265032,
               "overheadGas": 100,
               "peakFrameMemoryWords": 0
             }
           ],
           "coldGas": 10000,
           "memoryWords": 32768,
-          "ownGas": 1493268
+          "ownGas": 2109071
         },
         {
           "calls": [
             {
-              "afterGas": 3937,
-              "childGas": 572078,
+              "afterGas": 3971,
+              "childGas": 384378,
               "overheadGas": 100,
-              "peakFrameMemoryWords": 2487
+              "peakFrameMemoryWords": 910
             },
             {
-              "afterGas": 7241,
+              "afterGas": 7272,
               "childGas": 296040,
               "overheadGas": 100,
               "peakFrameMemoryWords": 0
@@ -610,13 +610,13 @@
         {
           "calls": [
             {
-              "afterGas": 3937,
-              "childGas": 572078,
+              "afterGas": 3971,
+              "childGas": 384378,
               "overheadGas": 100,
-              "peakFrameMemoryWords": 2487
+              "peakFrameMemoryWords": 910
             },
             {
-              "afterGas": 9349,
+              "afterGas": 9380,
               "childGas": 296040,
               "overheadGas": 100,
               "peakFrameMemoryWords": 0
@@ -629,13 +629,13 @@
         {
           "calls": [
             {
-              "afterGas": 3937,
-              "childGas": 572078,
+              "afterGas": 3971,
+              "childGas": 384378,
               "overheadGas": 100,
-              "peakFrameMemoryWords": 2487
+              "peakFrameMemoryWords": 910
             },
             {
-              "afterGas": 11457,
+              "afterGas": 11503,
               "childGas": 296040,
               "overheadGas": 100,
               "peakFrameMemoryWords": 0
@@ -648,13 +648,13 @@
         {
           "calls": [
             {
-              "afterGas": 3795,
-              "childGas": 572141,
+              "afterGas": 3829,
+              "childGas": 384390,
               "overheadGas": 100,
-              "peakFrameMemoryWords": 2487
+              "peakFrameMemoryWords": 910
             },
             {
-              "afterGas": 195885,
+              "afterGas": 196006,
               "childGas": 296040,
               "overheadGas": 100,
               "peakFrameMemoryWords": 0
@@ -690,20 +690,20 @@
               "peakFrameMemoryWords": 5
             }
           ],
-          "coldGas": 275600,
+          "coldGas": 278100,
           "memoryWords": 865,
-          "ownGas": 6673
+          "ownGas": 6828
         },
         {
           "calls": [
             {
-              "afterGas": 3795,
-              "childGas": 572141,
+              "afterGas": 3829,
+              "childGas": 384390,
               "overheadGas": 100,
-              "peakFrameMemoryWords": 2487
+              "peakFrameMemoryWords": 910
             },
             {
-              "afterGas": 196299,
+              "afterGas": 196345,
               "childGas": 296040,
               "overheadGas": 100,
               "peakFrameMemoryWords": 0
@@ -739,20 +739,20 @@
               "peakFrameMemoryWords": 5
             }
           ],
-          "coldGas": 275600,
+          "coldGas": 278100,
           "memoryWords": 865,
-          "ownGas": 6673
+          "ownGas": 6828
         },
         {
           "calls": [
             {
-              "afterGas": 3795,
-              "childGas": 572141,
+              "afterGas": 3829,
+              "childGas": 384390,
               "overheadGas": 100,
-              "peakFrameMemoryWords": 2487
+              "peakFrameMemoryWords": 910
             },
             {
-              "afterGas": 199103,
+              "afterGas": 199266,
               "childGas": 296040,
               "overheadGas": 100,
               "peakFrameMemoryWords": 0
@@ -788,21 +788,21 @@
               "peakFrameMemoryWords": 5
             }
           ],
-          "coldGas": 275600,
+          "coldGas": 278100,
           "memoryWords": 865,
-          "ownGas": 6673
+          "ownGas": 6828
         }
       ]
     }
   },
   "schema": "unicity-nb2-issuer-calibration-v1",
   "scope": {
-    "bridgeBuildSha256": "0x89fe99dd723c59aa90c277661b5e2e5c154e00cc2180546d337d454121af7dd3",
-    "contracts": "e54a0225a3ecc70941bc190e94c7e37fcdf3d985",
+    "bridgeBuildSha256": "0xe3964e2fa46b4d3c456d2454182828f90aeae3804dff966c474a39439a39515c",
+    "contracts": "1c7cfe078750a35908e9c5f39faed23839270b4a",
     "planner": "3444c89fc0039115bbc335ff4dfc07c439dbba2d",
     "receiptRule": "0x2d85a60da0b677fda77ca9bb382151be671ebc1cded123ab901e7d64d0670b94",
     "sealSpacingBlocks": 11,
-    "semanticProfileHash": "0xf05dd5c3563165d73c1cf91a5af79ec7afcaa77edc90061c6e7666bf53a8b0b6",
+    "semanticProfileHash": "0x87c4e0e4d82985e8d4612c52e4521796938fa62ee7461cc673c985c2f9def477",
     "ureth": "b5178f01ca185af5438f2cfd498dc044b2377320"
   }
 }

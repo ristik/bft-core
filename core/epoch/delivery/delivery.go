@@ -36,6 +36,9 @@ var ErrBundle = errors.New("q3delivery: invalid bundle exchange")
 // ErrNotYetCommitted marks a normal poll for an activation ahead of this root's committed handoffs.
 var ErrNotYetCommitted = errors.New("activation not yet committed")
 
+// ErrNotRetained is a retry hint from one root, never evidence about the epoch.
+var ErrNotRetained = errors.New("activation not retained")
+
 const (
 	maxRequestBytes  = 256
 	maxResponseBytes = 24 << 20
@@ -198,8 +201,7 @@ func (s *Server) Serve(ctx context.Context, rw io.ReadWriter) error {
 	return s.serveFor(ctx, rw, "")
 }
 
-// serveFor is Serve for a known requester, which every refusal names in the log: whether this root cannot serve an epoch yet or
-// never will is only known on this side, and the requester is told the same constant answer either way.
+// serveFor reports only a fixed refusal, never the provider's local error.
 func (s *Server) serveFor(ctx context.Context, rw io.ReadWriter, requester peer.ID) error {
 	var req request
 	if err := readFrame(rw, &req, maxRequestBytes); err != nil {
@@ -211,6 +213,9 @@ func (s *Server) serveFor(ctx context.Context, rw io.ReadWriter, requester peer.
 	bundle, err := s.provider.Q3Bundle(ctx, req.Epoch)
 	if err != nil {
 		s.refuse(ctx, "no activation bundle of the epoch to serve", requester, req.Epoch, err)
+		if errors.Is(err, ErrNotRetained) {
+			return writeFrame(rw, response{Error: ErrNotRetained.Error()}, maxResponseBytes)
+		}
 		return writeFrame(rw, response{Error: "activation unavailable"}, maxResponseBytes)
 	}
 	raw, err := q3active.EncodeBundle(bundle)
@@ -225,8 +230,7 @@ func (s *Server) serveFor(ctx context.Context, rw io.ReadWriter, requester peer.
 	return writeFrame(rw, response{Bundle: raw}, maxResponseBytes)
 }
 
-// refuse reports a request this root cannot answer. The requester still gets the protocol's constant refusal: parity of the answer
-// must not depend on the local detail.
+// refuse records the local detail for the operator.
 func (s *Server) refuse(ctx context.Context, what string, requester peer.ID, epoch uint64, err error) {
 	if s.log == nil {
 		return
@@ -236,6 +240,44 @@ func (s *Server) refuse(ctx context.Context, what string, requester peer.ID, epo
 		level = slog.LevelDebug
 	}
 	s.log.Log(ctx, level, what, "epoch", epoch, "requester", requester.String(), "error", err)
+}
+
+// NewFetcher backs off per peer and epoch, leaving ordinary polls unchanged.
+func NewFetcher(host Host, log *slog.Logger) func(context.Context, peer.ID, uint64) (q3active.Bundle, error) {
+	return retryMissing(log, host, Request)
+}
+
+func retryMissing(log *slog.Logger, host Host, fetch func(context.Context, Host, peer.ID, uint64) (q3active.Bundle, error)) func(context.Context, peer.ID, uint64) (q3active.Bundle, error) {
+	type pause struct {
+		delay time.Duration
+		until time.Time
+	}
+	var mu sync.Mutex
+	var waiting uint64
+	missing := map[peer.ID]pause{}
+	return func(ctx context.Context, id peer.ID, epoch uint64) (q3active.Bundle, error) {
+		mu.Lock()
+		if epoch > waiting {
+			clear(missing)
+			waiting = epoch
+		}
+		skip := epoch == waiting && time.Now().Before(missing[id].until)
+		mu.Unlock()
+		if skip {
+			return q3active.Bundle{}, errors.Join(ErrBundle, ErrNotRetained)
+		}
+		b, err := fetch(ctx, host, id, epoch)
+		mu.Lock()
+		defer mu.Unlock()
+		if epoch == waiting && errors.Is(err, ErrNotRetained) {
+			if len(missing) == 0 && log != nil {
+				log.WarnContext(ctx, "a root lacks the activation bundle, trying other peers and slowing retries. Check which roots retain this epoch and connect to one that serves it", "epoch", epoch, "peer", id)
+			}
+			delay := min(time.Minute, max(2*time.Second, 2*missing[id].delay))
+			missing[id] = pause{delay, time.Now().Add(delay)}
+		}
+		return b, err
+	}
 }
 
 // Request fetches the activation bundle of the successor epoch from one root. The result is evidence only: it is as untrusted as any
@@ -269,6 +311,9 @@ func exchange(rw io.ReadWriter, epoch uint64) (q3active.Bundle, error) {
 	var rsp response
 	if err := readFrame(rw, &rsp, maxResponseBytes); err != nil {
 		return q3active.Bundle{}, err
+	}
+	if rsp.Error == ErrNotRetained.Error() && len(rsp.Bundle) == 0 {
+		return q3active.Bundle{}, fmt.Errorf("%w: %w", ErrBundle, ErrNotRetained)
 	}
 	if rsp.Error != "" || len(rsp.Bundle) == 0 {
 		return q3active.Bundle{}, fmt.Errorf("%w: %q", ErrBundle, rsp.Error)

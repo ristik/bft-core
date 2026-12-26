@@ -1443,16 +1443,25 @@ func (v *votingFollower) cutAndRelease(t *testing.T) (uint64, uint64) {
 	v.rc.cut.Store(true)
 	defer v.rc.cut.Store(false)
 
-	// The network filter drops new sends, but the follower can still process
-	// messages queued before the cut. Require new progress during the cut as
-	// well as a lead over the follower's current committed head.
+	// A lagging follower can already be hundreds of rounds behind at the cut.
+	// Let it take the queued deliveries before reopening the link, so a reply
+	// to its next poll does not sit behind the old proposals.
+	inbox := fresh.cm.net.(*skewedConn).box
 	cutRound := reference.cm.CurrentRound()
 	require.Eventually(t, func() bool {
+		inbox.mu.Lock()
+		// The loop takes the origin on receipt, including for the message
+		// already removed from the FIFO but still waiting on the channel.
+		drained := len(inbox.origins) == 0
+		inbox.mu.Unlock()
+		if !drained {
+			return false
+		}
 		head := reference.cm.blockStore().CommittedRound()
 		behind := fresh.cm.blockStore().CommittedRound()
 		return head >= max(cutRound, behind)+missedRounds
 	}, replayWait, 10*time.Millisecond,
-		"three incumbents commit at least %d rounds beyond the cut at round %d and the isolated root", missedRounds, cutRound)
+		"the follower drains its inbox and three incumbents commit at least %d rounds beyond the cut at round %d and the isolated root", missedRounds, cutRound)
 
 	// Any install from an already queued response belongs to the pre-release state.
 	jumps := fresh.cm.CheckpointStatus().RecoveryJumps

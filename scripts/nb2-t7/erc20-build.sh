@@ -2,8 +2,8 @@
 # Sourced by run.sh to build before claiming the slot.
 : "${NB2_ERC20_CONTRACTS:?path to the ERC20 contracts checkout selected by the lane pins}"
 : "${NB2_ERC20_PLUGIN:?path to pinned plug-ins checkout}"
-: "${NB2_ERC20_ORACLE_SOURCE:?path to the bft-core #1338 merge checkout}"
-: "${NB2_ERC20_ORACLE_REV:?pinned bft-core #1338 merge commit}"
+: "${NB2_ERC20_ORACLE_SOURCE:?path to the bft-core checkout of the pinned ERC20 oracle}"
+: "${NB2_ERC20_ORACLE_REV:?pinned bft-core commit of the ERC20 oracle}"
 NB2_ERC20_CONTRACTS_REV=$(jq -er .erc20Contracts "$pins")
 export NB2_ERC20_CONTRACTS_REV
 if [[ "${NB2_ERC20_ADMISSION:-0}" = 1 ]]; then
@@ -43,7 +43,9 @@ if [[ -n "$plugin_status" ]]; then
 fi
 test "$NB2_ERC20_ORACLE_REV" = "$(jq -er .erc20Oracle "$pins")"
 test "$(git -C "$NB2_ERC20_ORACLE_SOURCE" rev-parse HEAD)" = "$NB2_ERC20_ORACLE_REV"
-test -f "$NB2_ERC20_ORACLE_SOURCE/nb2ref/erc20_vectors_test.go"
+# The historical oracle keeps the reference in nb2ref.
+test -f "$NB2_ERC20_ORACLE_SOURCE/reference/nativebridge/erc20_vectors_test.go" ||
+  test -f "$NB2_ERC20_ORACLE_SOURCE/nb2ref/erc20_vectors_test.go"
 for checkout in "$NB2_ERC20_CONTRACTS" "$NB2_ERC20_ORACLE_SOURCE"; do
   test -z "$(git -C "$checkout" status --porcelain --untracked-files=no)"
 done

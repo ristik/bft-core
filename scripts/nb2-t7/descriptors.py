@@ -64,7 +64,7 @@ def generate(repo, ureth, plugin, binary, output, wallet_index, pins, plugin_sou
     # the release's build descriptor while preserving that profile identity.
     (output / 'semantic-profile.json').write_bytes(profile_file.read_bytes())
     specification = {path: digest for path, digest in verify.read(package / 'semantic-profile-sources-tip.json').items()
-                     if path.startswith('docs/design/nb2-continuation-v1.1')}
+                     if path.startswith(('docs/design/nb2-continuation-v1.1', 'docs/design/nb2-fresh-seals'))}
     verify.source_map(specification, repo)
     verify.write(output / 'build-index.json', {
         'ureth': pins['ureth'],
