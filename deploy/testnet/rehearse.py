@@ -475,6 +475,16 @@ class Rehearsal:
         head = self.wait('a pinned validator serves a public gateway head',
                          lambda: self.http(self.rpc_host, 'GET', '/healthz')[0] == 200, 600)
         self.expect(head, 'the public gateway is healthy')
+        if self.manifest.get('utb') and not self.manifest.get('pos'):
+            self.poa_history()
+
+    def poa_history(self):
+        """Check the history of this PoA generation, including a replacement after reset."""
+        self.expect(bool(self.ubft), 'PoA history verification needs --ubft')
+        pin = self.manifest['utb']['genesis_id']
+        epoch = self.utb_genesis_epoch()
+        tip, entry, _ = self.utb_history(f'poa-{self.gen.name}', pin, wait=True)
+        self.expect((tip, entry) == (epoch, pin), 'PoA serves exactly the pinned genesis entry', f'epoch {tip}, tip {entry}')
 
     def identity(self):
         for i in range(1, self.n + 1):
@@ -1914,12 +1924,16 @@ class Rehearsal:
         except (OSError, ValueError, AttributeError):
             return 1
 
-    def utb_history(self, label, pin, snapshot=None):
+    def utb_history(self, label, pin, snapshot=None, *, wait=False):
         """The aggregator's served history as ONE complete page from the genesis (a bundle: status OK, no cursor), verified offline by `ubft trust-base utb-verify` against the
         pinned genesis EntryID. `snapshot` = (tip epoch, tip EntryID) asks the server to answer for exactly that history (snapshotEnd / snapshotEntryId): an answer that is not
         the held history is refused, so a replay of the same history is idempotent and a conflicting replacement cannot pass. Returns (tip epoch, tip EntryID, file)."""
         query = f'from={self.utb_genesis_epoch()}&maxEntries=64' + (f'&snapshotEnd={snapshot[0]}&snapshotEntryId={snapshot[1]}' if snapshot else '')
-        status, body = self.utb_page(query)
+        def served():
+            status, body = self.utb_page(query)
+            return (status, body) if status == 200 and body else None
+        # The gateway can be healthy before the aggregator has opened its store.
+        status, body = self.wait('the aggregator serves its trust-base history', served, 180) if wait else self.utb_page(query)
         self.expect(status == 200 and len(body) > 0, f'the aggregator serves its history ({label})', f'HTTP {status}, {len(body)} bytes')
         path = self.evh() / f'utb-history-{label}.cbor'
         path.write_bytes(body)
@@ -2405,7 +2419,7 @@ def trust_base_weight_mismatch(frozen, named, node_ids):
 
 POS_STAGES = (('pos-smoke', 'pos_smoke'), ('pos-observe', 'pos_observe'), ('pos-rewards', 'pos_rewards'), ('pos-joiner', 'pos_joiner'), ('pos-election', 'pos_election'), ('pos-stake-change', 'pos_stake_change'), ('pos-reject', 'pos_reject'), ('pos-proposal', 'pos_proposal'), ('pos-abort', 'pos_abort'), ('pos-propose', 'pos_propose'), ('pos-too-late', 'pos_too_late'), ('pos-install', 'pos_install'), ('pos-advance', 'pos_advance'), ('pos-join-heavy', 'pos_join_heavy'), ('pos-restore-repeat', 'pos_restore_repeat'), ('pos-join-signs', 'pos_join_signs'), ('pos-restart', 'pos_restart'), ('pos-stale', 'pos_stale'), ('pos-weighted-election', 'pos_weighted_election'), ('pos-handoff-2', 'pos_handoff_2'), ('pos-restart-2', 'pos_restart_2'), ('pos-recreate', 'pos_recreate'), *pos_crash.STAGES, ('pos-resources', 'pos_resources'), ('pos-weight-quorum', 'pos_weight_quorum'), ('pos-owner', 'pos_owner'))
 POS_STAGE_NAMES = frozenset(n for n, _ in POS_STAGES)
-# Stages of the package built with --utb (the signed trust-base history, either aggregator): not in the hosted-runner rehearsal, whose package is the one without it. They run after the PoS stages.
+# The hosted PoA run verifies the genesis history at startup. The opt-in UTB stage checks history after handoffs.
 VR_STANDING_STAGES = (('vr-silent-successor', 'vr_silent_successor'), ('vr-post-abort', 'vr_post_abort'))
 # Manual and opt-in: needs a vrdev ubft (the Freeze hold marker) and the checkpoint evidence helper, on its own fresh standing generation; see docs/ci-lanes.md.
 VR_EXACTK_STAGES = (('vr-exactk-recover', 'vr_exactk_recover'), ('vr-exactk-member', 'vr_exactk_member'),

@@ -166,7 +166,7 @@ URETH_FREEZE_COMMIT_EXPIRY = frozenset({
     '33926ff1b7fd0f67c093a94aef5bb88abbb96ab3',
     'e4ed4a2a9b7fe2a7d5c57964b1f12a7e225b4c82',
     '9137a57125fc2982d33683fa57711be46d75df36',  # ureth #159 checks counted members in the service evidence, Freeze and Commit are unchanged
-    'b5178f01ca185af5438f2cfd498dc044b2377320',  # ureth #160 adds the block-hash history and the fresh flag, Freeze and Commit are unchanged
+    '95eba8b6f0d3a1c7248ab8f68c62a6725a9a0616',  # ureth #160 adds the block-hash history and the fresh flag, Freeze and Commit are unchanged
 })
 
 
