@@ -66,11 +66,11 @@ func TestCheckStructureLeavesOptionalPartsAlone(t *testing.T) {
 // A nil message of every type is refused, and a value that has no structure check passes.
 func TestCheckStructureOfNilMessages(t *testing.T) {
 	for _, m := range []any{(*abdrc.ProposalMsg)(nil), (*abdrc.VoteMsg)(nil), (*abdrc.TimeoutMsg)(nil), (*abdrc.IrChangeReqMsg)(nil), (*abdrc.StateRequestMsg)(nil),
-		(*abdrc.CommitCertRequestMsg)(nil), (*abdrc.CommitCertMsg)(nil),
+		(*abdrc.CommitCertRequestMsg)(nil), (*abdrc.CommitCertMsg)(nil), (*abdrc.LinkReportMsg)(nil), (*abdrc.PassOnVoteMsg)(nil),
 		(*abdrc.StateMsg)(nil), (*abdrc.HandoffApprovalMsg)(nil), (*abdrc.HandoffAbortApprovalMsg)(nil), (*abdrc.PosControlSubmissionMsg)(nil)} {
 		require.ErrorIs(t, network.CheckStructure(m), rctypes.ErrStructure, "%T", m)
 	}
-	for _, m := range []any{&abdrc.StateRequestMsg{}, &abdrc.CommitCertRequestMsg{}, &abdrc.HandoffApprovalMsg{}, &abdrc.HandoffAbortApprovalMsg{}, &abdrc.PosControlSubmissionMsg{}} {
+	for _, m := range []any{&abdrc.StateRequestMsg{}, &abdrc.CommitCertRequestMsg{}, &abdrc.LinkReportMsg{}, &abdrc.HandoffApprovalMsg{}, &abdrc.HandoffAbortApprovalMsg{}, &abdrc.PosControlSubmissionMsg{}} {
 		require.NoError(t, network.CheckStructure(m), "%T", m)
 	}
 	require.NoError(t, network.CheckStructure("not a message"))

@@ -151,6 +151,8 @@ type (
 		retained           map[types.PartitionShardID]*retainedRequest // the ingress copies of shard requests; owned by the manager loop
 		leaderCheckedRound uint64                                      // last round checked by the manager loop
 		activity           *leaderActivity
+		links              *links                                // which members hear each other, #1828; owned by the manager loop
+		unheard            prometheus.Gauge                      // how many members this root does not hear
 		trustBase          atomic.Pointer[types.RootTrustBaseV1] // valid in current round
 		trustBaseStore     *trustbase.TrustBaseStore
 		irReqBuffer        *IrReqBuffer
@@ -168,6 +170,8 @@ type (
 		// the votes. voteBuffer maps author id to vote, so we do not buffer same vote
 		// multiple times (votes are buffered for single round only)
 		voteBuffer map[string]*abdrc.VoteMsg
+		// voteVariants holds the same votes with the endorsement the buffered one lacks, or without the one it has (see authorVote)
+		voteVariants map[string]*abdrc.VoteMsg
 		// the unicity_* metrics (VT-12, docs/operations/monitoring/metrics-catalogue.md); nil-safe
 		mon          *monitoring.Registry
 		clockOffsets *clockOffsets
@@ -1010,6 +1014,8 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 	defer stopCheckpointTick()
 	resumeTick, stopResumeTick := x.resumeTicker()
 	defer stopResumeTick()
+	linkTick, stopLinkTick := x.linkTicker()
+	defer stopLinkTick()
 	acquired := x.acquiredResults()
 	for {
 		// a committed activation this root switches into ends the context here, before anything else is handled in it (#1086)
@@ -1043,6 +1049,9 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 			// a proposal, vote or timeout of the next epoch, sent by a member that switched into it first, waits for this root's own
 			// switch unverified, within the bounds its authenticated sender has; it is handled by the successor's worker or dropped (#1086).
 			// Any later epoch's message from an authenticated root also tells a root that is behind to acquire the activation (PR 2).
+			if x.passOn(ctx, msg, origin, now) {
+				continue
+			}
 			x.noteAhead(msg, origin, now)
 			if x.parkFuture(msg, origin, now) {
 				continue
@@ -1108,6 +1117,8 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 		case <-acquireTick:
 		case now := <-checkpointTick:
 			x.pollCheckpointState(ctx, now)
+		case now := <-linkTick:
+			x.checkLinks(ctx, now)
 		case now := <-resumeTick:
 			x.pollResumeState(ctx, now)
 		case <-recoveryTick:
@@ -1622,7 +1633,7 @@ func (x *ConsensusManager) handleVote(ctx context.Context, vote *abdrc.VoteMsg, 
 		// or we have received the vote more than once.
 		x.susVotes.Add(ctx, 1, attrSetQCVoteEarly)
 		x.log.DebugContext(ctx, "received vote for future round")
-		x.voteBuffer[vote.Author] = vote
+		x.bufferVote(vote)
 		// if we have received quorum votes, but no proposal yet or otherwise behind, then try and recover.
 		// other nodes seem to think we are the next leader
 		// NB! it seems that it's quite common that votes arrive before proposal and going into recovery
@@ -1646,7 +1657,7 @@ func (x *ConsensusManager) handleVote(ctx context.Context, vote *abdrc.VoteMsg, 
 			// we need to buffer the vote(s) so that when recovery succeeds we can "replay"
 			// them - otherwise there might not be enough votes to achieve quorum and round
 			// will time out
-			x.voteBuffer[vote.Author] = vote
+			x.bufferVote(vote)
 			err = fmt.Errorf("vote triggers recovery: %w", err)
 			if e := x.sendRecoveryRequests(ctx, vote); e != nil {
 				err = errors.Join(err, fmt.Errorf("sending recovery requests failed: %w", e))
@@ -1678,6 +1689,18 @@ func (x *ConsensusManager) finishCollection(ctx context.Context, qc *drctypes.Qu
 	x.processNewRoundEvent(ctx)
 	x.updateQCMetrics(ctx, qc)
 	return nil
+}
+
+// bufferVote keeps a vote for replay. A copy of it that was passed on with another endorsement does not replace it.
+func (x *ConsensusManager) bufferVote(vote *abdrc.VoteMsg) {
+	if prev := x.voteBuffer[vote.Author]; prev != nil && prev.VoteInfo.RoundNumber == vote.VoteInfo.RoundNumber && (prev.UTB == nil) != (vote.UTB == nil) {
+		if x.voteVariants == nil {
+			x.voteVariants = make(map[string]*abdrc.VoteMsg)
+		}
+		x.voteVariants[vote.Author] = vote
+		return
+	}
+	x.voteBuffer[vote.Author] = vote
 }
 
 // bufferedVoteWeight is the weight of the authors of the buffered future-round votes, under the same weighting as QC
@@ -1983,7 +2006,7 @@ func (x *ConsensusManager) castVote(ctx context.Context, block *drctypes.BlockDa
 	}
 	x.log.LogAttrs(ctx, logger.LevelTrace, fmt.Sprintf("sending vote to next leader %s, round %d", nextLeader.String(), block.Round))
 	x.voteCnt.Add(ctx, 1, attrSetVoteForQC)
-	if err = x.net.Send(ctx, voteMsg, nextLeader); err != nil {
+	if err = x.sendVote(ctx, voteMsg, nextLeader); err != nil {
 		return fmt.Errorf("failed to send vote to next leader: %w", err)
 	}
 	x.replayVoteBuffer(ctx)
@@ -2219,7 +2242,11 @@ func (x *ConsensusManager) replayVoteBuffer(ctx context.Context) {
 	for _, v := range x.voteBuffer {
 		snapshot = append(snapshot, v)
 	}
+	for _, v := range x.voteVariants {
+		snapshot = append(snapshot, v)
+	}
 	clear(x.voteBuffer)
+	clear(x.voteVariants)
 
 	x.log.DebugContext(ctx, fmt.Sprintf("replaying %d buffered votes", voteCnt))
 	var errs []error
@@ -2241,6 +2268,7 @@ func (x *ConsensusManager) replayVoteBuffer(ctx context.Context) {
 	// (votes are buffered for one round only), unless the replay started a recovery which they belong to
 	if !x.recovery.InRecovery() {
 		clear(x.voteBuffer)
+		clear(x.voteVariants)
 	}
 }
 
@@ -2910,6 +2938,11 @@ func (x *ConsensusManager) dropStaleBufferedVotes() {
 			delete(x.voteBuffer, author)
 		}
 	}
+	for author, v := range x.voteVariants {
+		if v.VoteInfo.RoundNumber < current {
+			delete(x.voteVariants, author)
+		}
+	}
 }
 
 // completeRecovery handles the message which triggered the recovery on top of the installed state. admitted reports that a proposal passed its
@@ -3075,7 +3108,7 @@ func (x *ConsensusManager) voteAfterRecovery(ctx context.Context, prop *abdrc.Pr
 		return fmt.Errorf("could not determine next leader to send vote after recovery: %w", err)
 	}
 	x.log.LogAttrs(ctx, logger.LevelTrace, fmt.Sprintf("sending block %d vote after recovery to next leader %s", prop.Block.Round, nextLeader.String()))
-	if err = x.net.Send(ctx, voteMsg, nextLeader); err != nil {
+	if err = x.sendVote(ctx, voteMsg, nextLeader); err != nil {
 		return fmt.Errorf("failed to send vote to next leader: %w", err)
 	}
 	return nil

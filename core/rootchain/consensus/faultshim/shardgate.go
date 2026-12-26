@@ -261,6 +261,12 @@ func (g *ShardGate) SendCertificationResponse(ctx context.Context, cr *certifica
 	return first
 }
 
+// ConnectedTo is the wrapped network's answer; one that does not know its connections counts every peer as connected.
+func (g *ShardGate) ConnectedTo(id peer.ID) bool {
+	inner, ok := g.inner.(interface{ ConnectedTo(peer.ID) bool })
+	return !ok || inner.ConnectedTo(id)
+}
+
 // ReceivedChannel forwards what the partition network received through the inbound rules: passed messages in their order, held ones on
 // release, dropped ones never.
 func (g *ShardGate) ReceivedChannel() <-chan any {
