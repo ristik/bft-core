@@ -33,10 +33,12 @@ func TestB1BuildSealsTheLocallyDerivedUpdate(t *testing.T) {
 	})
 	var captured SealBuildInput
 	var attrs UnicityPayloadAttributes
+	var rawAttrs string
 	id := data{1, 2, 3, 4, 5, 6, 7, 8}
 	engine.on("engine_forkchoiceUpdatedWithSealV1", func(raw json.RawMessage) (any, *rpcError) {
 		var args []json.RawMessage
 		require.NoError(t, json.Unmarshal(raw, &args))
+		attrs, rawAttrs = UnicityPayloadAttributes{}, string(args[1])
 		require.NoError(t, json.Unmarshal(args[1], &attrs))
 		require.NoError(t, json.Unmarshal(args[2], &captured))
 		return ForkchoiceUpdatedResponse{PayloadStatus: PayloadStatusV1{Status: PayloadStatusValid}, PayloadID: &id}, nil
@@ -99,6 +101,8 @@ func TestB1BuildSealsTheLocallyDerivedUpdate(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, want.B1Update, []byte(captured.B1Update))
 	require.Equal(t, want.Encoded, []byte(captured.RootInput))
+	require.False(t, attrs.WithoutTransactions)
+	require.NotContains(t, rawAttrs, "withoutTransactions", "an ordinary request does not carry the field")
 	block, err := a.Seal(context.Background(), build)
 	require.NoError(t, err)
 	envelope, err := DecodeBlock(block)
@@ -189,6 +193,15 @@ func TestB1BuildSealsTheLocallyDerivedUpdate(t *testing.T) {
 		require.Equal(t, shardnode.StatusValid, status, "historical %t", replay)
 	}
 	require.Equal(t, 4, imported, "the same block verifies once the log is available")
+	// the leader's request for a block without pool transactions reaches the execution client
+	without := p
+	without.WithoutTransactions = true
+	build, err = a.Build(context.Background(), without)
+	require.NoError(t, err)
+	require.True(t, attrs.WithoutTransactions)
+	require.Contains(t, rawAttrs, `"withoutTransactions":true`)
+	_, err = a.Seal(context.Background(), build)
+	require.NoError(t, err)
 	bad = true
 	build, err = a.Build(context.Background(), p)
 	require.NoError(t, err)

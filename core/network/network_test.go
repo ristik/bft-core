@@ -84,6 +84,25 @@ func Test_newLibP2PNetwork(t *testing.T) {
 	})
 }
 
+// connectKnown connects sender to receiver and waits until identify has told the sender that receiver serves protocolID, so the
+// success cases send over an established connection instead of racing the first dial and its identify exchange.
+func connectKnown(t *testing.T, sender, receiver *Peer, protocolID string) {
+	t.Helper()
+	sender.Network().Peerstore().AddAddrs(receiver.ID(), receiver.MultiAddresses(), peerstore.PermanentAddrTTL)
+	require.NoError(t, sender.DialDirect(t.Context(), receiver.ID()))
+	for {
+		protos, err := sender.host.Peerstore().GetProtocols(receiver.ID())
+		if err == nil {
+			for _, p := range protos {
+				if string(p) == protocolID {
+					return
+				}
+			}
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func Test_LibP2PNetwork_Send(t *testing.T) {
 	type testMsg struct {
 		_     struct{} `cbor:",toarray"`
@@ -150,12 +169,7 @@ func Test_LibP2PNetwork_Send(t *testing.T) {
 		msg := testMsg{Name: "test message", Value: 127}
 		require.NoError(t, nw1.Send(context.Background(), msg, peer1.ID()))
 
-		select {
-		case rm := <-nw1.ReceivedChannel():
-			require.Equal(t, msg, rm)
-		case <-time.After(time.Second):
-			t.Error("haven't got message before timeout")
-		}
+		require.Equal(t, msg, <-nw1.ReceivedChannel())
 	})
 
 	t.Run("success, message to other peer", func(t *testing.T) {
@@ -169,21 +183,14 @@ func Test_LibP2PNetwork_Send(t *testing.T) {
 		defer func() { require.NoError(t, peer1.Close()) }()
 		nw2, err := NewLibP2PNetwork(peer2, 1, obs)
 		require.NoError(t, err)
-		// need to init peerstore manually, otherwise peers can't dial each other
-		peer1.Network().Peerstore().AddAddrs(peer2.ID(), peer2.MultiAddresses(), peerstore.PermanentAddrTTL)
-
-		require.NoError(t, nw1.registerSendProtocol(SendProtocolDescription{ProtocolID: "test/p", MsgType: testMsg{}, Timeout: 100 * time.Millisecond}))
+		require.NoError(t, nw1.registerSendProtocol(SendProtocolDescription{ProtocolID: "test/p", MsgType: testMsg{}, Timeout: 100 * time.Millisecond, Retries: 2}))
 		require.NoError(t, nw2.registerReceiveProtocol(ReceiveProtocolDescription{ProtocolID: "test/p", TypeFn: func() any { return &testMsg{} }}))
+		connectKnown(t, peer1, peer2, "test/p")
 
 		msg := &testMsg{Name: "test message", Value: 127}
 		require.NoError(t, nw1.Send(context.Background(), msg, peer2.ID()))
 
-		select {
-		case rm := <-nw2.ReceivedChannel():
-			require.Equal(t, msg, rm)
-		case <-time.After(time.Second):
-			t.Error("haven't got message before timeout")
-		}
+		require.Equal(t, msg, <-nw2.ReceivedChannel())
 	})
 
 	t.Run("success, message to two peers", func(t *testing.T) {
@@ -204,31 +211,18 @@ func Test_LibP2PNetwork_Send(t *testing.T) {
 		nw3, err := NewLibP2PNetwork(peer3, 1, obs)
 		require.NoError(t, err)
 
-		// need to init peerstores manually, otherwise peers can't dial each other
-		peer1.Network().Peerstore().AddAddrs(peer2.ID(), peer2.MultiAddresses(), peerstore.PermanentAddrTTL)
-		peer1.Network().Peerstore().AddAddrs(peer3.ID(), peer3.MultiAddresses(), peerstore.PermanentAddrTTL)
-
-		require.NoError(t, nw1.registerSendProtocol(SendProtocolDescription{ProtocolID: "test/p", MsgType: testMsg{}, Timeout: 100 * time.Millisecond}))
+		require.NoError(t, nw1.registerSendProtocol(SendProtocolDescription{ProtocolID: "test/p", MsgType: testMsg{}, Timeout: 100 * time.Millisecond, Retries: 2}))
 		rpd := ReceiveProtocolDescription{ProtocolID: "test/p", TypeFn: func() any { return &testMsg{} }}
 		require.NoError(t, nw2.registerReceiveProtocol(rpd))
 		require.NoError(t, nw3.registerReceiveProtocol(rpd))
+		connectKnown(t, peer1, peer2, "test/p")
+		connectKnown(t, peer1, peer3, "test/p")
 
 		msg := &testMsg{Name: "test message", Value: 127}
 		require.NoError(t, nw1.Send(context.Background(), msg, peer2.ID(), peer3.ID()))
 
-		select {
-		case rm := <-nw2.ReceivedChannel():
-			require.Equal(t, msg, rm)
-		case <-time.After(time.Second):
-			t.Error("nw2 haven't got message before timeout")
-		}
-
-		select {
-		case rm := <-nw3.ReceivedChannel():
-			require.Equal(t, msg, rm)
-		case <-time.After(time.Second):
-			t.Error("nw3 haven't got message before timeout")
-		}
+		require.Equal(t, msg, <-nw2.ReceivedChannel())
+		require.Equal(t, msg, <-nw3.ReceivedChannel())
 	})
 }
 

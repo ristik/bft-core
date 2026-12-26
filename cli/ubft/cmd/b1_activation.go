@@ -14,6 +14,7 @@ import (
 	"fmt"
 	libp2pnetwork "github.com/libp2p/go-libp2p/core/network"
 	libp2ppeer "github.com/libp2p/go-libp2p/core/peer"
+	"github.com/unicitynetwork/bft-core/evm/engineapi"
 	"github.com/unicitynetwork/bft-core/evm/registry/projection/authority"
 	"os"
 	"sort"
@@ -673,6 +674,14 @@ unicity-pos-contracts script/measure-elect.sh, and the profile file records the 
 			if err != nil {
 				return err
 			}
+			hash, err := p.Hash()
+			if err != nil {
+				return err
+			}
+			ureth, err := urethFlags(p, hash)
+			if err != nil {
+				return err
+			}
 			file := b1ProfileFileOf(p)
 			file.ElectMeasurement, file.ElectCaps = hooks.Measurement, hooks.Caps
 			file.HookMeasurement, file.HookCaps = hooks.HookMeasurement, hooks.HookCaps
@@ -684,11 +693,10 @@ unicity-pos-contracts script/measure-elect.sh, and the profile file records the 
 			if err := os.WriteFile(out, append(enc, '\n'), 0o644); err != nil { // #nosec G306 -- public configuration
 				return fmt.Errorf("writing %q: %w", out, err)
 			}
-			hash, _ := p.Hash()
 			w := cmd.OutOrStdout()
 			fmt.Fprintf(w, "wrote %s\n", out)
 			fmt.Fprintf(w, "profile hash:    %s\n", hexutil.Encode(hash[:]))
-			fmt.Fprintf(w, "ureth flags:     %s\n", urethFlags(p, hash))
+			fmt.Fprintf(w, "ureth flags:     %s\n", ureth)
 			return nil
 		},
 	}
@@ -917,24 +925,19 @@ func validateB1RunFlags(flags *shardNodeRunFlags) error {
 	return nil
 }
 
-// urethTxInputBytes is the pool's per-transaction encoded-size bound for the paired ureth (--txpool.max-tx-input-bytes, 4 MiB), the
-// only place a generation sets it (bft-core#1124): ureth refuses a second --txpool.max-tx-input-bytes ("cannot be used multiple times"),
-// so a deployment must not add its own. It must stay at or above native bridge v2's L_max (nb2LMaxBytes, the wallets' pinned limit, which
-// the NB2 release manifest refuses a pool below); the stock 128 KiB default would not. The value is the one the protocol 6/7 bridge
-// derived from its envelope (twice 2 MiB), kept unchanged as an explicit limit when that bridge was removed (bft-core#1106); narrowing it
-// towards L_max, chosen together with the gateway's raw-transaction body bound, is a separate decision.
-const urethTxInputBytes = 4 << 20
-
-// nb2LMaxBytes is native bridge v2's L_max (524,288 encoded bytes, deploy/testnet/bridge/nb2/release_nb2.py L_MAX): the floor of
-// urethTxInputBytes.
-const nb2LMaxBytes = 512 << 10
-
 // urethFlags are the flags that pin the paired ureth to the profile: the B1 bindings, and every mandatory hook the profile (and so its
 // hash) commits to. A ureth started without a hook flag the hash commits to would run a different chain under the same hash. The
-// pool is aligned with the profile's capacity: a transaction may use the whole ordinary capacity and a 4 MiB encoding (urethTxInputBytes).
-func urethFlags(p b1state.Profile, hash [32]byte) string {
-	s := fmt.Sprintf("--unicity.network-id=%d --unicity.root-genesis-id=%s --unicity.chain-id=%d --unicity.profile-hash=%s --unicity.max-epochs-per-update=%d --unicity.max-gas=%d --unicity.system-gas=%d --txpool.max-tx-gas=%d --txpool.max-tx-input-bytes=%d",
-		p.Network, hexutil.Encode(p.RootGenesisID[:]), p.ExecutionChainID, hexutil.Encode(hash[:]), p.MaxEpochsPerUpdate, p.MaxGas, p.SystemGas, p.OrdinaryCapacity, urethTxInputBytes)
+// pool is aligned with the profile's capacity: a transaction may use the whole ordinary capacity. The block and the pool's transaction
+// size (--unicity.max-block-bytes, --txpool.max-tx-input-bytes) are derived from what the execution journal retains
+// (engineapi.DeriveBuildLimits). This is the only place a generation sets them (bft-core#1124): ureth refuses a repeated flag, so a
+// deployment must not add its own.
+func urethFlags(p b1state.Profile, hash [32]byte) (string, error) {
+	limits, err := engineapi.DeriveBuildLimits(p.CompanionBytes, p.OrdinaryCapacity)
+	if err != nil {
+		return "", err
+	}
+	s := fmt.Sprintf("--unicity.network-id=%d --unicity.root-genesis-id=%s --unicity.chain-id=%d --unicity.profile-hash=%s --unicity.max-epochs-per-update=%d --unicity.max-gas=%d --unicity.system-gas=%d --txpool.max-tx-gas=%d --txpool.max-tx-input-bytes=%d --unicity.max-block-bytes=%d",
+		p.Network, hexutil.Encode(p.RootGenesisID[:]), p.ExecutionChainID, hexutil.Encode(hash[:]), p.MaxEpochsPerUpdate, p.MaxGas, p.SystemGas, p.OrdinaryCapacity, limits.Transaction, limits.Block)
 	if p.RecordsCustody != ([20]byte{}) {
 		s += fmt.Sprintf(" --unicity.records-custody=%s --unicity.h-records=%d --unicity.hook-record-gas=%d",
 			strings.ToLower(common.Address(p.RecordsCustody).Hex()), p.HRecords, p.HookRecordGas)
@@ -942,5 +945,5 @@ func urethFlags(p b1state.Profile, hash [32]byte) string {
 	if p.ElectionContract != ([20]byte{}) {
 		s += fmt.Sprintf(" --unicity.election=%s --unicity.elect-gas=%d", strings.ToLower(common.Address(p.ElectionContract).Hex()), p.ElectGas)
 	}
-	return s
+	return s, nil
 }
