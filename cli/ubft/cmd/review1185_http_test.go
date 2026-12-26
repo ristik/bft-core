@@ -17,7 +17,7 @@ func review1185Mux(t *testing.T) *http.ServeMux {
 	f := vrhandofffix.New(t)
 	in, d := f.Intent()
 	keys, _ := f.Incumbents()
-	op := &fixtureOperator{f: f, d: vrschedule.Derived{VRIntent: storage.VRIntent{Digest: d, AnchorRound: in.AnchorRound},
+	op := &fixtureOperator{d: vrschedule.Derived{VRIntent: storage.VRIntent{Digest: d, AnchorRound: in.AnchorRound},
 		Intent: in, RootEpoch: f.RC.RootEpoch, Body: f.BC}, keys: keys}
 	mux := http.NewServeMux()
 	registerVRHandoffRoutes(mux, op)
@@ -33,9 +33,9 @@ func TestReview1185OperatorGuards(t *testing.T) {
 		{"operator GET", "GET", "intent", "127.0.0.1:1234", "application/json", "", 200},
 		{"remote peer", "GET", "intent", "192.0.2.10:1234", "application/json", "", 403},
 		{"cross-origin GET", "GET", "intent", "127.0.0.1:1234", "application/json", "http://attacker.example", 415},
-		{"browser POST", "POST", "certificate", "127.0.0.1:1234", "application/json", "http://attacker.example", 415},
-		{"opaque-origin POST", "POST", "certificate", "127.0.0.1:1234", "application/json", "null", 415},
-		{"simple content type", "POST", "certificate", "127.0.0.1:1234", "text/plain", "", 415},
+		{"browser POST", "POST", "body", "127.0.0.1:1234", "application/json", "http://attacker.example", 415},
+		{"opaque-origin POST", "POST", "body", "127.0.0.1:1234", "application/json", "null", 415},
+		{"simple content type", "POST", "body", "127.0.0.1:1234", "text/plain", "", 415},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := httptest.NewRequest(tc.method, "http://localhost/api/v1/vr/"+tc.path, nil)
@@ -90,7 +90,7 @@ func TestOperatorHostBoundary(t *testing.T) {
 			w.WriteHeader(http.StatusOK)
 		}
 	}
-	for _, path := range []string{"/api/v1/handoff/plan", "/api/v1/handoff/abort", "/api/v1/q3/status", "/api/v1/pos/control", "/api/v1/vr/certificate"} {
+	for _, path := range []string{"/api/v1/handoff/plan", "/api/v1/handoff/abort", "/api/v1/q3/status", "/api/v1/pos/control", "/api/v1/vr/body"} {
 		r := httptest.NewRequest(http.MethodPost, "http://attacker.example"+path, nil)
 		r.RemoteAddr = "127.0.0.1:1234"
 		r.Header.Set("Content-Type", "application/json")

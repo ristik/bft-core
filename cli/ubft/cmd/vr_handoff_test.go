@@ -1,19 +1,14 @@
 package cmd
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
-	"net/http"
-	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
-	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/evm/pos/reject"
 	"github.com/unicitynetwork/bft-core/evm/pos/state"
@@ -25,16 +20,12 @@ import (
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/evm/registry/state"
 	"github.com/unicitynetwork/bft-core/internal/testutils/vrhandofffix"
-	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 )
 
-// fixtureOperator is a root's operator surface over the protocol fixture: the intent it derives, the body of an assembled candidate, and
-// the certificate check SubmitVRCertificate runs (vrschedule.VerifyPlan).
+// fixtureOperator exposes the intent and derived body for operator RPC tests.
 type fixtureOperator struct {
-	f    *vrhandofffix.Fixture
 	d    vrschedule.Derived
 	keys map[string][]byte
-	held []vrschedule.PreparePlan
 }
 
 func (o *fixtureOperator) VRIntent() (vrroot.VRIntentView, error) {
@@ -58,139 +49,12 @@ func (o *fixtureOperator) VRBody(candidate []byte) (q3format.BodyV3, []byte, err
 	return b, tb, err
 }
 
-func (o *fixtureOperator) SubmitVRCertificate(c handoffview.ViewCertificate) error {
-	p, err := vrschedule.VerifyPlan(o.d, o.keys, 0, c)
-	if err != nil {
-		return err
-	}
-	o.held = append(o.held, p)
-	return nil
-}
-
-func (o *fixtureOperator) OfferVRMessage(vrschedule.Message) error { return nil }
-
 func (o *fixtureOperator) VRMemberStatus() vrroot.VRMemberStatus {
 	return vrroot.VRMemberStatus{State: "ready"}
 }
 
 func (o *fixtureOperator) VRStage(uint64) (vrschedule.StageSet, [32]byte, error) {
 	return vrschedule.StageSet{}, o.d.Digest, nil
-}
-
-// The operator endpoints and the development harness end to end: the harness reads the intent, signs every successor's PoP, the view's
-// assembly and every readiness over the body the root derives, and every root admits the certificate it delivers.
-func TestTheVRHandoffEndpointsAndTheHarness(t *testing.T) {
-	f := vrhandofffix.New(t)
-	in, d := f.Intent()
-	keys, _ := f.Incumbents()
-	op := &fixtureOperator{f: f, d: vrschedule.Derived{VRIntent: storage.VRIntent{Digest: d, AnchorRound: in.AnchorRound}, Intent: in, RootEpoch: f.RC.RootEpoch,
-		Body: f.BC}, keys: keys}
-	mux := http.NewServeMux()
-	registerVRHandoffRoutes(mux, op)
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
-	rootKeys, evmKeys := map[string]abcrypto.Signer{}, map[string]abcrypto.Signer{}
-	for _, m := range f.Members {
-		rootKeys[m.Root], evmKeys[m.EVM] = m.RK.Signer, m.EK.Signer
-	}
-	var out bytes.Buffer
-	require.NoError(t, vrDrive(vrClient{http: &http.Client{Timeout: 10 * time.Second}}, []string{srv.URL, srv.URL}, rootKeys, evmKeys, 0, &out))
-	require.Len(t, op.held, 2, "both roots admitted the certificate")
-	require.Contains(t, out.String(), `"view": 0`)
-
-	// a key the harness lacks refuses before anything is sent
-	delete(evmKeys, f.J[0].EVMNodeID)
-	require.ErrorIs(t, vrDrive(vrClient{http: http.DefaultClient}, []string{srv.URL}, rootKeys, evmKeys, 0, &out), ErrVRHandoffCmd)
-	require.Len(t, op.held, 2)
-
-	// a malformed certificate is a bad request
-	resp, err := http.Post(srv.URL+"/api/v1/vr/certificate", "application/json", bytes.NewReader([]byte(`{"certificate":"0x00"}`)))
-	require.NoError(t, err)
-	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
-	_ = resp.Body.Close()
-}
-
-// serviceOperator is a root's operator surface over a real protocol service: messages are judged by it, the stage set is its own.
-type serviceOperator struct {
-	fixtureOperator
-	svc *vrschedule.Service
-}
-
-func (o *serviceOperator) OfferVRMessage(m vrschedule.Message) error {
-	_, _, err := o.svc.Offer("operator", m)
-	return err
-}
-
-func (o *serviceOperator) VRStage(from uint64) (vrschedule.StageSet, [32]byte, error) {
-	set, _ := o.svc.Stage(o.d.Digest, from)
-	return set, o.d.Digest, nil
-}
-
-// `ubft vr-handoff drive` in its default protocol mode (review #1188): the harness plays the successor members through the staged protocol
-// against two roots' services; the view's assembler root assembles from the proofs it is sent (its assembly reaches the other root as the
-// peer protocol would carry it), the harness signs every readiness over that assembly, and both roots then hold a complete verified
-// certificate whose Prepare they would plan.
-func TestTheVRHandoffDriveProtocolMode(t *testing.T) {
-	f := vrhandofffix.New(t)
-	in, d := f.Intent()
-	keys, ids := f.Incumbents()
-	derived := vrschedule.Derived{VRIntent: storage.VRIntent{Digest: d, AnchorRound: in.AnchorRound}, Intent: in, RootEpoch: f.RC.RootEpoch, Body: f.BC}
-	committed := vrschedule.Committed{Derived: derived, Derivable: true, Incumbents: keys, K: f.K}
-	assembler := vrhandoff.Assembler(d, ids, 0)
-	var other *vrschedule.Service
-	var signer abcrypto.Signer
-	for _, m := range f.Members {
-		if m.Root == assembler {
-			signer = m.RK.Signer
-		}
-	}
-	require.NotNil(t, signer)
-	first := vrschedule.NewService(vrschedule.ServiceConfig{Self: assembler, Signer: signer, Send: func(m vrschedule.Message) { _, _, _ = other.Offer(assembler, m) }})
-	other = vrschedule.NewService(vrschedule.ServiceConfig{Self: "another root"})
-	first.Update(committed)
-	other.Update(committed)
-	var urls []string
-	for _, s := range []*vrschedule.Service{first, other} {
-		op := &serviceOperator{fixtureOperator: fixtureOperator{f: f, d: derived, keys: keys}, svc: s}
-		mux := http.NewServeMux()
-		registerVRHandoffRoutes(mux, op)
-		srv := httptest.NewServer(mux)
-		defer srv.Close()
-		urls = append(urls, srv.URL)
-	}
-	rootKeys, evmKeys := map[string]abcrypto.Signer{}, map[string]abcrypto.Signer{}
-	for _, m := range f.Members {
-		rootKeys[m.Root], evmKeys[m.EVM] = m.RK.Signer, m.EK.Signer
-	}
-	var out bytes.Buffer
-	require.NoError(t, vrDriveProtocol(vrClient{http: &http.Client{Timeout: 10 * time.Second}}, urls, rootKeys, evmKeys, 5*time.Second, &out))
-	require.Contains(t, out.String(), `"mode": "protocol"`)
-	for i, s := range []*vrschedule.Service{first, other} {
-		p, ok := s.Plan()
-		require.True(t, ok, "root %d holds a complete verified certificate", i)
-		require.Equal(t, d, p.Intent)
-	}
-}
-
-func TestVRDriveCollectsAvailableKeysOnlyForTheQuorumProfile(t *testing.T) {
-	f := vrhandofffix.New(t)
-	in, digest := f.Intent()
-	a := f.Assembly(in, digest, 0, f.PoPs(in))
-	b, err := vrhandoff.DeriveBody(in, f.RC.RootEpoch, sha256.Sum256(a.Candidate), f.BC)
-	require.NoError(t, err)
-	_, signBytes, err := vrhandoff.TrustBase(in, f.RC.RootEpoch)
-	require.NoError(t, err)
-	keys := map[string]abcrypto.Signer{}
-	for _, m := range f.J[1:] {
-		keys[m.RootNodeID] = f.ByStaking(m.StakingID).RK.Signer
-	}
-	_, err = driveReadiness(in, a, b, f.J, signBytes, keys)
-	require.ErrorIs(t, err, ErrVRHandoffCmd)
-	b.Config.Revision, b.Config.VoteCodec = q3format.ConfigRevisionDerived, 4
-	rs, err := driveReadiness(in, a, b, f.J, signBytes, keys)
-	require.NoError(t, err)
-	require.Len(t, rs, len(f.J)-1)
-	require.NotContains(t, rs, f.J[0].RootNodeID)
 }
 
 type pinlessAuthority struct{ storage.VRStateAuthority }
