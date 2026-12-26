@@ -17,10 +17,13 @@ import {
   burn, GatewayAggregator, mint, planDeposit, planReturn, redeem, resumePayout, sendDeposit, split, transfer, readRetrying, retry, Wallet,
 } from '../../../wallet/core.js';
 import type { PayerPolicy } from '../../../wallet/recovery.js';
+import { Meter } from './meter.js';
+import { prepare, relay } from './proof.js';
+import { sealLoad } from './pressure.js';
 
-const [phase, work, rpc, authority, releaseSha256, profileSha256] = process.argv.slice(2);
+const [phase, work, rpc, authority, releaseSha256, profileSha256, asset, scenario, role] = process.argv.slice(2);
 const hex = (bytes: Uint8Array) => '0x' + toHex(bytes);
-const key = join(work, 'test-key');
+const key = join(work, role ? role + '-key' : 'test-key');
 const pub = '/work/nb2/public';
 const releasePath = join(pub, 'nb2-release.json');
 const releaseBytes = readFileSync(releasePath);
@@ -40,7 +43,7 @@ if (phase === 'key') {
   if (!existsSync(key)) writeFileSync(key, randomBytes(32), { mode: 0o600, flag: 'wx' });
   console.log(hex(new LocalKeySigner(readFileSync(key)).address));
 } else {
-  assert(phase === 'mint' || phase === 'return' || phase === 'issuer', 'wallet smoke phase');
+  assert(['mint', 'return', 'issuer', 'prepare', 'checkpoint', 'relay', 'pressure'].includes(phase), 'wallet smoke phase');
   const result = await walk(phase);
   console.log(JSON.stringify(result, (_, value) => typeof value === 'bigint' ? String(value) : value));
 }
@@ -59,6 +62,7 @@ async function walk(stage: string) {
   const gatewayAgg = new GatewayAggregator(aggregator);
   const secret = readFileSync(key);
   if (stage === 'issuer') return issuerReturn(reader, gatewayAgg, aggregator, secret);
+  if (scenario) return live(stage, reader, gatewayAgg, aggregator, secret);
   const releasePin = { releaseSha256 };
   const wallet = new Wallet(join(work, 'wallet'), secret, {
     release: releasePath, trustBundle: join(pub, 'trust-base.bundle.cbor'),
@@ -126,6 +130,48 @@ async function walk(stage: string) {
     liability: '0', vaultBalance: '0' };
 }
 
+async function live(stage: string, reader: EvmReader, agg: GatewayAggregator, aggregator: string, secret: Uint8Array) {
+  assert(scenario === 'restore' || scenario === 'peak');
+  assert(asset === 'native' || asset === 'issuer');
+  const issuer = asset === 'issuer';
+  const issuing = stage === 'prepare';
+  const profile = { path: join(pub, 'issuer-network-batches.json'), sha256: profileSha256 };
+  const release = issuer ? join(work, 'issuer-deployment.json') : releasePath;
+  const policy = payerPolicyLimits();
+  const meter = new Meter(policy);
+  if (issuer && issuing) await issue(aggregator, secret);
+  const wallet = new Wallet(join(work, stage), secret, {
+    release, ...(issuer ? { issuerProfile: profile } : { releaseSha256 }),
+    trustBundle: join(pub, 'trust-base.bundle.cbor'), trustPin: join(pub, 'trust-base.genesis.entryid'), rpc, aggregator,
+  });
+  await retry(() => wallet.open({ aggregator: agg, wrapRpc: issuing ? undefined : meter.wrap, allowReturnsOnly: !issuing }),
+    undefined, 30, 2000, ['CompanionUnknown', 'Unconfirmed']);
+  policy.gas = wallet.pins.userGasLimit;
+  policy.signedBytes = Number(wallet.pins.maxEncodedTxBytes);
+  try {
+    if (issuing) {
+      const amount = issuer ? 10n ** 18n : 10n ** 17n;
+      await planDeposit(wallet, 'coin', amount, issuer ? amount : undefined);
+      await retry(() => sendDeposit(wallet, 'coin'), undefined, 30, 2000, ['Unconfirmed'], false);
+      assert.equal((await mint(wallet, 'coin')).amount, amount);
+      const token = issuer ? JSON.parse(readFileSync(release, 'utf8')).token : undefined;
+      return await prepare(wallet, agg, reader, work, policy, scenario === 'peak', token);
+    }
+    if (stage === 'pressure') return await sealLoad(wallet, work, policy);
+    return await relay(wallet, reader, work, policy, meter, scenario === 'peak', stage === 'checkpoint');
+  } finally {
+    wallet.close();
+  }
+}
+
+function payerPolicyLimits(): PayerPolicy {
+  return {
+    signedBytes: 524288, calldataBytes: 393216, gas: 24_000_000n,
+    maxNonce: 1000n, maxFeePerGas: 4_000_000_000n, maxPriorityFeePerGas: 2_000_000_000n,
+    feeBudget: 16n * 10n ** 18n, archives: [rpc],
+  };
+}
+
 function payerPolicy(wallet: Wallet): PayerPolicy {
   return {
     signedBytes: Number(wallet.pins.maxEncodedTxBytes), calldataBytes: 393216, gas: wallet.pins.userGasLimit,
@@ -135,7 +181,7 @@ function payerPolicy(wallet: Wallet): PayerPolicy {
 }
 
 /** Issue to the funded smoke account. Only the CLI's public transaction locators cross the process boundary. */
-async function issuerReturn(reader: EvmReader, gatewayAgg: GatewayAggregator, aggregator: string, secret: Uint8Array) {
+async function issue(aggregator: string, secret: Uint8Array) {
   const profile = { path: join(pub, 'issuer-network-batches.json'), sha256: profileSha256 };
   const amount = 10n ** 18n;
   const holder = new LocalKeySigner(secret).address;
@@ -157,6 +203,11 @@ async function issuerReturn(reader: EvmReader, gatewayAgg: GatewayAggregator, ag
   const release = join(work, 'issuer-deployment.json');
   writeFileSync(release, JSON.stringify({ schema: 'unicity-nb2-issuer-wallet-v1', issuerProfileSha256: profile.sha256,
     token: exported.token.toLowerCase(), creationTx: exported.creationTx, activationTx: exported.activationTx }), { flag: 'wx', mode: 0o600 });
+  return { profile, release, token, exported, amount, holder };
+}
+
+async function issuerReturn(reader: EvmReader, gatewayAgg: GatewayAggregator, aggregator: string, secret: Uint8Array) {
+  const { profile, release, token, exported, amount, holder } = await issue(aggregator, secret);
   const wallet = new Wallet(join(work, 'issuer'), secret, {
     release, issuerProfile: profile, trustBundle: join(pub, 'trust-base.bundle.cbor'),
     trustPin: join(pub, 'trust-base.genesis.entryid'), rpc, aggregator,
