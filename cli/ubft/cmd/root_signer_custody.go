@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"crypto"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -780,7 +781,15 @@ func (f *signerCustodyFlags) verifyTransferRoundTC(tc *rctypes.TimeoutCert, gene
 		if err != nil {
 			return err
 		}
-		if _, err := trust.InstallV2Projection(e.Projection()); err != nil {
+		projection := e.Projection()
+		// The runtime store links projections by the hash of the previous
+		// trust base, as it does when installing a verified epoch.
+		projection.PreviousEntryHash, err = genesis.Hash(crypto.SHA256)
+		if err != nil {
+			return err
+		}
+		genesis, err = trust.InstallV2Projection(projection)
+		if err != nil {
 			return err
 		}
 	}

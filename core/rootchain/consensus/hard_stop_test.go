@@ -464,6 +464,17 @@ func TestMoveSignerAfterVoteFollowingTimeout(t *testing.T) {
 			m := moved.manager
 			require.Equal(t, round, mustRound(t, m.safety.storage.GetHighestVotedRound))
 			require.Equal(t, revBytes(t, proposal.LastRoundTc), revBytes(t, m.pacemaker.LastRoundTC()))
+			if empty {
+				// The checkpoint has no parent block. Recover it before checking
+				// the conflicting vote so the voted mark is what refuses it.
+				m.requestLock(t.Context())
+				for _, r := range replicas {
+					if r != moved && m.recovery.InRecovery() {
+						_ = m.onStateResponse(t.Context(), clone(t, revState(t, r.manager)))
+					}
+				}
+				require.False(t, m.recovery.InRecovery())
+			}
 			vote, err := m.safety.MakeVote(proposal.Block, make([]byte, 32), m.blockStore().GetHighQc(), m.pacemaker.LastRoundTC())
 			require.ErrorIs(t, err, ErrAlreadyVotedForRound)
 			require.Nil(t, vote)

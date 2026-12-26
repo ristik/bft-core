@@ -97,6 +97,35 @@ func TestRootCheckpointImportPublishesOnlyVerifiedState(t *testing.T) {
 	c.requirePublishedHome(t, target)
 }
 
+func TestSignerCustodyVerifiesTimeoutAgainstCheckpointHistory(t *testing.T) {
+	c := newCheckpointImportFixture(t)
+	home := filepath.Join(c.dir, "follower")
+	c.export(t, c.bundle, []rootrecords.Record{c.record})
+	require.NoError(t, c.importHome(t, home))
+	f := c.fixture
+	history, err := f.NewHistory(t).VerifyEnvelope(f.Envelope)
+	require.NoError(t, err)
+	v, g, ok := history.Tip().Handoff()
+	require.True(t, ok)
+	anchor := &rctypes.EpochAnchor{GenesisID: g.ID(), Epoch: g.Epoch, Slot: g.Start - 1, StateRoot: v.Root}
+	cfg, err := history.Signing(g.Epoch)
+	require.NoError(t, err)
+	tc := &rctypes.TimeoutCert{Timeout: rctypes.NewAnchorTimeout(g.Start, anchor), Scheme: cfg.Scheme, Signatures: map[string]*rctypes.TimeoutVote{}}
+	for id, signer := range q3fixture.Signers(f.NewNodes) {
+		msg := abdrc.NewTimeoutMsg(tc.Timeout, id, nil)
+		require.NoError(t, msg.SignDomainBound(signer, cfg))
+		require.NoError(t, tc.Add(id, tc.Timeout, msg.Signature))
+	}
+	flags := &signerCustodyFlags{base: &baseFlags{HomeDir: home, observe: testobserve.Default(t)}, protocolID: c.configID}
+	genesis, err := history.UTBEntry(history.FirstEpoch())
+	require.NoError(t, err)
+	generation, err := genesis.EntryID()
+	require.NoError(t, err)
+	require.NoError(t, flags.verifyTransferRoundTC(tc, generation))
+	anchor.StateRoot[0] ^= 1
+	require.ErrorIs(t, flags.verifyTransferRoundTC(tc, generation), rctypes.ErrEpochAnchor)
+}
+
 // TestRootCheckpointImportSurvivesACrashAtEachStage kills the importer at each stage that must be safe to interrupt: while the private home is
 // staged, while the boundary's activation is written into its journal, and after it is fully written but not yet published. Every crash leaves
 // no home behind, and the retry installs the same boundary from scratch: the watermark the interrupted attempt retained does not refuse it.
