@@ -477,11 +477,11 @@ and checkpoint commands as shown in the [validator handbook](../../docs/operatio
 one, and derives a new pin from the replacement's genesis. Existing revision 3
 ceremonies use `--final-handoff-endorsement` for vote codec 4.
 
-For `pos-propose` on revision 5, the rehearsal submits the handoff once the root
-verifies that the readiness receipts meet both the root and coupled shard
-thresholds. It lists the entities whose receipts were still missing at submission.
-Intent and endorsement delivery use the full incumbent trust base's voting
-threshold. The rehearsal reports incumbents that do not answer either call.
+On revision 5 the election publishes the assignment under standing consent.
+The roots check readiness against both successor weight thresholds and order the
+handoff in one root block. The outgoing committee signs the successor trust
+history after finality. The first certified successor EVM block acknowledges
+the assignment. See [the handoff runbook](../../docs/operations/testnet/OPERATOR.md#5b-governed-handoffs-and-exact-recovery).
 
 Keep the original root database and tuple pin on restart. The first start marks
 the root database with the selected protocol. Run `validator exit --check-stop`
@@ -680,9 +680,8 @@ resolves and pages registration log requests and uses the normal gateway for
 transaction fanout. Use `--gateway-port 9545` on the slot-1 rehearsal.
 
 For the join rehearsal use a separate operator home and the
-[validator handbook](../../docs/operations/validator-handbook.md). When the
-election reserves the joiner's result, the participants supply their proofs
-and the relayer publishes it. The VR roots drive the handoff. With a pinned
+[validator handbook](../../docs/operations/validator-handbook.md). The election
+publishes the joiner's assignment under standing consent. With a pinned
 BFT binary that supports `--follow-root-activations`, each packaged authority
 fetches missing committed activation bundles from the root in its own pod.
 It verifies each bundle under its own pinned lineage and publishes the new
@@ -905,28 +904,38 @@ the account that pays for the transaction):
 
 ## Driving a handoff (PoS profile)
 
-For `--vr-pos`, Compose starts a `participantN` service in each genesis validator's pod. Its own authority supplies assignment proofs and its dedicated gas account starts with 10 test UCT. Keep the participant running after the first activation. Check that the open result collects the frozen roster's proofs, is published and acknowledged, and that certification continues under the next epoch. The liveness watcher reports `vr.rotation` as stalled when a result remains open for three configured cadence periods after its certified reservation. Use the [validator handbook](../../docs/operations/validator-handbook.md) to run the same publication loop for a validator outside the generated stack.
+For `--vr-pos`, Compose starts a `participantN` service in each genesis validator's pod.
+The participant checks the network and runs `validator pos-publish --participate`
+for an open result. With standing consent that command sends no election
+transaction. Keep the participants running. The liveness watcher reports
+`vr.rotation` as stalled when a result remains open for three configured cadence
+periods after its certified reservation.
 
-The named VR proof, handoff and finalizer rehearsal stages drive their own transactions, so their `up` skips the participants. For a manually driven rehearsal on an already running private generation, stop its `participantN` services before starting the manual stages.
+The [rehearsal workflow](../../.github/workflows/testnet-rehearsal.yml) runs
+`governed-removal` for a silent validator, `governed-raise` for a stake increase
+and `governed-join` for two successive admissions. The join stage runs the
+participant command itself, so its `up` skips the participant services. It
+checks a decisive vote from the first joiner and verifies the signed history
+with `utb-live`. The [bridge workflow](../../.github/workflows/testnet-bridge-pos.yml)
+rotates two payees and uses `vr-wait-epoch` after each change and after the
+epoch 3 pod restarts.
 
-When the election reserves a result, the roots reject it unless its handoff is prepared within 16,384 registry progress rounds (about two hours). One host command
-drives it (owner decision 2026-11-12; no daemon yet, the command is its core):
+### Host tools for earlier generations
+
+`handoff_drive.py` expects the earlier `network/pos-deployment.json` and
+`network/pos-plan.json` files. The drive, timer and laptop instructions below
+apply to those generations. For revision 5 follow [section 5b](../../docs/operations/testnet/OPERATOR.md#5b-governed-handoffs-and-exact-recovery).
+
+For an earlier generation, run the driver from the host.
 
 ```bash
 sudo -E env "PATH=$PATH" python3 deploy/testnet/handoff_drive.py $G [<resultID>] --ubft $UBFT [--restore-pin $H4PIN] [--plan]
 ```
 
-It runs OPERATOR.md 5b (the rehearsal's pos-proposal, pos-propose, pos-install and pos-advance) as the steps `preflight`, `trust-base`, `proposal`, `propose`,
-`install`, `advance`, `verify`, each printed with its timing and recorded in `$G/handoff/log.jsonl` (event `drive`). After a failure the same
-command continues after the last completed step or sub-step (a root already installed, an entity already advanced). The trust base's epoch start is set above the root's current round
-(at least the rehearsal's `200000*(N-1)` for epoch N); it is a numbering floor in the file, not a round the install waits for: the activation round comes from the
-committed handoff. An entity's advance is three sub-steps (`advance-epoch`, `replace-session`, `shard-start`); the authority's `status` is read first, so an advance
-it already holds is never sent again (the authority refuses a repeat), and `client.cred.pre-epoch-N` is kept once and never overwritten. It refuses, and changes nothing, when the
-reservation has fewer than `--min-window-rounds` (1800) rounds left before the Prepare, or when the election's members are not the committee, a prepared joiner
-(`--joiner STAKINGID=ENTITY` or `$G/handoff/joiners.json`) or a retirement (`--allow-unrehearsed-retirement`: never rehearsed). Only roots are recreated (with
-`compose.install-epoch-N.json`) and shard nodes stopped and started; signing authorities are never restarted. `verify` checks every root at the new epoch, the result Acknowledged (and the block that acknowledged it), the served
-`/api/v1/trustbases` history reaching the epoch (with `--utb`), new blocks and `recordCursor == recordCount`. `--plan` prints the result, the epochs, the change and
-the window. Unrelated no-change results that nobody drives keep being rejected in between; that is harmless.
+The driver logs steps in `$G/handoff/log.jsonl` and resumes after the last
+completed step. Use `--plan` to check the result, epochs, membership change
+and remaining window. See [the driver](handoff_drive.py) for the required
+files and the checks before installation.
 
 Unattended (Q35): `handoff_auto.py $G --members 1,2,3,4 --log DIR -- --ubft $UBFT [--funder DIR]` is one pass for a timer (its docstring has a
 `systemd-run --user --on-calendar` line). It runs the drive with `--only-if-members`: a result whose elected committee is anything else (a joiner, a retirement)

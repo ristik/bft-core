@@ -4,8 +4,10 @@ reserved; no daemon yet, this is the core a later daemon calls).
 
     handoff_drive.py <generation> [<resultID>] --ubft UBFT [--cast CAST] [--restore-pin H4PIN] [--plan] [--min-window-rounds N] [--joiner STAKINGID=ENTITY ...]
 
-It drives OPERATOR.md 5b for the election's reserved result, the same sequence the rehearsal's pos-proposal, pos-propose, pos-install and pos-advance stages run
-(and the lane's p85 steps before them), as resumable steps:
+This driver requires the earlier package's pos-deployment.json and pos-plan.json.
+On revision 5 the roots order the election handoff themselves. The governed-removal,
+governed-raise and governed-join rehearsals check that path. See OPERATOR.md 5b.
+The earlier package uses these resumable steps:
 
   preflight    every entity service running, the roots of the committee being left at one epoch E (or the successor epoch, on a resume), the result Reserved, the
                reservation window (16,384 registry progress rounds, storage.ResultReservationLifetimeProgress) not about to lapse, the membership change classified
@@ -32,8 +34,7 @@ endorse rows to the same file). A second run continues after the last completed 
 --home`), the authorities (sockets) and the relayer's staged key copy (rehearse.Rehearsal.relayer).
 
 Membership: the elected identities (frozenMembers of the result) map to entities by the genesis plan (identity k is entity k) and by --joiner STAKINGID=ENTITY
-(or <generation>/handoff/joiners.json, {"<stakingId>": entity}). A joiner must have been prepared and started as a follower before the election (pos_join.py
-part 1-3); its trust base of epoch E+1 then already exists and is reused when it names exactly the elected roots. A retirement (an incumbent not elected) has
+(or <generation>/handoff/joiners.json, {"<stakingId>": entity}). A joiner must have been prepared and started as a follower before the election; its trust base of epoch E+1 then already exists and is reused when it names exactly the elected roots. A retirement (an incumbent not elected) has
 never been rehearsed on the package: the drive refuses it unless --allow-unrehearsed-retirement.
 
 Unattended use (handoff_auto.py, a timer): --only-if-members 1,2,3,4 drives a result only when its elected committee is exactly those entities (exit 4,
