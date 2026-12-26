@@ -447,6 +447,7 @@ func (x *ConsensusManager) switchEpoch(ctx context.Context, sw *errEpochSwitch) 
 	if err := x.upgradeFence(sw.to); err != nil {
 		return fmt.Errorf("epoch %d: %w", sw.to, err)
 	}
+	heard := x.closeLeaderActivity()
 	x.resetVolatile()
 	if err := sw.captured.Install(ctx); err != nil {
 		return fmt.Errorf("in-process install of epoch %d: %w", sw.to, err)
@@ -459,6 +460,7 @@ func (x *ConsensusManager) switchEpoch(ctx context.Context, sw *errEpochSwitch) 
 	if err := x.startContext(ctx); err != nil {
 		return fmt.Errorf("starting epoch %d: %w", sw.to, err)
 	}
+	x.carryLeaderActivity(heard)
 	phase := SwitchRunning
 	if x.safety.member(sw.to) != nil {
 		phase = SwitchFollowing
@@ -469,7 +471,8 @@ func (x *ConsensusManager) switchEpoch(ctx context.Context, sw *errEpochSwitch) 
 }
 
 // resetVolatile returns every piece of the worker's volatile state to what NewConsensusManager leaves in it, so that the successor is
-// started from durable state alone, as a restarted process is. The fields the install itself replaces (trust base, leader policy,
+// started from durable state alone, as a restarted process is. The one exception is this root's own knowledge of silent members, which
+// switchEpoch gives to the started successor (carryLeaderActivity). The fields the install itself replaces (trust base, leader policy,
 // request verifier, T2 timeouts, anchor, handoff plans, retained requests) are replaced by it; switchFieldClasses lists every field.
 func (x *ConsensusManager) resetVolatile() {
 	x.pacemaker.Quiesce()

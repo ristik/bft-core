@@ -221,15 +221,15 @@ func (e *bindingRetries) Verify(context.Context, shardnode.Block, shardnode.Roun
 
 type sizingExecutor struct{ bindingRetries }
 
-func (sizingExecutor) BlockSize(b shardnode.Block) (uint64, error) {
+func (sizingExecutor) BlockSizes(b shardnode.Block) (block, state uint64, err error) {
 	if len(b.Raw) == 1 {
-		return 0, errors.New("no block")
+		return 0, 0, errors.New("no block")
 	}
-	return uint64(len(b.Raw)), nil
+	return uint64(len(b.Raw)), 3, nil
 }
 
-// A follower signs the size it computes from the block, whatever the leader claims, and abstains if there is none.
-func TestFollowerSignsItsOwnBlockSize(t *testing.T) {
+// A follower signs the sizes it computes from the block, whatever the leader claims, and abstains if there are none.
+func TestFollowerSignsItsOwnSizes(t *testing.T) {
 	signer, err := abcrypto.NewInMemorySecp256K1Signer()
 	require.NoError(t, err)
 	for _, raw := range []string{"payload", "x"} {
@@ -237,7 +237,7 @@ func TestFollowerSignsItsOwnBlockSize(t *testing.T) {
 		genesis, err := exec.GenesisBlock(t.Context())
 		require.NoError(t, err)
 		proposal := followerProposal{shardnode.Block{
-			Number: 1, Hash: []byte("block hash"), ParentHash: genesis.Hash, StateRoot: []byte("state root"), Raw: []byte(raw), BlockSize: 1000,
+			Number: 1, Hash: []byte("block hash"), ParentHash: genesis.Hash, StateRoot: []byte("state root"), Raw: []byte(raw), BlockSize: 1000, StateSize: 1000,
 		}}
 		sub := &recordingSubmitter{}
 		round := shardnode.NewRound("follower", 8, types.ShardID{}, exec, proposal, signer, sub, nil)
@@ -249,6 +249,7 @@ func TestFollowerSignsItsOwnBlockSize(t *testing.T) {
 		}
 		require.NoError(t, err)
 		require.EqualValues(t, len(raw), sub.last(t).BlockSize)
+		require.EqualValues(t, 3, sub.last(t).StateSize)
 	}
 }
 

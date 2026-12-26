@@ -30,10 +30,10 @@ func TestEarlyTimeoutEvidence(t *testing.T) {
 		// H=80 is exactly 4n+4 old. The newer carrier does not count.
 		s.Records[len(s.Records)-1].Voters[0] = 15
 		check := func(parent *rctypes.LeaderState, since, signed uint64) bool {
-			return e.ShouldTimeout(parent, r, self, since, map[string]uint64{id.String(): signed})
+			return e.ShouldTimeout(parent, r, self, since, map[string]uint64{id.String(): signed}, nil)
 		}
 		require.True(t, check(s, r-9, r-9))
-		require.False(t, e.ShouldTimeout(s, r, id, 1, nil))
+		require.False(t, e.ShouldTimeout(s, r, id, 1, nil, nil))
 		require.False(t, check(s, r-8, 0))
 		require.False(t, check(s, 1, r-8))
 		require.False(t, check(s, 1, r+1))
@@ -62,7 +62,7 @@ func TestEarlyTimeoutEvidence(t *testing.T) {
 		s, err = s.Next(j, []byte{15 &^ (1 << i)}, j%4+1)
 		require.NoError(t, err)
 	}
-	require.False(t, e.ShouldTimeout(s, r, c, 1, nil))
+	require.False(t, e.ShouldTimeout(s, r, c, 1, nil, nil))
 }
 
 func TestEarlyTimeoutDroppedBlocks(t *testing.T) {
@@ -75,11 +75,11 @@ func TestEarlyTimeoutDroppedBlocks(t *testing.T) {
 	signed := make(map[string]uint64)
 	early := 0
 	for r := uint64(2); r <= 1400; r++ {
-		if e.ShouldTimeout(s, r, observer, 1, nil) {
+		if e.ShouldTimeout(s, r, observer, 1, nil, nil) {
 			early++
-			require.False(t, e.ShouldTimeout(s, r, e.members[light], 1, nil))
+			require.False(t, e.ShouldTimeout(s, r, e.members[light], 1, nil, nil))
 		}
-		require.False(t, e.ShouldTimeout(s, r, observer, 1, signed))
+		require.False(t, e.ShouldTimeout(s, r, observer, 1, signed, nil))
 		if r%7 == 0 {
 			signed[e.nodes[light].NodeID] = r
 			continue

@@ -246,7 +246,8 @@ func readJournalMeta(b *bolt.Bucket, dd [32]byte, limits JournalLimits) error {
 }
 
 // journalFull classifies a refused insertion: an entry that would not fit an EMPTY journal (or a journal with no room for any entry of its
-// kind) can never be admitted, which is ErrBounds and stops the node; otherwise the journal is only full for now, ErrCapacity (back-pressure).
+// kind) can never be admitted, which is ErrBounds: it stops the node, unless the entry is the candidate of another leader, whose round the node
+// then sits out. Otherwise the journal is only full for now, ErrCapacity (back-pressure).
 func journalFull(limits JournalLimits, entry int64) error {
 	if entry > limits.Bytes || limits.Candidates <= 0 || limits.Observations <= 0 {
 		return fmt.Errorf("%w: the entry cannot fit the journal's limits", ErrBounds)
