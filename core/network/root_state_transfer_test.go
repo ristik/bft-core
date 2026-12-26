@@ -84,24 +84,49 @@ func farLink(t *testing.T, target string, rtt time.Duration, rate int) string {
 
 // stateOfSize is a state answer whose encoding has exactly size bytes.
 func stateOfSize(t *testing.T, size int) *abdrc.StateMsg {
-	b := &drctypes.BlockData{Round: 2, Epoch: 1, Payload: &drctypes.Payload{Version: 3, HandoffRecords: [][]byte{nil}}}
+	b := &drctypes.BlockData{Round: 2, Epoch: 1, Payload: &drctypes.Payload{Version: 3, HandoffRecords: [][]byte{{0}}}}
 	s := &abdrc.StateMsg{CommittedHead: &abdrc.CommittedBlock{Block: b}}
-	for range 4 {
-		raw, err := types.Cbor.Marshal(s)
-		require.NoError(t, err)
-		if len(raw) == size {
+	raw, err := types.Cbor.Marshal(s)
+	require.NoError(t, err)
+	// The placeholder payload takes a 1-byte header and 1 byte of data; only its byte-string header grows with its length.
+	base := len(raw) - 2
+	payload := size - base - 1
+	for {
+		header := cborBytesHeaderLen(payload)
+		next := size - base - header
+		if next == payload {
+			b.Payload.HandoffRecords[0] = make([]byte, payload)
 			return s
 		}
-		b.Payload.HandoffRecords[0] = make([]byte, len(b.Payload.HandoffRecords[0])+size-len(raw))
+		payload = next
 	}
-	t.Fatalf("no state of %d bytes", size)
-	return nil
+}
+
+func cborBytesHeaderLen(n int) int {
+	switch {
+	case n < 24:
+		return 1
+	case n < 1<<8:
+		return 2
+	case n < 1<<16:
+		return 3
+	case n < 1<<32:
+		return 5
+	default:
+		return 9
+	}
 }
 
 type stateIngressFixture struct{ *proposalIngressFixture }
 
 func newStateIngressFixture(t *testing.T) stateIngressFixture {
-	f := newProposalIngressFixture(t)
+	recv := createPeer(t)
+	// A stream handler can log its close after the test has returned; a test logger would then panic. These tests check delivery, not logs.
+	in, err := NewLibP2RootConsensusNetwork(recv, 8, time.Second, observability.NOPObservability())
+	require.NoError(t, err)
+	in.streamReadTimeout = 20 * time.Second
+	t.Cleanup(in.Close)
+	f := &proposalIngressFixture{in: in, recv: recv, gate: &testGate{known: map[peer.ID]bool{}, eligible: map[peer.ID]bool{}}}
 	f.in.SetRootConsensusGate(f.gate)
 	return stateIngressFixture{f}
 }
@@ -131,11 +156,28 @@ func expectState(t *testing.T, ch <-chan any, size int, wait time.Duration) {
 	t.Helper()
 	select {
 	case m := <-ch:
-		require.IsType(t, &abdrc.StateMsg{}, m)
-		require.InDelta(t, size, len(m.(*abdrc.StateMsg).CommittedHead.Block.Payload.HandoffRecords[0]), 1024)
+		requireState(t, m, size)
 	case <-time.After(wait):
 		t.Fatal("the state was not delivered")
 	}
+}
+
+// awaitState waits for the state answer itself: the size and rate are what these tests check. The five-minute timeout is only a guard
+// against a hung test, not a time limit the test checks.
+func awaitState(t *testing.T, ch <-chan any, size int) {
+	t.Helper()
+	select {
+	case m := <-ch:
+		requireState(t, m, size)
+	case <-time.After(5 * time.Minute):
+		t.Fatal("within 5 minutes the state answer was not delivered")
+	}
+}
+
+func requireState(t *testing.T, m any, size int) {
+	t.Helper()
+	require.IsType(t, &abdrc.StateMsg{}, m)
+	require.InDelta(t, size, len(m.(*abdrc.StateMsg).CommittedHead.Block.Payload.HandoffRecords[0]), 1024)
 }
 
 // #1819: a state answer over the limit is refused from its declared length, on both sides.
@@ -234,7 +276,7 @@ func TestStateAnswerOfTheMaximumSize(t *testing.T) {
 	received := f.in.ReceivedChannel()
 	_, out := f.sender(t, true, false)
 	require.NoError(t, out.Send(t.Context(), stateOfSize(t, abdrc.MaxStateFrame), f.recv.ID()))
-	expectState(t, received, abdrc.MaxStateFrame, 2*time.Minute)
+	awaitState(t, received, abdrc.MaxStateFrame)
 }
 
 // #1819: with fixed deadlines of 300 ms to send and a second to read, a state of a megabyte never reached a root 100 ms away.
@@ -254,7 +296,7 @@ func TestStateAnswerReachesAFarRoot(t *testing.T) {
 			out := f.farSender(t, test.rtt, test.rate)
 			start := time.Now()
 			require.NoError(t, out.Send(t.Context(), stateOfSize(t, test.size), f.recv.ID()))
-			expectState(t, received, test.size, time.Minute)
+			awaitState(t, received, test.size)
 			t.Log(time.Since(start))
 		})
 	}

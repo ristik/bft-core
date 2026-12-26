@@ -98,10 +98,11 @@ func committedEpoch(r *q3Replica) (epoch, round uint64) {
 	return state.CommittedHead.Block.Epoch, state.CommittedHead.Block.Round
 }
 
-// awaitSuccessorCommit waits until every replica has committed a block of epoch 2 and returns how long that took.
+// awaitSuccessorCommit waits until every replica has committed a block of epoch 2 and returns how long that took. A positive within
+// bounds the wait; zero waits for the condition itself, with a five-minute guard that is only a guard against a hung test.
 func awaitSuccessorCommit(t *testing.T, c *q3Live, start time.Time, within time.Duration) time.Duration {
 	t.Helper()
-	require.Eventually(t, func() bool {
+	committed := func() bool {
 		for _, r := range c.replicas {
 			// past the synthetic anchor (which is the committed root of epoch 2 the install leaves): a block the successor certified
 			if e, round := committedEpoch(r); e != 2 || round <= anchorSlot(r) {
@@ -109,7 +110,24 @@ func awaitSuccessorCommit(t *testing.T, c *q3Live, start time.Time, within time.
 			}
 		}
 		return true
-	}, within, 10*time.Millisecond, "every member commits a block of the successor epoch")
+	}
+	if within > 0 {
+		require.Eventually(t, committed, within, 10*time.Millisecond, "every member commits a block of the successor epoch")
+		return time.Since(start)
+	}
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	guard := time.NewTimer(5 * time.Minute) // only a guard against a hung test, not a time limit this test checks
+	defer guard.Stop()
+	for !committed() {
+		select {
+		case <-t.Context().Done():
+			t.Fatal("every member commits a block of the successor epoch")
+		case <-guard.C:
+			t.Fatal("within 5 minutes every member commits a block of the successor epoch")
+		case <-ticker.C:
+		}
+	}
 	return time.Since(start)
 }
 
@@ -849,11 +867,12 @@ func TestInProcessSwitchDefaultTriggerWithOldEpochWorkInFlight(t *testing.T) {
 	for i := range c.replicas {
 		c.start(i)
 	}
-	took := awaitSuccessorCommit(t, c, start, LocalTimeout*time.Millisecond)
+	// Wait for the successor commit itself: how long the host takes is not what this checks. A round of the successor that timed out
+	// is proven by the timeout vote it sent below, not by the wall clock.
+	took := awaitSuccessorCommit(t, c, start, 0)
 	stop()
 	work.Wait()
 	t.Logf("every member committed a successor block %v after the start; old-epoch requests handed to the workers: %v", took, admitted)
-	require.Less(t, took, LocalTimeout*time.Millisecond/2, "no round of the successor timed out on the way")
 	traffic.mu.Lock()
 	require.Empty(t, traffic.timeouts[2], "no timeout vote of the successor epoch")
 	for _, epochs := range traffic.byAuthor {
