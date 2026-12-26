@@ -24,17 +24,26 @@ func TestFetchSharesTimeAmongPeers(t *testing.T) {
 			if _, err := io.CopyN(io.Discard, s, 32); err != nil {
 				return
 			}
-			if id == "partial" {
+			if id == "partial" || id == "invalid" {
 				var header [4]byte
 				binary.BigEndian.PutUint32(header[:], uint32(len(data)))
 				_, _ = s.Write(header[:])
-				_, _ = s.Write(data[:1])
+				if id == "invalid" {
+					_, _ = s.Write(make([]byte, len(data)))
+					return
+				}
+				for i := range data {
+					if _, err := s.Write(data[i : i+1]); err != nil {
+						return
+					}
+					time.Sleep(25 * time.Millisecond)
+				}
 			}
 			_, _ = io.Copy(io.Discard, s)
 		}()
 		return c, nil
 	})
-	for _, ids := range [][]peer.ID{{"first", "holder"}, {"partial", "first", "second", "holder"}} {
+	for _, ids := range [][]peer.ID{{"first", "holder"}, {"partial", "first", "second", "holder"}, {"invalid", "holder"}} {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		got, err := Fetch(ctx, op, ids, h, MaxWitnessBytes)
 		cancel()

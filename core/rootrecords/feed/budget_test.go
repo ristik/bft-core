@@ -80,3 +80,37 @@ func TestCursorSharesTimeForRecords(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, c.records[0], got)
 }
+
+func TestCursorChecksEachAnswerWithinOneTransport(t *testing.T) {
+	c := buildChain(t, 2)
+	cut, origin := c.cutOf(t, 200, 9000)
+	key := keyOf(t, origin)
+	other, _ := buildChain(t, 3).cutOf(t, 200, 9000)
+	serve := func(cut Cut) *Server {
+		return NewServer(serverFake{cuts: map[CutKey]Cut{key: cut}, records: c.records}, func(peer.ID) bool { return true })
+	}
+	o := &budgetOpener{servers: pipeOpener{"a": serve(other), "d": serve(cut)}}
+	src := NewSource(P2PRemote{Opener: o, Roots: []peer.ID{"a", "b", "c", "d"}})
+	ctx, cancel := context.WithTimeout(t.Context(), 2500*time.Millisecond)
+	defer cancel()
+	cur, err := src.Cursor(ctx, origin)
+	require.NoError(t, err)
+	require.Equal(t, c.state.Tip, cur.TargetTip)
+	require.Equal(t, []peer.ID{"a", "b", "c", "d", "d"}, o.calls)
+	stored, err := src.ControlCut(key)
+	require.NoError(t, err)
+	require.Equal(t, cut, stored)
+}
+
+func TestCursorSharesTimeWithPrefetchedCut(t *testing.T) {
+	c := buildChain(t, 2)
+	cut, origin := c.cutOf(t, 200, 9000)
+	src := NewSource(waitingRecords{&fakeRemote{cut: cut}}, &fakeRemote{cut: cut, records: c.records})
+	end := src.Prefetch(t.Context(), []CutKey{keyOf(t, origin)})
+	defer end()
+	ctx, cancel := context.WithTimeout(t.Context(), 2500*time.Millisecond)
+	defer cancel()
+	cur, err := src.Cursor(ctx, origin)
+	require.NoError(t, err)
+	require.Equal(t, c.state.Tip, cur.TargetTip)
+}
