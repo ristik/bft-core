@@ -351,6 +351,93 @@ func TestInProcessSwitchAcquiredFailureFencesAndTheRestartRecovers(t *testing.T)
 	require.NoError(t, r.rt.Gate(context.Background(), f.Claim))
 }
 
+func TestMissedEpochLearnsFromPolledCommit(t *testing.T) {
+	for _, recovering := range []bool{false, true} {
+		t.Run(fmt.Sprintf("recovering=%t", recovering), func(t *testing.T) {
+			f := q3fixture.New(t, q3fixture.Options{Assignment: true})
+			next := q3fixture.New(t, q3fixture.Options{After: f})
+			fetch := &peerFetch{}
+			r := openAlone(t, f, 0, func(r *q3Replica) {
+				r.noCheckpoint = true
+				r.switchFor = acquiringSwitch(fetch)
+			})
+			m := r.manager
+			if recovering {
+				// a recovery of the epoch the others have left: nothing they send now completes it
+				m.recovery.setTarget(recoveryTarget{qc: next.Proof.CommitQC})
+			}
+			now := time.Now()
+			m.askCommitCert(t.Context(), now, maxRoundTimeout)
+			peerID := m.follow.requested
+			require.NotEmpty(t, peerID)
+			// The polled certificate is only an epoch hint. The peer must still
+			// supply a separately authenticated activation for the immediate successor.
+			reply := &abdrc.CommitCertMsg{CommitQc: next.Proof.CommitQC}
+			require.NoError(t, reply.CheckStructure())
+			require.EqualValues(t, 2, reply.CommitQc.VoteInfo.Epoch)
+			for _, origin := range []messageOrigin{{from: peerID}, {from: r.id(), known: true}} {
+				require.NoError(t, m.onCommitCert(t.Context(), reply, origin, now))
+				require.Zero(t, m.acq.ahead)
+			}
+			origin := messageOrigin{from: peerID, known: true}
+			require.NoError(t, m.onCommitCert(t.Context(), reply, origin, m.follow.until))
+			require.Zero(t, m.acq.ahead)
+			require.NoError(t, m.onCommitCert(t.Context(), reply, origin, now))
+			require.EqualValues(t, 1, m.InstalledRootEpoch())
+			require.EqualValues(t, 2, m.acq.ahead)
+			require.Equal(t, peerID, m.acquirePeersFor(2)[0])
+			due, _ := m.acquireWanted(1, now)
+			require.False(t, due)
+			due, _ = m.acquireWanted(1, now.Add(laggardGrace))
+			require.True(t, due)
+			// one answer per request
+			require.NoError(t, m.onCommitCert(t.Context(), reply, origin, now.Add(time.Second)))
+			require.Equal(t, now, m.acq.last)
+
+			fetch.serve = func(from peer.ID, epoch uint64) (q3active.Bundle, error) {
+				if from != peerID || epoch != 2 {
+					return q3active.Bundle{}, errors.New("unexpected activation request")
+				}
+				return r.bundle(), nil
+			}
+			runAlone(t, r)
+			require.Eventually(t, func() bool { return m.SwitchState().Epoch == 2 }, 10*time.Second, 10*time.Millisecond)
+			require.NoError(t, r.rt.Gate(t.Context(), f.Claim))
+		})
+	}
+}
+
+// A polled answer of a root two epochs ahead leads through both activations, one after the other.
+func TestMissedTwoEpochsLearnsFromPolledCommit(t *testing.T) {
+	first := q3fixture.New(t, q3fixture.Options{})
+	second := q3fixture.New(t, q3fixture.Options{After: first, Weights: []uint64{1, 1, 6, 1}})
+	fetch := &peerFetch{serve: func(_ peer.ID, epoch uint64) (q3active.Bundle, error) {
+		switch epoch {
+		case 2:
+			return q3active.Bundle{Envelope: first.EnvelopeBytes, Snapshot: first.Snapshot, Candidate: first.Candidate}, nil
+		case 3:
+			return secondBundle(second), nil
+		}
+		return q3active.Bundle{}, errors.New("no such epoch")
+	}}
+	r := openAlone(t, first, 0, func(r *q3Replica) {
+		r.noCheckpoint = true
+		r.switchFor = acquiringSwitch(fetch)
+	})
+	m := r.manager
+	now := time.Now()
+	m.askCommitCert(t.Context(), now, maxRoundTimeout)
+	// only the epoch of the answer is read, and nothing of it is verified
+	vote := *second.Proof.CommitQC.VoteInfo
+	vote.Epoch = 3
+	qc := *second.Proof.CommitQC
+	qc.VoteInfo = &vote
+	require.NoError(t, m.onCommitCert(t.Context(), &abdrc.CommitCertMsg{CommitQc: &qc}, messageOrigin{from: m.follow.requested, known: true}, now))
+	runAlone(t, r)
+	require.Eventually(t, func() bool { return m.SwitchState().Epoch == 3 }, 10*time.Second, 10*time.Millisecond)
+	require.NoError(t, r.rt.Gate(t.Context(), second.Claim))
+}
+
 // The trigger's bounds: only an authenticated sender that is a root of the installed committee and authored the message counts, a member
 // of the installed epoch waits its grace, and a root that committed the handoff without its own evidence asks at once.
 func TestInProcessSwitchAcquisitionTrigger(t *testing.T) {

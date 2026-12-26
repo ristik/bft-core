@@ -100,12 +100,10 @@ func (x *ConsensusManager) askWhenStuck(ctx context.Context, now time.Time) {
 	x.askCommitCert(ctx, now, maxRoundTimeout)
 }
 
-// askCommitCert asks the next root in turn. The turn starts after this root's own place in the committee, so that roots asking at the same
+// askCommitCert asks the next root in turn, also while a recovery runs: once the other roots have left this epoch, no state they send
+// completes it, and their answer here is what tells this root so. The turn starts after this root's own place in the committee, so that roots asking at the same
 // time ask different ones.
 func (x *ConsensusManager) askCommitCert(ctx context.Context, now time.Time, wait time.Duration) {
-	if x.recovery.InRecovery() {
-		return
-	}
 	peers := x.Validators()
 	own := uint64(slices.Index(peers, x.id) + 1) /* #nosec G115 not negative */
 	for range peers {
@@ -142,12 +140,22 @@ func (x *ConsensusManager) onCommitCertReq(ctx context.Context, req *abdrc.Commi
 // does at the start. A checkpoint follower without them asks the same root for its state (beginPolledRecovery). An error that wraps
 // errRecoveryWrite ends the process.
 func (x *ConsensusManager) onCommitCert(ctx context.Context, rsp *abdrc.CommitCertMsg, origin messageOrigin, now time.Time) error {
-	if x.recovery.InRecovery() || !origin.known || origin.from != x.follow.requested || !now.Before(x.follow.until) {
+	if !origin.known || origin.from != x.follow.requested || !now.Before(x.follow.until) {
 		return nil
 	}
 	x.follow.requested = "" // one answer per request
 	qc := rsp.CommitQc
-	if qc == nil || qc.VoteInfo == nil || qc.VoteInfo.Epoch != x.InstalledRootEpoch() || !x.newerCommit(qc) {
+	if qc == nil || qc.VoteInfo == nil {
+		return nil
+	}
+	installed := x.InstalledRootEpoch()
+	if qc.VoteInfo.Epoch > installed && x.acquirer() != nil && x.knownRoot(origin.from) {
+		// The requested peer is ahead. Use its answer only to prompt the
+		// normal activation fetch, never to replay across an epoch boundary.
+		x.acq.note(qc.VoteInfo.Epoch, installed, origin.from, now)
+	}
+	// A recovery in progress takes its own answers: only the hint above is for it.
+	if x.recovery.InRecovery() || qc.VoteInfo.Epoch != installed || !x.newerCommit(qc) {
 		return nil
 	}
 	if err := qc.VerifyWith(x.trustBaseStore); err != nil {

@@ -26,6 +26,8 @@ import (
 //   - a proposal, vote or timeout of an epoch above the installed one, authenticated by the transport as sent by its author, a root of the
 //     installed committee or of the staged successor: the successor has started, and this root is behind. A member of E waits
 //     laggardGrace first, since its own commit (and its own evidence) is normally only milliseconds behind;
+//   - a timely answer from the root asked for a commit certificate (onCommitCert) reporting a later epoch. It is the same hint,
+//     subject to the same grace period. Only the activation bundle can establish the successor;
 //   - a handoff this root committed itself but holds no own evidence of (checkEpochSwitch). When only the endorsement of the successor's trust-base
 //     entry is missing it waits laggardGrace first: the next certificates of the old epoch normally bring it. Roots that have it switch and stop voting,
 //     so a root that missed it may never see it in a certificate, and takes the complete package from one of them;
