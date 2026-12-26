@@ -1089,6 +1089,10 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 					return err
 				}
 			}
+			if rsp, ok := msg.(*abdrc.StateMsg); ok && err == nil {
+				used = true
+				err = x.acceptAnswer(ctx, &recoveryAnswer{state: rsp, sender: origin.from, polled: polledRecovery, done: make(chan error, 1)})
+			}
 			if err == nil && !used {
 				err = x.handleRootNetMsg(ctx, msg)
 			}
@@ -1134,6 +1138,13 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 			x.checkLinks(ctx, now)
 		case now := <-resumeTick:
 			x.pollResumeState(ctx, now)
+		case err := <-x.recovery.results():
+			if err = x.finishFetch(ctx, err); err != nil {
+				if errors.Is(err, errRecoveryWrite) && x.IsCheckpointFollower() {
+					return err
+				}
+				x.log.WarnContext(ctx, "processing recovery answer", logger.Error(err))
+			}
 		case <-recoveryTick:
 			if x.states.arriving(time.Now()) {
 				x.recovery.postpone(recoveryTick)
@@ -2789,7 +2800,13 @@ func (s recoverySource) VerifyRecoveryAnchor(h *abdrc.CommittedBlock) error {
 	return store.VerifyRecoveryAnchor(h)
 }
 
-func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.StateMsg) (rErr error) {
+// Locally retained votes are restored synchronously before the loop starts.
+func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.StateMsg) error {
+	return x.acceptAnswer(ctx, &recoveryAnswer{state: rsp})
+}
+
+func (x *ConsensusManager) acceptAnswer(ctx context.Context, a *recoveryAnswer) (rErr error) {
+	rsp := a.state
 	defer x.handover.arrivesFrom(certificateRecovery)()
 	ctx, span := x.tracer.Start(ctx, "ConsensusManager.onStateResponse")
 	defer span.End()
@@ -2801,25 +2818,28 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 		// we do send out multiple state recovery request so do not return error when we ignore the ones after successful recovery...
 		return nil
 	}
-	if x.epochAnchor != nil && !x.recoveryProfile2 {
-		return fmt.Errorf("recovery response verification failed: %w", abdrc.ErrRecoveryEpoch)
-	}
-	var verifyErr error
-	if x.recoveryProfile2 {
-		if x.recoveryHistory == nil {
-			return fmt.Errorf("recovery response verification failed: %w", abdrc.ErrHistoricalTrustBase)
+	if a.rank == 0 {
+		if x.epochAnchor != nil && !x.recoveryProfile2 {
+			return fmt.Errorf("recovery response verification failed: %w", abdrc.ErrRecoveryEpoch)
 		}
-		verifyErr = rsp.VerifyWithAnchorSigning(x.params.HashAlgorithm, x.trustBase.Load(), x.stateHistory(), recoverySource{x}, x.trustBaseStore, x.trustBaseStore.GenesisPin())
-	} else {
-		verifyErr = rsp.VerifySigning(x.params.HashAlgorithm, x.trustBase.Load(), x.trustBaseStore, x.trustBaseStore.GenesisPin())
-	}
-	if err := verifyErr; err != nil {
-		return fmt.Errorf("recovery response verification failed: %w", err)
-	}
-	// every certificate of the verified state is judged before anything is installed or signed: a jump carries this root over rounds whose
-	// certificates it never processes live, and they are where a copy of its custody home sees the votes its original made after the copy
-	if err := x.noteOwnState(rsp); err != nil {
-		return fmt.Errorf("recovery state held: %w", err)
+		var verifyErr error
+		if x.recoveryProfile2 {
+			if x.recoveryHistory == nil {
+				return fmt.Errorf("recovery response verification failed: %w", abdrc.ErrHistoricalTrustBase)
+			}
+			verifyErr = rsp.VerifyWithAnchorSigning(x.params.HashAlgorithm, x.trustBase.Load(), x.stateHistory(), recoverySource{x}, x.trustBaseStore, x.trustBaseStore.GenesisPin())
+		} else {
+			verifyErr = rsp.VerifySigning(x.params.HashAlgorithm, x.trustBase.Load(), x.trustBaseStore, x.trustBaseStore.GenesisPin())
+		}
+		if err := verifyErr; err != nil {
+			return fmt.Errorf("recovery response verification failed: %w", err)
+		}
+		// every certificate of the verified state is judged before anything is installed or signed: a jump carries this root over rounds whose
+		// certificates it never processes live, and they are where a copy of its custody home sees the votes its original made after the copy
+		if err := x.noteOwnState(rsp); err != nil {
+			return fmt.Errorf("recovery state held: %w", err)
+		}
+		a.rank = a.ahead()
 	}
 	// Verify and account for the complete reply above, but install only
 	// the replay selected against our own committed position.
@@ -2828,21 +2848,32 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 		return fmt.Errorf("recovery head: %w", err)
 	}
 	rsp = replay.State
-	// The same private bytes serve staging and replay.
-	batch := witnessBatch{store: x.blockStore()}
-	for i, block := range rsp.Pending {
-		if err := x.fetchWitnessesWithin(ctx, &batch, block, outsideRoundFetchBudget); err != nil {
-			return fmt.Errorf("recovery block %d controls: %w", i, err)
+	if active := x.recovery.active; active != nil {
+		if a.rank > active.rank && (x.recovery.waiting == nil || a.rank > x.recovery.waiting.rank) {
+			x.recovery.waiting = a
+		}
+		return nil
+	}
+	a.batch = x.recovery.cached
+	a.batch.store = x.blockStore()
+	pull, err := x.preparePull(a, replay, target.trigger)
+	if err != nil {
+		return err
+	}
+	if pull != nil {
+		if a.done != nil {
+			worker, cancel := context.WithCancel(ctx)
+			a.cancel = cancel
+			x.recovery.active = a
+			go func() { a.done <- pull(worker) }()
+			return nil
+		}
+		if err := pull(ctx); err != nil {
+			return err
 		}
 	}
-	replay.Witnesses = batch.data
-	// A head past a Freeze names a body (and, assignment-bearing, a candidate) this root may never have retained: it did not execute the
-	// Freeze. They are fetched into memory, the staging reads them as the replay will, and they are retained only once the staging has
-	// authenticated the head (#1381).
-	var evidence storage.StagedEvidence
-	if rsp.CommittedHead.Anchor == nil {
-		evidence = x.recoveryEvidenceFor(ctx, rsp)
-	}
+	replay.Witnesses, replay.Companion = a.batch.data, a.companion
+	evidence := x.checkedEvidence(ctx, a.evidence)
 	if x.stageRecovery != nil {
 		err = x.stageRecovery(replay, target.qc)
 	} else {
@@ -2850,10 +2881,6 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	}
 	if err != nil {
 		return fmt.Errorf("recovery state validation failed: %w", err)
-	}
-	replay.Companion, err = x.fetchCheckpointFreeze(ctx, rsp.CommittedHead)
-	if err != nil {
-		return fmt.Errorf("recovery: committed Freeze companion: %w", err)
 	}
 	recoveryWriteStarted := true
 	defer func() {
@@ -3012,7 +3039,7 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	recoveryWriteStarted = false
 	// Once the validated state is installed, the buffer housekeeping is not skipped by whatever the trigger handling ends with (identity, leader,
 	// safety or send error): the error is returned, the votes are still replayed.
-	admitted, err := x.completeRecovery(ctx, triggerMsg)
+	admitted, err := x.completeRecovery(ctx, triggerMsg, replay.Witnesses)
 	recoveryWriteStarted = admitted
 	if x.recovery.InRecovery() {
 		// the handling of the trigger started a new recovery: its trigger and the votes buffered for it stay. The votes which are already stale cannot
@@ -3041,9 +3068,9 @@ func (x *ConsensusManager) dropStaleBufferedVotes() {
 
 // completeRecovery handles the message which triggered the recovery on top of the installed state. admitted reports that a proposal passed its
 // admission and was handled on (so a failure after it may follow a write).
-func (x *ConsensusManager) completeRecovery(ctx context.Context, triggerMsg any) (admitted bool, _ error) {
+func (x *ConsensusManager) completeRecovery(ctx context.Context, triggerMsg any, witnesses ...storage.Witnesses) (admitted bool, _ error) {
 	if prop, ok := triggerMsg.(*abdrc.ProposalMsg); ok {
-		err := x.voteAfterRecovery(ctx, prop)
+		err := x.voteAfterRecovery(ctx, prop, witnesses...)
 		var refused recoveryAdmissionRefused
 		return !errors.As(err, &refused), err
 	}
@@ -3110,7 +3137,7 @@ func admissionRefused(err error) error { return recoveryAdmissionRefused{err} }
 
 // voteAfterRecovery executes and votes on the proposal which triggered the recovery, with the admission rules of an ordinary proposal: it is not
 // stale, it is made by the leader of its round, its QC is authenticated against the executed parent and its time is admissible now.
-func (x *ConsensusManager) voteAfterRecovery(ctx context.Context, prop *abdrc.ProposalMsg) error {
+func (x *ConsensusManager) voteAfterRecovery(ctx context.Context, prop *abdrc.ProposalMsg, witnesses ...storage.Witnesses) error {
 	// the proposal was verified (signature, membership) when it was received. That does not make its author the leader of the round: the leader is
 	// checked as in onProposalMsg, with the round of the proposal, before the proposal is executed or any vote state is touched. A lookup error
 	// means no vote either.
@@ -3142,7 +3169,16 @@ func (x *ConsensusManager) voteAfterRecovery(ctx context.Context, prop *abdrc.Pr
 	// A handoff's evidence this root lacks is fetched for the proposal, stored tip or not, and unavailable evidence refuses the proposal here,
 	// before anything is written (#1381 review): the candidate a Commit's endorsed parent binds, and the successor body a committing vote
 	// derives its entry from. The node waits for the timeout or the next proposal and asks again, never latching the frontier fault for it.
-	if err := x.ensureBlockEvidence(ctx, x.blockStore(), prop.Block, outsideRoundFetchBudget); err != nil {
+	budget := outsideRoundFetchBudget
+	if len(witnesses) != 0 {
+		budget = 0
+		for _, c := range prop.Block.Payload.PosControls {
+			if c.CarriesWitness() && witnesses[0][c.WitnessHash] == nil && !x.blockStore().HasWitness(c.WitnessHash) {
+				return admissionRefused(storage.ErrWitnessUnavailable)
+			}
+		}
+	}
+	if err := x.ensureBlockEvidence(ctx, x.blockStore(), prop.Block, budget); err != nil {
 		return admissionRefused(fmt.Errorf("recovery proposal evidence: %w", err))
 	}
 	if err := x.safety.CommittingEntryReady(prop.Block); err != nil {
@@ -3159,14 +3195,11 @@ func (x *ConsensusManager) voteAfterRecovery(ctx context.Context, prop *abdrc.Pr
 	// is the proposed block: Add compares the hashes of the complete blocks if the round exists, returns the stored root for the same block,
 	// executes the proposal if the round is not there, and fails otherwise. In case of failure the node does not vote (the vote state is not
 	// touched) and waits for the timeout or the next proposal, as the node cannot sign the proposal with a state it did not compute for it.
-	batch := witnessBatch{store: x.blockStore()}
-	if _, berr := x.blockStore().Block(prop.Block.Round); berr != nil {
-		// not stored: the witnesses of its payload are fetched before it is executed
-		if err := x.fetchWitnessesWithin(ctx, &batch, prop.Block, outsideRoundFetchBudget); err != nil {
-			return fmt.Errorf("recovery failed to execute proposal: %w", err)
-		}
+	var data storage.Witnesses
+	if len(witnesses) != 0 {
+		data = witnesses[0]
 	}
-	stateHash, err := x.blockStore().AddTimed(prop.Block, x.irReqVerifier, nil, batch.data)
+	stateHash, err := x.blockStore().AddTimed(prop.Block, x.irReqVerifier, nil, data)
 	if err != nil {
 		return fmt.Errorf("recovery failed to execute proposal: %w", err)
 	}
@@ -3466,6 +3499,7 @@ func messageID(msg any) string {
 type witnessBatch struct {
 	store *storage.BlockStore
 	data  storage.Witnesses
+	size  int
 }
 
 func (b *witnessBatch) HasWitness(hash [32]byte) bool {
@@ -3473,16 +3507,16 @@ func (b *witnessBatch) HasWitness(hash [32]byte) bool {
 		return true
 	}
 	if data := b.store.OfferedWitness(hash); data != nil {
-		if b.data == nil {
-			b.data = make(storage.Witnesses)
-		}
-		b.data[hash] = data
-		return true
+		return b.StoreWitness(data) == nil
 	}
 	return b.store.HasWitness(hash)
 }
 
 func (b *witnessBatch) StoreWitness(data []byte) error {
+	if b.size+len(data) > abdrc.MaxStateFrame {
+		return storage.ErrWitnessUnavailable
+	}
+	b.size += len(data)
 	if b.data == nil {
 		b.data = make(storage.Witnesses)
 	}
@@ -3520,19 +3554,23 @@ func (x *ConsensusManager) fetchWitnessesWithin(ctx context.Context, store witne
 		if peers == nil {
 			peers = x.witnessPeers(block)
 		}
-		data, err := x.witnesses(ctx, c.WitnessHash, peers, storage.WitnessBound(c.Op))
-		if err != nil {
-			return errors.Join(storage.ErrWitnessUnavailable, err)
-		}
-		// the fetcher checks the hash too; the executor reads by this hash, so bytes under another key would only read as missing later
-		if sha256.Sum256(data) != c.WitnessHash {
-			return errors.Join(storage.ErrWitnessUnavailable, errors.New("the fetched bytes are not the committed witness"))
-		}
-		if err := store.StoreWitness(data); err != nil {
+		if err := pullWitness(ctx, x.witnesses, store, c, peers); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func pullWitness(ctx context.Context, fetch WitnessFetcher, store witnessHolder, c drctypes.PosControl, peers []peer.ID) error {
+	limit := storage.WitnessBound(c.Op)
+	data, err := fetch(ctx, c.WitnessHash, peers, limit)
+	if err != nil {
+		return errors.Join(storage.ErrWitnessUnavailable, err)
+	}
+	if len(data) == 0 || len(data) > limit || sha256.Sum256(data) != c.WitnessHash {
+		return fmt.Errorf("%w: invalid witness", storage.ErrWitnessUnavailable)
+	}
+	return store.StoreWitness(data)
 }
 
 // checkControlEnvelope is the part of a control's validity that needs neither its witness nor the root state.

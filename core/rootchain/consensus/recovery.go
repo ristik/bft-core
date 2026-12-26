@@ -27,12 +27,14 @@ type recoveryTarget struct {
 }
 
 type recoveryState struct {
-	m      sync.Mutex
-	target recoveryTarget
-	timer  *time.Timer
-	peers  []peer.ID
-	next   int
-	asked  int // requests sent
+	m               sync.Mutex
+	target          recoveryTarget
+	active, waiting *recoveryAnswer
+	cached          witnessBatch
+	timer           *time.Timer
+	peers           []peer.ID
+	next            int
+	asked           int // requests sent
 
 	// A recovery towards this root's own lock that asked everybody in vain is tried again after a pause that doubles up to 16 times the first.
 	lockPasses int
@@ -143,6 +145,10 @@ func (rs *recoveryState) Clear() any {
 }
 
 func (rs *recoveryState) clear() {
+	if rs.active != nil {
+		rs.active.cancel()
+	}
+	rs.active, rs.waiting, rs.cached = nil, nil, witnessBatch{}
 	if rs.timer != nil {
 		rs.timer.Stop()
 	}

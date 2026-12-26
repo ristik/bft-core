@@ -260,7 +260,7 @@ with it.
 The staging runs the recovery the way the consensus manager performs it, with what the manager installs (handoff authority, control services, UTB
 binding, the verifier), and intentionally leaves out what only the real store can answer for: the durable UTB retention, the P85 record log (the staging
 store accepts appends without a log; the real store checks continuity, and EnsureRecordPrefix completes it before the head is installed), the control
-cuts, the profile pin of the real store, and the witnesses (the manager fetches those into the live store before it stages).
+cuts and the profile pin of the real store. The replay supplies temporary witnesses for each block it executes.
 */
 func ValidateRecoveryState(hashAlg crypto.Hash, state *abdrc.StateMsg, toRound uint64, orchestration Orchestration, local PersistentStore,
 	newVerifier func(*BlockStore) (IRChangeReqVerifier, error), log *slog.Logger, genesis GenesisPins, networkProfile ...uint64) error {

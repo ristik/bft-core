@@ -5,13 +5,14 @@ import (
 	"crypto/sha256"
 	"errors"
 
+	"github.com/libp2p/go-libp2p/core/peer"
+
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 )
 
-// fetchCheckpointFreeze is called after recovery staging authenticates the
-// checkpoint. The referenced bytes do not supply the checkpoint's control state.
-func (x *ConsensusManager) fetchCheckpointFreeze(ctx context.Context, head *abdrc.CommittedBlock) ([]byte, error) {
+// Only an authenticated checkpoint can promote its named companion.
+func (x *ConsensusManager) prepareFreeze(head *abdrc.CommittedBlock, order func([]peer.ID) []peer.ID) (func(context.Context) ([]byte, error), error) {
 	if head.Anchor != nil || head.Control == nil {
 		return nil, nil
 	}
@@ -32,11 +33,14 @@ func (x *ConsensusManager) fetchCheckpointFreeze(ctx context.Context, head *abdr
 	if x.witnesses == nil {
 		return nil, storage.ErrWitnessUnavailable
 	}
-	ctx, cancel := context.WithTimeout(ctx, outsideRoundFetchBudget)
-	defer cancel()
-	raw, err := x.fetchFromPeers(ctx, hash, x.witnessPeers(head.Block))
-	if err != nil || len(raw) == 0 || len(raw) > storage.MaxCandidateBytes || sha256.Sum256(raw) != hash {
-		return nil, errors.Join(storage.ErrWitnessUnavailable, err)
-	}
-	return raw, nil
+	peers := order(x.witnessPeers(head.Block))
+	return func(ctx context.Context) ([]byte, error) {
+		ctx, cancel := context.WithTimeout(ctx, outsideRoundFetchBudget)
+		defer cancel()
+		raw, err := x.fetchFromPeers(ctx, hash, peers)
+		if err != nil || len(raw) == 0 || len(raw) > storage.MaxCandidateBytes || sha256.Sum256(raw) != hash {
+			return nil, errors.Join(storage.ErrWitnessUnavailable, err)
+		}
+		return raw, nil
+	}, nil
 }

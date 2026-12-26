@@ -27,7 +27,9 @@ func TestCheckpointFreezeFetchRotatesTheFirstPeer(t *testing.T) {
 		return data, nil
 	}
 	for range 2 {
-		got, err := x.fetchCheckpointFreeze(t.Context(), head)
+		pull, err := x.prepareFreeze(head, func(ids []peer.ID) []peer.ID { return ids })
+		require.NoError(t, err)
+		got, err := pull(t.Context())
 		require.NoError(t, err)
 		require.Equal(t, data, got)
 	}
