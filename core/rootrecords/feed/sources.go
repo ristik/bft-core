@@ -3,6 +3,8 @@ package recordsfeed
 import (
 	"fmt"
 	"time"
+
+	"github.com/libp2p/go-libp2p/core/peer"
 )
 
 const (
