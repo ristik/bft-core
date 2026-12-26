@@ -299,19 +299,27 @@ func (s *Store) PrepareObservation(ctx context.Context, c Context, o rootinput.V
 	}
 }
 
-func (s *Store) prepareObservationMutation(i *durableImage, candidate *verifiedPair, out ObservationOutcome) (PreparedObservation, ObservationOutcome, error) {
+func advanceObservationControl(i *durableImage, candidate *verifiedPair) (controlWire, bool, error) {
 	if i.control.Revision == math.MaxUint64 {
-		return PreparedObservation{}, 0, fmt.Errorf("%w: revision overflow", ErrBounds)
+		return controlWire{}, false, fmt.Errorf("%w: revision overflow", ErrBounds)
 	}
-	cw := i.control
+	cw, first := i.control, false
 	cw.Revision++
 	cw.Observed = &candidate.wire
 	if candidate.observation.Class() != observation.OriginBootstrapV2 && cw.First == nil {
 		p := candidate.wire
-		cw.First = &p
+		cw.First, first = &p, true
 	}
 	if cw.First != nil && candidate.observation.Class() == observation.OriginBootstrapV2 {
-		return PreparedObservation{}, 0, fmt.Errorf("%w: bootstrap cannot replace ordinary progress", ErrConflict)
+		return controlWire{}, false, fmt.Errorf("%w: bootstrap cannot replace ordinary progress", ErrConflict)
+	}
+	return cw, first, nil
+}
+
+func (s *Store) prepareObservationMutation(i *durableImage, candidate *verifiedPair, out ObservationOutcome) (PreparedObservation, ObservationOutcome, error) {
+	cw, _, err := advanceObservationControl(i, candidate)
+	if err != nil {
+		return PreparedObservation{}, 0, err
 	}
 	payload, err := marshal(cw)
 	if err != nil {
@@ -417,7 +425,9 @@ func (s *Store) commitObservation(p PreparedObservation, page *pageTx) (rootinpu
 		return rootinput.VerifiedObservationV2{}, 0, err
 	}
 	if page != nil {
-		page.observe(pr.current, pr.next)
+		if err := page.observe(pr.current, pr.next); err != nil {
+			return rootinput.VerifiedObservationV2{}, 0, err
+		}
 	}
 	return pr.current.observation, pr.outcome, nil
 }

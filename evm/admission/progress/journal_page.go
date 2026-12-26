@@ -1,21 +1,17 @@
 package configuredprogress
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
 	"fmt"
 
-	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/evm/rootinput"
 	"github.com/unicitynetwork/bft-go-base/types"
 	bolt "go.etcd.io/bbolt"
 )
 
-// pageTx carries the one open Bolt transaction of a catch-up page. The existing
-// journal functions use it instead of opening their own transaction, so the
-// page applies exactly the same rules as the per-block path.
+// pageTx is the one Bolt transaction of a catch-up page. The existing journal
+// functions reuse it through the context, so the page applies the same rules.
 type pageTx struct {
 	tx    *bolt.Tx
 	b     *bolt.Bucket
@@ -56,18 +52,16 @@ func (s *Store) journalTxFor(page *pageTx, tx *bolt.Tx, b *bolt.Bucket) (*journa
 	return s.journalTx(tx, b)
 }
 
-func (p *pageTx) observe(pair *verifiedPair, nextControl []byte) {
-	cw := p.state.control
-	cw.Revision++
-	cw.Observed = &pair.wire
-	if pair.observation.Class() != observation.OriginBootstrapV2 && cw.First == nil {
-		w := pair.wire
-		cw.First = &w
+func (p *pageTx) observe(pair *verifiedPair, nextControl []byte) error {
+	cw, first, err := advanceObservationControl(p.state, pair)
+	if err != nil {
+		return err
+	}
+	p.state.control, p.state.controlRaw, p.state.observed = cw, nextControl, pair
+	if first {
 		p.state.first = pair
 	}
-	p.state.control = cw
-	p.state.controlRaw = nextControl
-	p.state.observed = pair
+	return nil
 }
 
 // FetchedJournalEntry is one certified block fetched by a catch-up page.
@@ -83,8 +77,7 @@ func FetchedEntryBytes(v JournalCandidate, resultUC *types.UnicityCertificate, r
 	if resultUC == nil || resultTR == nil || v.AuthorizingUC == nil || v.AuthorizingTR == nil {
 		return 0, ErrUntrusted
 	}
-	if len(v.Hash) != sha256.Size || len(v.StateRoot) != sha256.Size || len(v.ParentHash) != sha256.Size || len(v.ParentState) != sha256.Size ||
-		len(v.Raw) == 0 || len(v.Raw) > MaxCandidateBytes || v.Number == 0 || v.Round == 0 || v.Number != v.ParentNumber+1 {
+	if !validJournalCandidate(v) {
 		return 0, ErrBounds
 	}
 	u, t, err := pairBytes(v.AuthorizingUC, v.AuthorizingTR)
@@ -96,17 +89,13 @@ func FetchedEntryBytes(v JournalCandidate, resultUC *types.UnicityCertificate, r
 		return 0, err
 	}
 	var dd [32]byte
-	w := journalCandidateWire{Version: journalQualityVersion, Descriptor: dd[:], Status: 1, Round: v.Round, Number: v.Number, ParentNumber: v.ParentNumber,
-		Hash: v.Hash, StateRoot: v.StateRoot, ParentHash: v.ParentHash, ParentState: v.ParentState, Raw: v.Raw, BlockSize: v.BlockSize, StateSize: v.StateSize,
-		LocallyBuilt: v.LocallyBuilt, AuthorizingUC: u, AuthorizingTR: t, AuthorizingQuality: len(v.AuthorizingTR.QualityPair) != 0,
-		ResultingUC: ru, ResultingTR: rt, ResultingQuality: len(resultTR.QualityPair) != 0}
+	w := makeCandidateWire(dd, v, u, t, len(v.AuthorizingTR.QualityPair) != 0)
+	w.Status, w.ResultingUC, w.ResultingTR, w.ResultingQuality = 1, ru, rt, len(resultTR.QualityPair) != 0
 	raw, err := encodeCandidate(w)
 	if err != nil {
 		return 0, err
 	}
-	o := journalObservationWire{Version: journalQualityVersion, Descriptor: dd[:], Round: v.Round, RootRound: resultUC.GetRootRoundNumber(),
-		TargetHash: v.Hash, UC: ru, TR: rt, Quality: len(resultTR.QualityPair) != 0}
-	oraw, err := encodeObservation(o)
+	oraw, err := encodeObservation(makeObservationWire(dd, resultUC, ru, rt, len(resultTR.QualityPair) != 0))
 	if err != nil {
 		return 0, err
 	}
@@ -114,9 +103,8 @@ func FetchedEntryBytes(v JournalCandidate, resultUC *types.UnicityCertificate, r
 }
 
 // CommitFetchedPage applies PutHistoricalCertifiedJournalCandidate and the
-// observation admission (BackfillJournalObservation or PrepareObservation plus
-// CommitObservation) for every entry in one Bolt transaction. Either the whole
-// page is durable or none of it is.
+// observation admission for every entry in one Bolt transaction. Either the
+// whole page is durable or none of it is.
 func (s *Store) CommitFetchedPage(ctx context.Context, c Context, limits JournalLimits, entries []FetchedJournalEntry, advance bool) error {
 	if !s.journal {
 		return fmt.Errorf("%w: journal not enabled", ErrSettings)
@@ -131,7 +119,7 @@ func (s *Store) CommitFetchedPage(ctx context.Context, c Context, limits Journal
 	if err != nil {
 		return err
 	}
-	update := func(tx *bolt.Tx) error {
+	return s.updatePage(pageFrom(ctx), func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketName)
 		if !imageMatches(b, state.i) {
 			return ErrStale
@@ -152,23 +140,24 @@ func (s *Store) CommitFetchedPage(ctx context.Context, c Context, limits Journal
 			if err := s.PutHistoricalCertifiedJournalCandidate(pctx, c, limits, e.Candidate, e.ResultUC, e.ResultTR); err != nil {
 				return err
 			}
-			if advance {
-				o, err := rootinput.AuthenticateHistoricalObservationV2(pctx, c.Observation, e.ResultUC, e.ResultTR)
-				if err != nil {
+			if !advance {
+				if err := s.BackfillJournalObservation(pctx, c, limits, e.ResultUC, e.ResultTR); err != nil {
 					return err
 				}
-				prepared, _, err := s.PrepareObservation(pctx, c, o)
-				if err != nil {
-					return err
-				}
-				if _, _, err := s.commitObservation(prepared, page); err != nil {
-					return err
-				}
-			} else if err := s.BackfillJournalObservation(pctx, c, limits, e.ResultUC, e.ResultTR); err != nil {
+				continue
+			}
+			o, err := rootinput.AuthenticateHistoricalObservationV2(pctx, c.Observation, e.ResultUC, e.ResultTR)
+			if err != nil {
+				return err
+			}
+			prepared, _, err := s.PrepareObservation(pctx, c, o)
+			if err != nil {
+				return err
+			}
+			if _, _, err := s.commitObservation(prepared, page); err != nil {
 				return err
 			}
 		}
 		return nil
-	}
-	return s.updatePage(pageFrom(ctx), update)
+	})
 }

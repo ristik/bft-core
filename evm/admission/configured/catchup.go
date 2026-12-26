@@ -99,31 +99,26 @@ func (r *ExecutionRecovery) catchUpPage(ctx context.Context, after shardnode.Blo
 	}
 	entries = withinBytes(entries, r.limits().Bytes)
 	pageEntries := entries
-	entries, err = r.fitJournalBytes(entries, target)
-	if err != nil {
-		if !keepsPlan(ctx, err) {
-			catchUp.Drop()
-		}
-		return err
-	}
-	if len(entries) == 0 {
-		// The journal has no byte room for even the first block of the page:
-		// ask the frontier to free covered history, then try once more.
-		if r.ArchiveCatchUp != nil {
-			if advanceErr := r.ArchiveCatchUp.AdvanceFrontier(ctx, page); advanceErr != nil {
-				return r.catchUpWaiting(ctx, target, "waiting for journal bytes", advanceErr)
-			}
-		}
-		entries, err = r.fitJournalBytes(pageEntries, target)
+	for attempt := 0; ; attempt++ {
+		entries, err = r.fitJournalBytes(entries, target)
 		if err != nil {
 			if !keepsPlan(ctx, err) {
 				catchUp.Drop()
 			}
 			return err
 		}
-	}
-	if len(entries) == 0 {
-		return r.catchUpWaiting(ctx, target, "waiting for journal bytes", errors.New("the journal has no room for a page block"))
+		if len(entries) > 0 {
+			break
+		}
+		if attempt > 0 || r.ArchiveCatchUp == nil {
+			return r.catchUpWaiting(ctx, target, "waiting for journal bytes", errors.New("the journal has no room for a page block"))
+		}
+		// The journal has no byte room for the first block: ask the frontier
+		// to free covered history, then try once more.
+		if advanceErr := r.ArchiveCatchUp.AdvanceFrontier(ctx, page); advanceErr != nil {
+			return r.catchUpWaiting(ctx, target, "waiting for journal bytes", advanceErr)
+		}
+		entries = pageEntries
 	}
 	last := entries[len(entries)-1].Block
 	if prefetch, ok := catchUp.(interface {

@@ -104,6 +104,25 @@ type JournalCandidate struct {
 	AuthorizingUC                                 *types.UnicityCertificate
 	AuthorizingTR                                 *certification.TechnicalRecord
 }
+
+func makeCandidateWire(dd [32]byte, v JournalCandidate, aUC, aTR []byte, aq bool) journalCandidateWire {
+	return journalCandidateWire{Version: journalQualityVersion, Descriptor: dd[:], Round: v.Round, Number: v.Number, ParentNumber: v.ParentNumber,
+		Hash: bytes.Clone(v.Hash), StateRoot: bytes.Clone(v.StateRoot), ParentHash: bytes.Clone(v.ParentHash), ParentState: bytes.Clone(v.ParentState),
+		Raw: bytes.Clone(v.Raw), BlockSize: v.BlockSize, StateSize: v.StateSize, LocallyBuilt: v.LocallyBuilt,
+		AuthorizingUC: aUC, AuthorizingTR: aTR, AuthorizingQuality: aq}
+}
+
+func makeObservationWire(dd [32]byte, uc *types.UnicityCertificate, u, t []byte, quality bool) journalObservationWire {
+	ir := uc.InputRecord
+	return journalObservationWire{Version: journalQualityVersion, Descriptor: dd[:], Round: ir.RoundNumber, RootRound: uc.GetRootRoundNumber(),
+		TargetHash: bytes.Clone(ir.BlockHash), UC: u, TR: t, Quality: quality}
+}
+
+func validJournalCandidate(v JournalCandidate) bool {
+	return len(v.Hash) == sha256.Size && len(v.StateRoot) == sha256.Size && len(v.ParentHash) == sha256.Size && len(v.ParentState) == sha256.Size &&
+		len(v.Raw) != 0 && len(v.Raw) <= MaxCandidateBytes && v.Number != 0 && v.Round != 0 && v.Number == v.ParentNumber+1
+}
+
 type JournalEntry struct {
 	Candidate                            JournalCandidate
 	Certified                            bool
@@ -378,7 +397,7 @@ func (s *Store) putJournalCandidate(ctx context.Context, c Context, limits Journ
 	if err != nil {
 		return err
 	}
-	if len(v.Hash) != sha256.Size || len(v.StateRoot) != sha256.Size || len(v.ParentHash) != sha256.Size || len(v.ParentState) != sha256.Size || len(v.Raw) == 0 || len(v.Raw) > MaxCandidateBytes || v.Number == 0 || v.Round == 0 || v.Number != v.ParentNumber+1 {
+	if !validJournalCandidate(v) {
 		return ErrBounds
 	}
 	if v.AuthorizingUC == nil || v.AuthorizingTR == nil {
@@ -400,7 +419,7 @@ func (s *Store) putJournalCandidate(ctx context.Context, c Context, limits Journ
 	if err != nil {
 		return err
 	}
-	w := journalCandidateWire{Version: journalQualityVersion, Descriptor: state.i.descriptorDigest[:], Round: v.Round, Number: v.Number, ParentNumber: v.ParentNumber, Hash: bytes.Clone(v.Hash), StateRoot: bytes.Clone(v.StateRoot), ParentHash: bytes.Clone(v.ParentHash), ParentState: bytes.Clone(v.ParentState), Raw: bytes.Clone(v.Raw), BlockSize: v.BlockSize, StateSize: v.StateSize, LocallyBuilt: v.LocallyBuilt, AuthorizingUC: u, AuthorizingTR: t, AuthorizingQuality: len(v.AuthorizingTR.QualityPair) != 0}
+	w := makeCandidateWire(state.i.descriptorDigest, v, u, t, len(v.AuthorizingTR.QualityPair) != 0)
 	if resultUC != nil || resultTR != nil {
 		if !historical || resultUC == nil || resultTR == nil || resultUC.InputRecord == nil ||
 			resultUC.GetRoundNumber() != v.Round || resultUC.InputRecord.RoundNumber != v.Round ||
@@ -686,11 +705,10 @@ func (s *Store) appendJournalObservation(tx *bolt.Tx, pair *verifiedPair, dd [32
 		return err
 	}
 	ir := uc.InputRecord
-	target := bytes.Clone(ir.BlockHash)
-	if len(target) != 0 && len(target) != sha256.Size {
+	w := makeObservationWire(dd, uc, u, t, len(tr.QualityPair) != 0)
+	if len(w.TargetHash) != 0 && len(w.TargetHash) != sha256.Size {
 		return ErrUntrusted
 	}
-	w := journalObservationWire{Version: journalQualityVersion, Descriptor: dd[:], Round: ir.RoundNumber, RootRound: uc.GetRootRoundNumber(), TargetHash: target, UC: u, TR: t, Quality: len(tr.QualityPair) != 0}
 	key := journalEpochObservationKey(uc.GetRootEpoch(), w.RootRound, w.Round)
 	// A journal written before epoch-qualified keys may already hold this
 	// exact observation under the legacy coordinate.
@@ -713,8 +731,8 @@ func (s *Store) appendJournalObservation(tx *bolt.Tx, pair *verifiedPair, dd [32
 		}
 		return nil
 	}
-	if len(target) > 0 {
-		ck := journalCandidateKey(target)
+	if len(w.TargetHash) > 0 {
+		ck := journalCandidateKey(w.TargetHash)
 		if raw := b.Get(ck); raw != nil {
 			cw, e := decodeCandidate(raw)
 			if e != nil {
@@ -765,7 +783,7 @@ func (s *Store) appendJournalObservation(tx *bolt.Tx, pair *verifiedPair, dd [32
 		if e != nil {
 			return e
 		}
-		if superseded, e = evictSupersededObservations(b, jx, key, uc.GetRootEpoch(), w.RootRound, !w.Unresolved, target, irBytes); e != nil {
+		if superseded, e = evictSupersededObservations(b, jx, key, uc.GetRootEpoch(), w.RootRound, !w.Unresolved, w.TargetHash, irBytes); e != nil {
 			return e
 		}
 	}
@@ -902,7 +920,7 @@ func (s *Store) BackfillJournalObservation(ctx context.Context, c Context, limit
 				return err
 			}
 			if p := pageFrom(ctx); p != nil {
-				p.observe(pair, nextControl)
+				return p.observe(pair, nextControl)
 			}
 		}
 		return nil

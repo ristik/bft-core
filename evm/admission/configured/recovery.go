@@ -767,6 +767,9 @@ func (r *ExecutionRecovery) admitFetched(ctx context.Context, after shardnode.Bl
 	// verified before anything is written. Other recovery paths keep the per-block
 	// write order, and the live path is unchanged.
 	batch := source == "archive_catchup"
+	if batch {
+		enrichFetchedQuality(entries)
+	}
 	var fetched []configuredprogress.FetchedJournalEntry
 	for _, e := range entries {
 		if err := ctx.Err(); err != nil {
@@ -839,10 +842,25 @@ func (r *ExecutionRecovery) admitFetched(ctx context.Context, after shardnode.Bl
 	return nil
 }
 
-// fitJournalBytes cuts a page at the journal's remaining encoded byte budget
-// (#1867: a block body can be 8 MiB, so a count-only page can exceed the
-// journal's byte limit). It returns an empty slice when even the first entry
-// does not fit; the caller then asks the frontier for room.
+// enrichFetchedQuality fills a missing authorizing pair from the previous
+// entry's resulting record of the same certificate (a block can hold two records).
+func enrichFetchedQuality(entries []shardnode.JournalFetchEntry) {
+	for i := 1; i < len(entries); i++ {
+		prev, cur := entries[i-1], entries[i]
+		if len(cur.AuthorizingTR.QualityPair) != 0 || len(prev.ResultingTR.QualityPair) == 0 {
+			continue
+		}
+		a, errA := types.Cbor.Marshal(prev.ResultingUC)
+		b, errB := types.Cbor.Marshal(cur.AuthorizingUC)
+		if errA == nil && errB == nil && bytes.Equal(a, b) {
+			tr := *cur.AuthorizingTR
+			tr.QualityPair = bytes.Clone(prev.ResultingTR.QualityPair)
+			entries[i].AuthorizingTR = &tr
+		}
+	}
+}
+
+// fitJournalBytes cuts a page at the journal's remaining encoded byte budget (#1867).
 func (r *ExecutionRecovery) fitJournalBytes(entries []shardnode.JournalFetchEntry, target []byte) ([]shardnode.JournalFetchEntry, error) {
 	if r.JournalLimits.Bytes <= 0 || r.Store == nil {
 		return entries, nil
@@ -858,9 +876,7 @@ func (r *ExecutionRecovery) fitJournalBytes(entries []shardnode.JournalFetchEntr
 		candidate := configuredprogress.JournalCandidate{Round: e.Round, Number: b.Number, ParentNumber: b.Number - 1, Hash: b.Hash, StateRoot: b.StateRoot, ParentHash: b.ParentHash, ParentState: e.ParentState, Raw: b.Raw, BlockSize: b.BlockSize, StateSize: b.StateSize, AuthorizingUC: e.AuthorizingUC, AuthorizingTR: e.AuthorizingTR}
 		size, sizeErr := configuredprogress.FetchedEntryBytes(candidate, e.ResultingUC, e.ResultingTR)
 		if sizeErr != nil {
-			// A malformed entry is left for the page's normal verification,
-			// which classifies and refuses it (and keeps a canceled call's plan).
-			return entries, nil
+			return entries, nil // verification classifies malformed entries
 		}
 		if total+size > budget {
 			return entries[:i], nil
