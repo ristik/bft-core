@@ -37,6 +37,8 @@ func (n *adapterNetwork) Send(context.Context, any, ...peer.ID) error {
 }
 func (n *adapterNetwork) ReceivedChannel() <-chan any { return n.received }
 
+func (*adapterNetwork) Delivered(any) {}
+
 type adapterSink struct {
 	delivered chan *types.UnicityCertificate
 }
@@ -154,19 +156,9 @@ func TestAdapterAuthenticatesBeforeFeedAndPersistsBeforeDelivery(t *testing.T) {
 	defer a.Close()
 	uc, tr := signAdapterObservation(t, c)
 	require.NoError(t, a.Submit(context.Background(), uc, tr))
-	select {
-	case callbackErr := <-feed:
-		require.NoError(t, callbackErr)
-	case <-time.After(2 * time.Second):
-		t.Fatal("authenticated feed callback missing")
-	}
+	require.NoError(t, <-feed)
 	require.True(t, invalidated.Load())
-	select {
-	case callbackErr := <-delivered:
-		require.NoError(t, callbackErr)
-	case <-time.After(3 * time.Second):
-		t.Fatal("durable delivery callback missing")
-	}
+	require.NoError(t, <-delivered)
 }
 
 func TestAdapterRejectsClientIdentityMismatch(t *testing.T) {

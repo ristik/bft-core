@@ -144,7 +144,7 @@ func newExpectedLineage(v *FlatVerifier, evidence []byte) *expectedLineage {
 	d := sha256.Sum256(v.cfg.Bytes())
 	g := expectedCommit("GEN", v.deployment.Salt[:], d[:])
 	n := binary.BigEndian.AppendUint64(nil, uint64(len(evidence)))
-	s := expectedCommit("SESSION", []byte{1, 1}, g[:], d[:], v.cfg.Vault[:], v.deployment.Recovery[:],
+	s := expectedCommit("SESSION", evidence[4:6], g[:], d[:], v.cfg.Vault[:], v.deployment.Recovery[:],
 		v.deployment.Runtime[:], v.deployment.Pins[:], n, p[:])
 	return &expectedLineage{domain: d, session: s, pageRoot: p, runtimeAddress: v.deployment.Recovery,
 		state: FlatState{Phase: 1, LevelsLeft: binary.BigEndian.Uint64(evidence[6:14])},

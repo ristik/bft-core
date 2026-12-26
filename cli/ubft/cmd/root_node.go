@@ -1004,6 +1004,10 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 		}
 	}
 
+	validators := rootchain.NewShardValidators(cm.ShardValidators)
+	go validators.Follow(ctx)
+	libp2pPartitionNet.SetShardValidators(validators.Known)
+
 	node, err := rootchain.New(
 		host,
 		partitionNet,

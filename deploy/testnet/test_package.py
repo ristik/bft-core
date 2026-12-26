@@ -3444,7 +3444,7 @@ class NB2Release(unittest.TestCase):
                 'descriptors':{'semantic-profile':'0x'+'a9'*32},
                 'salt':'0x'+'a8'*32,'pins':'0x'+'a7'*32,'trustPin':'0x'+'99'*32}
         return gen,art,record
-    POOL_FLAGS=['--txpool.max-tx-gas=60000000','--txpool.max-tx-input-bytes=4194304']   # the B1 profile's ureth flags (ubft engine-api b1-profile)
+    POOL_FLAGS=['--txpool.max-tx-gas=60000000','--txpool.max-tx-input-bytes=3110912']   # the B1 profile's ureth flags (ubft engine-api b1-profile)
     URETH=['unicity-reth','node','--http',*POOL_FLAGS]
     def svc(self,entrypoint=None,**extra):
         """One execution-client service in generate.py's form (every key topology() writes), with ENTRYPOINT and EXTRA keys."""
@@ -3467,7 +3467,7 @@ class NB2Release(unittest.TestCase):
             gen, art, graph = self.generation(tmp)
             plan = json.loads((gen / 'manifest.json').read_text())['bridge_receipts']['native']
             r=self.build(gen, art, graph)
-        self.assertEqual(r['limits']['poolMaxTxInputBytes']['value'],4194304);self.assertEqual(r['limits']['poolMaxTxGas']['value'],60000000)
+        self.assertEqual(r['limits']['poolMaxTxInputBytes']['value'],3110912);self.assertEqual(r['limits']['poolMaxTxGas']['value'],60000000)
         self.assertIn('ureth1, ureth2, ureth3, ureth4',r['limits']['poolMaxTxInputBytes']['source'])
         self.assertEqual(r['pins'],{'gamma':'0x9301','build':'production','vaultRuntimeCodeHash':'0x'+'a1'*32,
                                     'executionGenesis':'0x'+'ab'*32,'vaultAddress':plan['addresses']['NativeBridgeVault11'],
@@ -3790,7 +3790,7 @@ class NB2Release(unittest.TestCase):
             'proof source ':dict(ureth4=u+['--prune.receipts.distance=64']),                                  # the NAME=VALUE form
             'max-tx-input-bytes':dict(ureth3=['unicity-reth','node','--http','--txpool.max-tx-gas=60000000']),           # no pool byte pin
             'below L_max':dict(ureth4=['unicity-reth','node','--http','--txpool.max-tx-gas=60000000','--txpool.max-tx-input-bytes=131072']),
-            'max-tx-gas':dict(ureth2=['unicity-reth','node','--http','--txpool.max-tx-gas=50000000','--txpool.max-tx-input-bytes=4194304']),
+            'max-tx-gas':dict(ureth2=['unicity-reth','node','--http','--txpool.max-tx-gas=50000000','--txpool.max-tx-input-bytes=3110912']),
             'no ureth4':dict(ureth4=None),                                                                    # a missing validator
             'differ':dict(ureth3=['unicity-reth','node','--http','--txpool.max-tx-gas=60000000','--txpool.max-tx-input-bytes=8388608']),
         }
@@ -3819,7 +3819,7 @@ class NB2Release(unittest.TestCase):
             # a joiner's execution client (ureth5, cloned by joiner.py) is a validator too: judged like the genesis ones
             with self.assertRaisesRegex(SystemExit,'ureth5 is not a full proof source'): self.build(*g,services={**self.services(),'ureth5':self.svc(u+['--unicity.no-proof-source'])})
             # ureth1 alone being healthy is not enough, and every validator healthy passes
-            self.assertEqual(self.build(*g)['limits']['poolMaxTxInputBytes']['value'],4194304)
+            self.assertEqual(self.build(*g)['limits']['poolMaxTxInputBytes']['value'],3110912)
     def write_compose(self,gen,base,joiner=None,restore=None):
         (gen/'compose.yaml').write_text(json.dumps({'services':base}))
         for name,doc in (('compose.joiner.json',joiner),('compose.joiner-restore.json',restore)):
@@ -3882,7 +3882,7 @@ class NB2Release(unittest.TestCase):
                     self.assertEqual(ep[4:6], ['unicity-reth', 'node'])
                 with patch.object(m, 'ARTIFACTS', art):
                     limits = m.admission(gen, manifest, self.IMAGE, services)
-                    self.assertEqual(limits[3:5], (4194304, 60000000))
+                    self.assertEqual(limits[3:5], (3110912, 60000000))
                     self.assertEqual(limits[-1], 'ureth1, ureth2, ureth3, ureth4, ureth5')
 
     @classmethod
@@ -4508,7 +4508,6 @@ class NB2DriverKeys(unittest.TestCase):
         pins = json.loads((m.REPO / 'deploy/testnet/pins.json').read_bytes())
         bft = (os.getenv('TN_PINNED_BFT', m.REPO), pins['bft'])
         ureth = (os.environ['TN_PINNED_URETH'], pins['ureth'])
-        historical = m.REPO / 'testvectors/nb2-continuation-v1.1-supplement/descriptors'
         manifest = {'artifacts': {'sources': {'bft': pins['bft'], 'ureth': pins['ureth']},
                                   'binary_sha256': {}, 'images': {}}}
         with tempfile.TemporaryDirectory() as tmp:
@@ -4518,8 +4517,8 @@ class NB2DriverKeys(unittest.TestCase):
             release = m.HERE
             for name, template, sections in (
                 ('cert-batch-v2', release / 'cert-batch-v2-tip.json', {'sources': ureth}),
-                ('rsmt-member-v1', historical / 'rsmt-member-v1.json', {'sources': ureth}),
-                ('execution', historical / 'execution.json', {'rules': ureth}),
+                ('rsmt-member-v1', release / 'rsmt-member-v1-tip.json', {'sources': ureth}),
+                ('execution', release / 'execution-tip.json', {'rules': ureth}),
                 ('primitive-vectors', release / 'primitive-vectors-tip.json', {'artifacts': bft}),
                 ('registry-layout', release / 'registry-layout-tip.json', {'sources': bft, 'native': ureth}),
                 ('semantic-profile', release / 'semantic-profile-tip.json', {}),

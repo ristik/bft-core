@@ -1,0 +1,9 @@
+{
+  "address": "0x0102",
+  "semantics": "RSMT_MEMBER_V1",
+  "sources": {
+    "crates/unicity/b1/src/lib.rs": "7d85e0d2e29c6da5dda617f35e7d73d81620bb261d72c382ee39c58e833d7971",
+    "crates/unicity/b1/src/rsmt.rs": "b945a2219a838db6dfbe759a00973809e949de188ff157b1e447adaf01b03452"
+  },
+  "ureth": "07ffe818a385d285bab22f70c24ef3b11b33dfde"
+}

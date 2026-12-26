@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/libp2p/go-libp2p/core/peer"
+
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/handshake"
 )
@@ -24,19 +26,46 @@ const (
 /*
 Logger (log) is assumed to already have node_id attribute added, won't be added by NW component!
 */
-// The ingress budget of block certification requests (#1032): bytes in flight and queued, over all peers and for one. One peer may have
-// one frame of the maximum size and some ordinary ones outstanding; the whole budget fits four maximum frames. A peer whose frames do
-// not fit is refused before its payload is read.
+// What may wait at a root, in bytes that have arrived. Every shard validator has places of its own, so the total follows the number of
+// validators; all other hosts share a small part of theirs. A place is never charged less than the least size, which bounds the messages.
 const (
-	BlockCertificationIngressBytes   = 4 * certification.MaxBlockCertificationRequestFrame
-	BlockCertificationIngressPerPeer = certification.MaxBlockCertificationRequestFrame + 8<<20
+	// requestBytesPerValidator holds the requests of a validator, proofs included, unless a proof is very large: 8 of 1 MiB.
+	requestBytesPerValidator = 8 << 20
+	// requestBytesShared is what the validators' larger requests share. No validator takes all of it (NewSharedBudget).
+	requestBytesShared = 4 * certification.MaxBlockCertificationRequestFrame
+	requestMinCharge   = 1 << 20
+	// requestBytesOthers is for hosts this root does not know as validators, 128 messages: a root can be behind with an assignment.
+	requestBytesOthers     = 8 << 20
+	requestMinChargeOthers = 64 << 10
+	// a validator has 4 handshakes waiting at most, all other hosts together 64
+	handshakesPerValidator = 4
+	handshakesOthers       = 64
+	// rootReceiveQueue is more than all these places for a thousand validators: the queue itself is not the limit
+	rootReceiveQueue = 16 << 10
 )
 
+// SetShardValidators names the hosts with places of their own on a root's network (NewLibP2PRootChainNetwork): the validators of the
+// shards, those of the next assignment included. It is asked for every frame, so it must be cheap and safe for concurrent use.
+func (n *LibP2PNetwork) SetShardValidators(known func(peer.ID) bool) { n.shardValidators.Store(&known) }
+
+func (n *LibP2PNetwork) isShardValidator(id peer.ID) bool {
+	f := n.shardValidators.Load()
+	return f != nil && (*f)(id)
+}
+
+// leastCharge is NewSharedBudget with a least size of a message.
+func leastCharge(shared, own, least int64) *IngressBudget {
+	b := NewSharedBudget(shared, own)
+	b.minCharge = least
+	return b
+}
+
 func NewLibP2PRootChainNetwork(self *Peer, capacity uint, sendCertificateTimeout time.Duration, obs Observability) (*LibP2PNetwork, error) {
-	n, err := NewLibP2PNetwork(self, capacity, obs)
+	n, err := NewLibP2PNetwork(self, max(capacity, rootReceiveQueue), obs)
 	if err != nil {
 		return nil, err
 	}
+	n.TrackOrigins() // the root node answers the host that sent a message
 
 	sendProtocolDescriptions := []SendProtocolDescription{
 		{ProtocolID: ProtocolUnicityCertificates, Timeout: sendCertificateTimeout, MsgType: certification.CertificationResponse{}},
@@ -52,12 +81,17 @@ func NewLibP2PRootChainNetwork(self *Peer, capacity uint, sendCertificateTimeout
 			ProtocolID:   ProtocolBlockCertification,
 			TypeFn:       func() any { return &certification.BlockCertificationRequest{} },
 			MaxFrameSize: certification.MaxBlockCertificationRequestFrame,
-			Ingress:      NewIngressBudget(BlockCertificationIngressBytes, BlockCertificationIngressPerPeer),
+			Ingress:      leastCharge(requestBytesShared, requestBytesPerValidator, requestMinCharge),
+			Known:        n.isShardValidator,
+			IngressOther: leastCharge(requestBytesOthers, 0, requestMinChargeOthers),
 		},
 		{
 			ProtocolID:   ProtocolHandshake,
 			TypeFn:       func() any { return &handshake.Handshake{} },
 			MaxFrameSize: handshake.MaxHandshakeFrame,
+			Ingress:      leastCharge(0, handshakesPerValidator*handshake.MaxHandshakeFrame, handshake.MaxHandshakeFrame),
+			Known:        n.isShardValidator,
+			IngressOther: leastCharge(handshakesOthers*handshake.MaxHandshakeFrame, 0, handshake.MaxHandshakeFrame),
 		},
 	}
 	if err = n.RegisterReceiveProtocols(receiveProtocolDescriptions); err != nil {

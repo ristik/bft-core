@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"slices"
 	"strconv"
 	"testing"
 
@@ -75,6 +76,44 @@ func TestSharedOrderVectors(t *testing.T) {
 				require.NotEqual(t, leader.NodeID, other.NodeID)
 			}
 		})
+	}
+}
+
+func TestPassedOverVectors(t *testing.T) {
+	var vectors struct {
+		PassedOver []struct {
+			Partition               types.PartitionID
+			Shard, Epoch, Start     string
+			Seats, Without, Leaders []string
+		}
+	}
+	raw, err := os.ReadFile("testdata/vectors.json")
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(raw, &vectors))
+	require.NotEmpty(t, vectors.PassedOver)
+	for _, v := range vectors.PassedOver {
+		var shard types.ShardID
+		require.NoError(t, shard.UnmarshalText([]byte("0x"+v.Shard)))
+		epoch, err := strconv.ParseUint(v.Epoch, 10, 64)
+		require.NoError(t, err)
+		start, err := strconv.ParseUint(v.Start, 10, 64)
+		require.NoError(t, err)
+		order, err := New(v.Partition, shard, epoch, seatsOf(t, v.Seats))
+		require.NoError(t, err)
+		without := func(id uint64) bool { return slices.Contains(v.Without, fmt.Sprintf("%016x", id)) }
+		for i, want := range v.Leaders {
+			seat, err := order.AtRoundWithout(start, start+uint64(i), without)
+			require.NoError(t, err)
+			require.Equal(t, want, fmt.Sprintf("%016x", seat.ID))
+			own, err := order.AtRound(start, start+uint64(i))
+			require.NoError(t, err)
+			if !without(own.ID) {
+				require.Equal(t, own, seat, "a healthy seat keeps its turn")
+			}
+			require.Equal(t, own, order.LeaderWithout(uint64(i), func(uint64) bool { return true }))
+		}
+		_, err = order.AtRoundWithout(start, start-1, without)
+		require.ErrorIs(t, err, ErrOrder)
 	}
 }
 

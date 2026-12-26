@@ -4,13 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	"github.com/unicitynetwork/bft-core/core/logger"
+	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/core/steptrace"
 	"github.com/unicitynetwork/bft-core/monitoring"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -163,6 +166,10 @@ type errEpochSwitch struct {
 	captured         CapturedActivation
 	started          time.Time
 	checkpointBefore checkpointJumpPosition
+	trace            *steptrace.Trace
+	endStopWorker    func() // from the barrier until Run has the stopped worker
+	unfinishedSends  int    // proposals still being sent when the barrier went up, which stopping the worker cancels
+	oldestSend       time.Duration
 }
 
 func (e *errEpochSwitch) Error() string {
@@ -331,7 +338,14 @@ func (x *ConsensusManager) checkEpochSwitch(ctx context.Context) error {
 	}
 	target := installed + 1
 	x.reconsiderSwitch(target)
+	if x.handover.final.IsZero() {
+		x.handover.final = time.Now() // the switch has been due since here: an endorsement or a peer's activation may still be awaited
+		x.noteEndorsementRetained()   // a state replay commits without passing noteHandoffFinal
+	}
+	trace := steptrace.Start("epochSwitch", x.handover.final)
+	endCapture := trace.Phase("captureActivation")
 	captured, err := x.switcher.Capture(ctx, target)
+	endCapture()
 	if errors.Is(err, handoff.ErrNotEndorsed) {
 		x.switchCheckedRound = 0
 		x.awaitEndorsement(ctx, target, time.Now())
@@ -356,6 +370,8 @@ func (x *ConsensusManager) checkEpochSwitch(ctx context.Context) error {
 		return nil
 	}
 	x.logRole(ctx, installed, target, captured.Members())
+	x.step = trace
+	defer func() { x.step = nil }()
 	return x.enterSwitching(installed, target, record.ID(), captured)
 }
 
@@ -419,12 +435,16 @@ func (x *ConsensusManager) acquirer() EpochAcquirer {
 // new generation, which refuses every signature (signingFence), every operator entry point and every completion of work started before
 // it. The barrier is held until the successor is published or the switch faults.
 func (x *ConsensusManager) enterSwitching(from, to uint64, id []byte, captured CapturedActivation) error {
+	trace := x.step
 	// This is the serialized consensus path. Read the old store before
 	// taking the operator barrier and report any read error after publication.
 	checkpointBefore := x.checkpointJumpPosition()
 	started := time.Now()
+	unfinished, oldest := x.sends.atSwitch()
 	x.stopAcquire() // a fetch in flight is of the context being left
+	endLock := trace.Phase("operatorLock")
 	x.ctxMu.Lock()
+	endLock()
 	if x.frontier != nil {
 		x.frontier.eligible.Store(false)
 	}
@@ -432,23 +452,39 @@ func (x *ConsensusManager) enterSwitching(from, to uint64, id []byte, captured C
 	x.switchCtx.Store(&switchContext{SwitchState: SwitchState{Phase: SwitchSwitching, Epoch: from, Target: to, Activation: id, Generation: gen},
 		done: make(chan struct{})})
 	x.log.Info("switching epoch in process at the committed activation", "epoch", from, "target", to, "activation", fmt.Sprintf("%X", id), monitoring.Event(monitoring.EvRootEpochSwitch))
-	return &errEpochSwitch{from: from, to: to, activation: id, captured: captured, started: started, checkpointBefore: checkpointBefore}
+	return &errEpochSwitch{from: from, to: to, activation: id, captured: captured, started: started, checkpointBefore: checkpointBefore,
+		trace: trace, endStopWorker: trace.Phase("stopWorker"), unfinishedSends: unfinished, oldestSend: oldest}
 }
 
 // switchEpoch replaces the stopped worker's context with the successor's. It runs on Run's goroutine with the worker stopped and the
 // barrier held; it returns with the barrier released, the successor published, or an error after which the process must exit.
 func (x *ConsensusManager) switchEpoch(ctx context.Context, sw *errEpochSwitch) (err error) {
+	if sw.endStopWorker != nil {
+		sw.endStopWorker()
+	}
+	x.step = sw.trace
 	defer func() {
 		if err != nil {
 			x.faultSwitch(sw, err)
 		}
+		attrs := append([]slog.Attr{slog.Uint64("epoch", sw.to), slog.Bool("failed", err != nil)}, x.handover.attrs(sw.started)...)
+		attrs = append(attrs, slog.Int("unfinishedProposalSends", sw.unfinishedSends), slog.Int64("oldestProposalSendMs", sw.oldestSend.Milliseconds()),
+			slog.Int("cancelledProposalSends", x.sends.cancelledSinceSwitch()))
+		x.step, x.handover = nil, handoverMarks{}
+		sw.trace.Log(ctx, x.log, attrs...)
 	}()
 	// the fence of the activation schedule, before the successor is installed: an epoch >= E of a rule this binary lacks is never entered
 	if err := x.upgradeFence(sw.to); err != nil {
 		return fmt.Errorf("epoch %d: %w", sw.to, err)
 	}
+	endReset := sw.trace.Phase("reset")
+	heard := x.closeLeaderActivity()
 	x.resetVolatile()
-	if err := sw.captured.Install(ctx); err != nil {
+	endReset()
+	endInstall := sw.trace.Phase("install")
+	err = sw.captured.Install(steptrace.With(ctx, sw.trace))
+	endInstall()
+	if err != nil {
 		return fmt.Errorf("in-process install of epoch %d: %w", sw.to, err)
 	}
 	if got := x.InstalledRootEpoch(); got != sw.to || x.epochAnchor == nil || x.epochAnchor.Epoch != sw.to {
@@ -456,20 +492,27 @@ func (x *ConsensusManager) switchEpoch(ctx context.Context, sw *errEpochSwitch) 
 	}
 	// the successor's pacemaker, trust base and leader are restored while still fenced, so the published context is a started one; its
 	// first proposal, the parked messages and the loop follow the publication (runWorker)
-	if err := x.startContext(ctx); err != nil {
+	endStart := sw.trace.Phase("startEpoch")
+	err = x.startContext(ctx)
+	endStart()
+	if err != nil {
 		return fmt.Errorf("starting epoch %d: %w", sw.to, err)
 	}
+	x.carryLeaderActivity(heard)
 	phase := SwitchRunning
 	if x.safety.member(sw.to) != nil {
 		phase = SwitchFollowing
 	}
+	endPublish := sw.trace.Phase("publish")
 	x.publishSwitch(sw, phase)
+	endPublish()
 	x.logCheckpointJump(ctx, sw.checkpointBefore)
 	return nil
 }
 
 // resetVolatile returns every piece of the worker's volatile state to what NewConsensusManager leaves in it, so that the successor is
-// started from durable state alone, as a restarted process is. The fields the install itself replaces (trust base, leader policy,
+// started from durable state alone, as a restarted process is. The one exception is this root's own knowledge of silent members, which
+// switchEpoch gives to the started successor (carryLeaderActivity). The fields the install itself replaces (trust base, leader policy,
 // request verifier, T2 timeouts, anchor, handoff plans, retained requests) are replaced by it; switchFieldClasses lists every field.
 func (x *ConsensusManager) resetVolatile() {
 	x.pacemaker.Quiesce()
@@ -478,6 +521,8 @@ func (x *ConsensusManager) resetVolatile() {
 	default:
 	}
 	x.voteBuffer = make(map[string]*abdrc.VoteMsg)
+	x.voteVariants = nil
+	x.links = nil // the successor's loop starts its own
 	x.recovery.Clear()
 	x.lockCerts = nil
 	x.irReqBuffer = NewIrReqBuffer(x.log, x.params.NetworkProfileVersion)
@@ -583,9 +628,10 @@ type MessageOrigins interface {
 
 // messageOrigin is the authenticated origin of a received message; known is false when the network does not tell it.
 type messageOrigin struct {
-	from  peer.ID
-	size  uint64
-	known bool
+	from    peer.ID
+	size    uint64
+	known   bool
+	arrived time.Time // zero when the network does not tell
 }
 
 // names refuses a request that names another node than the one that sent it: the answer would go to a node that did not ask.
@@ -599,6 +645,12 @@ func (o messageOrigin) names(node string) error {
 func (x *ConsensusManager) takeOrigin(msg any) messageOrigin {
 	if x.origins == nil {
 		return messageOrigin{}
+	}
+	if timed, ok := x.origins.(interface {
+		TakeOriginAt(any) (network.MessageOrigin, bool)
+	}); ok {
+		o, known := timed.TakeOriginAt(msg)
+		return messageOrigin{from: o.Peer, size: o.Size, known: known, arrived: o.At}
 	}
 	from, size, ok := x.origins.TakeOrigin(msg)
 	return messageOrigin{from: from, size: size, known: ok}
@@ -711,24 +763,22 @@ func (x *ConsensusManager) dropFuture() { x.future = futureMessages{} }
 
 // replayFuture hands the parked messages of the now installed epoch to the ordinary handlers, once, and drops the rest.
 func (x *ConsensusManager) replayFuture(ctx context.Context) {
-	for _, msg := range x.replayable(time.Now()) {
-		if err := x.handleRootNetMsg(ctx, msg); err != nil {
-			x.log.DebugContext(ctx, fmt.Sprintf("replaying a %T parked before the switch", msg), logger.Error(err))
+	for _, p := range x.replayable(time.Now()) {
+		x.waited = time.Since(p.at) // queued since it was parked
+		if err := x.handleRootNetMsg(ctx, p.msg); err != nil {
+			x.log.DebugContext(ctx, fmt.Sprintf("replaying a %T parked before the switch", p.msg), logger.Error(err))
 		}
+		x.waited = 0
 	}
 }
 
 // replayable takes the parked messages to replay: those of the installed epoch still within their lifetime. Nothing stays parked.
-func (x *ConsensusManager) replayable(now time.Time) []any {
+func (x *ConsensusManager) replayable(now time.Time) []parkedMessage {
 	x.future.expire(now) // nothing older than its lifetime is handled
 	f := x.future
 	x.future = futureMessages{}
 	if f.epoch == 0 || f.epoch != x.InstalledRootEpoch() {
 		return nil
 	}
-	out := make([]any, 0, len(f.items))
-	for _, m := range f.items {
-		out = append(out, m.msg)
-	}
-	return out
+	return f.items
 }

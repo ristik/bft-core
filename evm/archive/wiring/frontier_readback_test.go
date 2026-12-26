@@ -31,6 +31,7 @@ type readBackFixture struct {
 	stores    []*archive.Store
 	local     *archive.Store
 	top       shardnode.BlockRef
+	simulated *atomic.Int64
 }
 
 func newReadBackFixture(t *testing.T, n int, rtt time.Duration, public bool, lacking int) *readBackFixture {
@@ -40,7 +41,7 @@ func newReadBackFixture(t *testing.T, n int, rtt time.Duration, public bool, lac
 	sender := testpeer.CreatePeer(t, testpeer.CreatePeerConfiguration(t))
 	local, err := archive.Open(t.TempDir())
 	require.NoError(t, err)
-	x := &readBackFixture{f: f, local: local, exchanges: new(atomic.Int64)}
+	x := &readBackFixture{f: f, local: local, exchanges: new(atomic.Int64), simulated: new(atomic.Int64)}
 	authorized := []peer.ID{sender.ID()}
 	if public {
 		authorized = []peer.ID{"validator"}
@@ -69,7 +70,7 @@ func newReadBackFixture(t *testing.T, n int, rtt time.Duration, public bool, lac
 		}
 		x.top = shardnode.BlockRef{Number: e.Candidate.Number, Hash: e.Candidate.Hash, StateRoot: e.Candidate.StateRoot}
 	}
-	x.host, err = NewPeerGatedHost(latencyHost{EvidenceHost: sender, rtt: rtt, exchanges: x.exchanges}, DefaultLimits().PerPeer)
+	x.host, err = NewPeerGatedHost(latencyHost{EvidenceHost: sender, rtt: rtt, exchanges: x.exchanges, simulated: x.simulated}, DefaultLimits().PerPeer)
 	require.NoError(t, err)
 	return x
 }
@@ -109,13 +110,16 @@ func TestFrontierAdvanceReadsBackInChainReads(t *testing.T) {
 	cache := new(ReadBackCache)
 	w := x.worker(t, cache)
 	started := time.Now()
+	linkBefore := x.simulated.Load()
 	x.cover(t, w, page)
 	took := time.Since(started)
+	link := time.Duration(x.simulated.Load() - linkBefore)
 	advances := blocks / page
 	// per advance: one chain read from each of the two acknowledging replicas, and the journal's check of the anchor's two copies
 	require.LessOrEqual(t, x.exchanges.Load(), int64(advances*(2+2)), "chain reads, not one exchange per block and replica")
-	t.Logf("%d blocks covered at 50 ms RTT in %s, %d exchanges", blocks, took, x.exchanges.Load())
-	require.Less(t, took, 5*time.Second, "single reads took four exchanges per block: over 50 s")
+	t.Logf("%d blocks covered at 50 ms RTT in %s (simulated link %s on this machine), %d exchanges", blocks, took, link, x.exchanges.Load())
+	// Count the link delays the test injected, not the machine's CPU time: single reads spent four exchanges per block and over 50 s on the simulated link.
+	require.Less(t, link, 5*time.Second, "single reads took four exchanges per block: over 50 s of link delay")
 	cache.mu.Lock()
 	require.Empty(t, cache.seen, "an advance's read-backs do not outlive it")
 	cache.mu.Unlock()

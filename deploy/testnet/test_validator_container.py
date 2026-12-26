@@ -966,22 +966,27 @@ class CheckpointContainer(unittest.TestCase):
                     with self.assertRaises(BlockingIOError), validator.lock('.tx.lock'):
                         self.fail('the in-flight claim lock was released')
 
-            with patch.multiple(validator, HOME=home, CONFIG=config), \
-                 patch.object(validator, 'bootstrap'), patch.object(validator, 'require_checkpoint_signer_history', return_value='3'*64), \
-                 patch.object(validator, 'rpc', return_value='0x3'), patch.object(validator, 'ureth_command', return_value=['ureth']), \
-                 patch.object(validator, 'root_command', return_value=['ubft', 'root-node']), \
-                 patch.object(validator, 'shard_command', side_effect=lambda n,p,k,checkpoint_voter=False:
-                              ['voting-shard' if checkpoint_voter else 'follower-shard']), \
-                 patch.object(validator, 'link_authority'), patch.object(validator, 'checkpoint_scope', return_value=scope), \
-                 patch.object(validator, 'authority_status', return_value={'rootEpoch': 2}), \
-                 patch.object(validator, 'sync_checkpoint_authority', return_value={'retired': False}), \
-                 patch.object(validator, 'checkpoint_duty_status', return_value=scope), \
-                 patch.object(validator, 'live_checkpoint_duty', return_value=scope) as admitted, \
-                 patch.object(validator, 'serve_checkpoint_duty', return_value=(Mock(), Mock())), \
-                 patch.object(validator, 'HTTPServer', return_value=MagicMock()), \
-                 patch.object(validator.threading, 'Thread', side_effect=participant), \
-                 patch.object(validator.subprocess, 'Popen', side_effect=process), patch.object(validator.signal, 'signal'), \
-                 patch.object(validator.os, 'execv', side_effect=Restarted) as restart:
+            patches = [
+                patch.multiple(validator, HOME=home, CONFIG=config),
+                patch.object(validator, 'bootstrap'), patch.object(validator, 'require_checkpoint_signer_history', return_value='3'*64),
+                patch.object(validator, 'rpc', return_value='0x3'), patch.object(validator, 'ureth_command', return_value=['ureth']),
+                patch.object(validator, 'root_command', return_value=['ubft', 'root-node']),
+                patch.object(validator, 'shard_command', side_effect=lambda n,p,k,checkpoint_voter=False:
+                             ['voting-shard' if checkpoint_voter else 'follower-shard']),
+                patch.object(validator, 'link_authority'), patch.object(validator, 'checkpoint_scope', return_value=scope),
+                patch.object(validator, 'authority_status', return_value={'rootEpoch': 2}),
+                patch.object(validator, 'sync_checkpoint_authority', return_value={'retired': False}),
+                patch.object(validator, 'checkpoint_duty_status', return_value=scope),
+                patch.object(validator, 'serve_checkpoint_duty', return_value=(Mock(), Mock())),
+                patch.object(validator, 'HTTPServer', return_value=MagicMock()),
+                patch.object(validator.threading, 'Thread', side_effect=participant),
+                patch.object(validator.subprocess, 'Popen', side_effect=process), patch.object(validator.signal, 'signal'),
+            ]
+            with contextlib.ExitStack() as stack:
+                for override in patches:
+                    stack.enter_context(override)
+                admitted = stack.enter_context(patch.object(validator, 'live_checkpoint_duty', return_value=scope))
+                restart = stack.enter_context(patch.object(validator.os, 'execv', side_effect=Restarted))
                 restart_during_claim()
                 restart.assert_called_once_with(validator.sys.executable, [validator.sys.executable, *validator.sys.argv])
                 admitted.assert_called_once()

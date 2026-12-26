@@ -261,6 +261,12 @@ func (g *ShardGate) SendCertificationResponse(ctx context.Context, cr *certifica
 	return first
 }
 
+// ConnectedTo is the wrapped network's answer; one that does not know its connections counts every peer as connected.
+func (g *ShardGate) ConnectedTo(id peer.ID) bool {
+	inner, ok := g.inner.(interface{ ConnectedTo(peer.ID) bool })
+	return !ok || inner.ConnectedTo(id)
+}
+
 // ReceivedChannel forwards what the partition network received through the inbound rules: passed messages in their order, held ones on
 // release, dropped ones never.
 func (g *ShardGate) ReceivedChannel() <-chan any {
@@ -278,6 +284,9 @@ func (g *ShardGate) ReceivedChannel() <-chan any {
 						action := g.decide(In, msg, "", d, d.node)
 						g.mu.Unlock()
 						if action != Pass {
+							if action == Drop {
+								g.TakeOrigin(msg) // nobody asks for it any more
+							}
 							continue
 						}
 					}
@@ -293,6 +302,24 @@ func (g *ShardGate) ReceivedChannel() <-chan any {
 		}()
 	})
 	return g.recv
+}
+
+// TakeOrigin returns the sender of a message the wrapped network received; a network that does not know its senders names none.
+func (g *ShardGate) TakeOrigin(msg any) (peer.ID, uint64, bool) {
+	inner, ok := g.inner.(interface {
+		TakeOrigin(any) (peer.ID, uint64, bool)
+	})
+	if !ok {
+		return "", 0, false
+	}
+	return inner.TakeOrigin(msg)
+}
+
+// TrackOrigins is for the root consensus network; the partition network tracks its senders from the start.
+func (g *ShardGate) TrackOrigins() {
+	if inner, ok := g.inner.(interface{ TrackOrigins() }); ok {
+		inner.TrackOrigins()
+	}
 }
 
 // Close stops the receive forwarder; held messages are discarded (a closed gate is a stopped node).

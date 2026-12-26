@@ -23,6 +23,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
+	"github.com/unicitynetwork/bft-core/core/steptrace"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -423,6 +424,7 @@ func (r *Runtime) Authenticate(b Bundle) error {
 // carries every participant to completion in the section 4 order. It returns nil only after the completion marker is durable and
 // the epoch is admitted.
 func (r *Runtime) Activate(ctx context.Context, b Bundle) error {
+	defer steptrace.From(ctx).Phase("activationCheck")() // the lock, the decoding and the proof; the journal's phases are not counted in it
 	return r.admitBundle(b, func(claim q3format.Claim, raw []byte) error {
 		if err := r.journal.Install(ctx, claim, raw); err != nil {
 			return err

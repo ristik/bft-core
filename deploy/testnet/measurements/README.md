@@ -35,6 +35,20 @@ The separate 16-seat governed replay used contracts
 `674d2143835ae182a70ed5e39b9ff78407bf4312`. The tag preserves the
 same production contract sources and the same ureth tree.
 
+## Block-hash history in the SealRegistry
+
+The package pairs contracts `a74b54d68d3d119fc5a9aaa9414fb0714c620900`
+with ureth `07ffe818a385d285bab22f70c24ef3b11b33dfde`. The governed
+SealRegistry is now
+`0x0907f0e1f8657d243b055053d2200fd3703cb450900f9cbffe15ab32b3653257`.
+Every `open` also stores the parent block's hash, so the allowance beside
+the entries' own writes is 1,350,000 + 300,000 for each epoch an update
+can install. With two epochs the governed envelope needs 251,252,168 gas,
+so 256,000,000 stays. The validator registry contracts and the hook
+fixtures did not change, so the table below still applies. Both issuer
+measurements still apply: a certificate batch without the new flag runs
+and costs as before. Use a fresh genesis.
+
 ## Counted members in service evidence
 
 The package pairs contracts `39eba7fb235c0d7fa5590c571d3aa58bf16c5f2e`

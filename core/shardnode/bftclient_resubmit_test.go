@@ -45,6 +45,8 @@ func (n *swallowingNet) sentWire() [][]byte {
 
 func (n *swallowingNet) ReceivedChannel() <-chan any { return nil }
 
+func (*swallowingNet) Delivered(any) {}
+
 func (n *swallowingNet) sent() []*certification.BlockCertificationRequest {
 	n.mu.Lock()
 	defer n.mu.Unlock()

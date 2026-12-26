@@ -34,10 +34,10 @@ func CompilerHash() [32]byte {
 //go:embed quality-seal-registry.json
 var qualityArtifact []byte
 
-// QualityCodeHashHex identifies the governed SealRegistry with a mandatory gate receipt.
-const QualityCodeHashHex = "0x428192412625b96143d970fe0f75ebdd4fd8d46332ad7523d77569c261dea47a"
+// QualityCodeHashHex identifies the governed SealRegistry with a mandatory gate receipt and the block-hash history.
+const QualityCodeHashHex = "0x0907f0e1f8657d243b055053d2200fd3703cb450900f9cbffe15ab32b3653257"
 
-const QualitySource = "ristik/unicity-pos-contracts@c58596c376250518e2797b60c2e08b3bfe57bb5a:artifacts/seal-registry.json"
+const QualitySource = "ristik/unicity-pos-contracts@a74b54d68d3d119fc5a9aaa9414fb0714c620900:artifacts/seal-registry.json"
 
 // SourceFor identifies the immutable compiler artifact selected by the profile.
 func SourceFor(hash [32]byte) (string, error) {
@@ -56,14 +56,14 @@ func Runtime() ([]byte, error) { return RuntimeFor(common.HexToHash(CodeHashHex)
 // RuntimeFor accepts only the two reviewed compiler artifacts. The shard's
 // authenticated profile selects the layout, never a caller-provided bytecode file.
 func RuntimeFor(hash [32]byte) ([]byte, error) {
-	raw, digest := artifact, "df52dd8c34fb938a7ff9040f51f0107b2ead35748bef5fe73ad4fb83abedfff4"
+	raw, digest, selector := artifact, "df52dd8c34fb938a7ff9040f51f0107b2ead35748bef5fe73ad4fb83abedfff4", "0x724236c0"
 	source, err := SourceFor(hash)
 	if err != nil {
 		return nil, err
 	}
 	quality := source == QualitySource
 	if quality {
-		raw, digest = qualityArtifact, "de5eb4223957ad1ac0a14b126375f5dfdc05ebcf9e78c8eacd995ea9b9eff189"
+		raw, digest, selector = qualityArtifact, "1720257ad7ec0132eb7d701fa9d1fd2ac166d6b90382644c2061021eda405848", "0xc9e67fac"
 	}
 	sum := sha256.Sum256(raw)
 	if hex.EncodeToString(sum[:]) != digest {
@@ -79,7 +79,7 @@ func RuntimeFor(hash [32]byte) ([]byte, error) {
 			Key  common.Hash
 		}
 	}
-	if json.Unmarshal(raw, &a) != nil || a.Profile != "sealRegistry" || a.CodeHash != hash || crypto.Keccak256Hash(a.RuntimeBytecode) != a.CodeHash || a.OpenSelector != "0x724236c0" {
+	if json.Unmarshal(raw, &a) != nil || a.Profile != "sealRegistry" || a.CodeHash != hash || crypto.Keccak256Hash(a.RuntimeBytecode) != a.CodeHash || a.OpenSelector != selector {
 		return nil, ErrArtifact
 	}
 	names := append(b1state.OperationalSlots(), b1state.RecordSlots()...)
@@ -87,6 +87,9 @@ func RuntimeFor(hash [32]byte) ([]byte, error) {
 		names = append(names, "quality.receipt")
 	}
 	names = append(names, "b1.network", "b1.format", "b1.profileHash", "b1.initialized", "b1.genesisEpoch", "b1.importedTipEpoch", "b1.originReady")
+	if quality {
+		names = append(names, "history.count")
+	}
 	if len(names) != len(a.SlotKeys) {
 		return nil, ErrArtifact
 	}
@@ -103,13 +106,22 @@ func RuntimeFor(hash [32]byte) ([]byte, error) {
 // under the real client.
 func MinRestGas(b uint64) uint64 { return 1_150_000 + 250_000*b }
 
+// MinRestGasFor is MinRestGas of the given runtime. The governed one also appends the parent block's hash to its history in every
+// open, and stores the history's root and count under each imported epoch.
+func MinRestGasFor(runtime [32]byte, b uint64) uint64 {
+	if runtime == common.HexToHash(QualityCodeHashHex) {
+		return 1_350_000 + 300_000*b
+	}
+	return MinRestGas(b)
+}
+
 // ValidateProfile enforces the measured envelope, independently of caller-supplied pins.
 func ValidateProfile(p b1state.Profile) error {
 	if err := p.Validate(); err != nil {
 		return err
 	}
 	k, _, _, _ := p.Bounds()
-	if k > MaxMeasuredEpochs || p.CompilerHash != CompilerHash() || p.RestGas < MinRestGas(p.MaxEpochsPerUpdate) {
+	if k > MaxMeasuredEpochs || p.CompilerHash != CompilerHash() || p.RestGas < MinRestGasFor(p.RuntimeHash, p.MaxEpochsPerUpdate) {
 		return ErrArtifact
 	}
 	if p.RuntimeHash == common.HexToHash(QualityCodeHashHex) && (p.SystemGas != b1state.GovernedSystemGas || p.HRecords != 16 || p.HookRecordGas != b1state.GovernedRecordGas || p.ElectGas != b1state.GovernedElectGas) {

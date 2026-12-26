@@ -657,6 +657,14 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 		if err = si.nextRound(req); err != nil {
 			return nil, fmt.Errorf("updating shard info for the next round: %w", err)
 		}
+		if quality != nil && quality.key == shardKey {
+			if err = si.authorizeEVMLeader(quality.state); err != nil {
+				return nil, fmt.Errorf("selecting the next EVM leader: %w", err)
+			}
+			if owner, err := si.selectLeader(si.TR.Round); err == nil && owner != si.TR.Leader {
+				log.Info(fmt.Sprintf("EVM round %d: validator %s is passed over, %s leads", si.TR.Round, owner, si.TR.Leader))
+			}
+		}
 
 		nextShardState.Changed[shardKey] = struct{}{}
 	}

@@ -39,6 +39,7 @@ type RootPartitionNet interface {
 	Send(ctx context.Context, msg any, receivers ...peer.ID) error
 	SendCertificationResponse(ctx context.Context, cr *certification.CertificationResponse, receivers ...peer.ID) error
 	ReceivedChannel() <-chan any
+	TakeOrigin(msg any) (from peer.ID, size uint64, ok bool)
 }
 
 // tappedNet is the production consensus network. Send also shows the message to the trace; receiving is the production queue itself.
@@ -170,6 +171,7 @@ func (x *liveTransport) addShards(f *q3fixture.Fixture) {
 				case <-ctx.Done():
 					return
 				case msg := <-n.ReceivedChannel():
+					n.Delivered(msg)
 					x.receive(id, msg)
 				}
 			}

@@ -133,26 +133,31 @@ const (
 // It returns output and gas, or a halt consuming all forwarded gas. An infrastructure failure returns ErrInfrastructure with no
 // EVM result (used=0). st may be nil for OpMember.
 func Run(op Op, in []byte, st State, pins Pins, gas uint64) (out []byte, used uint64, err error) {
+	return RunWith(op, in, st, pins, gas, Standard)
+}
+
+// RunWith is Run under explicit aggregate limits of CERT_BATCH_V2.
+func RunWith(op Op, in []byte, st State, pins Pins, gas uint64, lim Limits) (out []byte, used uint64, err error) {
 	switch op {
 	case OpCertBatch:
-		if len(in) > MaxCallBytes {
+		if len(in) > lim.CallBytes {
 			return nil, gas, ErrInputTooLarge
 		}
 		if gas < scanBaseGas+gasPerByte*uint64(len(in)) {
 			return nil, gas, ErrOutOfGas
 		}
-		k, herr := header(in, certVersion)
+		_, k, herr := header(in, certVersion, lim.MaxFlags)
 		if herr != nil {
 			return nil, gas, herr
 		}
-		if k < 1 || k > MaxClaims {
+		if k < 1 || int(k) > lim.Claims {
 			return nil, gas, ErrCount
 		}
 		if gas < ScanGas(uint64(len(in)), uint64(k)) {
 			return nil, gas, ErrOutOfGas
 		}
 		var pl plan
-		if perr := scanBatch(in, &pl, Standard); perr != nil {
+		if perr := scanBatch(in, &pl, lim); perr != nil {
 			return nil, gas, perr
 		}
 		if gas < pl.charge {

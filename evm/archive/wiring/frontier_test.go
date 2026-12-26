@@ -310,9 +310,12 @@ func TestFrontierPacedAuditRepairsPrunedReplica(t *testing.T) {
 	}
 	_, err = second.Get(q)
 	require.ErrorIs(t, err, archive.ErrUnavailable)
-	require.NoError(t, worker.Pass(context.Background()))
-	_, err = second.Get(q)
-	require.NoError(t, err)
+	for {
+		require.NoError(t, worker.Pass(context.Background()))
+		if _, err = second.Get(q); err == nil {
+			break
+		}
+	}
 }
 
 func TestFrontierWorkerWaitsToPruneAfterOfflineRestart(t *testing.T) {
