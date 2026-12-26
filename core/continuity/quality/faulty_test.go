@@ -313,7 +313,8 @@ func TestOneFailureOfADistantMember(t *testing.T) {
 // One vote just before each own turn ends the absence, but not the failures.
 func TestAVoteDoesNotClearFailures(t *testing.T) {
 	const member = 2
-	for _, n := range []int{4, 16} {
+	// more collectors than the fault allowance have to leave the member out
+	for n, collectors := range map[int][]uint64{4: {1, 3, 4}, 16: {1, 3, 4, 5, 6, 7}} {
 		a := assignmentFor(t, n)
 		s, err := NewState(TestProfile, 1, a)
 		require.NoError(t, err)
@@ -321,9 +322,10 @@ func TestAVoteDoesNotClearFailures(t *testing.T) {
 		led, own := 0, 0
 		for own < 40 {
 			for k := range 12 {
-				r.root([]uint64{1, 3, 4}[k%3], allBut(a, member))
+				r.root(collectors[k%len(collectors)], allBut(a, member))
 			}
 			if r.order.Leader(r.slot+1).ID == member {
+				require.True(t, s.health[member-1].absent, "%d members", n)
 				r.root(1, allBut(a))
 				require.False(t, s.health[member-1].absent)
 			}
