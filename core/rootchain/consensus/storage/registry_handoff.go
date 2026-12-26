@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"slices"
 
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
@@ -14,15 +15,18 @@ import (
 )
 
 // On a chain with a validator registry one block orders the whole handoff of a registry result: a Commit record with the Freeze v5 companion.
-// Every root judges the block on the state of its parent:
+// Every root judges the block on the state of its parent and the certificate for the parent, which the block carries:
 //
 //  1. a Prepare could be ordered: no other handoff is open, and the previous one is acknowledged;
-//  2. the last certification of the EVM shard is committed, so P, the EVM block it names, is final;
+//  2. the last certification of the EVM shard is committed, at the latest by that certificate, so P, the EVM block it names, is final;
 //  3. the record names this network, epoch and round, the current body and the open attempt;
 //  4. it names the body, the frozen commitment and the activation round that follow from the companion, P and the block's round;
 //  5. the registry admission passes, with the time of the block as the time of the Prepare;
 //  6. the successor's technical record is the one the candidate gives, and the first block of the new epoch can be executed;
 //  7. the block certifies nothing of the EVM shard and orders no handoff view.
+//
+// Check 2 is the condition for a request of the EVM shard, so the handoff can take the place of one, however often the shard is certified. A root
+// takes in the certificate before it executes the block. So it has committed the certification of P, and sent out its certificate, before it votes.
 //
 // A block that is abandoned changes nothing. After it, its branch carries empty blocks only, so the EVM stays at P.
 //
@@ -31,8 +35,8 @@ import (
 var (
 	// ErrRegistryHandoff refuses a block that orders the handoff of a registry result against the rules above.
 	ErrRegistryHandoff = errors.New("registry handoff refused")
-	// ErrEVMNotCommitted refuses it while the last certification of the EVM shard is not known, or not shown committed by the block's parent.
-	ErrEVMNotCommitted = fmt.Errorf("%w: the last certification of the EVM shard is not committed at the parent block", ErrRegistryHandoff)
+	// ErrEVMNotCommitted refuses it while the last certification of the EVM shard is not known, or not committed by a certificate the chain carries.
+	ErrEVMNotCommitted = fmt.Errorf("%w: the last certification of the EVM shard is not committed", ErrRegistryHandoff)
 	// ErrHandoffWithView refuses it with a handoff view in the same block.
 	ErrHandoffWithView = fmt.Errorf("%w: the block also orders a handoff view", ErrRegistryHandoff)
 )
@@ -45,36 +49,34 @@ type registryAuthority interface {
 
 // applyRegistryHandoff is the control transition of the block: from a state that admits a Prepare to the committed one.
 func applyRegistryHandoff(previous *handoffstate.ControlState, r handoffstate.OrderedHandoffRecord, data []byte, round uint64, authority handoffAuthority,
-	companion []byte, derived bool, prepareWindow func() (uint64, error)) (*handoffstate.ControlState, error) {
+	companion []byte) (*handoffstate.ControlState, error) {
 	registry, ok := authority.(registryAuthority)
 	if !ok {
 		return nil, errors.Join(ErrHandoffRecord, ErrRegistryHandoff, errors.New("a Commit carries no companion on a chain without a validator registry"))
-	}
-	window := uint64(PrepareFreezeLapseRounds)
-	if derived {
-		var err error
-		if window, err = prepareWindow(); err != nil {
-			return nil, errors.Join(ErrHandoffRecord, err)
-		}
-	}
-	want, ok := PrepareActivationRoundForWindow(round, window)
-	if err := requireActivationRound(r, want, ok); err != nil {
-		return nil, err
-	}
-	if !r.Valid() {
-		return nil, fmt.Errorf("%w: the final record is incomplete", ErrHandoffRecord)
 	}
 	parent, err := registry.VerifyRegistryHandoff(r, companion)
 	if err != nil {
 		return nil, errors.Join(ErrHandoffRecord, err)
 	}
-	next := &handoffstate.ControlState{Network: r.Network, Epoch: r.Epoch, PredecessorBodyID: bytes.Clone(r.PredecessorBodyID), Attempt: r.Attempt,
-		Phase: "committed", OrderedRound: round, RecordBytes: bytes.Clone(data), PreviousDigest: previous.Digest(), FrozenParent: parent}
-	if derived {
-		digest := sha256.Sum256(companion)
-		next.FreezeCompanionHash = digest[:]
+	digest := sha256.Sum256(companion)
+	return &handoffstate.ControlState{Network: r.Network, Epoch: r.Epoch, PredecessorBodyID: bytes.Clone(r.PredecessorBodyID), Attempt: r.Attempt,
+		Phase: "committed", OrderedRound: round, RecordBytes: bytes.Clone(data), PreviousDigest: previous.Digest(), FrozenParent: parent,
+		FreezeCompanionHash: digest[:]}, nil
+}
+
+// openForHandoff holds the checks that need no derivation.
+func (a *vrFreezeAuthority) openForHandoff() error {
+	switch {
+	case a.evm == nil || a.evm.IR == nil || len(a.evm.IR.BlockHash) != 32:
+		return ErrPrepareNoEVMParent
+	case !a.evm.Reference.Committed():
+		return ErrEVMNotCommitted
+	case len(a.query.Control.UnackedParent) != 0 && bytes.Equal(a.query.Control.UnackedParent, a.evm.IR.BlockHash):
+		return fmt.Errorf("%w: the previous root-only handoff has no EVM block after its frozen parent yet", ErrAssignmentAckPending)
+	case slices.ContainsFunc(a.controls, func(c rctypes.PosControl) bool { return c.Op == rctypes.OpHandoffView && c.Registry }):
+		return ErrHandoffWithView
 	}
-	return next, nil
+	return nil
 }
 
 // VerifyRegistryHandoff derives the successor from the companion at the certified EVM block and matches the record to it.
@@ -82,14 +84,18 @@ func (a *vrFreezeAuthority) VerifyRegistryHandoff(r handoffstate.OrderedHandoffR
 	if !validFreezeCompanionSize(len(companion)) {
 		return nil, fmt.Errorf("%w: a companion of %d bytes", ErrRegistryHandoff, len(companion))
 	}
+	if err := a.openForHandoff(); err != nil {
+		return nil, err
+	}
 	fv, err := handoffview.DecodeFreezeV5(companion)
 	if err != nil {
 		return nil, errors.Join(ErrRegistryHandoff, err)
 	}
-	if !a.query.LatestEVMOK || len(a.query.LatestEVMBlock) != 32 {
-		return nil, ErrPrepareNoEVMParent
-	}
 	if err := a.deriveV5(r, fv); err != nil {
+		return nil, err
+	}
+	want, ok := CommitActivationRound(a.vr.intent.Body.EarliestActivation, r.OrderedRound)
+	if err := requireActivationRound(r, want, ok); err != nil {
 		return nil, err
 	}
 	cd := sha256.Sum256(fv.Candidate)
@@ -104,30 +110,11 @@ func (a *vrFreezeAuthority) VerifyRegistryHandoff(r handoffstate.OrderedHandoffR
 func (x *ExecutedBlock) orderRegistryHandoff(v *vrStep, pos *posStep, svc *VRServices, r handoffstate.OrderedHandoffRecord, block *rctypes.BlockData, state ShardStates,
 	confs map[types.PartitionShardID]*types.PartitionDescriptionRecord, orchestration Orchestration, authority handoffAuthority, candidates candidateSource,
 	hash crypto.Hash) (candidateSource, error) {
-	key, found, err := frozenEVMShard(state, confs)
+	key, _, err := frozenEVMShard(state, confs) // found by VerifyRegistryHandoff
 	if err != nil {
 		return nil, err
 	}
-	evm, before := state.States[key], x.ShardState.States[key]
-	if !found || evm == nil || evm.IR == nil || before == nil {
-		return nil, errors.Join(ErrHandoffRecord, ErrPrepareNoEVMParent)
-	}
-	if !before.Reference.Committed() {
-		return nil, errors.Join(ErrHandoffRecord, ErrEVMNotCommitted)
-	}
-	if unacked := state.Control.UnackedParent; len(unacked) != 0 && bytes.Equal(unacked, evm.IR.BlockHash) {
-		return nil, fmt.Errorf("%w: the previous root-only handoff has no EVM block after its frozen parent yet", ErrAssignmentAckPending)
-	}
-	for _, c := range block.Payload.PosControls {
-		if c.Op == rctypes.OpHandoffView && c.Registry {
-			return nil, errors.Join(ErrHandoffRecord, ErrHandoffWithView)
-		}
-	}
-	if checkpointProfile(authority) {
-		if err := checkPrepareCheckpoint(state.States, key); err != nil {
-			return nil, errors.Join(ErrHandoffRecord, err)
-		}
-	}
+	evm := state.States[key]
 	if err := v.prepare(block.Epoch, r.Attempt, block.Timestamp); err != nil {
 		return nil, err
 	}

@@ -11,6 +11,7 @@ import (
 	"maps"
 	"math/rand/v2"
 	"os"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	q3active "github.com/unicitynetwork/bft-core/core/epoch/runtime"
@@ -26,16 +28,20 @@ import (
 	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	tbstore "github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
-	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-core/core/shardnode"
 	utb "github.com/unicitynetwork/bft-core/core/trustbase"
 	trustactivation "github.com/unicitynetwork/bft-core/core/trustbase/activation"
 	trusthistory "github.com/unicitynetwork/bft-core/core/trustbase/history"
 	utbstore "github.com/unicitynetwork/bft-core/core/trustbase/store"
 	posclosure "github.com/unicitynetwork/bft-core/evm/pos/closure"
 	poshistory "github.com/unicitynetwork/bft-core/evm/pos/history"
+	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
+	vradmit "github.com/unicitynetwork/bft-core/evm/registry/admit"
+	vrhandoff "github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	vrschedule "github.com/unicitynetwork/bft-core/evm/registry/schedule"
 	vrschema "github.com/unicitynetwork/bft-core/evm/registry/schema"
 	vrstate "github.com/unicitynetwork/bft-core/evm/registry/state"
@@ -45,9 +51,12 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
-// The randomized switch: a whole committee of live roots orders and installs the handoff of a registry result while messages are delayed and lost,
-// a leader near the handoff is silent or shows its proposal to a few roots only, and roots stop and start again. When the faults end, every root
-// must have installed the same successor with the same record, nobody may have signed the entry of another one, and the new epoch must commit blocks.
+// The randomized switch: a whole committee of live roots orders and installs the handoff of a registry result while the EVM shard goes on
+// certifying blocks, in some runs as often as it can. Every root plans with its own coordinator. Messages are delayed and lost, and a leader near
+// the handoff is silent, shows its proposal to a few roots only, orders the handoff in two different blocks of one round, or orders an invalid one.
+// Some roots lack the certificate of the successor, some the source record of the result, and roots stop and start again. When the faults end,
+// every root must have installed the same successor with the same record, which names the last certified EVM block; nobody may have signed the
+// entry of another one, and the new epoch must commit blocks.
 //
 // HANDOFF_RANDOM_SEEDS is the number of seeds for each committee size (2 by default), HANDOFF_RANDOM_SEED runs a single one.
 func TestRandomizedRegistryHandoff(t *testing.T) {
@@ -88,6 +97,9 @@ type randomRoot struct {
 	entriesDB *memorydb.MemoryDB
 	mu        sync.Mutex // guards the process, which the other roots ask for the activation
 	started   bool
+	unplanned bool // it is not given the certificate of the successor
+	unsourced bool // it has no source record of the result
+	lead      *Coordinator
 }
 
 // authoredConn names the sender of the messages that carry their author, as the real transport does for every message.
@@ -111,31 +123,157 @@ func (authoredConn) TakeOrigin(msg any) (peer.ID, uint64, bool) {
 	return id, 1 << 10, err == nil
 }
 
-// randomChain is what its roots have in common: the network, and the EVM state that publishes the registry's result with its proof.
+// randomChain is what its roots have in common: the network, the EVM shard and the certificate of the successor.
 type randomChain struct {
 	*vrhandofffix.Fixture
-	net       *liveNet
-	roots     []*randomRoot
-	genesis   *types.RootTrustBaseV1
-	pins      vrstate.Pins
-	stateRoot [32]byte
-	witness   []byte
-	published uint64
-	shard     types.PartitionShardID
-	plan      vrschedule.PreparePlan
+	net         *liveNet
+	roots       []*randomRoot
+	genesis     *types.RootTrustBaseV1
+	pins        vrstate.Pins
+	evm         *randomEVM
+	published   uint64
+	shard       types.PartitionShardID
+	certificate handoffview.ViewCertificate
+	ready       chan struct{} // closed when the certificate is complete and faults may happen
+	// the EVM keys of the committee in office; the last member is elected with another one
+	incumbentEVM map[string]abcrypto.Signer
+}
+
+// randomEVM is the EVM shard. The registry's result stays published in all its states. It asks for the certification of its next block as soon as
+// it has the certificate of the last one and has built the block.
+type randomEVM struct {
+	t      *testing.T
+	output vradmit.OutputState
+	pins   vrstate.Pins
+	mu     sync.Mutex
+	worlds []*evmstatetest.World
+	byRoot map[[32]byte]int
+	last   evmCertificate
+	news   chan struct{}
+	build  time.Duration
+}
+
+// evmCertificate is what the shard needs of its last certificate for the next request.
+type evmCertificate struct {
+	rootEpoch, rootRound, time uint64
+	shardEpoch, shardRound     uint64 // of the next request
+	state                      [32]byte
+}
+
+func evmBlockHash(n int) []byte {
+	h := sha256.Sum256(binary.BigEndian.AppendUint64([]byte("evm block"), uint64(n)))
+	return h[:]
+}
+
+// world is the state after the n-th block.
+func (e *randomEVM) world(n int) *evmstatetest.World {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for len(e.worlds) <= n {
+		w := vrhandofffix.OutputWorld(e.t, e.pins, e.output, 500+uint64(len(e.worlds)))
+		e.byRoot[w.Root()] = len(e.worlds)
+		e.worlds = append(e.worlds, w)
+	}
+	return e.worlds[n]
+}
+
+func (e *randomEVM) at(root [32]byte) (*evmstatetest.World, int, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	n, ok := e.byRoot[root]
+	if !ok {
+		return nil, 0, fmt.Errorf("no EVM state %x", root)
+	}
+	return e.worlds[n], n, nil
+}
+
+func (e *randomEVM) witness(ctx context.Context, _, root [32]byte, result vrword.Word) ([]byte, error) {
+	w, _, err := e.at(root)
+	if err != nil {
+		return nil, err
+	}
+	raw, _, err := vrstate.BuildOutputWitness(ctx, w, e.pins, result)
+	return raw, err
+}
+
+func (e *randomEVM) certified(cr *certification.CertificationResponse) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if seal := cr.UC.UnicitySeal; seal.RootChainRoundNumber > e.last.rootRound {
+		e.last = evmCertificate{rootEpoch: seal.Epoch, rootRound: seal.RootChainRoundNumber, time: seal.Timestamp, shardEpoch: cr.Technical.Epoch,
+			shardRound: cr.Technical.Round, state: [32]byte(cr.UC.InputRecord.Hash)}
+		select {
+		case e.news <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// runEVM is the shard in the old epoch.
+func (c *randomChain) runEVM(ctx context.Context) {
+	e := c.evm
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-e.news:
+			time.Sleep(e.build)
+		case <-time.After(300 * time.Millisecond): // the request can be lost
+		}
+		e.mu.Lock()
+		last := e.last
+		e.mu.Unlock()
+		if last.rootEpoch != 1 {
+			continue
+		}
+		_, n, err := e.at(last.state)
+		if err != nil {
+			e.t.Error(err)
+			return
+		}
+		root := e.world(n + 1).Root()
+		var requests []*certification.BlockCertificationRequest
+		for _, k := range c.K {
+			r := &certification.BlockCertificationRequest{PartitionID: c.shard.PartitionID, ShardID: c.RC.Installed.ShardID, NodeID: k.EVMNodeID, InputRecord: &types.InputRecord{
+				Version: 1, Epoch: last.shardEpoch, RoundNumber: last.shardRound, PreviousHash: last.state[:], Hash: root[:],
+				BlockHash: evmBlockHash(n + 1), SummaryValue: []byte{}, Timestamp: last.time}}
+			if err := r.Sign(c.incumbentEVM[string(k.StakingID)]); err != nil {
+				e.t.Error(err)
+				return
+			}
+			requests = append(requests, r)
+		}
+		for _, cm := range c.net.running("") {
+			ask, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+			_ = cm.RequestCertification(ask, consensus.IRChangeRequest{Partition: c.shard.PartitionID, Shard: c.RC.Installed.ShardID, Reason: consensus.Quorum, Requests: requests, RootEpoch: 1})
+			cancel()
+		}
+	}
+}
+
+type randomReader struct{ c *randomChain }
+
+func (r randomReader) OpenOutput(_ context.Context, _, root [32]byte) (*vrhandoff.Output, error) {
+	if _, _, err := r.c.evm.at(root); err != nil {
+		return nil, err
+	}
+	out := r.c.Out
+	return &out, nil
 }
 
 // scaledRegistryFixture has n seated members. The elected committee is the same, with a new EVM key of the last one.
-func scaledRegistryFixture(t *testing.T, n int) *vrhandofffix.Fixture {
+func scaledRegistryFixture(t *testing.T, n int) (*vrhandofffix.Fixture, map[string]abcrypto.Signer) {
 	f := vrhandofffix.New(t)
 	f.Members = map[uint64]vrhandofffix.Member{}
 	for i := uint64(1); i <= uint64(n); i++ {
 		f.Members[i] = vrhandofffix.NewMember(t, byte(i), byte(100+i))
 	}
 	f.K = nil
+	evm := map[string]abcrypto.Signer{}
 	var infos []*types.NodeInfo
 	for i := uint64(1); i <= uint64(n); i++ {
 		f.K = append(f.K, f.Identity(i))
+		evm[string(vrhandofffix.StakingID(i))] = f.Members[i].EK.Signer
 		infos = append(infos, &types.NodeInfo{NodeID: f.Members[i].EVM, SigKey: f.Members[i].EK.Pub, Stake: 1})
 	}
 	installed := *f.RC.Installed
@@ -160,24 +298,31 @@ func scaledRegistryFixture(t *testing.T, n int) *vrhandofffix.Fixture {
 	f.Out = f.Output(f.J, nil)
 	f.Out.State.Limits = vrschema.CommitteeLimits{NMin: 4, NTarget: uint32(n), NMax: 16}
 	f.Src.OutputCommit, f.Src.CertRootRound = bytes.Clone(f.Out.State.Output.OutputCommit[:]), 5
-	return f
+	return f, evm
 }
 
 func runRandomHandoff(t *testing.T, n int, seed uint64) {
 	random := rand.New(rand.NewPCG(seed, uint64(n)))
 	faulty := (n - 1) / 3
-	f := scaledRegistryFixture(t, n)
+	f, incumbentEVM := scaledRegistryFixture(t, n)
 	f.RC.Installed.T2Timeout = time.Hour
 	if random.IntN(2) == 0 {
 		f.RC.Installed.T2Timeout = time.Second // the last certificate of the EVM shard is repeated again and again
 	}
 	pins := vrstate.Pins{Registry: f.Dep.Registry, RegistryCode: f.Dep.RegistryCode, NetworkWord: f.Dep.NetworkWord,
 		SealRegistry: vrschema.SealRegistry, SealRegistryCode: vrschema.Keccak([]byte("seal code"))}
-	world := vrhandofffix.OutputWorld(t, pins, f.Out.State, 500)
-	witness, _, err := vrstate.BuildOutputWitness(t.Context(), world, pins, f.R)
-	require.NoError(t, err)
-	c := &randomChain{Fixture: f, net: &liveNet{}, pins: pins, stateRoot: world.Root(), witness: witness, published: types.NewTimestamp(),
+	f.Src.EVMBlockHash = evmBlockHash(0)
+	evm := &randomEVM{t: t, output: f.Out.State, pins: pins, byRoot: map[[32]byte]int{}, news: make(chan struct{}, 1)}
+	if random.IntN(2) == 0 {
+		evm.build = time.Duration(random.IntN(300)) * time.Millisecond
+	}
+	world := evm.world(0)
+	published := types.NewTimestamp()
+	evm.last = evmCertificate{rootEpoch: 1, rootRound: 10, time: published, shardRound: 2, state: world.Root()}
+	c := &randomChain{Fixture: f, net: &liveNet{}, pins: pins, evm: evm, published: published, incumbentEVM: incumbentEVM, ready: make(chan struct{}),
 		shard: types.PartitionShardID{PartitionID: f.RC.Installed.PartitionID, ShardID: f.RC.Installed.ShardID.Key()}}
+	weak := random.Perm(n)
+	unplanned, unsourced := random.IntN(faulty+1), random.IntN(faulty+1)
 	var intents *vrschedule.Intents
 	for i, k := range f.K {
 		data := f.RootWithProtocol(world.Root(), c.published, q3format.Q3ConfigDerived)
@@ -187,9 +332,12 @@ func runRandomHandoff(t *testing.T, n int, seed uint64) {
 		id, err := peer.Decode(k.RootNodeID)
 		require.NoError(t, err)
 		r := &randomRoot{checkpointVRRoot: checkpointVRRoot{id: id, db: data.DB, orch: data.Orchestration, pins: data.Pins},
+			unplanned: slices.Contains(weak[:unplanned], i), unsourced: slices.Contains(weak[n-unsourced:], i),
 			signer: f.ByStaking(k.StakingID).RK.Signer, trustDB: memorydb.New(), historyDB: memorydb.New(), runtimeDB: memorydb.New(), entriesDB: memorydb.New()}
 		c.roots = append(c.roots, r)
-		intents = c.open(t, r)
+		if opened := c.open(t, r); !r.unsourced {
+			intents = opened
+		}
 	}
 	roots := c.roots
 
@@ -203,17 +351,27 @@ func runRandomHandoff(t *testing.T, n int, seed uint64) {
 	require.NoError(t, err)
 	require.True(t, ok)
 	f.BC = d.Body
-	certificate, _, _ := f.Certificate(d.Intent, f.Assembly(d.Intent, d.Digest, 0, f.PoPs(d.Intent)))
-	keys, _ := f.Incumbents()
-	c.plan, err = vrschedule.VerifyPlan(d, keys, 0, certificate)
-	require.NoError(t, err)
+	c.certificate, _, _ = f.Certificate(d.Intent, f.Assembly(d.Intent, d.Digest, 0, f.PoPs(d.Intent)))
 
 	faults := newHandoffFaults(random, seed, n)
-	c.net.filter, c.net.delay = faults.drop, faults.delay
-	t.Logf("faults: %s, repeated EVM certificates %t", faults, f.RC.Installed.T2Timeout == time.Second)
-	for _, r := range roots {
-		r.run(t, c.net)
+	faults.signer = func(id peer.ID) abcrypto.Signer {
+		return roots[slices.IndexFunc(roots, func(r *randomRoot) bool { return r.id == id })].signer
 	}
+	t.Logf("faults: %s; the EVM builds for %s, repeated EVM certificates %t; %d roots without the certificate, %d without the source", faults, evm.build,
+		f.RC.Installed.T2Timeout == time.Second, unplanned, unsourced)
+	for _, r := range roots {
+		c.run(t, r)
+	}
+	shard, stopShard := context.WithCancel(t.Context())
+	var running sync.WaitGroup
+	running.Go(func() { c.runEVM(shard) })
+	defer func() { stopShard(); running.Wait() }()
+	// The first block of the fixture has no block after it that commits it, so no root can recover from it: faults and certificates come later.
+	require.Eventually(t, func() bool {
+		return !slices.ContainsFunc(roots, func(r *randomRoot) bool { _, round, _ := r.head(); return round <= 10 })
+	}, 2*time.Minute, 10*time.Millisecond, "the roots commit blocks")
+	c.net.inject(faults)
+	close(c.ready)
 	// roots that stop and start again, at most as many as may fail at a time
 	var restarts sync.WaitGroup
 	for _, i := range random.Perm(n)[:random.IntN(faulty+1)] {
@@ -230,7 +388,7 @@ func runRandomHandoff(t *testing.T, n int, seed uint64) {
 			roots[i].stop()
 			time.Sleep(down)
 			c.open(t, roots[i])
-			roots[i].run(t, c.net)
+			c.run(t, roots[i])
 		})
 	}
 	restarts.Wait()
@@ -292,6 +450,19 @@ func runRandomHandoff(t *testing.T, n int, seed uint64) {
 	final, err := storage.DecodeOrderedHandoffRecord(record)
 	require.NoError(t, err)
 	require.Equal(t, "commit", final.Kind)
+	require.Contains(t, faults.valid, string(record), "the record of an invalid block")
+	// the record names the last EVM block that the old epoch certified
+	b, _, err := roots[0].rt.StagedBundleAt(t.Context(), 2)
+	require.NoError(t, err)
+	require.Equal(t, evmBlockHash(evm.newest(t)), []byte(b.Snapshot.Control.FrozenParent))
+	// the shard nodes take the installed committee as their peers
+	confs, err := roots[0].orch.ShardConfigs(final.ActivationRound)
+	require.NoError(t, err)
+	conf := confs[c.shard]
+	require.EqualValues(t, 1, conf.Epoch)
+	peers, err := shardnode.NewActivePeers(peer.ID("self"), f.RC.Installed.Validators)
+	require.NoError(t, err)
+	require.NoError(t, peers.Install(conf.Epoch, conf.Validators))
 	require.NotEqual(t, [32]byte{}, entry)
 	faults.mu.Lock()
 	defer faults.mu.Unlock()
@@ -299,7 +470,52 @@ func runRandomHandoff(t *testing.T, n int, seed uint64) {
 	for id := range faults.entries {
 		require.Equal(t, entry, id, "an entry of another record was signed")
 	}
-	t.Logf("%d proposals of a handoff, record of round %d, activation at %d", len(faults.proposals), final.OrderedRound, final.ActivationRound)
+	t.Logf("%d proposals of a handoff, record of round %d, activation at %d, after EVM block %d", len(faults.proposals), final.OrderedRound,
+		final.ActivationRound, evm.newest(t))
+}
+
+// newest is the number of the newest certified block.
+func (e *randomEVM) newest(t *testing.T) int {
+	e.mu.Lock()
+	last := e.last
+	e.mu.Unlock()
+	_, n, err := e.at(last.state)
+	require.NoError(t, err)
+	return n
+}
+
+// run starts the root's loops and gives its coordinator the certificate of the successor.
+func (c *randomChain) run(t *testing.T, r *randomRoot) {
+	ctx, cancel := context.WithCancel(t.Context())
+	var wg sync.WaitGroup
+	wg.Go(func() { _ = r.cm.Run(ctx) })
+	wg.Go(func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case crs := <-r.cm.CertificationResult():
+				if crs.Partition == c.shard.PartitionID {
+					c.evm.certified(crs)
+				}
+			}
+		}
+	})
+	lead := r.lead
+	if !r.unplanned {
+		wg.Go(func() {
+			select {
+			case <-c.ready:
+			case <-ctx.Done():
+			}
+			for r.cm.InstalledRootEpoch() == 1 && lead.SubmitVRCertificate(c.certificate) != nil && ctx.Err() == nil {
+				time.Sleep(5 * time.Millisecond)
+			}
+		})
+	}
+	c.net.serve(r.id, r.cm)
+	r.stop = sync.OnceFunc(func() { c.net.serve(r.id, nil); cancel(); lead.Close(); wg.Wait() })
+	t.Cleanup(r.stop)
 }
 
 // open starts the process of a root over its storage.
@@ -354,27 +570,21 @@ func (c *randomChain) open(t *testing.T, r *randomRoot) *vrschedule.Intents {
 
 	sources, err := vrschedule.NewSources("")
 	require.NoError(t, err)
-	_, err = sources.Record(vrschedule.SourceEntry{Source: c.Src, CertUCTime: c.published})
-	require.NoError(t, err)
-	outputs, output := vrschedule.NewOutputs(), c.Out
-	outputs.Put(c.stateRoot, &output)
+	if !r.unsourced {
+		_, err = sources.Record(vrschedule.SourceEntry{Source: c.Src, CertUCTime: c.published})
+		require.NoError(t, err)
+	}
 	services := c.Services(c.pins, cm.VRStore())
 	services.Deployment = storage.PosDeployment{RootNetwork: c.Dep.RootNetwork,
 		Deployment: assignment.Deployment{NetworkWord: c.Dep.NetworkWord, ChainID: c.Dep.ChainID, Custody: c.Dep.Registry}}
 	closures := posclosure.New(posclosure.History{Partition: c.shard.PartitionID, Shard: c.RC.Installed.ShardID, TrustBases: tb,
 		Orchestration: poshistory.OrchestrationHistory{Orchestration: r.orch}})
 	services.Authority, services.Proposer = closures, posclosure.Proposer{Source: cm, Authority: closures, Deployment: services.Deployment, Registry: true}
-	intents := &vrschedule.Intents{Deployment: c.Dep, Pins: c.pins, Config: rt.ProtocolConfig, Sources: sources, Outputs: outputs}
+	intents := &vrschedule.Intents{Deployment: c.Dep, Pins: c.pins, Config: rt.ProtocolConfig, Sources: sources, Outputs: vrschedule.NewOutputs()}
 	services.Registry.Intents = intents
 	cm.SetPosServices(services)
-	require.NoError(t, cm.EnableVRHandoff(&handoffview.LeaderState{}, func(round uint64, parent *storage.ExecutedBlock, qc *rctypes.QuorumCert) ([][]byte, error) {
-		if round != qc.GetRound()+1 {
-			return nil, nil // as the registry's leader: an ordinary block after a timeout
-		}
-		step, err := vrschedule.LeaderRecords(c.plan, parent, round, c.shard, func(_, _ [32]byte) ([]byte, error) { return c.witness, nil },
-			cm.VRStore().PrepareFreezeWindow, crypto.SHA256)
-		return step.Records, err
-	}))
+	r.lead, err = New(t.Context(), cm, VRHandoffConfig{Intents: intents, Reader: randomReader{c}, EVM: c.shard, Witness: c.evm.witness, Signer: r.signer})
+	require.NoError(t, err)
 	return intents
 }
 
@@ -408,17 +618,70 @@ type handoffFaults struct {
 	first     uint64
 	entries   map[[32]byte]bool
 	over      bool
+	signer    func(peer.ID) abcrypto.Signer
+	twins     map[uint64]*abdrc.ProposalMsg // the other proposal of a round
+	valid     map[string]bool               // the records of valid blocks
 }
 
 func newHandoffFaults(random *rand.Rand, seed uint64, n int) *handoffFaults {
 	return &handoffFaults{seed: seed, n: n, loss: random.Float64() * 0.05, maxDelay: time.Duration(1+random.IntN(80)) * time.Millisecond,
-		leader: []string{"honest", "silent", "hiding"}[random.IntN(3)], offset: random.Uint64N(4), shown: 0.1 + 0.6*random.Float64(),
-		ordered: make(chan struct{}), proposals: map[uint64]bool{}, entries: map[[32]byte]bool{}}
+		leader: []string{"honest", "silent", "hiding", "equivocating", "invalid"}[random.IntN(5)], offset: random.Uint64N(4), shown: 0.1 + 0.6*random.Float64(),
+		ordered: make(chan struct{}), proposals: map[uint64]bool{}, entries: map[[32]byte]bool{}, twins: map[uint64]*abdrc.ProposalMsg{}, valid: map[string]bool{}}
+}
+
+func (n *liveNet) inject(h *handoffFaults) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.filter, n.delay, n.replace = h.drop, h.delay, h.replace
 }
 
 func (h *handoffFaults) String() string {
 	return fmt.Sprintf("loss %.1f%%, delay up to %s, %s leader %d rounds after the first handoff (shows its block to %.0f%%)", 100*h.loss, h.maxDelay,
 		h.leader, h.offset, 100*h.shown)
+}
+
+// replace gives some receivers of the first handoff proposals another block of the same round: a valid one with another set of members ready, or an
+// invalid one with a later activation. The faulty leader itself votes for its first block.
+func (h *handoffFaults) replace(from, to peer.ID, msg any) any {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	p, ok := msg.(*abdrc.ProposalMsg)
+	if !ok || p.Block.Payload == nil || len(p.Block.Payload.HandoffRecords) != 2 {
+		return msg
+	}
+	h.valid[string(p.Block.Payload.HandoffRecords[0])] = true
+	if h.over || from == to || h.leader != "equivocating" && h.leader != "invalid" || len(h.proposals) > 1+int(h.offset) || h.roll("show", from, to, msg) < h.shown/2 {
+		return msg
+	}
+	twin := h.twins[p.Block.Round]
+	if twin == nil {
+		block, payload := *p.Block, *p.Block.Payload
+		payload.HandoffRecords = slices.Clone(payload.HandoffRecords)
+		if h.leader == "equivocating" {
+			companion, err := handoffview.DecodeFreezeV5(payload.HandoffRecords[1])
+			if err != nil {
+				panic(err)
+			}
+			companion.Certificate.Readiness = companion.Certificate.Readiness[1:]
+			if payload.HandoffRecords[1], err = companion.Encode(); err != nil {
+				panic(err)
+			}
+		} else {
+			record, err := storage.DecodeOrderedHandoffRecord(payload.HandoffRecords[0])
+			if err != nil {
+				panic(err)
+			}
+			record.ActivationRound++
+			payload.HandoffRecords[0] = record.Bytes()
+		}
+		block.Payload = &payload
+		twin = &abdrc.ProposalMsg{Block: &block, LastRoundTc: p.LastRoundTc}
+		if err := twin.Sign(h.signer(from)); err != nil {
+			panic(err)
+		}
+		h.twins[p.Block.Round] = twin
+	}
+	return twin
 }
 
 func (h *handoffFaults) end() {

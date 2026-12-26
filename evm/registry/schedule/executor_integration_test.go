@@ -7,14 +7,12 @@ import (
 	"crypto/sha256"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
-	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
@@ -40,22 +38,12 @@ func newRegistryExecutorFixture(t *testing.T) *registryExecutorFixture {
 
 func newRegistryExecutorFixtureWithLimits(t *testing.T, limits *vrschema.CommitteeLimits) *registryExecutorFixture {
 	t.Helper()
-	return newRegistryExecutorFixtureOf(t, limits, q3format.Q3Config)
+	return newRegistryExecutorFixtureOf(t, limits, q3format.Q3ConfigDerived)
 }
 
 func newRegistryExecutorFixtureOf(t *testing.T, limits *vrschema.CommitteeLimits, tuple func(uint64, [32]byte) q3format.ProtocolConfig) *registryExecutorFixture {
 	t.Helper()
 	return newRegistryExecutorFixtureWith(t, limits, tuple, nil)
-}
-
-func newRegistryExecutorFixtureWithCadence(t *testing.T, limits *vrschema.CommitteeLimits, tuple func(uint64, [32]byte) q3format.ProtocolConfig, cadence time.Duration) *registryExecutorFixture {
-	t.Helper()
-	return newRegistryExecutorFixtureWith(t, limits, tuple, func(f *vrhandofffix.Fixture) {
-		if cadence != 0 {
-			f.RC.Installed.PartitionParams[certification.MinCertifiedBlockIntervalParam] = cadence.String()
-			f.RC.Installed.T2Timeout = time.Minute
-		}
-	})
 }
 
 // newRegistryExecutorFixtureWith is newRegistryExecutorFixtureOf with setup run on the protocol fixture before the root stores are written.
@@ -146,21 +134,14 @@ func (f *registryExecutorFixture) planned(t *testing.T) (PreparePlan, func(block
 // step is what a leader orders for the plan over parent in the given round.
 func (f *registryExecutorFixture) step(t *testing.T, plan PreparePlan, parent *storage.ExecutedBlock, round uint64, witness func(block, root [32]byte) ([]byte, error)) LeaderStep {
 	t.Helper()
-	step, err := LeaderRecords(plan, parent, round, f.shard, witness, f.store.PrepareFreezeWindow, crypto.SHA256)
+	step, err := LeaderRecords(plan, parent, vrhandofffix.Child(parent, 0, nil).Qc, round, f.shard, witness, crypto.SHA256)
 	require.NoError(t, err)
 	return step
 }
 
-// A real plan with the registry's proof is ordered in one block, which every voter judges. The activation round follows from the block's round and
-// the certification interval of the EVM.
+// A real plan with the registry's proof is ordered in one block, which every voter judges.
 func TestRegistryPlannerOrdersARealWitnessThroughTheRootExecutor(t *testing.T) {
-	t.Run("fixed margin", func(t *testing.T) { testRegistryPlanner(t, q3format.Q3Config, 0, storage.PrepareFreezeLapseRounds) })
-	t.Run("testnet cadence", func(t *testing.T) { testRegistryPlanner(t, q3format.Q3ConfigDerived, time.Second, 24) })
-	t.Run("mainnet cadence", func(t *testing.T) { testRegistryPlanner(t, q3format.Q3ConfigDerived, 10*time.Second, 30) })
-}
-
-func testRegistryPlanner(t *testing.T, tuple func(uint64, [32]byte) q3format.ProtocolConfig, cadence time.Duration, window uint64) {
-	f := newRegistryExecutorFixtureWithCadence(t, nil, tuple, cadence)
+	f := newRegistryExecutorFixture(t)
 	g := f.parent
 	d := f.derive(t, g)
 	require.EqualValues(t, 5, d.AnchorRound)
@@ -175,22 +156,27 @@ func testRegistryPlanner(t *testing.T, tuple func(uint64, [32]byte) q3format.Pro
 	evm := g.ShardState.States[f.shard]
 	evm.Reference.Own = true
 	require.Contains(t, f.step(t, plan, g, 11, witness).Reason, "not committed yet")
-	evm.Reference.Own = false
+	evm.Reference.Own, evm.Reference.Inherited = false, true
+	require.Contains(t, f.step(t, plan, g, 11, witness).Reason, "not committed yet")
+	qc := vrhandofffix.Child(g, 0, nil).Qc
+	qc.LedgerCommitInfo = &types.UnicitySeal{RootChainRoundNumber: 9, Timestamp: 950, Epoch: 1}
+	early, err := LeaderRecords(plan, g, qc, 11, f.shard, witness, crypto.SHA256)
+	require.NoError(t, err)
+	require.Len(t, early.Records, 2, "the certificate for the parent commits the EVM's certification")
+	evm.Reference.Inherited = false
 
 	step := f.step(t, plan, g, 11, witness)
 	require.Len(t, step.Records, 2)
 	record, err := storage.DecodeOrderedHandoffRecord(step.Records[0])
 	require.NoError(t, err)
 	require.Equal(t, "commit", record.Kind)
-	require.Equal(t, 11+window+storage.HandoffActivationMarginRounds, record.ActivationRound)
+	require.EqualValues(t, max(11+storage.HandoffActivationMarginRounds, d.AnchorRound+16), record.ActivationRound)
 
 	h := f.add(t, vrhandofffix.Child(g, 1_010, step.Records))
 	require.Equal(t, "committed", h.ShardState.Control.Phase)
 	require.Equal(t, f.Src.EVMBlockHash, []byte(h.ShardState.Control.FrozenParent))
-	if f.BC.Config.Derived() {
-		digest := sha256.Sum256(step.Records[1])
-		require.Equal(t, digest[:], []byte(h.ShardState.Control.FreezeCompanionHash))
-	}
+	digest := sha256.Sum256(step.Records[1])
+	require.Equal(t, digest[:], []byte(h.ShardState.Control.FreezeCompanionHash))
 	id := plan.Body.Identity()
 	retained, err := f.store.HandoffVRCandidate(id[:])
 	require.NoError(t, err)
@@ -227,8 +213,10 @@ func TestEveryCheckOfARegistryHandoffRefusesOnItsOwn(t *testing.T) {
 		{"1", "the previous handoff is not acknowledged", func(_ *testing.T, b *block) { control(b).UnackedParent = bytes.Clone(b.Src.EVMBlockHash) },
 			storage.ErrAssignmentAckPending, ""},
 		{"2", "the EVM was certified in the parent block", func(_ *testing.T, b *block) { evm(b).Reference.Own = true }, storage.ErrEVMNotCommitted, ""},
-		{"2", "the EVM was certified in the block before the parent", func(_ *testing.T, b *block) { evm(b).Reference.Inherited = true }, storage.ErrEVMNotCommitted, ""},
+		{"2", "the parent's certificate does not commit the certification of the EVM", func(_ *testing.T, b *block) { evm(b).Reference.Inherited = true },
+			storage.ErrEVMNotCommitted, ""},
 		{"2", "the last certification is not known", func(_ *testing.T, b *block) { evm(b).Reference = rctypes.ShardReference{} }, storage.ErrEVMNotCommitted, ""},
+		{"2", "no EVM block is certified", func(_ *testing.T, b *block) { evm(b).IR.BlockHash = nil }, storage.ErrPrepareNoEVMParent, ""},
 		{"3", "another network", func(_ *testing.T, b *block) { b.record.Network++ }, storage.ErrHandoffRecord, "network, epoch or ordered round"},
 		{"3", "another epoch", func(_ *testing.T, b *block) { b.record.Epoch++ }, storage.ErrHandoffRecord, "network, epoch or ordered round"},
 		{"3", "another round", func(_ *testing.T, b *block) { b.record.OrderedRound-- }, storage.ErrHandoffRecord, "network, epoch or ordered round"},

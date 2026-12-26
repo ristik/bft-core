@@ -130,7 +130,7 @@ func TestAHandoffCarriesTheSupportOfAnOutgoingRoot(t *testing.T) {
 	require.NotEmpty(t, outgoing.StakingID)
 	witness, _, err := vrstate.BuildOutputWitness(t.Context(), f.world, f.pins, f.R)
 	require.NoError(t, err)
-	step, err := LeaderRecords(plan, f.parent, 11, f.shard, func([32]byte, [32]byte) ([]byte, error) { return witness, nil }, f.store.PrepareFreezeWindow, crypto.SHA256)
+	step, err := LeaderRecords(plan, f.parent, vrhandofffix.Child(f.parent, 0, nil).Qc, 11, f.shard, func([32]byte, [32]byte) ([]byte, error) { return witness, nil }, crypto.SHA256)
 	require.NoError(t, err)
 	require.ErrorIs(t, f.store.TrialExecute(vrhandofffix.Child(f.parent, 1_010, step.Records), nil), vradmit.ErrSupportWait)
 	plan.RuleSupport.Fresh = []rulesupport.SupportCommitment{commitment(outgoing)}

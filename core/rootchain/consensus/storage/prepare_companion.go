@@ -9,7 +9,6 @@ import (
 
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
-	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"go.etcd.io/bbolt"
 )
@@ -103,9 +102,6 @@ func (a *v1HandoffAuthority) VerifyPrepare(r handoffstate.OrderedHandoffRecord, 
 func (a *vrFreezeAuthority) VerifyPrepare(r handoffstate.OrderedHandoffRecord, companion []byte) error {
 	if !validFreezeCompanionSize(len(companion)) {
 		return fmt.Errorf("%w: %d bytes", ErrPrepareCompanion, len(companion))
-	}
-	if _, err := handoffview.DecodeFreezeV5(companion); err == nil {
-		return fmt.Errorf("%w: a registry result is ordered in one block, without a Prepare", ErrVRFreeze)
 	}
 	p, err := parsePrepareCompanion(companion)
 	if err != nil {

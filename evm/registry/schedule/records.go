@@ -13,6 +13,7 @@ import (
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
+	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -46,9 +47,9 @@ func (p PreparePlan) companion(witness []byte) ([]byte, error) {
 
 // HandoffRecord is the record that orders the plan's whole handoff at round, over the EVM shard as the parent block certified it: the activation
 // round every root requires at that round, the frozen commitment, and the technical record the candidate gives the successor's shard.
-func HandoffRecord(p PreparePlan, control *handoffstate.ControlState, round, window uint64, evm *storage.ShardInfo, hash crypto.Hash) ([]byte, error) {
-	activation, ok := storage.PrepareActivationRoundForWindow(round, window)
-	if control == nil || evm == nil || evm.IR == nil || !ok || p.Body.EarliestActivation > activation {
+func HandoffRecord(p PreparePlan, control *handoffstate.ControlState, round uint64, evm *storage.ShardInfo, hash crypto.Hash) ([]byte, error) {
+	activation, ok := storage.CommitActivationRound(p.Body.EarliestActivation, round)
+	if control == nil || evm == nil || evm.IR == nil || !ok {
 		return nil, ErrRecord
 	}
 	id, candidate := p.Body.Identity(), p.Certificate.Assembly.Candidate
@@ -119,11 +120,12 @@ type LeaderStep struct {
 }
 
 // LeaderRecords is the leader's handoff record of a VR chain for a plan over the parent block (design 5.3.1 stage 5): one record orders the
-// whole handoff at a quiet control state whose stored backoff attempt is the plan's, once the EVM shard's last certification is committed in the
-// parent's own state (its companion proves the result there). A plan of another epoch or attempt orders nothing (its intent died); a Prepare of
-// the operator whose lapse has not cooled down orders nothing. A due rejection's priority is the caller's.
-func LeaderRecords(p PreparePlan, parent *storage.ExecutedBlock, round uint64, evm types.PartitionShardID, witness func(p, root [32]byte) ([]byte, error),
-	prepareWindow func(*storage.ExecutedBlock) (uint64, error), hash crypto.Hash) (LeaderStep, error) {
+// whole handoff at a quiet control state whose stored backoff attempt is the plan's, once the EVM shard's last certification is committed, at the
+// latest by parentQC, the certificate the new block carries for its parent (its companion proves the result at that EVM state). A plan of another
+// epoch or attempt orders nothing (its intent died); a Prepare of the operator whose lapse has not cooled down orders nothing. A due rejection's
+// priority is the caller's.
+func LeaderRecords(p PreparePlan, parent *storage.ExecutedBlock, parentQC *rctypes.QuorumCert, round uint64, evm types.PartitionShardID,
+	witness func(p, root [32]byte) ([]byte, error), hash crypto.Hash) (LeaderStep, error) {
 	if parent == nil || parent.ShardState.Control == nil {
 		return LeaderStep{Reason: "no control state"}, nil
 	}
@@ -153,14 +155,8 @@ func LeaderRecords(p PreparePlan, parent *storage.ExecutedBlock, round uint64, e
 	if si == nil || si.IR == nil || len(si.IR.BlockHash) != 32 || len(si.IR.Hash) != 32 {
 		return LeaderStep{Reason: "the EVM shard has no certified state"}, nil
 	}
-	if !si.Reference.Committed() {
+	if !si.Reference.Next(parentQC).Committed() {
 		return LeaderStep{Reason: "the EVM shard's last certification is not committed yet"}, nil
-	}
-	window := uint64(storage.PrepareFreezeLapseRounds)
-	if p.Body.Config.Derived() {
-		if window, err = prepareWindow(parent); err != nil {
-			return LeaderStep{}, err
-		}
 	}
 	w, err := witness([32]byte(si.IR.BlockHash), [32]byte(si.IR.Hash))
 	if err != nil {
@@ -170,7 +166,7 @@ func LeaderRecords(p PreparePlan, parent *storage.ExecutedBlock, round uint64, e
 	if err != nil {
 		return LeaderStep{}, err
 	}
-	raw, err := HandoffRecord(p, control, round, window, si, hash)
+	raw, err := HandoffRecord(p, control, round, si, hash)
 	if err != nil {
 		return LeaderStep{}, err
 	}

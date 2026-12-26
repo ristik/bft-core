@@ -391,6 +391,7 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 			if vr.on && authority != nil {
 				// a VR chain judges the handoff of a registry result itself and admits only an exact recovery besides it
 				recordAuthority = &vrFreezeAuthority{handoffAuthority: authority, vr: &vr, svc: services.Registry,
+					evm: soleEVM(nextShardState, shardConfs), controls: newBlock.Payload.PosControls,
 					query: VRIntentQuery{Control: nextShardState.Control, Backoff: vr.state.Backoff, Epoch: newBlock.Epoch, Round: newBlock.Round,
 						LatestEVMRoot: latestRoot, LatestEVMBlock: latestBlock, LatestEVMOK: latestEVMOK,
 						Root: vrRootFacts(nextShardState, shardConfs, orchestration, services.Registry, nextShardState.Control.Network, newBlock.Epoch, authority)}}
@@ -1233,15 +1234,24 @@ func designatesNoEVM(state ShardStates, configs map[types.PartitionShardID]*type
 	return err == nil && !found
 }
 
+// soleEVM is the state of the designated EVM shard, nil when there is none.
+func soleEVM(state ShardStates, configs map[types.PartitionShardID]*types.PartitionDescriptionRecord) *ShardInfo {
+	key, found, err := frozenEVMShard(state, configs)
+	if err != nil || !found {
+		return nil
+	}
+	return state.States[key]
+}
+
 // certifiedEVM is the EVM state a block's certifications have not yet touched: the state root the designated EVM shard's input record
 // carries and the hash of the block it certified (nil when that round was quiet: a quiet input record carries no block hash). It is the P
 // a Retirement or RejectResult in the next block must name, and the one derivation both the executor and the proposer use.
 func certifiedEVM(state ShardStates, configs map[types.PartitionShardID]*types.PartitionDescriptionRecord) (root [32]byte, block []byte, ok bool) {
-	key, found, err := frozenEVMShard(state, configs)
-	if err != nil || !found || state.States[key] == nil || state.States[key].IR == nil || len(state.States[key].IR.Hash) != 32 {
+	evm := soleEVM(state, configs)
+	if evm == nil || evm.IR == nil || len(evm.IR.Hash) != 32 {
 		return root, nil, false
 	}
-	ir := state.States[key].IR
+	ir := evm.IR
 	copy(root[:], ir.Hash)
 	if len(ir.BlockHash) == 32 {
 		block = bytes.Clone(ir.BlockHash)

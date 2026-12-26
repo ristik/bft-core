@@ -2,6 +2,7 @@ package storage_test
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/sha256"
 	"errors"
 	"testing"
@@ -30,7 +31,7 @@ func TestVRHandoffInOneBlock(t *testing.T) {
 	require.Equal(t, "committed", control.Phase)
 	require.Equal(t, f.parentEV, control.FrozenParent, "the last certified EVM block")
 	require.Equal(t, r.Bytes(), []byte(control.RecordBytes))
-	require.EqualValues(t, 11+storage.PrepareFreezeLapseRounds+8, r.ActivationRound)
+	require.EqualValues(t, 11+storage.HandoffActivationMarginRounds, r.ActivationRound)
 	require.Empty(t, control.CandidateDigest, "the commit needs no candidate lookup")
 	require.Zero(t, control.CommitExpiryRound)
 	s := rootState(t, h)
@@ -70,6 +71,62 @@ func TestVRHandoffInOneBlock(t *testing.T) {
 	}
 }
 
+// The handoff can take the turn of any request of the EVM shard: with the shard certified in every round it can be, and after a round without a
+// block. It binds the newest certified EVM block. While that certification is not committed yet, handoff and request are refused alike.
+func TestVRHandoffCanTakeTheTurnOfEveryEVMRequest(t *testing.T) {
+	f := newVXFixture(t)
+	handoff := func(parent *storage.ExecutedBlock, round uint64) (*storage.ExecutedBlock, error) {
+		return f.exec(parent, f.handoff(parent, round, 960+round-11, f.freezeV5(0)))
+	}
+	request := func(parent *storage.ExecutedBlock, round uint64) (*storage.ExecutedBlock, error) {
+		return storage.ExtendVerifiedForTest(parent, evmBlock(f, parent, round), f.orch, f.auth, f.candidates, f.svc, &evmVerifier{epoch: parent.ShardState.States[vxShard].TR.Epoch})
+	}
+	head := f.genesis()
+	for _, c := range []struct {
+		round uint64
+		free  bool
+	}{{11, true}, {12, false}, {13, true}, {14, false}, {15, true}, {17, false}, {18, false}, {19, true}, {20, false}, {21, true}} {
+		h, herr := handoff(head, c.round)
+		next, rerr := request(head, c.round)
+		if !c.free {
+			require.ErrorIs(t, herr, storage.ErrEVMNotCommitted, "round %d", c.round)
+			require.ErrorIs(t, rerr, storage.ErrPendingChange, "round %d", c.round)
+			head = f.must(head, f.block(head, c.round, 960+c.round-11, nil))
+			continue
+		}
+		require.NoError(t, herr, "round %d", c.round)
+		require.Equal(t, f.parentEV, h.ShardState.Control.FrozenParent, "round %d", c.round)
+		require.NoError(t, rerr, "round %d", c.round)
+		head = next
+		ir := head.ShardState.States[vxShard].IR
+		f.parentEV, f.stateRoot = ir.BlockHash, [32]byte(ir.Hash)
+	}
+}
+
+// The activation round is the block's round and a margin, or the body's earliest one when that is later. Nothing else is admitted.
+func TestVRHandoffActivationFollowsTheBody(t *testing.T) {
+	for _, earliest := range []uint64{18, 19, 20, 27} {
+		f := newVXFixture(t)
+		digest := sha256.Sum256(f.candRaw)
+		f.q3.EarliestActivation = earliest
+		f.q3.ChangeRecordHash = handoffstate.D4CandidateContextHash(vxNetwork, f.body[:], f.attempt, digest[:], earliest)
+		f.intents.in.Body = f.q3
+		g, companion := f.genesis(), f.freezeV5(0)
+		r := f.final(g, 11)
+		require.Equal(t, max(19, earliest), r.ActivationRound)
+		f.must(g, f.block(g, 11, 1_010, [][]byte{r.Bytes(), companion}))
+		for _, other := range []uint64{r.ActivationRound - 1, r.ActivationRound + 1} {
+			r.ActivationRound = other
+			var err error
+			r.SuccessorTRHash, err = storage.AssignmentSuccessorTRHash(g.ShardState.States[vxShard], f.candRaw, other, crypto.SHA256)
+			require.NoError(t, err)
+			_, err = f.exec(g, f.block(g, 11, 1_010, [][]byte{r.Bytes(), companion}))
+			require.ErrorIs(t, err, storage.ErrActivationRound)
+			r.ActivationRound = max(19, earliest)
+		}
+	}
+}
+
 // The three records of an operator's handoff carry no registry result: a Prepare or a Freeze with the companion of one is refused, and so is a
 // Commit without its companion.
 func TestVRResultInSeparateRecordsIsRefused(t *testing.T) {
@@ -85,6 +142,17 @@ func TestVRResultInSeparateRecordsIsRefused(t *testing.T) {
 	require.ErrorIs(t, err, storage.ErrHandoffRecord, "a Commit of an attempt that another Prepare opened")
 	_, err = f.exec(g, f.block(g, 11, 1_010, [][]byte{f.final(g, 11).Bytes()}))
 	require.ErrorIs(t, err, storage.ErrHandoffRecord)
+
+	// a Commit that ends an exact recovery's Freeze has no companion, not even that of a result
+	control := prep.ShardState.Control
+	control.Phase, control.FrozenParent, control.RecordBytes = "endorsed", f.parentEV, f.record("freeze", 0, 11).Bytes()
+	commit := f.record("freeze", 0, 12)
+	commit.Kind, commit.SuccessorTRHash = "commit", bytes.Repeat([]byte{7}, 32)
+	_, err = f.exec(prep, f.block(prep, 12, 1_020, [][]byte{commit.Bytes(), c}))
+	require.ErrorContains(t, err, "the Commit does not match its Freeze (phase endorsed)")
+	_, err = f.exec(prep, f.block(prep, 12, 1_020, [][]byte{commit.Bytes()}))
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "the Commit does not match its Freeze", "without it the record itself passes")
 }
 
 // A success decrements relative to the clamped effective level: at L = 2 with a certificate of view 1 (n = 4) the level becomes
@@ -260,13 +328,6 @@ func TestVRHandoffRefusalsThroughTheExecutor(t *testing.T) {
 		}, storage.ErrVRFreeze},
 		"R is not published": {func(f *vxFixture) []byte {
 			f.freezeError = errors.New("result not published")
-			return f.freezeV5(0)
-		}, storage.ErrVRFreeze},
-		"a body that activates later": {func(f *vxFixture) []byte {
-			f.q3.EarliestActivation = 11 + storage.PrepareFreezeLapseRounds + 9
-			digest := sha256.Sum256(f.candRaw)
-			f.q3.ChangeRecordHash = handoffstate.D4CandidateContextHash(vxNetwork, f.body[:], f.attempt, digest[:], f.q3.EarliestActivation)
-			f.intents.in.Body = f.q3
 			return f.freezeV5(0)
 		}, storage.ErrVRFreeze},
 		"no derivable intent":                  {func(f *vxFixture) []byte { f.intents.ok = false; return f.freezeV5(0) }, storage.ErrVRFreeze},

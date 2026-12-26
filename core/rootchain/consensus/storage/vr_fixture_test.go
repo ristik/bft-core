@@ -520,7 +520,7 @@ func (f *vxFixture) final(parent *storage.ExecutedBlock, round uint64) handoffst
 	r := f.record("freeze", f.attempt, round)
 	r.Kind = "commit"
 	var ok bool
-	r.ActivationRound, ok = storage.PrepareActivationRoundForWindow(round, storage.PrepareFreezeLapseRounds)
+	r.ActivationRound, ok = storage.CommitActivationRound(f.q3.EarliestActivation, round)
 	require.True(f.t, ok)
 	var err error
 	r.SuccessorTRHash, err = storage.AssignmentSuccessorTRHash(parent.ShardState.States[vxShard], f.candRaw, r.ActivationRound, crypto.SHA256)

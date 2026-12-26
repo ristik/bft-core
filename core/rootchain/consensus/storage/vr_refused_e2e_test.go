@@ -18,11 +18,11 @@ import (
 // it with the error every root's admission returns, so no handoff is ordered; an ordinary child of that parent executes with
 // an EVM certification, so the EVM keeps certifying while R waits for its RejectResult.
 
-type evmVerifier struct{ round uint64 }
+type evmVerifier struct{ round, epoch uint64 }
 
 func (v *evmVerifier) VerifyIRChangeReq(round uint64, _ *storage.ShardInfo, r *rctypes.IRChangeReq) (*types.InputRecord, error) {
 	v.round = round
-	return &types.InputRecord{Version: 1, RoundNumber: round, Epoch: 0, Hash: bytes.Repeat([]byte{byte(round)}, 32), BlockHash: bytes.Repeat([]byte{0xb0 + byte(round)}, 32),
+	return &types.InputRecord{Version: 1, RoundNumber: round, Epoch: v.epoch, Hash: bytes.Repeat([]byte{byte(round)}, 32), BlockHash: bytes.Repeat([]byte{0xb0 + byte(round)}, 32),
 		PreviousHash: bytes.Repeat([]byte{0x33}, 32), SummaryValue: []byte{}, Timestamp: 961}, nil
 }
 

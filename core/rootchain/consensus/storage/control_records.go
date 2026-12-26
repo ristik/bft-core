@@ -257,9 +257,6 @@ func applyHandoffRecordStep(previous *handoffstate.ControlState, data []byte, ne
 	}
 	// on a registry chain a Commit with its companion opens the attempt and ends it in one block
 	registry := r.Kind == "commit" && len(companion) != 0
-	if registry && lapsed && !PrepareMayFollowLapse(previous, round) {
-		return nil, fmt.Errorf("%w: %s", ErrHandoffRecord, "a handoff may not follow a lapsed Prepare before the cooldown has passed")
-	}
 	if previous.Phase == "idle" || previous.Phase == "aborted" || (lapsed && (r.Kind == "prepare" || registry)) {
 		if r.Kind != "prepare" && !registry {
 			return nil, fmt.Errorf("%w: %s", ErrHandoffRecord, "only a Prepare may open an attempt (got "+r.Kind+")")
@@ -279,7 +276,7 @@ func applyHandoffRecordStep(previous *handoffstate.ControlState, data []byte, ne
 			return nil, fmt.Errorf("%w: %s", ErrHandoffRecord, "the record names no next body")
 		}
 		if registry {
-			next, err := applyRegistryHandoff(previous, r, data, round, authority, companion, derived, prepareWindow)
+			next, err := applyRegistryHandoff(previous, r, data, round, authority, companion)
 			if err != nil {
 				return nil, errors.Join(ErrRegistryHandoff, err)
 			}

@@ -391,9 +391,11 @@ func (v *vrStep) prepare(epoch, attempt, ucTime uint64) error {
 // no old-set endorsement: the incumbents' agreement is the block's own certificate over a Freeze every voter re-derives (section 5.3.5).
 type vrFreezeAuthority struct {
 	handoffAuthority
-	vr    *vrStep
-	svc   *VRServices
-	query VRIntentQuery
+	vr       *vrStep
+	svc      *VRServices
+	query    VRIntentQuery
+	evm      *ShardInfo // the EVM shard in the block, before its requests; nil without a sole one
+	controls []rctypes.PosControl
 }
 
 // vrBodyLinker is the predecessor hash a successor body of the epoch carries (v1HandoffAuthority with V3 rules implements it).
@@ -425,9 +427,6 @@ func (a *v1HandoffAuthority) vrInstallable(body, candidate []byte, attempt uint6
 }
 
 func (a *vrFreezeAuthority) VerifyFreeze(r handoffstate.OrderedHandoffRecord, companion []byte) ([]byte, error) {
-	if _, err := handoffview.DecodeFreezeV5(companion); err == nil {
-		return nil, fmt.Errorf("%w: a registry result is ordered in one block, without a Freeze", ErrVRFreeze)
-	}
 	fc, err := ParseFreezeCompanion(companion)
 	if err != nil || fc.Version != freezeV3Version || len(fc.Preimage) == 0 {
 		return nil, fmt.Errorf("%w: a Freeze on a VR chain carries the exact-recovery V3 companion", ErrVRFreeze)
@@ -462,8 +461,8 @@ func (a *vrFreezeAuthority) deriveV5(r handoffstate.OrderedHandoffRecord, fv han
 	cd := sha256.Sum256(fv.Candidate)
 	id := body.Identity()
 	switch {
-	case body.Network != r.Network || body.Epoch != r.Epoch+1 || body.EarliestActivation > r.ActivationRound:
-		return fmt.Errorf("%w: the derived body is not the successor of this epoch at this activation", ErrVRFreeze)
+	case body.Network != r.Network || body.Epoch != r.Epoch+1:
+		return fmt.Errorf("%w: the derived body is not the successor of this epoch", ErrVRFreeze)
 	case !bytes.Equal(id[:], r.NextBodyID):
 		return fmt.Errorf("%w: the record names another successor body than the derived one", ErrVRFreeze)
 	case !bytes.Equal(body.ChangeRecordHash, handoffstate.D4CandidateContextHash(r.Network, r.PredecessorBodyID, r.Attempt, cd[:], body.EarliestActivation)):
