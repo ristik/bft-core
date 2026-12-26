@@ -78,8 +78,10 @@ func q3ActivationEvidence(src q3EvidenceSource, epoch uint64, endorse func(hando
 	case errors.Is(err, storage.ErrNoHandoffCheckpoint):
 		// The tree wraps the sentinel when it holds the committed record but lacks its canonical checkpoint.
 		return none, nil, nil, fmt.Errorf("%w: no committed checkpoint into epoch %d", ErrQ3EvidenceAbsent, epoch)
-	case err != nil || head == nil || head.Control == nil || head.CommitQc == nil || record.Epoch+1 != epoch:
+	case err != nil || head == nil || head.Control == nil || head.CommitQc == nil:
 		return none, nil, nil, errors.Join(fmt.Errorf("%w: no committed checkpoint into epoch %d", ErrNoQ3Evidence, epoch), err)
+	case record.Epoch+1 > epoch:
+		return none, nil, nil, fmt.Errorf("%w: the committed checkpoint is for a later epoch", ErrQ3EvidenceAbsent)
 	}
 	var endorsement *drctypes.QuorumCert
 	if endorse != nil {

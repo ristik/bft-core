@@ -28,13 +28,13 @@ import (
 
 // The root side of the staged handoff protocol (design sections 5.3.1 to 5.3.4): for the intent derived over the committed state it keeps
 // the sticky possession proofs, the assembly and the successors' readiness of the committed current view and the three before it, assembles
-// as its view's assembler, retains the first complete verified certificate (I-RET), and plans the Prepare. Messages for a view up to two
+// as its view's assembler, retains the first complete verified certificate (I-RET), and plans the handoff. Messages for a view up to two
 // ahead, or for an intent not derived here yet, are buffered per sender and re-judged when they become judgeable; nothing in the service
 // ever advances a view (only committed HandoffViews do).
 //
 // Every signature check runs outside the service's lock: a message's own verification (Job.Verify), the re-judgment of buffered messages
 // (handed back to the verification queue, or verified off the lock without one), this root's assembly and the I-RET certificate check. The
-// lock guards only classification and admission, so the consensus loop's Plan and Prepared never wait on protocol work.
+// lock guards only classification and admission, so the consensus loop's Plan never waits on protocol work.
 //
 // Equivocation is bounded (design 5.3.4, review #1188 B1): per view, at most one assembly and one readiness per eligible binding are retained.
 // Each signer has one conflict evidence record per view; once held, further conflicts from that signer are dropped unverified.
@@ -92,24 +92,19 @@ func formatBound(m Message) error {
 }
 
 // Committed is what the service learns from one committed root block: the intent derived over it (Derivable false when none is), the
-// committed current view of that intent (0 until a HandoffView binds it), whether a Prepare of its attempt is committed, the incumbents
+// committed current view of that intent (0 until a HandoffView binds it), whether a handoff of its attempt is ordered, the incumbents
 // (node id to root key), the acknowledged committee K, the committed support table and schedule.
 type Committed struct {
 	Derived       Derived
 	Derivable     bool
 	CommittedView uint64
-	Prepared      bool
-	PreparedBody  [32]byte
-	// PreparedStage is the certificate and K evidence carried by the
-	// authenticated committed Prepare companion, when available.
-	PreparedStage *CertifiedStage
-	Incumbents    map[string][]byte
-	K             []assignment.Identity
-	Table         rulesupport.SupportTable
-	Schedule      []rules.Activation
-	// FrozenParent and FrozenRoot are the frozen EVM parent a committed Prepare bound and its certified state root (zero otherwise): the
-	// Freeze witness is fetched there in the background.
-	FrozenParent, FrozenRoot [32]byte
+	// Ordered says that a committed record names a successor for the attempt, OrderedBody that successor's body (derived rules only).
+	Ordered     bool
+	OrderedBody [32]byte
+	Incumbents  map[string][]byte
+	K           []assignment.Identity
+	Table       rulesupport.SupportTable
+	Schedule    []rules.Activation
 	// Request is the committed handoff-PoP request (#1319), nil when none is held; Progress is the committed block's root canonical
 	// progress (ProgressOK false when it is unknown): at or past the request's cutoff this root states the misses it saw.
 	Request    *possession.PoPRequest
@@ -154,8 +149,6 @@ type CertifiedStage struct {
 	_           struct{} `cbor:",toarray"`
 	Certificate handoffview.ViewCertificate
 	KReadiness  []handoffview.Readiness
-	Fresh       []rulesupport.SupportCommitment
-	Witness     []byte
 }
 
 // ServiceConfig is one root's protocol participation.
@@ -173,11 +166,8 @@ type ServiceConfig struct {
 	LeaderState *handoffview.LeaderState
 	// ProjectReadiness is installed only for the authenticated quorum profile.
 	ProjectReadiness func(q3format.BodyV3, q3format.ReceiptContext, []byte) (*q3format.ReadinessRoster, error)
-	// VerifyPrepareWitness authenticates a retained VR proof against the committed frozen state.
-	VerifyPrepareWitness         func([]byte, [32]byte, vrword.Word) error
-	VerifyStandingPrepareWitness func([]byte, [32]byte, vrword.Word, []byte) error
-	ReadinessGrace               time.Duration
-	now                          func() time.Time
+	ReadinessGrace   time.Duration
+	now              func() time.Time
 }
 
 type readinessKey struct {
@@ -217,15 +207,12 @@ type intentState struct {
 	pops          map[string]vrhandoff.PoPOffer
 	popRefused    map[string]int // failed proofs by sender and successor
 	view          uint64
-	prepared      bool
-	preparedBody  [32]byte
-	frozenParent  [32]byte
-	frozenRoot    [32]byte
+	ordered       bool
+	orderedBody   [32]byte
 	views         map[uint64]*viewState
 	iret          *PreparePlan
 	supportVer    uint64
 	planSupport   planSupportVerdict
-	preparedStage admittedPrepareStage
 	certifiedView *uint64
 	grace         handoffview.ReadinessGrace
 	assembled     map[uint64]bool
@@ -352,11 +339,6 @@ func (s *Service) Update(c Committed) []Message {
 		s.publishLeaderMissesLocked()
 	}
 	s.mu.Unlock()
-	if c.Prepared && c.PreparedStage != nil {
-		if err := s.admitStageCertificate(*c.PreparedStage, true); err != nil {
-			s.log().Debug("VR handoff: committed Prepare certificate is not available on the current basis", "error", err)
-		}
-	}
 	return s.finish(f)
 }
 
@@ -427,11 +409,8 @@ func (s *Service) updateLocked(c Committed) (f followUp) {
 			"assembler0", handoffview.Assembler(st.order, 0), monitoring.Event(monitoring.EvVRIntentDerived))
 	}
 	st := s.cur
-	st.prepared = c.Prepared
-	st.preparedBody = c.PreparedBody
-	st.frozenParent, st.frozenRoot = c.FrozenParent, c.FrozenRoot
-	if st.iret != nil && (!st.matchesPreparedBody(st.iret.Body.Identity()) ||
-		st.iret.prepared != nil && (!st.prepared || st.iret.PreparedWitnessAt(st.frozenParent, st.frozenRoot) == nil)) {
+	st.ordered, st.orderedBody = c.Ordered, c.OrderedBody
+	if st.iret != nil && !st.matchesOrderedBody(st.iret.Body.Identity()) {
 		st.iret = nil
 		for _, vs := range st.views {
 			vs.tried = false
@@ -448,8 +427,8 @@ func (s *Service) updateLocked(c Committed) (f followUp) {
 	return s.followLocked()
 }
 
-func (st *intentState) matchesPreparedBody(body [32]byte) bool {
-	return !st.prepared || st.preparedBody == ([32]byte{}) || st.preparedBody == body
+func (st *intentState) matchesOrderedBody(body [32]byte) bool {
+	return !st.ordered || st.orderedBody == ([32]byte{}) || st.orderedBody == body
 }
 
 func (s *Service) holdsQuorumView(st *intentState, view uint64) bool {
@@ -1080,7 +1059,7 @@ type assemblyTask struct {
 // assembleLocked is this root's assembly to make when it is the committed current view's assembler and every successor's proof is held.
 func (s *Service) assembleLocked() *assemblyTask {
 	st := s.cur
-	if st == nil || st.prepared || s.cfg.Signer == nil || st.assembled[st.view] || handoffview.Assembler(st.order, st.view) != s.cfg.Self ||
+	if st == nil || st.ordered || s.cfg.Signer == nil || st.assembled[st.view] || handoffview.Assembler(st.order, st.view) != s.cfg.Self ||
 		(!st.standing && len(st.pops) != len(st.successors)) {
 		return nil
 	}
@@ -1131,7 +1110,7 @@ func (s *Service) completeLocked() *certTask {
 		return nil
 	}
 	haveUsable := s.eligibleCertificateLocked(st)
-	if haveUsable && (st.prepared || len(st.iret.Certificate.Readiness) == len(st.successors)) {
+	if haveUsable && (st.ordered || len(st.iret.Certificate.Readiness) == len(st.successors)) {
 		return nil
 	}
 	views := make([]uint64, 0, len(st.views))
@@ -1145,7 +1124,7 @@ func (s *Service) completeLocked() *certTask {
 			continue
 		}
 		vs.tried = true
-		if !st.matchesPreparedBody(vs.bodyID) {
+		if !st.matchesOrderedBody(vs.bodyID) {
 			continue
 		}
 		rs := map[string]vrhandoff.Readiness{}
@@ -1233,7 +1212,7 @@ func (s *Service) runCertificate(t *certTask) {
 
 func (s *Service) matchesCertificateTaskLocked(t *certTask) bool {
 	st := s.cur
-	if st == nil || st != t.st || st.basisVer != t.basisVer || !st.matchesPreparedBody(t.plan.Body.Identity()) {
+	if st == nil || st != t.st || st.basisVer != t.basisVer || !st.matchesOrderedBody(t.plan.Body.Identity()) {
 		return false
 	}
 	vs := st.views[t.view]
@@ -1258,12 +1237,12 @@ func (s *Service) preferCertificateLocked(st *intentState, p PreparePlan, eligib
 	if !st.planSupport.eligible {
 		return true
 	}
-	return !st.prepared && len(p.Certificate.Readiness) == len(st.successors) && len(st.iret.Certificate.Readiness) < len(st.successors)
+	return !st.ordered && len(p.Certificate.Readiness) == len(st.successors) && len(st.iret.Certificate.Readiness) < len(st.successors)
 }
 
 func (s *Service) retainPlanLocked(st *intentState, plan PreparePlan) {
 	st.iret = &plan
-	if plan.readiness != nil && !st.prepared {
+	if plan.readiness != nil && !st.ordered {
 		s.proposerReadyLocked(st, plan)
 	}
 	if plan.readiness != nil {
@@ -1282,15 +1261,18 @@ type planInput struct {
 	version leaderPlanVersion
 }
 
-func (s *Service) held(planning bool) (planInput, bool) {
+func (s *Service) held() (planInput, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.heldLocked(planning)
+	if s.cur != nil && s.cur.ordered {
+		return planInput{}, false
+	}
+	return s.heldLocked()
 }
 
-func (s *Service) heldLocked(planning bool) (planInput, bool) {
+func (s *Service) heldLocked() (planInput, bool) {
 	st := s.cur
-	if st == nil || st.iret == nil || (planning && st.prepared) {
+	if st == nil || st.iret == nil {
 		return planInput{}, false
 	}
 	return s.planInputLocked(st, *st.iret), true
@@ -1305,7 +1287,7 @@ type leaderPlanVersion struct {
 	intent               *intentState
 	plan                 *PreparePlan
 	basis, view, support uint64
-	prepared             bool
+	ordered              bool
 }
 
 type planSupportVerdict struct {
@@ -1318,14 +1300,14 @@ func (s *Service) leaderPlanVersionLocked() leaderPlanVersion {
 	if st == nil || st.iret == nil {
 		return leaderPlanVersion{}
 	}
-	return leaderPlanVersion{st, st.iret, st.basisVer, st.view, st.supportVer, st.prepared}
+	return leaderPlanVersion{st, st.iret, st.basisVer, st.view, st.supportVer, st.ordered}
 }
 
 // refreshLeaderPlan verifies support after releasing the service lock. Only
 // the same certificate, committed basis and retained support can use the result.
 func (s *Service) refreshLeaderPlan() {
 	s.mu.Lock()
-	h, ok := s.heldLocked(false)
+	h, ok := s.heldLocked()
 	if !ok {
 		if s.cfg.LeaderState != nil {
 			s.cfg.LeaderState.SetPlan(false, nil)
@@ -1354,16 +1336,16 @@ func (s *Service) publishLeaderPlanLocked(st *intentState) {
 		return
 	}
 	p := *st.iret
-	canPrepare := !st.prepared && s.eligibleCertificateLocked(st) && s.proposerReadyLocked(st, p)
+	canPrepare := !st.ordered && s.eligibleCertificateLocked(st) && s.proposerReadyLocked(st, p)
 	s.cfg.LeaderState.SetPlan(canPrepare, &handoffview.PreparedPlan{Intent: p.Intent, Result: p.Result, Body: p.Body.Identity(),
 		Attempt: p.Attempt, ExpiresAtProgress: p.ExpiresAtProgress})
 }
 
-// Plan is the Prepare a leader may order (design 5.3.1 stage 5): the current intent's I-RET certificate with the rule-support evidence the
-// gate (7.3) accepts over the committed table; false when no complete verified certificate is held, a Prepare is committed, or the gate
+// Plan is the handoff a leader may order (design 5.3.1 stage 5): the current intent's I-RET certificate with the rule-support evidence the
+// gate (7.3) accepts over the committed table; false when no complete verified certificate is held, a handoff is ordered, or the gate
 // does not hold yet. The gate is checked outside the lock.
 func (s *Service) Plan() (PreparePlan, bool) {
-	h, ok := s.held(true)
+	h, ok := s.held()
 	if !ok {
 		return PreparePlan{}, false
 	}
@@ -1408,9 +1390,6 @@ func planWithSupport(h planInput) (PreparePlan, error) {
 	p := h.plan
 	p.RuleSupport = supportEvidence(h.sch, h.st.d.RootEpoch+1, h.tab, h.k)
 	p.RuleSupport.KReadiness = h.kr
-	if p.prepared != nil {
-		p.RuleSupport.Fresh = p.prepared.fresh
-	}
 	st := h.st
 	in := vradmit.SupportInput{Network: st.d.Intent.Network, SuccessorEpoch: st.d.RootEpoch + 1, Schedule: h.sch, Table: h.tab,
 		Evidence: p.RuleSupport, Readiness: p.Certificate.Readiness, IntentDigest: st.digest[:], J: st.successors, K: h.k}
@@ -1420,29 +1399,14 @@ func planWithSupport(h planInput) (PreparePlan, error) {
 	return p, vradmit.VerifyRuleSupport(in)
 }
 
-// Prepared is the retained certificate of the current intent once its attempt is prepared: the Freeze v5 it carries, with the rule-support
-// evidence over the committed table.
-func (s *Service) Prepared() (PreparePlan, bool) {
-	h, ok := s.held(false)
+// Certified is the held certificate of the current intent while no handoff is ordered, before the wait for late readiness ends: the registry's
+// proof is fetched for it at every new EVM state, so that it is there once Plan allows the handoff.
+func (s *Service) Certified() (PreparePlan, bool) {
+	h, ok := s.held()
 	if !ok {
 		return PreparePlan{}, false
 	}
-	if h.plan.readiness != nil {
-		p, ok := eligiblePrepare(h)
-		if !ok {
-			return PreparePlan{}, false
-		}
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if s.leaderPlanVersionLocked() != h.version {
-			return PreparePlan{}, false
-		}
-		return p, true
-	}
-	p := h.plan
-	p.RuleSupport = supportEvidence(h.sch, h.st.d.RootEpoch+1, h.tab, h.k)
-	p.RuleSupport.KReadiness = h.kr
-	return p, true
+	return eligiblePrepare(h)
 }
 
 // supportEvidence references every committed table entry of a K member's exact binding for a rule of the committed schedule. Committed
@@ -1488,9 +1452,6 @@ func (s *Service) Stage(intent [32]byte, fromView uint64) (StageSet, bool) {
 	var out StageSet
 	if st.iret != nil && st.iret.readiness != nil {
 		out.Certified = &CertifiedStage{Certificate: st.iret.Certificate, KReadiness: s.kReadinessLocked(st, st.iret)}
-		if p := st.iret.prepared; st.prepared && p != nil && p.parent == st.frozenParent && p.root == st.frozenRoot {
-			out.Certified.Fresh, out.Certified.Witness = p.fresh, p.witness
-		}
 	}
 	for _, p := range st.pops {
 		out.PoPs = append(out.PoPs, p)

@@ -215,11 +215,29 @@ func capture(snapshot, genesisTrust, trust, kind string, attempt, scheme uint64,
 		if b == nil || pos.Count > 1024 {
 			return errors.New("unexpected root record store")
 		}
-		if r.Kind == "freeze" {
+		// a Freeze's control state names the candidate; a Commit binds it, with the body and the parent, in the frozen commitment
+		bound := func(raw []byte) (bool, error) {
+			sum := sha256.Sum256(raw)
+			if r.Kind == "freeze" {
+				return bytes.Equal(sum[:], c.CandidateDigest), nil
+			}
+			body, err := epochformat.DecodeBody(b.Get(append([]byte("handoff/body/"), r.NextBodyID...)))
+			if err != nil {
+				return false, fmt.Errorf("the successor body: %w", err)
+			}
+			return bytes.Equal(r.FrozenID, handoffstate.D4FrozenID(r.NextBodyID, body.StateSummary, c.FrozenParent, sum[:], r.Attempt, r.PredecessorBodyID)), nil
+		}
+		if r.Kind == "freeze" || r.Kind == "commit" {
 			for _, prefix := range []string{"handoff/vrcandidate/", "handoff/candidate/"} {
 				raw := b.Get(append([]byte(prefix), r.NextBodyID...))
-				sum := sha256.Sum256(raw)
-				if len(raw) != 0 && bytes.Equal(sum[:], c.CandidateDigest) {
+				if len(raw) == 0 {
+					continue
+				}
+				ok, err := bound(raw)
+				if err != nil {
+					return err
+				}
+				if ok {
 					candidate = bytes.Clone(raw)
 					break
 				}
@@ -247,11 +265,11 @@ func capture(snapshot, genesisTrust, trust, kind string, attempt, scheme uint64,
 	if candidate != nil {
 		c, err := assignment.DecodeCommittedCandidate(candidate)
 		if err != nil {
-			return fmt.Errorf("decode the Freeze's authenticated candidate: %w", err)
+			return fmt.Errorf("decode the authenticated candidate: %w", err)
 		}
 		assignmentID, err := c.AssignmentID()
 		if err != nil {
-			return fmt.Errorf("derive the Freeze's assignment: %w", err)
+			return fmt.Errorf("derive the assignment: %w", err)
 		}
 		out["candidate"] = c
 		out["assignmentId"] = fmt.Sprintf("0x%x", assignmentID)

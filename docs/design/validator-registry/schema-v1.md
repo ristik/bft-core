@@ -96,7 +96,7 @@ rule) and *measured*.
 | `MaxCandidateBytes` | 262,144 (separate from the peer-message limit) | existing |
 | `T0` / `LMax` / saturation | 10 s / 9 / exponent ≥ 37 or `T > 2^40` s: `never` | rule |
 | `EarliestActivation` offset | `anchorRound + 16` | rule |
-| Prepare lapse / cooldown / activation floor | `L` / dead after `p+2L` / `p+L+8` | `L=24` before revision 4 and the [cadence-scaled window](../../adr/0006-epoch-handoff-state-machine.md) in revision 4 |
+| Prepare lapse / cooldown / activation floor | `L` / dead after `p+2L` / `p+L+8`; `max(o+8, A_min)` for a registry result, ordered in one block at `o` | `L=24` before revision 4 and the [cadence-scaled window](../../adr/0006-epoch-handoff-state-machine.md) in revision 4 |
 | retained views / buffered ahead / intents | 4 / 2 / 2 | rule |
 | peer message / queue | 256 KiB / 64 per peer | rule |
 | verification queue | `(1 + n_s) × 4 × 2` | rule |
@@ -505,7 +505,8 @@ the empty PoP list of the unsigned candidate included (§0).
 
 **Freeze v5** companion: `CBOR(["UNICITY_VR_FREEZE", 5, [candidate bstr, ViewCertificate, RuleSupportEvidence, witness bstr]])`, the
 candidate equal to the certificate's `Assembly.Candidate`, the witness over exactly one account (VR at the pinned address and code
-hash), and
+hash). Since protocol revision 5 it travels with the Commit record, in the one block that orders the handoff
+([ADR 0006](../../adr/0006-epoch-handoff-state-machine.md)); "Freeze" below means that block.
 
 ```
 RuleSupportEvidence = [refs [bstr32], fresh [SupportCommitment], kReadiness [Readiness]]

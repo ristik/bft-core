@@ -22,7 +22,7 @@ const (
 	EvVRUpgradeRequired   = "vr.upgrade.required"     // the schedule holds a rule this binary lacks
 	EvVRHandoffAssembled  = "vr.handoff.assembled"    // the view's assembly was made
 	EvVRHandoffCertified  = "vr.handoff.certified"    // a complete verified certificate is held
-	EvVRHandoffOrdering   = "vr.handoff.ordering"     // the leader orders a handoff step
+	EvVRHandoffOrdering   = "vr.handoff.ordering"     // the leader orders the handoff
 	EvVRHandoffShardStage = "vr.handoff.shard_staged" // the paired shard node holds the staged successor
 	EvVRHandoffRefused    = "vr.handoff.refused"      // the leader leaves out a handoff record every root refuses (#1306)
 	EvVROutputPublished   = "vr.output.published"     // VR's open output was published and its source recorded
@@ -84,7 +84,7 @@ var Events = []EventInfo{
 	{EvVRUpgradeRequired, "VR handoff member: UpgradeRequired", "evm/registry/schedule/member.go", ""},
 	{EvVRHandoffAssembled, "VR handoff: assembled", "evm/registry/schedule/service.go", ""},
 	{EvVRHandoffCertified, "VR handoff: a complete verified certificate is held (I-RET)", "evm/registry/schedule/service.go", ""},
-	{EvVRHandoffOrdering, "VR handoff: ordering the ", "evm/registry/schedule/propose.go", ""},
+	{EvVRHandoffOrdering, "VR handoff: ordering the handoff", "evm/registry/schedule/propose.go", ""},
 	{EvVRHandoffShardStage, "VR handoff: the paired shard node holds the staged successor", "evm/registry/root/coordinator.go", ""},
 	{EvVRHandoffRefused, "VR handoff: the leader leaves out a refused ", "core/rootchain/consensus/handoff_refused.go", ""},
 	{EvVROutputPublished, "VR output published: source recorded", "evm/registry/schedule/observe.go", ""},

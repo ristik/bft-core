@@ -6,6 +6,11 @@ only after it observes committed Abort status. The feature applies while
 authenticated control is `prepared` or `endorsed`. It cannot cancel an idle,
 unordered plan or reverse committed H.
 
+On a chain with a validator registry the handoff of an election result is one
+root block. Before that block nothing is ordered, and after it H is committed
+or the block is abandoned, so there is nothing to abort. There the procedure
+applies to the exact recovery only.
+
 ## Before submitting
 
 - Retain the exact target from the handoff operation: network ID, old root

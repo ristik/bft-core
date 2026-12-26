@@ -1,16 +1,14 @@
 #!/usr/bin/env python3
-"""Rehearse automatic expiry on a fresh four-validator private VR generation."""
+"""Rehearse the automatic expiry of a stuck exact recovery on a fresh four-validator private VR generation."""
 import argparse
 import base64
 import concurrent.futures
 import datetime as dt
 import json
-import os
 from pathlib import Path
 import secrets
 import shutil
 import subprocess
-import sys
 import threading
 import time
 
@@ -18,22 +16,17 @@ from handoff_ops import Wrapper, plan_identity
 from rehearse import Rehearsal
 import compose_guard   # the one way this repository runs Compose (deploy/testnet/compose_guard.py; PYTHONPATH is the deploy/testnet directory)
 from vr_recover import Recovery
-from vr_reject import OUT_CLOSED, OUT_PUBLISHED, decode_output, decode_record
 
 nodes = range(1, 5)
-abort_round_slack = 8
+CERTIFICATE_HELD = "VR handoff: a complete verified certificate is held"
 
 
 def configure():
     parser = argparse.ArgumentParser(description=__doc__)
     for path in ("generation", "evidence", "gate", "proof_tool", "ubft", "cast"):
         parser.add_argument(path, type=lambda value: Path(value).resolve())
-    parser.add_argument("--restart-root", type=int, choices=nodes, default=4)
-    cases = parser.add_mutually_exclusive_group()
-    cases.add_argument("--fresh-primary", action="store_true", help="complete a new primary after expiry")
-    cases.add_argument("--late-commit", action="store_true", help="deliver a timely Commit proof to a root after the cutoff")
-    cases.add_argument("--exact-recovery", choices=("available", "unavailable"),
-                       help="rehearse exact recovery with the installed shard committee available or unavailable")
+    parser.add_argument("--exact-recovery", choices=("available", "unavailable"), required=True,
+                        help="with the installed shard committee available or unavailable")
     args = parser.parse_args()
     if not args.generation.name.startswith("tn-h6-expiry-"):
         parser.error("requires a fresh generation created by the expiry launcher")
@@ -214,43 +207,6 @@ class Capture:
         self.stop.set()
         self.thread.join(timeout=30)
 
-def root_outcomes():
-    """Each root's own `root handoff outcome` log events (logged when its committed root passes the ordering block)."""
-    rows = {}
-    for i in nodes:
-        done = compose("logs", "--no-color", f"root{i}", timeout=60)
-        for line in done.stdout.splitlines():
-            if "root handoff outcome" not in line:
-                continue
-            try:
-                row = json.loads(line.split("| ", 1)[1])
-            except (IndexError, ValueError):
-                continue
-            rows.setdefault(i, []).append({k: row.get(k) for k in ("time", "phase", "attempt", "rootEpoch", "rootRound",
-                                                                   "outcome", "expiryRound", "protectedBlocks")})
-    return rows
-
-def archives(i, height):
-    # One namespace transition per validator for a full history and receipt read.
-    code = """
-import json, sys, urllib.request
-def rpc(method, *params):
-    q = json.dumps(dict(jsonrpc='2.0', id=1, method=method, params=params)).encode()
-    req = urllib.request.Request('http://127.0.0.1:8545', data=q, headers={'Content-Type':'application/json'})
-    with urllib.request.urlopen(req, timeout=4) as f:
-        return json.load(f)['result']
-out = []
-for n in range(int(sys.argv[1]) + 1):
-    block = rpc('eth_getBlockByNumber', hex(n), False)
-    assert int(block['number'], 16) == n
-    roots = {k: block[k] for k in ('number','hash','stateRoot','receiptsRoot','parentHash','transactions')}
-    roots['receipts'] = rpc('eth_getBlockReceipts', hex(n))
-    assert len(roots['receipts']) == len(roots['transactions'])
-    out.append(roots)
-print(json.dumps(out))
-"""
-    return json.loads(run("nsenter", "--target", pids[i], "--net", sys.executable, "-c", code, height, timeout=70).stdout)
-
 def payment(label):
     to = "0x" + secrets.token_hex(20)
     receipt = json.loads(rehearsal.send_via_gateway(to))
@@ -308,123 +264,9 @@ def verify_utb(commit, label):
     assert until("the installed successor's verified UTB entry", tip, 90) == (epoch, commit["utbEntryId"])
 
 
-def abort_target(commit):
-    target = {key: commit[key] for key in ("network", "attempt")}
-    target["oldEpoch"] = commit["epoch"]
-    for key in ("predecessorBodyId", "nextBodyId"):
-        target[key] = base64.b64encode(bytes.fromhex(commit[key])).decode("ascii")
-    return target
-
-
-def late_commit(rec):
-    behind = restart_root
-    available = tuple(i for i in nodes if i != behind)
-    cap = Capture(["freeze", "commit", "abort"], 0, evidence, genesis_trust)
-    try:
-        gate_write("hold 3 1 0")
-        start_participants()
-        _, freeze = until("the committed Freeze", lambda: captured(cap, "freeze"), 740)
-        assert not cap.get("commit") and not cap.get("abort"), "an unexpected terminal record while Commit was held"
-        compose("stop", "-t", "2", f"root{behind}", timeout=12)
-        assert f"root{behind}" not in compose("ps", "--services", "--status", "running").stdout.split()
-        gate.unlink()
-        event("commit-gate-released", attempt=0, offline_root=behind)
-        _, commit = until("the timely Commit from the running roots", lambda: captured(cap, "commit"), 45)
-        assert commit["orderedRound"] < freeze["expiryRound"], commit
-        assert commit["frozenId"] == freeze["frozenId"] and commit["nextBodyId"] == freeze["nextBodyId"], commit
-        assert behind not in cap.get("commit") and not cap.get("abort"), "unexpected proof while the receiving root was offline"
-
-        def past_cutoff():
-            observed = sample("late-proof-offline")
-            return observed if all(root_tip(observed, i) >= freeze["expiryRound"] for i in available) else None
-
-        cutoff = until("the running roots pass the expiry round", past_cutoff, 120)
-        save("late-proof-cutoff.json", cutoff)
-        compose("start", f"root{behind}", timeout=20)
-        epoch = commit["epoch"] + 1
-        save("late-proof-activation.json", wait_install(rec, epoch))
-        target = abort_target(commit)
-        statuses = {}
-        for i in nodes:
-            status = get_ns(pids[i], "http://127.0.0.1:8002/api/v1/handoff/abort/status", target)
-            assert status["state"] == "too_late" and status["outcome"] == "commit", status
-            assert status["recordId"] == "0x" + commit["recordId"], status
-            statuses[i] = status
-        save("late-abort-status.json", statuses)
-        refused = compose("exec", "-T", f"root{behind}", "ubft", "root", "handoff", "abort",
-                          "--root-rpc", rec.root_rpc, "--network", commit["network"], "--old-epoch", commit["epoch"],
-                          "--attempt", commit["attempt"], "--predecessor-body-id", commit["predecessorBodyId"],
-                          "--next-body-id", commit["nextBodyId"], timeout=8, check=False)
-        assert refused.returncode != 0 and "handoff already committed" in refused.stderr, refused
-        save("late-abort-refusal.json", {"stdout": refused.stdout, "stderr": refused.stderr})
-        assert not cap.get("abort"), "both Commit and Abort were certified for the same attempt"
-        event("late-commit-pass", ordered=commit["orderedRound"], expiry=freeze["expiryRound"], late_root=behind)
-    finally:
-        cap.close()
-        save("capture-errors.json", {str(key): value for key, value in cap.errors.items()})
-
-
-def fresh_primary(rec, freeze, abort):
-    result = freeze["stagedResult"]
-    assert int(result, 16) and abort["closedResults"].count(result) == 1, (freeze, abort)
-    attempt = abort["backoffAttempt"]
-    assert attempt == freeze["attempt"] + 1
-    gate_write(f"hold 3 1 {attempt}")
-    next_dir = evidence / "fresh-primary"
-    cap = Capture(["freeze", "commit", "abort"], attempt, next_dir, genesis_trust)
-    try:
-        registry = rec.deployment["registry"]
-        vr_call = rehearsal.cast_run("calldata", "output(bytes32)", result)
-        contract = rehearsal.REGISTRY
-        count_call = rehearsal.cast_run("calldata", "recordCount()")
-
-        def closed():
-            tip = rpc(1, "eth_getBlockByNumber", "finalized", False)
-            selector = {"blockHash": tip["hash"], "requireCanonical": True}
-            status = decode_output(rpc(1, "eth_call", {"to": registry, "data": vr_call}, selector))
-            if status["state"] != OUT_CLOSED:
-                return None
-            count = int(rpc(1, "eth_call", {"to": contract, "data": count_call}, selector), 16)
-            records = []
-            for index in range(count):
-                calldata = rehearsal.cast_run("calldata", "recordAt(uint64)", str(index))
-                record = decode_record(rpc(1, "eth_call", {"to": contract, "data": calldata}, selector))
-                if record["kind"] == 1 and record["data"] == [int(result, 16)]:
-                    records.append(record)
-            assert len(records) == 1, (count, records)
-            return {"result": result, "output": status, "record": records[0], "finalized": block_id(tip)}
-
-        save("fresh-primary/session-closed.json", until("the aborted result's SessionClosed in finalized EVM state", closed, 180))
-        # A fresh election alone can select the same assignment. Stage a payee
-        # change on a fixture identity while keeping the signing keys live.
-        payee = "0x" + secrets.token_hex(20)
-        rotated = rec.rotate_genesis_payee(1, payee)
-        rehearsal.keep_redacted(next_dir / "rotate-payee.log", rotated.stdout + rotated.stderr)
-        _, successor = until("the new primary's committed Freeze", lambda: captured(cap, "freeze"), 740)
-        assert successor["stagedResult"] != result and int(successor["stagedResult"], 16), successor
-        assert successor["nextBodyId"] != freeze["nextBodyId"] and successor["assignmentId"] != freeze["assignmentId"], successor
-        assert any(base64.b64decode(member["operatorPayee"]).hex() == payee[2:] for member in successor["candidate"]["Identities"]), successor
-        calldata = rehearsal.cast_run("calldata", "output(bytes32)", successor["stagedResult"])
-        parent = {"blockHash": "0x" + successor["frozenParent"], "requireCanonical": True}
-        output = decode_output(rpc(1, "eth_call", {"to": registry, "data": calldata}, parent))
-        assert output["state"] == OUT_PUBLISHED, output
-        save("fresh-primary/published.json", output)
-        gate.unlink()
-        event("commit-gate-released", attempt=attempt)
-        _, commit = until("the fresh primary's independently verified Commit", lambda: captured(cap, "commit"), 45)
-        assert not cap.get("abort"), "both Commit and Abort were certified for the fresh primary"
-        assert commit["nextBodyId"] == successor["nextBodyId"] and commit["frozenId"] == successor["frozenId"], commit
-        assert commit["orderedRound"] < successor["expiryRound"], commit
-        epoch = successor["epoch"] + 1
-        save("fresh-primary/activation.json", wait_install(rec, epoch))
-
-        verify_utb(commit, "fresh-primary")
-        payment("fresh-primary")
-        event("fresh-primary-pass", closed=result, fresh=successor["stagedResult"], assignment=successor["assignmentId"],
-              entry=commit["utbEntryId"])
-    finally:
-        cap.close()
-        save("fresh-primary/capture-errors.json", {str(key): value for key, value in cap.errors.items()})
+def certificate_held():
+    """Every root reports a complete certificate of the election's successor, so the handoff is due."""
+    return all(CERTIFICATE_HELD in compose("logs", "--no-color", f"root{i}", timeout=60).stdout for i in nodes)
 
 
 def exact_recovery(rec, committee_available):
@@ -433,21 +275,23 @@ def exact_recovery(rec, committee_available):
     request = b'{"vrRecovery":true}'
     work = evidence / "exact-recovery"
     work.mkdir()
-    cap = Capture(["freeze", "commit", "abort"], 0, work / "primary", genesis_trust)
+    cap = Capture(["commit"], 0, work / "primary", genesis_trust)
     paused = False
     try:
         gate_write("hold 3 1 0")
         start_participants()
-        _, primary = until("the installed primary's Freeze", lambda: captured(cap, "freeze"), 740)
-        assert not cap.get("commit") and not cap.get("abort")
+        until("every root holds the primary's complete certificate", certificate_held, 740)
+        selector = {"to": rec.deployment["registry"], "data": rehearsal.cast_run("calldata", "openOutput()")}
+        result = rpc(1, "eth_call", selector, "latest")
+        assert int(result, 16), "the election published no result"
+        assert not cap.get("commit"), "the handoff was ordered while it was held"
         compose("pause", *shards, timeout=15)
         paused = True
         gate.unlink()
-        _, primary_commit = until("the primary's Commit", lambda: captured(cap, "commit"), 45)
-        assert primary_commit["nextBodyId"] == primary["nextBodyId"] and not cap.get("abort")
+        _, primary = until("the primary's handoff", lambda: captured(cap, "commit"), 45)
         activation = wait_install(rec, 2)
         save("exact-recovery/primary-activation.json", activation)
-        verify_utb(primary_commit, "recovery-primary")
+        verify_utb(primary, "recovery-primary")
 
         old_trust = work / "trust-base-epoch2.json"
         trusts = [rec.fetch(f"root{i}", "q3", "trust-base", "--root-rpc", rec.root_rpc, "--epoch", "2") for i in nodes]
@@ -470,7 +314,7 @@ def exact_recovery(rec, committee_available):
         driver = Wrapper(transport, nodes, lambda row: event("recovery-proposal", details=row), max_attempts=1)
         driver.propose(request)
         _, frozen = until("the exact recovery's Freeze", lambda: captured(cap, "freeze"), 45)
-        assert frozen["stagedResult"] == primary["stagedResult"], frozen
+        assert frozen["stagedResult"] == result, frozen
         gate_write(f"refuse 3 2 0 {frozen['frozenId']}")
         if committee_available:
             # Resume shortly before expiry so the ordinary resend budget
@@ -503,16 +347,15 @@ def exact_recovery(rec, committee_available):
         assert aborted["outcome"] == "expiry_abort" and aborted["protected"] == 2 and not cap.get("commit"), aborted
         assert aborted["pendingHandoffs"] == frozen["pendingHandoffs"] and len(aborted["pendingHandoffs"]) == 1, aborted
         _, protected = until("both protected ordinary turns commit", lambda: captured(cap, "abort-0"), 20)
-        result = bytes.fromhex(primary["stagedResult"][2:])
         new_records = [record for record in protected["rootRecords"][len(aborted["rootRecords"]):]
-                       if base64.b64decode(record["Data"])[:32] == result]
+                       if base64.b64decode(record["Data"])[:32] == bytes.fromhex(result[2:])]
         if committee_available:
             assert [record["Kind"] for record in new_records] == [2, 6], new_records
             assert not protected["pendingHandoffs"], protected
             for i in nodes:
                 status, detail = transport.post(i, "/api/v1/handoff/plan", request)
                 assert status != 200 and b"no unacknowledged primary" in detail, (status, detail)
-            verify_utb(primary_commit, "recovery-acknowledged")
+            verify_utb(primary, "recovery-acknowledged")
             payment("installed-committee")
             event("recovery-available-pass", abort=aborted["orderedRound"], acknowledged=protected["committedRound"])
             return
@@ -552,7 +395,6 @@ def exact_recovery(rec, committee_available):
 
 def main():
     global pids, pool
-    others = tuple(i for i in nodes if i != restart_root)
     pids = {i: namespace(i) for i in nodes}
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=8)
     rec = Recovery(rehearsal, 4)
@@ -563,153 +405,9 @@ def main():
     for i in nodes:
         assert shard_tip(start, i, 7) is not None and shard_tip(start, i, 8) is not None, start[i]["round"]
     save("authority-before.json", {i: rec.auth_status(i) for i in nodes})
-    before_utb, before_id, before_bundle = rehearsal.utb_history("before", rehearsal.manifest["utb"]["genesis_id"])
-    assert before_utb == 1
     payment("before")
-    if args.late_commit:
-        try:
-            late_commit(rec)
-        finally:
-            pool.shutdown(wait=True)
-        return
-    if args.exact_recovery:
-        try:
-            exact_recovery(rec, args.exact_recovery == "available")
-        finally:
-            pool.shutdown(wait=True)
-        return
-    cap = Capture(["freeze", "commit", "abort"], 0, evidence, genesis_trust)
-    time.sleep(3)
-    assert not cap.get("freeze") and not cap.get("commit") and not cap.get("abort"), "handoff record before the lane armed"
-    gate_write("hold 3 1 0")
     try:
-        start_participants()
-        def wait_freeze():
-            data = sample("await-freeze")
-            assert not cap.get("commit"), "a Commit committed while the attempt was held"
-            assert not cap.get("abort"), "an Abort was captured before any Freeze"
-            found = cap.get("freeze")
-            if not found:
-                return None
-            i, info = first(found)
-            return i, info, data
-
-        fi, freeze, at_freeze = until("independently verified committed Freeze", wait_freeze, 690, 0.2)
-        shutil.copyfile(evidence / f"freeze-root{fi}.json", evidence / "freeze.json")
-        ordered, expiry = freeze["orderedRound"], freeze["expiryRound"]
-        assert freeze["phase"] == "endorsed" and freeze["deadline"] == 24 and expiry == ordered + 25, freeze
-        assert (freeze["network"], freeze["epoch"], freeze["attempt"]) == (3, 1, 0), freeze
-        frozen_hash = "0x" + freeze["frozenParent"]
-        gate_write(f"refuse 3 1 0 {freeze['frozenId']}")
-        evm_at_freeze = {i: shard_tip(at_freeze, i, 8) for i in nodes}
-
-        def seen_parent():
-            data = sample("frozen")
-            assert not cap.get("commit"), "a Commit committed"
-            tips = [data[i].get("finalized") for i in nodes]
-            return (tips[0], data) if all(tip and tip["hash"] == frozen_hash for tip in tips) else None
-
-        parent, frozen_sample = until("all finalized execution heads equal the certified frozen parent", seen_parent, 12, 0.2)
-        height = int(parent["number"], 16)
-        before = {i: pool.submit(archives, i, height) for i in nodes}
-        root_before = {i: root_tip(frozen_sample, i) for i in nodes}
-        agg_before = {i: shard_tip(frozen_sample, i, 7) for i in nodes}
-        event("frozen-parent", height=height, hash=frozen_hash, root_rounds=root_before, aggregator_rounds=agg_before,
-              evm_shard_rounds=evm_at_freeze, freeze_root=fi, ordered=ordered, expiry=expiry)
-        restart = None
-        last_frozen = frozen_sample
-        restarted_pid = None
-
-        def frozen_or_abort():
-            nonlocal restart, last_frozen, restarted_pid
-            data = sample("frozen")
-            assert not cap.get("commit"), "a Commit committed"
-            found = cap.get("abort")
-            if found:
-                i, info = first(found)
-                return i, info, data
-            assert all(data[i].get("status", {}).get("activeEpoch", 1) == 1 for i in nodes)
-            assert all(not data[i].get("finalized") or data[i]["finalized"] == parent for i in nodes), data
-            last_frozen = data
-            observed = max(root_tip(data, i) for i in nodes)
-            assert observed <= expiry + 60, f"no Abort captured by root round {observed} (expiry {expiry})"
-            if restart is None and observed >= ordered + 10:
-                cid = compose("ps", "-q", f"root{restart_root}").stdout.strip()
-                restarted_pid = int(run("docker", "inspect", "--format", "{{.State.Pid}}", cid).stdout)
-                event("root-restart-start", root=restart_root, old_pid=restarted_pid, round=observed)
-                restart = pool.submit(compose, "restart", "-t", "5", f"root{restart_root}", timeout=35)
-            return None
-
-        ai, abort, at_abort = until("independently verified expiry Abort", frozen_or_abort, 115, 0.2)
-        shutil.copyfile(evidence / f"abort-root{ai}.json", evidence / "abort.json")
-        assert restart is not None, "root did not restart during Freeze"
-        restart.result(timeout=40)
-        current_cid = compose("ps", "-q", f"root{restart_root}").stdout.strip()
-        current_pid = int(run("docker", "inspect", "--format", "{{.State.Pid}}", current_cid).stdout)
-        assert current_pid > 0 and current_pid != restarted_pid
-        event("root-restart-complete", root=restart_root, old_pid=restarted_pid, new_pid=current_pid)
-        assert abort["frozenId"] == freeze["frozenId"] and abort["nextBodyId"] == freeze["nextBodyId"], abort
-        assert abort["attempt"] == freeze["attempt"] and abort["phase"] == "aborted", abort
-        assert abort["outcome"] == "expiry_abort" and expiry <= abort["orderedRound"] <= expiry + abort_round_slack, abort
-        assert abort["committedRound"] <= expiry + abort_round_slack, abort
-        assert all(root_tip(last_frozen, i) > root_before[i] for i in others), last_frozen
-        assert all(shard_tip(last_frozen, i, 7) > agg_before[i] for i in others), last_frozen
-        evm_frozen = {i: shard_tip(last_frozen, i, 8) for i in nodes}
-        assert all(evm_frozen[i] is None or evm_at_freeze[i] is None or evm_frozen[i] <= evm_at_freeze[i] + 1 for i in nodes), (evm_at_freeze, evm_frozen)
-        event("certification-during-freeze", roots_before=root_before, aggregator_before=agg_before,
-              roots_after={i: root_tip(last_frozen, i) for i in nodes},
-              aggregator_after={i: shard_tip(last_frozen, i, 7) for i in nodes},
-              evm_shard_at_freeze=evm_at_freeze, evm_shard_before_abort=evm_frozen)
-
-        def roots_past():
-            data = sample("after-abort")
-            return data if all(data[i]["status"]["activeEpoch"] == 1
-                               and root_tip(data, i) >= abort["orderedRound"] + 3 for i in nodes) else None
-
-        post = until("every old root passes the expiry Abort", roots_past, 90, 0.5)
-        time.sleep(2)
-        proofs = cap.get("abort")
-        outcomes = root_outcomes()
-        assert all(proof["recordId"] == abort["recordId"] for proof in proofs.values()), "conflicting certified Aborts"
-        assert not cap.get("commit"), "both Commit and Abort were certified for the same attempt"
-        agreement = {}
-        for i in nodes:
-            by_proof = i in proofs and proofs[i]["recordId"] == abort["recordId"]
-            by_log = any(o["outcome"] == "expiry_abort" and o["attempt"] == abort["attempt"] and o["rootEpoch"] == 1
-                         and o["rootRound"] == abort["orderedRound"] for o in outcomes.get(i, ()))
-            conflicting = [o for o in outcomes.get(i, ()) if o["outcome"] != "expiry_abort" and o["phase"] != "lapsed"]
-            assert not conflicting, (i, conflicting)
-            agreement[i] = dict(own_db_proof=by_proof, own_outcome_log=by_log)
-        save("abort-every-root.json", dict(agreement=agreement, outcomes=outcomes, sample=post,
-                                          proof_records={i: p["recordId"] for i, p in proofs.items()}))
-        event("abort-agreement", agreement=agreement)
-        for i in nodes:
-            assert agreement[i]["own_db_proof"] or agreement[i]["own_outcome_log"], f"root{i} shows no own evidence of the Abort"
-        first_pay = payment("after-1")
-        second_pay = payment("after-2")
-        assert height < int(first_pay["blockNumber"], 16) <= int(second_pay["blockNumber"], 16)
-        after = {i: pool.submit(archives, i, height) for i in nodes}
-        for i in nodes:
-            prior = before[i].result(timeout=80)
-            later = after[i].result(timeout=80)
-            assert prior == later, f"ureth{i} finalized history changed"
-            assert later[-1]["hash"] == frozen_hash
-            assert prior == before[1].result(), f"ureth{i} history differs from ureth1"
-            save(f"history-before-ureth{i}.json", prior)
-            save(f"history-after-ureth{i}.json", later)
-        event("finalized-history-preserved", clients=4, blocks=height + 1, parent=frozen_hash)
-        save("authority-after.json", {i: rec.auth_status(i) for i in nodes})
-        after_utb, after_id, after_bundle = rehearsal.utb_history("after", rehearsal.manifest["utb"]["genesis_id"])
-        assert (before_utb, before_id) == (after_utb, after_id) == (1, before_id)
-        assert before_bundle.read_bytes() == after_bundle.read_bytes()
-        event("core-pass", freeze=ordered, expiry=expiry, abort=abort["orderedRound"], committed=abort["committedRound"],
-              freeze_root=fi, abort_root=ai)
-    finally:
-        cap.close()
-        save("capture-errors.json", {str(k): v for k, v in cap.errors.items()})
-    try:
-        if args.fresh_primary:
-            fresh_primary(rec, freeze, abort)
+        exact_recovery(rec, args.exact_recovery == "available")
     finally:
         pool.shutdown(wait=True)
 
@@ -717,7 +415,6 @@ def main():
 if __name__ == "__main__":
     args = configure()
     generation, evidence, gate, proof_tool = args.generation, args.evidence, args.gate, args.proof_tool
-    restart_root = args.restart_root
     genesis_trust = evidence / "network/trust-base.json"
     rehearsal = Rehearsal(generation, evidence / "driver", str(args.cast))
     rehearsal.ubft = str(args.ubft)

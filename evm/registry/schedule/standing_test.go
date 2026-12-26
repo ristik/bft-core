@@ -2,7 +2,6 @@ package vrschedule
 
 import (
 	"bytes"
-	"crypto"
 	"crypto/sha256"
 	"maps"
 	"slices"
@@ -209,9 +208,8 @@ func testStandingPrepare(t *testing.T, native bool, acked ackedKind, mismatch bo
 		require.Equal(t, f.world.Root(), root)
 		return raw, nil
 	}
-	step, err := LeaderRecords(plan, f.parent, 11, f.shard, witness, f.store.PrepareFreezeWindow, crypto.SHA256)
-	require.NoError(t, err)
-	require.Equal(t, "prepare", step.Kind)
+	step := f.step(t, plan, f.parent, 11, witness)
+	require.Len(t, step.Records, 2)
 	if native {
 		var accounts evmstate.Witness
 		require.NoError(t, types.Cbor.Unmarshal(raw, &accounts.Accounts))
@@ -229,17 +227,17 @@ func testStandingPrepare(t *testing.T, native bool, acked ackedKind, mismatch bo
 		missing, err := companion.Encode()
 		require.NoError(t, err)
 		err = f.store.TrialExecute(vrhandofffix.Child(f.parent, 1_010, [][]byte{step.Records[0], missing}), nil)
-		require.ErrorIs(t, err, storage.ErrPrepareSuccessor)
+		require.ErrorIs(t, err, storage.ErrRegistryHandoff)
 		require.NoError(t, f.store.TrialExecute(vrhandofffix.Child(f.parent, 1_010, nil), nil), "ordinary certification can continue")
 	}
 	if mismatch {
 		err = f.store.TrialExecute(vrhandofffix.Child(f.parent, 1_010, step.Records), nil)
-		require.ErrorIs(t, err, storage.ErrPrepareSuccessor)
+		require.ErrorIs(t, err, storage.ErrRegistryHandoff)
 		require.ErrorContains(t, err, "native reservation names a different acknowledged custody assignment")
 		return
 	}
 	if acked == ackedGenesis && !native {
-		// the checkpoint profile: a Prepare whose EVM input record no descriptor could name is refused before anything is frozen
+		// the checkpoint profile: a handoff whose EVM input record no descriptor could name is refused
 		evm := f.parent.ShardState.States[f.shard]
 		round := evm.IR.RoundNumber
 		evm.IR.RoundNumber = 0
@@ -247,21 +245,13 @@ func testStandingPrepare(t *testing.T, native bool, acked ackedKind, mismatch bo
 		evm.IR.RoundNumber = round
 		require.ErrorIs(t, err, storage.ErrCheckpointState)
 	}
-	prepared := f.add(t, vrhandofffix.Child(f.parent, 1_010, step.Records))
-	step, err = LeaderRecords(plan, prepared, 12, f.shard, witness, f.store.PrepareFreezeWindow, crypto.SHA256)
-	require.NoError(t, err)
-	require.Equal(t, "freeze", step.Kind)
-	endorsed := f.add(t, vrhandofffix.Child(prepared, 1_020, step.Records))
-	require.Equal(t, "endorsed", endorsed.ShardState.Control.Phase)
 	if acked != ackedGenesis {
-		// The custody comparison runs at the Prepare and the Freeze. The commit's successor request authority needs the verified activation
-		// history of epoch 1, which this fixture installs as configuration and provenance only.
+		// The successor's request authority needs the verified activation history of epoch 1, which this fixture installs as configuration and
+		// provenance only: everything before that last check passes.
+		require.ErrorIs(t, f.store.TrialExecute(vrhandofffix.Child(f.parent, 1_010, step.Records), nil), storage.ErrSuccessorBoundary)
 		return
 	}
-	step, err = LeaderRecords(plan, endorsed, 13, f.shard, witness, f.store.PrepareFreezeWindow, crypto.SHA256)
-	require.NoError(t, err)
-	require.Equal(t, "commit", step.Kind)
-	installed := f.add(t, vrhandofffix.Child(endorsed, 1_030, step.Records))
+	installed := f.add(t, vrhandofffix.Child(f.parent, 1_010, step.Records))
 	require.Equal(t, "committed", installed.ShardState.Control.Phase)
 	// H of a handoff with a silent elected successor: its state names the checkpoint of the frozen EVM block
 	state, err := f.store.HandoffState(installed.GetRound(), installed.RootHash)

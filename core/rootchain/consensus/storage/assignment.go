@@ -640,8 +640,8 @@ func activateEVMAssignment(states map[types.PartitionShardID]*ShardInfo, shardCo
 
 // expectedCommitSuccessorTR is the successor technical record H must commit for the frozen shard and whether H installs an assignment. The kind
 // is the endorsed state's: its CandidateDigest, recorded when the Freeze was admitted, names the candidate of an assignment-bearing handoff, and
-// its absence a root-only one. What this root retained is evidence only. An assignment H needs retained bytes of exactly that digest (the
-// canonical v6 bytes on a VR handoff) and is deferred with ErrAssignmentEvidence without them (or with bytes of another digest, a partial
+// its absence a root-only one. What this root retained is evidence only. An assignment H needs retained bytes of exactly that digest
+// and is deferred with ErrAssignmentEvidence without them (or with bytes of another digest, a partial
 // retention included); its record is the one the candidate's configuration derives. A root-only H commits the frozen shard's unchanged
 // technical record (recertified with empty quality in the governed profile),
 // which installation requires; a root-only state contradicted by a retained candidate is refused (#1381). It runs at Commit
@@ -653,8 +653,8 @@ func expectedCommitSuccessorTR(candidates candidateSource, endorsed *handoffstat
 	var preimage []byte
 	if candidates != nil {
 		var err error
-		if preimage, err = retainedCommittedPreimage(candidates, record.NextBodyID); err != nil {
-			return nil, false, errors.Join(ErrAssignmentHistory, err)
+		if preimage, err = readCandidate(candidates, record.NextBodyID); err != nil {
+			return nil, false, err
 		}
 	}
 	if len(endorsed.CandidateDigest) == 0 {

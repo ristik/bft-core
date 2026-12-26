@@ -41,8 +41,6 @@ const (
 	// kindMiss is one handoff-PoP miss statement (#1319): Intent carries the request digest, FromView the member's staking id and Result the
 	// 65-byte signature; the signer is the stream's authenticated peer, so the frame keeps its seven elements.
 	kindMiss = 6
-	// The exact committed Prepare record keys this request, including at view zero before backoff binds the intent digest.
-	kindGetPrepare = 7
 )
 
 // ErrWire reports a malformed exchange.
@@ -56,7 +54,7 @@ type wireMessage struct {
 	Readiness *vrhandoff.Readiness
 	Intent    []byte
 	FromView  uint64
-	Result    []byte // result ID for GetSource, signature for Miss, ordered record for GetPrepare
+	Result    []byte // result ID for GetSource, signature for Miss
 }
 
 // wireSource answers a GetSource: the committed source of the result when this root observed it.
@@ -156,7 +154,6 @@ type Server struct {
 	allowed func(peer.ID) bool
 	// sources answers GetSource (nil: not served)
 	sources *Sources
-	prepare func([]byte) ([]byte, error) // answers only for the current committed Prepare
 	now     func() time.Time
 
 	mu     sync.Mutex
@@ -171,12 +168,6 @@ func NewServer(svc *Service, queue *Queue, allowed func(peer.ID) bool) *Server {
 // WithSources makes the server answer GetSource from the root's observed sources.
 func (s *Server) WithSources(src *Sources) *Server {
 	s.sources = src
-	return s
-}
-
-// WithPrepare serves the retained companion of an exact committed Prepare record.
-func (s *Server) WithPrepare(get func([]byte) ([]byte, error)) *Server {
-	s.prepare = get
 	return s
 }
 
@@ -266,17 +257,6 @@ func (s *Server) Serve(from peer.ID, st Stream) {
 			return
 		}
 		_ = writeFrame(st, b)
-	case kindGetPrepare:
-		if s.prepare == nil || len(w.Result) == 0 || !s.stageDue(from) {
-			_ = st.Reset()
-			return
-		}
-		raw, err := s.prepare(w.Result)
-		if err != nil || len(raw) > maxPrepareCompanionSize {
-			_ = st.Reset()
-			return
-		}
-		_ = writeFrame(st, raw)
 	default:
 		_ = st.Reset()
 	}
@@ -340,11 +320,6 @@ func GetStage(ctx context.Context, opener Opener, p peer.ID, intent [32]byte, fr
 		return StageSet{}, err
 	}
 	return decodeStage(raw)
-}
-
-// GetPrepare asks for the bounded companion of a committed Prepare. The caller verifies the reply against its own committed state.
-func GetPrepare(ctx context.Context, opener Opener, p peer.ID, record []byte) ([]byte, error) {
-	return pullRecord(ctx, opener, p, wireMessage{Kind: kindGetPrepare, Result: record}, maxPrepareCompanionSize)
 }
 
 func pullRecord(ctx context.Context, opener Opener, p peer.ID, request wireMessage, maxBytes int) ([]byte, error) {

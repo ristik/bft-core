@@ -171,7 +171,7 @@ type blockEvidenceStore interface {
 }
 
 // ensureBlockEvidence is ensureHandoffEvidence for a proposal about to be executed (or, stored already, voted on) on its parent in the store,
-// when the block can need it: it carries a Commit (the candidate), or its parent's handoff is committed (the body its committing vote derives
+// when the block can need it: it carries a Commit of an endorsed parent (the candidate), or its parent's handoff is committed (the body its committing vote derives
 // the successor entry from). An Abort or any other block executes from the authenticated parent alone and never waits. The error is
 // ErrAssignmentEvidence when a Commit's candidate is still missing, the one thing that would make the executor refuse the block; the live
 // path only logs it, a recovery's vote refuses the proposal before anything is written (voteAfterRecovery).
@@ -211,16 +211,17 @@ func (x *ConsensusManager) prepareEvidence(head *drctypes.BlockData, control *ha
 	if x.stageEvidence != nil {
 		return func(ctx context.Context) storage.StagedEvidence { return x.stageEvidence(ctx, head, control) }
 	}
-	need, err := x.blockStore().HandoffEvidenceNeedReadOnly(control)
-	if err != nil || !need.Missing() && len(need.Held) == 0 {
+	need, err := x.blockStore().HandoffEvidenceNeed(control)
+	if err != nil {
+		x.log.Warn("recovery: handoff evidence of the committed head", "error", err)
+		return nil
+	}
+	if !need.Missing() {
 		return nil
 	}
 	peers := order(x.evidencePeersOf(head))
 	return func(ctx context.Context) storage.StagedEvidence {
 		staged, _ := x.fetchHandoffEvidence(ctx, need, func() []peer.ID { return peers }, outsideRoundFetchBudget)
-		if len(need.Held) != 0 {
-			staged.BodyID, staged.Digest, staged.Candidate = bytes.Clone(need.BodyID), bytes.Clone(control.CandidateDigest), need.Held
-		}
 		return staged
 	}
 }

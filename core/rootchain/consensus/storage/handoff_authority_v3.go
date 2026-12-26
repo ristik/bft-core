@@ -213,7 +213,11 @@ func derivedRules(a handoffAuthority) bool {
 }
 
 // DerivedRules reports whether this store's chain runs the rules of protocol revision 4 (V3FreezeRules.Derived).
-func (x *BlockStore) DerivedRules() bool { return derivedRules(x.handoffAuth) }
+func (x *BlockStore) DerivedRules() bool {
+	x.controlMu.RLock() // the epoch switch publishes the next authority while the registry's workers read
+	defer x.controlMu.RUnlock()
+	return derivedRules(x.handoffAuth)
+}
 
 // V3FreezeEnabled reports whether this store verifies V3 freeze handoff records (the genesis committee's authority with Q3 rules).
 func (x *BlockStore) V3FreezeEnabled() bool {

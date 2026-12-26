@@ -415,15 +415,14 @@ func TestVRRecoveryLeaderOrdersPrepareFreezeAndH(t *testing.T) {
 	candidateDigest := sha256.Sum256(plan.CandidatePreimage)
 	endorsed.CandidateDigest = candidateDigest[:] // as the executor records it for the Freeze v3 (#1381)
 	parent.ShardState.Control = &endorsed
-	// a clean miss (an ordinary primary, or nothing retained) is the VR path, which has no plan here and orders nothing, whatever plan is cached
+	// a clean miss orders nothing: only a recovery is endorsed on such a chain, and its evidence is asked for again next round
 	calls := 0
 	x.vr.retained = func([]byte) ([]byte, error) { calls++; return nil, nil }
 	records, err = x.handoffRecordsForRound(freeze.OrderedRound+2, qc)
 	require.NoError(t, err)
 	require.Empty(t, records)
 	require.Equal(t, 1, calls, "one lookup")
-	require.True(t, vrPathUsed, "missing retention falls back to the ordinary registry planner")
-	vrPathUsed = false
+	require.False(t, vrPathUsed, "the registry planner has no step after a Freeze")
 	// a failed read is reported, with no records, even with the quorum-ready plan cached
 	x.vr.retained = func([]byte) ([]byte, error) { return nil, errors.New("storage error") }
 	records, err = x.handoffRecordsForRound(freeze.OrderedRound+2, qc)

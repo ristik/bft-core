@@ -249,9 +249,9 @@ func buildVectors(t *testing.T) vectors {
 		c                q3format.ProtocolConfig
 		current, amended bool
 	}{{"revision 2", legacy, true, true},
-		{"revision 3, codec 4", final, true, true}, {"pre-amendment revision 4", derived, true, false},
-		{"amended revision 4", checkpointed, true, true}, {"amended selector on revision 3", wrongRevision, false, false},
-		{"amended revision 4 with codec 3", wrongCodec, false, false}, {"intermediate revision 4 (consent only)", consentOnly, false, false}} {
+		{"revision 3, codec 4", final, true, true}, {"revision 5 without the checkpoint profile", derived, true, false},
+		{"revision 5 with the checkpoint profile", checkpointed, true, true}, {"amended selector on revision 3", wrongRevision, false, false},
+		{"revision 5 with codec 3", wrongCodec, false, false}, {"revision 5 with the consent-only profile", consentOnly, false, false}} {
 		preimage := raw(types.Cbor.Marshal([]any{"UNICITY_Q3_PROTOCOL_CONFIG", []any{c.c.Revision, c.c.Network, c.c.Genesis[:], c.c.SigningScheme, c.c.VoteCodec, c.c.QuorumProfile,
 			c.c.LeaderPolicy, c.c.EVMRequestPolicy, c.c.AggregatorPolicy}}))
 		id := c.c.Identity()
@@ -280,14 +280,14 @@ func buildVectors(t *testing.T) vectors {
 	markedID := entryID(t, markedEntry)
 	deployment("checkpoint", "checkpoint", "", f.trusted, f.genesis, genesisID[:], tuple(checkpointed))
 	deployment("intent-summary with final endorsement", "intent-summary", "", f.trusted, f.genesis, genesisID[:], tuple(final))
-	deployment("pre-amendment revision 4", "", "profile", f.trusted, f.genesis, genesisID[:], tuple(derived))
-	deployment("amended revision 4 with codec 3", "", "profile", f.trusted, f.genesis, genesisID[:], tuple(wrongCodec))
+	deployment("revision 5 without the checkpoint profile", "", "profile", f.trusted, f.genesis, genesisID[:], tuple(derived))
+	deployment("revision 5 with codec 3", "", "profile", f.trusted, f.genesis, genesisID[:], tuple(wrongCodec))
 	deployment("amended selector on revision 3", "", "profile", f.trusted, f.genesis, genesisID[:], tuple(wrongRevision))
-	deployment("intermediate revision 4 (consent only)", "", "profile", f.trusted, f.genesis, genesisID[:], tuple(consentOnly))
+	deployment("revision 5 with the consent-only profile", "", "profile", f.trusted, f.genesis, genesisID[:], tuple(consentOnly))
 	deployment("no tuple pin", "", "profile", f.trusted, f.genesis, genesisID[:], nil)
 	deployment("no genesis entry pin", "", "profile", f.trusted, f.genesis, nil, tuple(checkpointed))
 	deployment("a tuple without signed entries", "", "profile", f.trusted, f.genesis, genesisID[:], tuple(q3format.Q3Config(network, root)))
-	deployment("an unknown tuple revision", "", "profile", f.trusted, f.genesis, genesisID[:], revision(5))
+	deployment("an unknown tuple revision", "", "profile", f.trusted, f.genesis, genesisID[:], revision(6))
 	deployment("the tuple of another network", "", "profile", f.trusted, f.genesis, genesisID[:], tuple(checkpoint.Config(network+1, root)))
 	deployment("the tuple of another genesis", "", "profile", f.trusted, f.genesis, genesisID[:], tuple(checkpoint.Config(network, rootGenesisOf(t, otherTB))))
 	deployment("trust base and entry of another genesis", "", "profile", otherTB, otherEntry, genesisID[:], tuple(checkpointed))

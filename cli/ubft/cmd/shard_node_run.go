@@ -1889,9 +1889,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			q3Follower = shardQ3Follower(notifyingActivator{Q3Activator: q3rt, role: role}, trustBases[0].GetEpoch(), currentRoots, mirrorPeers,
 				func() bool { return !role.active() },
 				knownRoots(trustBases[0].GetEpoch(), q3rt.ActiveEpoch, q3Trust.Verified().GetByEpoch),
-				func(ctx context.Context, id libp2ppeer.ID, epoch uint64) (q3active.Bundle, error) {
-					return q3delivery.Request(ctx, peer, id, epoch)
-				})
+				q3delivery.NewFetcher(peer, operatorLog))
 			catcher = q3Follower
 		}
 		var restoreLineage func(context.Context) error

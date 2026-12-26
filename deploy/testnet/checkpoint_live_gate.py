@@ -1,6 +1,6 @@
 """Live private qualification of checkpoint-started voting (design section 4, live gate): the signer custody parts.
 
-The rehearsal stages here run on a fresh, private revision-4 VR generation (`generate.py --vr-pos --utb --governed-genesis --quality-profile 1`) of a package
+The rehearsal stages here run on a fresh, private revision-5 VR generation (`generate.py --vr-pos --utb --governed-genesis --quality-profile 1`) of a package
 built for that one generation: the generation's UTB genesis entry ID is the checkpoint-voting allowlist of the `ubft` the package ships
 (`build-images.py --checkpoint-voting-generation`, checked back through `ubft build-info` and `generate.py --checkpoint-voting-generation`).
 So the qualification build is the package build itself: every entity of the generation runs the same allowlisted `ubft`, and no stage mounts a
@@ -38,6 +38,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import docker_guard
+import generation_ports
 import handoff_ops
 import vr_recover
 from vr_recover import Recovery, utc
@@ -143,37 +144,25 @@ PUBLIC_GATEWAY_PORT = 8545
 PRIVATE_SLOTS = (1, 2, 3)
 
 def published_gateway(gen):
-    """The host address this generation publishes its JSON-RPC gateway on, read from its own compose.yaml (the one service that publishes
-    container port 8545 on 127.0.0.1)."""
-    text = (gen / 'compose.yaml').read_text()
-    ports = sorted({int(m.group(1)) for m in re.finditer(r'127\.0\.0\.1:(\d+):8545(?![0-9])', text)})
-    if len(ports) != 1:
-        raise RuntimeError(f'{gen.name}/compose.yaml publishes {len(ports)} JSON-RPC gateway ports {ports}: refusing a run whose gateway is unknown')
-    return f'127.0.0.1:{ports[0]}'
+    """The host address this generation publishes its JSON-RPC gateway on."""
+    return generation_ports.published_port(gen, 'rpc')
 
 def require_private_gateway(gen, r=None):
     """The gateway this run must reach, derived from the generation and checked against the lane's private slot, and the one the rehearsal uses
-    from here on. Run directly, the rehearsal defaults to the public testnet's 127.0.0.1:8545 (rehearse.py's PUBLIC_RPC): an archive read or a
-    funding transfer from a kept private generation would then go to slot 0. A TN_PUBLIC_RPC naming another gateway is refused rather than
-    silently overridden, so a deliberate cross-generation read stays visible.
+    from here on. A generation without a published gateway stops, and a TN_PUBLIC_RPC naming another gateway is refused rather than silently
+    overridden, so a deliberate cross-generation read stays visible.
 
-    `r` is the rehearsal instance the stage is dispatched to: the gateway is bound to *it* (rehearse.Rehearsal.rpc_host), not to an imported
-    module, because the CLI runs rehearse.py as __main__ — a different module object that an `import rehearse` assignment never reaches."""
+    `r` is the rehearsal instance the stage is dispatched to: the gateway is bound to that instance (rehearse.Rehearsal.rpc_host)."""
     gateway = published_gateway(gen)
     port = int(gateway.rsplit(':', 1)[1])
     offset = port - PUBLIC_GATEWAY_PORT
     if port == PUBLIC_GATEWAY_PORT or offset % 1000 or offset // 1000 not in PRIVATE_SLOTS:
         raise RuntimeError(f'the generation {gen.name} publishes its gateway on {gateway}: that is the public testnet\'s port or not a lane '
                            f'slot (8545 + 1000*{PRIVATE_SLOTS}); refusing to read archives or fund accounts through it')
-    given = os.environ.get('TN_PUBLIC_RPC')
-    if given and given.removeprefix('http://').rstrip('/') != gateway:
-        raise RuntimeError(f'TN_PUBLIC_RPC={given!r} is not the generation\'s own gateway {gateway!r}: refusing a run that would read another '
-                           f'generation\'s chain')
+    generation_ports.resolve_port(gen, 'rpc')   # refuse TN_PUBLIC_RPC naming another network
     os.environ['TN_PUBLIC_RPC'] = gateway   # what the tools this stage spawns read (checkpoint-evidence --rpc, loadgen, ...)
     if r is not None:
         r.rpc_host = gateway   # the instance the stage runs on, whatever module object it was imported as
-    import rehearse
-    rehearse.PUBLIC_RPC = gateway   # module-level helpers of an imported rehearsal (pos_* through r.http); the instance is bound above
     return gateway
 
 def refuse_unless_private(r):
@@ -667,7 +656,7 @@ class LiveGate:
         entry_id = ids[epoch]
         names = [f'e{n:02d}.cbor' for n in range(1, epoch + 1)]
         built = self.tool(r.checkpoint_evidence, 'build', '--epoch', epoch, '--raw', raw, '--entries', entries, '--out', parts,
-                          '--rpc', 'http://' + os.environ.get('TN_PUBLIC_RPC', '127.0.0.1:8545'))
+                          '--rpc', 'http://' + r.rpc_host)
         (self.ev / 'build.out').write_text(built)
         r.expect('library==entry:true independent==entry:true' in built,
                  'the boundary descriptor from the library and from the independent writer equal the entry\'s StateHash', f'epoch {epoch}')

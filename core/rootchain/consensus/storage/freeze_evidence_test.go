@@ -89,7 +89,7 @@ func TestCommittedAbortPrunesOnlyClosedFreezeAttempts(t *testing.T) {
 	stage := func(attempt uint64) FreezeEvidenceRef {
 		t.Helper()
 		exact := []byte{byte(attempt)}
-		r := FreezeEvidenceRef{Epoch: 1, Attempt: attempt, Companion: sha256.Sum256(exact), Support: sha256.Sum256(nil)}
+		r := FreezeEvidenceRef{Epoch: 1, Attempt: attempt, Round: 12, Companion: sha256.Sum256(exact), Support: sha256.Sum256(nil)}
 		require.NoError(t, db.StageFreezeEvidence(FreezeEvidence{Ref: r, Companion: exact}))
 		return r
 	}
@@ -103,6 +103,35 @@ func TestCommittedAbortPrunesOnlyClosedFreezeAttempts(t *testing.T) {
 		require.NotNil(t, meta.Get(live.stageKey()))
 		return nil
 	}))
+}
+
+// A leader can order a handoff in every round it leads and withhold the block. Such a block is of no use once a later round is committed, so a root
+// keeps the evidence of the rounds after the committed one only.
+func TestCommitPrunesTheHandoffsOfPassedRounds(t *testing.T) {
+	db, err := NewBoltStorage(filepath.Join(t.TempDir(), "root.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	for _, c := range []struct {
+		control handoffstate.ControlState
+		open    uint64
+	}{{handoffstate.ControlState{Epoch: 1, Phase: "idle"}, 0}, {handoffstate.ControlState{Epoch: 1, Attempt: 3, Phase: "aborted"}, 4}} {
+		var refs []FreezeEvidenceRef
+		for round := uint64(10); round <= 12; round++ {
+			exact := []byte{byte(round)}
+			r := FreezeEvidenceRef{Epoch: 1, Attempt: c.open, Round: round, Companion: sha256.Sum256(exact), Support: sha256.Sum256(nil)}
+			require.NoError(t, db.StageFreezeEvidence(FreezeEvidence{Ref: r, Companion: exact}))
+			refs = append(refs, r)
+		}
+		block := &ExecutedBlock{BlockData: &rctypes.BlockData{Round: 11}, CommitQc: &rctypes.QuorumCert{}, ShardState: ShardStates{Control: &c.control}}
+		require.NoError(t, db.CommitBlock(block, nil, nil, nil))
+		require.NoError(t, db.db.View(func(tx *bbolt.Tx) error {
+			meta := tx.Bucket(bucketMetadata)
+			require.Nil(t, meta.Get(refs[0].stageKey()))
+			require.Nil(t, meta.Get(refs[1].stageKey()))
+			require.NotNil(t, meta.Get(refs[2].stageKey()))
+			return nil
+		}))
+	}
 }
 
 type quorumFreezeRules struct {
@@ -254,7 +283,7 @@ func TestFreezeFinalityIndexesAllAttemptsBeforePruning(t *testing.T) {
 	stage := func(attempt uint64) FreezeEvidence {
 		t.Helper()
 		companion := []byte{byte(attempt)}
-		e := FreezeEvidence{Ref: FreezeEvidenceRef{Epoch: 1, Attempt: attempt,
+		e := FreezeEvidence{Ref: FreezeEvidenceRef{Epoch: 1, Attempt: attempt, Round: 12,
 			Body: sha256.Sum256([]byte{0, byte(attempt)}), Companion: sha256.Sum256(companion), Support: sha256.Sum256(nil)}, Companion: companion}
 		require.NoError(t, db.StageFreezeEvidence(e))
 		return e

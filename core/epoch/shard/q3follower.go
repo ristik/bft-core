@@ -83,10 +83,16 @@ func (f *Q3Follower) activate(ctx, discovery context.Context, epoch uint64, fail
 		}
 	}
 	for _, id := range f.sources(discovery, epoch) {
+		if f.current() >= epoch {
+			return true
+		}
 		if discovery.Err() != nil {
 			break
 		}
 		bundle, err := f.Fetch(discovery, id, epoch)
+		if f.current() >= epoch {
+			return true
+		}
 		if err != nil {
 			failures.delivery = err
 			continue

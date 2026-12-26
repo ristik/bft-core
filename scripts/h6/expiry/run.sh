@@ -211,7 +211,7 @@ done
 timeout -k 15s 14m "${run[@]}" python3 -u - "$generation" "$evidence/base" "$cast" <<'PY' > "$evidence/base.log" 2>&1
 import sys
 import subprocess
-from rehearse import PUBLIC_RPC, Rehearsal
+from rehearse import Rehearsal
 r = Rehearsal(*sys.argv[1:])
 # The funded payment driver never uses the faucet services. Keep participation
 # off until the observer has armed the gate.
@@ -222,7 +222,7 @@ try:
 except subprocess.CalledProcessError as error:
     print(error.stderr, file=sys.stderr)
     raise
-r.wait('the slot gateway to serve a pinned validator', lambda: r.http(PUBLIC_RPC, 'GET', '/healthz')[0] == 200, 300)
+r.wait('the slot gateway to serve a pinned validator', lambda: r.http(r.rpc_host, 'GET', '/healthz')[0] == 200, 300)
 r.identity()
 r.pos_smoke()
 PY

@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import generation_ports   # noqa: E402
 import handoff_ops   # noqa: E402
 import observe   # noqa: E402
 
@@ -38,14 +39,14 @@ RETRIES = 5
 _last = [0.0]
 
 
-def eth(method, params):
-    """The result of one JSON-RPC call through the gateway (with the forwarded address it requires), or raises ValueError naming the refusal. Calls are spaced by GAP
+def eth(host, method, params):
+    """The result of one JSON-RPC call through the gateway HOST (with the forwarded address it requires), or raises ValueError naming the refusal. Calls are spaced by GAP
     and a 429 is retried after a second, as the rehearsal's own client does (the first live run of the sampler found 429s in a burst)."""
     for attempt in range(RETRIES + 1):
         wait = _last[0] + GAP - time.monotonic()
         if wait > 0:
             time.sleep(wait)
-        status, text = observe.get(observe.PUBLIC_RPC, '/', json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': method, 'params': params}), headers={'X-Forwarded-For': observe.CLIENT_IP})
+        status, text = observe.get(host, '/', json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': method, 'params': params}), headers={'X-Forwarded-For': observe.CLIENT_IP})
         _last[0] = time.monotonic()
         if status != 429 or attempt == RETRIES:
             break
@@ -67,9 +68,9 @@ def words(result):
     return [raw[i:i + 64] for i in range(0, len(raw), 64)]
 
 
-def view(to, name, count=1):
+def view(host, to, name, count=1):
     """The `count` words a no-argument view of `to` returns."""
-    out = words(eth('eth_call', [{'to': to, 'data': SELECTORS[name]}, 'latest']))
+    out = words(eth(host, 'eth_call', [{'to': to, 'data': SELECTORS[name]}, 'latest']))
     if len(out) != count:
         raise ValueError(f'{name} returned {len(out)} words, not {count}')
     return out
@@ -98,8 +99,10 @@ def deployment_path(generation):
     return net / ('deployment.json' if (net / 'vr-deployment.json').exists() else 'pos-deployment.json')
 
 
-def pos_collect(generation):
+def pos_collect(generation, gateway=None):
     """The PoS part of one sample. A view that cannot be read is recorded under `errors`, not raised: an unreadable chain is a finding."""
+    if gateway is None:
+        gateway = generation_ports.resolve_port(generation, 'rpc')
     deployment = json.loads(deployment_path(generation).read_text())
     custody, election, pool = deployment['custody'], deployment['election'], deployment['rewardPool']
     out, errors = {}, []
@@ -108,24 +111,24 @@ def pos_collect(generation):
             out[key] = fn()
         except (ValueError, OSError) as error:
             errors.append(f'{key}: {str(error)[:140]}')
-    get('progress', lambda: number(view(REGISTRY, 'progress')[0]))
-    get('ucTime', lambda: number(view(REGISTRY, 'ucTime')[0]))
-    get('recordCount', lambda: number(view(REGISTRY, 'recordCount')[0]))
-    get('recordCursor', lambda: number(view(custody, 'recordCursor')[0]))
-    get('liveCount', lambda: number(view(election, 'liveCount')[0]))
-    get('thresholds', lambda: [str(number(w)) for w in view(election, 'thresholds', 2)])
+    get('progress', lambda: number(view(gateway, REGISTRY, 'progress')[0]))
+    get('ucTime', lambda: number(view(gateway, REGISTRY, 'ucTime')[0]))
+    get('recordCount', lambda: number(view(gateway, REGISTRY, 'recordCount')[0]))
+    get('recordCursor', lambda: number(view(gateway, custody, 'recordCursor')[0]))
+    get('liveCount', lambda: number(view(gateway, election, 'liveCount')[0]))
+    get('thresholds', lambda: [str(number(w)) for w in view(gateway, election, 'thresholds', 2)])
     def open_result():
-        word = view(election, 'openResult')[0]
+        word = view(gateway, election, 'openResult')[0]
         return None if word == ZERO_WORD else '0x' + word
     get('openResult', open_result)
     books = {}
     for key in ('available', 'totalCredits', 'accounted', 'nextStart'):
         try:
-            books[key] = str(number(view(pool, key)[0]))
+            books[key] = str(number(view(gateway, pool, key)[0]))
         except (ValueError, OSError) as error:
             errors.append(f'pool {key}: {str(error)[:140]}')
     try:
-        books['balance'] = str(int(eth('eth_getBalance', [pool, 'latest']), 16))
+        books['balance'] = str(int(eth(gateway, 'eth_getBalance', [pool, 'latest']), 16))
     except (ValueError, OSError) as error:
         errors.append(f'pool balance: {str(error)[:140]}')
     out['pool'] = books
@@ -285,14 +288,18 @@ def main():
     a = p.parse_args()
     if not deployment_path(a.generation).exists():
         p.error('the generation has no PoS deployment (use observe.py)')
+    try:
+        endpoints = generation_ports.resolve(a.generation, ('rpc', 'faucet') if not a.no_faucet else ('rpc',))
+    except RuntimeError as error:
+        p.error(str(error))
     a.out.mkdir(parents=True, exist_ok=True)
     transport = handoff_ops.DockerTransport(a.generation)
     watch, pos_watch, alerts, start, n = observe.Watch(a.stall, a.disk_limit), PosWatch(a.stall, a.lag, a.open_limit), [], time.monotonic(), 0
     with (a.out / 'samples.jsonl').open('a') as out:
         while True:
             at = time.monotonic() - start
-            sample = observe.collect(a.generation, transport, faucet=not a.no_faucet)
-            sample['pos'] = pos_collect(a.generation)
+            sample = observe.collect(a.generation, transport, faucet=not a.no_faucet, endpoints=endpoints)
+            sample['pos'] = pos_collect(a.generation, endpoints['rpc'])
             raised = watch.step(sample, at) + pos_watch.step(sample['pos'], at)
             sample['alerts'] = raised
             alerts += [f'{sample["time"]} {x}' for x in raised]

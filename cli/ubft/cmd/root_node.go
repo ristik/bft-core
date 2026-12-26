@@ -591,7 +591,11 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 		options = append(options, consensus.WithVRAutoRecovery(flags.VRRecoveryAfter))
 	}
 	if protocol.Derived() && flags.PosDeploymentFile != "" {
-		return fmt.Errorf("%w: revision 4 requires --vr-deployment for standing consent; standalone --pos-deployment is unsupported", ErrPosDeployment)
+		return fmt.Errorf("%w: a network with successor derivation requires --vr-deployment for standing consent; standalone --pos-deployment is unsupported", ErrPosDeployment)
+	}
+	if !protocol.Derived() && flags.VRDeploymentFile != "" {
+		// the binaries of the older revisions order a registry handoff in three blocks, this one in one block: the two would split the network
+		return fmt.Errorf("%w: a validator registry requires protocol revision %d, this network is of revision %d", ErrVRGenesis, requiredRevision, protocol.Revision)
 	}
 	if flags.UTBGenesisFile != "" { // the first voting epoch is a UTB epoch whether or not a verified Q3 history later takes over the answers
 		trustBaseStore.EnableUTBProfile()
@@ -975,9 +979,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 		}
 		// PR 2: a root that does not hold the commit itself (a joiner, a follower, a member that lagged) asks a root peer for the bundle, as
 		// its install restart does; the manager authenticates it against this root's own history before anything is staged
-		epochSwitch.Fetch = func(ctx context.Context, from peer.ID, epoch uint64) (q3active.Bundle, error) {
-			return q3delivery.Request(ctx, host, from, epoch)
-		}
+		epochSwitch.Fetch = q3delivery.NewFetcher(host, log)
 		networkID := uint64(trustBase.GetNetworkID())
 		epochSwitch.After = func(ctx context.Context, epoch uint64) error {
 			if err := selectRootQ3RequestHistory(q3rt, cm, orchestration, networkID); err != nil {
