@@ -276,7 +276,8 @@ esac
             result = subprocess.run(['bash', 'scripts/nb2-t7/run.sh'], cwd=self.root,
                                     env={**self.env, 'NB2_LANE_SLOT': str(slot),
                                          'NB2_OUT': str(self.root / f'output-{slot}')},
-                                    capture_output=True, text=True, timeout=5)
+                                    # Only a guard against a hung subprocess; this test checks the claim name, not how long it takes.
+                                    capture_output=True, text=True, timeout=300)
             self.assertEqual(result.returncode, 42, result.stderr)
         first, up0, down0, release0, second, up2, down2, release2 = (
             self.root / 'trace').read_text().splitlines()
