@@ -389,11 +389,11 @@ func TestRecoveryEvidenceIsPromotedBeforeTheHeadIsReplaced(t *testing.T) {
 		return conflicting
 	}
 	require.ErrorIs(t, conflicting.ConflictsWith(cm.blockStore().GetDB()), storage.ErrAssignmentHistory)
-	require.True(t, cm.recoveryEvidenceFor(context.Background(), state).Empty(), "the conflicting evidence is neither staged nor promoted")
+	require.True(t, cm.checkedEvidence(context.Background(), cm.stageEvidence(context.Background(), state.CommittedHead.Block, state.CommittedHead.Control)).Empty(), "the conflicting evidence is neither staged nor promoted")
 	cm.stageEvidence = func(context.Context, *drctypes.BlockData, *handoffstate.ControlState) storage.StagedEvidence {
 		return evidence
 	}
-	require.Equal(t, evidence, cm.recoveryEvidenceFor(context.Background(), state), "evidence equal to the durable value is no conflict")
+	require.Equal(t, evidence, cm.checkedEvidence(context.Background(), cm.stageEvidence(context.Background(), state.CommittedHead.Block, state.CommittedHead.Control)), "evidence equal to the durable value is no conflict")
 	raw, err = cm.blockStore().HandoffBody(id)
 	require.NoError(t, err)
 	require.Equal(t, evidence.Body, raw)

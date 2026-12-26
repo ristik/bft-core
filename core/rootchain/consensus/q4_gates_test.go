@@ -55,6 +55,12 @@ var q4LookupSites = []q4Site{
 	{Func: "voteAfterRecovery", Arg: "prop.Block.Round", Source: "message",
 		Prerequisite: "the proposal that triggered the recovery was received by onProposalMsg, which verified it (ProposalMsg.IsValid binds the round to the carried certificate's round + 1) before it was kept as the trigger; the stale check precedes the lookup",
 		Evidence:     []string{"TestMessageRoundsAreEvidencedBeforeTheSelectorIsAsked", "TestQ4AdmissionAudit"}},
+	{Func: "acceptAnswer", Arg: "prop.Block.Round", Source: "message",
+		Prerequisite: "onProposalMsg verified the signed proposal and its round evidence before recovery. The lookup uses the installed parent to select among proposals for that same round.",
+		Evidence:     []string{"TestMessageRoundsAreEvidencedBeforeTheSelectorIsAsked", "TestRecoveryStepVotesForTheLeaderAfterACompetingProposal"}},
+	{Func: "onProposalMsg", Arg: "proposal.Block.Round", Source: "message",
+		Prerequisite: "For a fixed schedule, the recovery path checks the leader only after ProposalMsg.Verify authenticated the certificate, the round evidence and the author.",
+		Evidence:     []string{"TestMessageRoundsAreEvidencedBeforeTheSelectorIsAsked", "TestRecoveryStepVotesForTheLeaderAfterACompetingProposal"}},
 	{Func: "onProposalMsg", Arg: "proposal.Block.Round", Source: "message",
 		Prerequisite: "ProposalMsg.IsValid binds the round to the carried certificate's round + 1 (abdrc.ErrRoundEvidence) before any signature check or lookup",
 		Evidence:     []string{"TestMessageRoundsAreEvidencedBeforeTheSelectorIsAsked", "TestQ4AdmissionAudit"}},
@@ -181,7 +187,7 @@ func TestQ4LookupCallSites(t *testing.T) {
 			t.Fatalf("%s: unknown lookup round source %q", s.Func, s.Source)
 		}
 	}
-	require.Equal(t, 2, messageSites, "premise: a proposal and the proposal that triggered a recovery are the only routes where a message supplies the lookup round")
+	require.Equal(t, 4, messageSites, "two proposal admission checks and two recovery checks use the authenticated proposal round")
 }
 
 // TestQ4T2Gate pins the round boundary once the certified time is sufficient
