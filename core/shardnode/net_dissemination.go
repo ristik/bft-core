@@ -151,17 +151,21 @@ func (d *NetDisseminator) Run(ctx context.Context) error {
 			if !ok || !known {
 				continue // not this protocol's message type, or this node's own message; ignore rather than fail the whole loop
 			}
+			if len(db.Raw) > MaxBlockBytes {
+				d.net.RefuseSize(ProtocolShardPayload, from, fmt.Sprintf("a block of %d bytes", len(db.Raw)))
+				continue
+			}
 			d.deliver(from.String(), db)
 		}
 	}
 }
 
-// deliver keeps the sender's block for Await, unless it is too large or its round is finished or too far ahead. A later block of the same
+// deliver keeps the sender's block for Await, unless its round is finished or too far ahead. A later block of the same
 // sender for the round replaces the one before: a leader that starts the round again may have built a new one.
 func (d *NetDisseminator) deliver(from string, db *disseminatedBlock) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.closed || len(db.Raw) > MaxBlockBytes || !d.openLocked(db.Round) {
+	if d.closed || !d.openLocked(db.Round) {
 		return
 	}
 	rounds := d.kept[from]

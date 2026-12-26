@@ -64,6 +64,8 @@ func (n *loopbackNet) Send(_ context.Context, msg any, _ ...p2peer.ID) error {
 
 func (n *loopbackNet) ReceivedChannel() <-chan any { return n.received }
 
+func (*loopbackNet) Delivered(any) {}
+
 /*
 Test_RenewalDoesNotLoopAgainstTheRealHandshake wires the root chain's ACTUAL handshake answer back
 into a real BFTClient while the shard's application keeps failing.

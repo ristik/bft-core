@@ -37,6 +37,8 @@ func (n *adapterNetwork) Send(context.Context, any, ...peer.ID) error {
 }
 func (n *adapterNetwork) ReceivedChannel() <-chan any { return n.received }
 
+func (*adapterNetwork) Delivered(any) {}
+
 type adapterSink struct {
 	delivered chan *types.UnicityCertificate
 }

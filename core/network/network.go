@@ -110,10 +110,14 @@ type LibP2PNetwork struct {
 	receivedMsgs  chan any // messages from LibP2PNetwork sent to this peer
 	tracer        trace.Tracer
 	log           *slog.Logger
-	refused       metric.Int64Counter // frames refused before their payload was read
+	refused       metric.Int64Counter // frames refused before their payload was read, or dropped for their size after it
 
 	// limits the log of streams rejected by a ReceiveProtocolDescription.AdmitPeer callback
 	rejectLog rateLimitedLog
+	// budgetLog limits the log of frames refused for an ingress budget
+	budgetLog rateLimitedLog
+	// sizeLog limits the log of messages dropped by their consumer for their size (RefuseSize)
+	sizeLog rateLimitedLog
 	// malformedLog limits the log lines about messages refused for their structure (StructureChecker)
 	malformedLog rateLimitedLog
 
@@ -212,7 +216,7 @@ func NewLibP2PNetwork(self *Peer, capacity uint, obs Observability) (*LibP2PNetw
 		return nil, errors.New("peer is nil")
 	}
 
-	refused, err := obs.Meter("LibP2PNetwork").Int64Counter("p2p.refused_frames", metric.WithDescription("Number of received frames refused before their payload was read"))
+	refused, err := obs.Meter("LibP2PNetwork").Int64Counter("p2p.refused_frames", metric.WithDescription("Number of received frames refused before their payload was read, or dropped for their size after it"))
 	if err != nil {
 		return nil, fmt.Errorf("creating counter for refused frames: %w", err)
 	}
@@ -235,13 +239,14 @@ func (n *LibP2PNetwork) ConnectedTo(id peer.ID) bool { return n.connected(id) }
 
 // ReceivedChannel is the channel of received messages. Without an ingress budget it is the buffered receive queue itself, so a consumer
 // sees the backlog (len) and can coalesce it. With an ingress budget registered, a forwarder hands each queued message over and releases
-// its reservation once the consumer takes it, whoever the consumer is; the channel is then unbuffered.
+// its reservation once the consumer takes it, whoever the consumer is; the channel is then unbuffered. With only budgets the consumer
+// releases (ShardNetwork), it is the queue itself again, and the consumer calls Delivered.
 func (n *LibP2PNetwork) ReceivedChannel() <-chan any {
 	n.outOnce.Do(func() {
 		n.ingressMu.Lock()
 		budgets := n.ingress
 		n.ingressMu.Unlock()
-		if len(budgets) == 0 {
+		if !slices.ContainsFunc(budgets, func(b *IngressBudget) bool { return !b.consumerReleases }) {
 			n.out = n.receivedMsgs
 			return
 		}
@@ -706,8 +711,7 @@ func (n *LibP2PNetwork) streamHandlerForProtocol(p ReceiveProtocolDescription) l
 					}
 					var ok bool
 					if charge, ok = ingress.reserve(remote, int64(length)); !ok { /* #nosec G115 bounded by maxFrame */
-						n.log.Warn(fmt.Sprintf("refusing a %d byte %q frame from %s: ingress budget exhausted", length, protocolID, remote))
-						n.countRefused(protocolID, "budget")
+						n.refuseForBudget(protocolID, remote, fmt.Sprintf("a frame of %d bytes", length))
 						return
 					}
 					if err = readFramePayload(reader, msg, length); err != nil {
@@ -725,11 +729,13 @@ func (n *LibP2PNetwork) streamHandlerForProtocol(p ReceiveProtocolDescription) l
 				if errors.Is(err, io.EOF) {
 					break
 				}
+				if errors.Is(err, errIngressBudget) {
+					n.refuseForBudget(protocolID, remote, err.Error())
+					return
+				}
 				n.log.Warn(fmt.Sprintf("reading %q message from %s", protocolID, remote), logger.Error(err))
 				if errors.Is(err, ErrFrameTooLarge) {
 					n.countRefused(protocolID, "size")
-				} else if errors.Is(err, errIngressBudget) {
-					n.countRefused(protocolID, "budget")
 				}
 				return
 			}
@@ -769,6 +775,21 @@ func (n *LibP2PNetwork) streamHandlerForProtocol(p ReceiveProtocolDescription) l
 			}
 		}
 		success = true
+	}
+}
+
+func (n *LibP2PNetwork) refuseForBudget(protocolID string, from peer.ID, what string) {
+	n.countRefused(protocolID, "budget")
+	if ok, suppressed := n.budgetLog.allow(time.Now()); ok {
+		n.log.Warn(fmt.Sprintf("refusing a %q message from %s, its places are taken: %s (%d similar refusals not logged)", protocolID, from, what, suppressed))
+	}
+}
+
+// RefuseSize counts and logs a received message its consumer drops because a part of it is too large.
+func (n *LibP2PNetwork) RefuseSize(protocolID string, from peer.ID, what string) {
+	n.countRefused(protocolID, "size")
+	if ok, suppressed := n.sizeLog.allow(time.Now()); ok {
+		n.log.Warn(fmt.Sprintf("dropped a %q message from %s, it is too large: %s (%d similar messages not logged)", protocolID, from, what, suppressed))
 	}
 }
 
