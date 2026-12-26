@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/fxamacker/cbor/v2"
+	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"go.etcd.io/bbolt"
@@ -24,9 +26,9 @@ import (
 // imported once. The source erases the key when it seals it.
 
 const (
-	packageVersion = 2
-	packageDomain  = "unicity/signer-transfer/2"
-	sealInfo       = "unicity/signer-transfer/2/seal"
+	packageVersion = 3
+	packageDomain  = "unicity/signer-transfer/3"
+	sealInfo       = "unicity/signer-transfer/3/seal"
 )
 
 // EpochMarks are the marks of one epoch.
@@ -110,6 +112,7 @@ type Package struct {
 	Assemblies    []AssemblyEntry
 	Enrollments   []EnrollmentEntry
 	Sealed        sealed
+	RoundTC       []byte
 }
 
 type signedPackage struct {
@@ -213,10 +216,14 @@ func readPackage(raw []byte) (Package, error) {
 	}
 	var p Package
 	if err := types.Cbor.Unmarshal(s.Package, &p); err != nil {
-		return Package{}, fmt.Errorf("%w: %w", ErrNotATransfer, err)
+		// Older packages have fewer fields than the current fixed-length array.
+		var fields []cbor.RawMessage
+		if types.Cbor.Unmarshal(s.Package, &fields) != nil || len(fields) == 0 || types.Cbor.Unmarshal(fields[0], &p.Version) != nil || p.Version == packageVersion {
+			return Package{}, fmt.Errorf("%w: %w", ErrNotATransfer, err)
+		}
 	}
 	if p.Version != packageVersion {
-		return Package{}, fmt.Errorf("%w: version %d", ErrNotATransfer, p.Version)
+		return Package{}, fmt.Errorf("%w: transfer package version %d is unsupported. Import requires version %d.", ErrNotATransfer, p.Version, packageVersion)
 	}
 	if err := p.Binding.valid(); err != nil {
 		return Package{}, fmt.Errorf("%w: %w", ErrNotATransfer, err)
@@ -324,6 +331,7 @@ func readState(tx *bbolt.Tx, p *Package) error {
 		return err
 	}
 	var err error
+	p.RoundTC = readRoundTC(tx)
 	if p.Proposal, err = readProposal(tx); err != nil {
 		return err
 	}
@@ -418,6 +426,9 @@ func beUint64(b []byte) uint64 {
 
 // writeState writes a package's records into a new journal.
 func writeState(tx *bbolt.Tx, p Package) error {
+	if _, err := keepRoundTC(tx, MarkRaise{TC: p.RoundTC}, 0); err != nil {
+		return err
+	}
 	for _, m := range p.Marks {
 		if err := writeMarks(tx, m.Epoch, m.Marks); err != nil {
 			return err
@@ -561,6 +572,7 @@ func ExportTransfer(dir string, b Binding, destination [32]byte) ([]byte, error)
 type SigningState struct {
 	Epoch     uint64
 	Marks     Marks
+	RoundTC   []byte
 	Proposal  Proposal
 	Decisions []Decision
 	Views     []ViewEntry
@@ -580,7 +592,7 @@ func BuildTransfer(b Binding, key abcrypto.Signer, st SigningState, destination 
 		return nil, err
 	}
 	p := Package{Version: packageVersion, Binding: b, Source: Source{RootStore: true}, Transfer: t, Mode: ModeReturning, AdmittedEpoch: st.Epoch,
-		MaxEpoch: st.Epoch, Proposal: st.Proposal}
+		MaxEpoch: st.Epoch, Proposal: st.Proposal, RoundTC: st.RoundTC}
 	marks := map[uint64]Marks{}
 	if st.Epoch != 0 {
 		marks[st.Epoch] = st.Marks
@@ -613,10 +625,37 @@ func BuildTransfer(b Binding, key abcrypto.Signer, st SigningState, destination 
 // ReadPackage authenticates a package and returns its content (the key stays sealed).
 func ReadPackage(raw []byte) (Package, error) { return readPackage(raw) }
 
+func (p Package) verifyRoundTC(verify func(*rctypes.TimeoutCert) error) error {
+	var tc rctypes.TimeoutCert
+	if err := types.Cbor.Unmarshal(p.RoundTC, &tc); err != nil {
+		return err
+	}
+	if err := tc.IsValid(); err != nil {
+		return err
+	}
+	// A later vote can leave an earlier certificate in the journal.
+	epoch := tc.Timeout.Epoch
+	for _, m := range p.Marks {
+		if m.Epoch == epoch && epoch <= p.MaxEpoch && tc.GetRound() < m.Marks.Voted {
+			if verify == nil {
+				return fmt.Errorf("a trusted verifier is required")
+			}
+			return verify(&tc)
+		}
+	}
+	return fmt.Errorf("epoch %d round %d does not precede a recorded vote or timeout", epoch, tc.GetRound())
+}
+
 // Import installs a transfer package as the custody of the home: the package must be authentic and complete, name this home, be sealed to
 // its receiving key and not have been imported here before, and its binding must be b (b.Key may be left empty to take the package's key).
 // The imported journal continues past the transferred session.
 func Import(dir string, raw []byte, b Binding) (*Journal, error) {
+	return ImportWithRoundTC(dir, raw, b, nil)
+}
+
+// ImportWithRoundTC verifies a carried timeout certificate against the destination's
+// trusted history before consuming the prepared import.
+func ImportWithRoundTC(dir string, raw []byte, b Binding, verify func(*rctypes.TimeoutCert) error) (*Journal, error) {
 	p, err := readPackage(raw)
 	if err != nil {
 		return nil, err
@@ -626,6 +665,11 @@ func Import(dir string, raw []byte, b Binding) (*Journal, error) {
 	}
 	if !p.Binding.Equal(b) {
 		return nil, fmt.Errorf("%w: the package is of another deployment, identity or key", ErrBinding)
+	}
+	if p.RoundTC != nil {
+		if err := p.verifyRoundTC(verify); err != nil {
+			return nil, fmt.Errorf("%w: timeout certificate: %w", ErrNotATransfer, err)
+		}
 	}
 	f, err := openFence(dir)
 	if err != nil {

@@ -63,7 +63,7 @@ All commands take `--home`; run them while the root is stopped. A root started w
 | `root-node signer-custody home-id` | Create the home's key fence if needed and print the home identity. |
 | `root-node signer-custody import-prepare` | Make the one-time receiving key of the home's next import and print its destination. Repeated calls print the same destination until the import. |
 | `root-node signer-custody export --to <destination> --out <file> --utb-genesis-id <id> --utb-genesis <entry>` | Transfer the home's custody to one destination and write the package. Resume an interrupted export with the same destination. |
-| `root-node signer-custody import --package <file> --utb-genesis-id <id>` | Install a package into a checkpoint-started home. The gate starts off. |
+| `root-node signer-custody import --package <file> --utb-genesis-id <id> --utb-protocol-config-id <id> [--q3-journal-db <path>]` | Install a package into a checkpoint-started home. Always supply the protocol ID from `derived.protocolConfigId` in the network's checked `utb-manifest.json`. The journal defaults to `$UBFT_HOME/q3-journal.db`. The gate starts off. |
 | `root-node signer-custody init-first-use --statement <file> --utb-genesis-id <id> --utb-genesis <entry>` | Generate a new consensus key inside the fence. Enroll the printed key through the membership process. |
 | `root-node signer-custody sign-enrollment --request <file> --out <file> --utb-genesis-id <id>` | Sign one enrollment statement that `validator apply` requested (see below). |
 | `root-node signer-custody gate --enable \| --disable --utb-genesis-id <id>` | Turn the generation's voting gate on or off. |
@@ -104,10 +104,14 @@ refused by the new executable, and the source home has already erased its key; f
 
 ### Moving a key to a new host
 
-1. On the new host, import the checkpoint into a new home and run `import-prepare`. Copy the printed destination to the old host.
+1. On the new host, import the checkpoint into a new home. Check that `$UBFT_HOME/q3-journal.db` is present before stopping the old root.
+   Run `import-prepare` and copy the printed destination to the old host.
 2. Stop the old root. Run `export --to <destination>`. The old home is fenced first and signs nothing afterwards; the key is sealed to the
    destination and erased from the old home (`keys.json` of an ordinary root loses its `sigKey`).
-3. Move the package to the new host and run `import`. Then turn the gate on when the generation permits it.
+3. Move the package to the new host. Run `import --package <file> --utb-genesis-id <id> --utb-protocol-config-id <id>`. Always pass
+   `--utb-protocol-config-id` with `derived.protocolConfigId` from the network's checked `utb-manifest.json`. If the journal is elsewhere,
+   pass `--q3-journal-db <path>`. Import uses the journal to verify any timeout certificate in the package. If you omitted the protocol ID
+   and import refused the package, retry with the same package and the flag. Then turn the gate on when the generation permits it.
 
 The package opens only with the one-time receiving key made by `import-prepare` on that home, and only once. A copy of the empty home taken
 before `import-prepare` cannot open it; a copy taken after it can, so do not copy the home between the two steps.

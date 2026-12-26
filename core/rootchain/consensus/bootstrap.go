@@ -493,22 +493,26 @@ func (x *ConsensusManager) validateProposalParent(b *rctypes.BlockData) error {
 }
 
 func (x *ConsensusManager) validateTimeoutParent(t *rctypes.Timeout) error {
+	return validateTimeoutParent(t, x.epochAnchor)
+}
+
+func validateTimeoutParent(t *rctypes.Timeout, anchor *rctypes.EpochAnchor) error {
 	if t == nil {
 		return errors.New("missing timeout")
 	}
-	if x.epochAnchor == nil {
+	if anchor == nil {
 		if t.Anchor != nil {
 			return rctypes.ErrEpochAnchor
 		}
 		return nil
 	}
-	if t.Epoch != x.epochAnchor.Epoch {
+	if t.Epoch != anchor.Epoch {
 		return errors.New("old timeout cannot advance successor pacemaker")
 	}
-	if t.Anchor != nil && !x.matchesInstalledAnchor(t.Anchor) {
+	if t.Anchor != nil && !anchor.Matches(t.Anchor) {
 		return rctypes.ErrEpochAnchor
 	}
-	if t.HighQc != nil && (t.HighQc.VoteInfo == nil || t.HighQc.VoteInfo.Epoch != x.epochAnchor.Epoch) {
+	if t.HighQc != nil && (t.HighQc.VoteInfo == nil || t.HighQc.VoteInfo.Epoch != anchor.Epoch) {
 		return errors.New("old timeout high QC cannot advance successor pacemaker")
 	}
 	return nil
@@ -518,11 +522,15 @@ func (x *ConsensusManager) validateTimeoutCert(tc *rctypes.TimeoutCert) error {
 	if tc == nil {
 		return nil
 	}
-	if err := x.validateTimeoutParent(tc.Timeout); err != nil {
+	return validateTimeoutCertParent(tc, x.epochAnchor)
+}
+
+func validateTimeoutCertParent(tc *rctypes.TimeoutCert, anchor *rctypes.EpochAnchor) error {
+	if err := validateTimeoutParent(tc.Timeout, anchor); err != nil {
 		return err
 	}
 	for _, vote := range tc.Signatures {
-		if vote == nil || (vote.Anchor != nil && !x.matchesInstalledAnchor(vote.Anchor)) {
+		if vote == nil || (vote.Anchor != nil && !anchor.Matches(vote.Anchor)) {
 			return rctypes.ErrEpochAnchor
 		}
 	}
