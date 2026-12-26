@@ -806,7 +806,8 @@ func (x *BlockStore) add(block *rctypes.BlockData, verifier IRChangeReqVerifier,
 		if err != nil {
 			return nil, err
 		}
-		if record.Kind == "commit" {
+		// the handoff of a registry result is judged on the parent's state alone (registry_handoff.go), not on what this root has committed
+		if record.Kind == "commit" && len(block.Payload.HandoffRecords) == 1 {
 			control := parentBlock.ShardState.Control
 			if control == nil || control.Phase != "endorsed" {
 				return nil, ErrHandoffRecord
@@ -848,8 +849,8 @@ func (x *BlockStore) add(block *rctypes.BlockData, verifier IRChangeReqVerifier,
 		}
 	}
 	if exeBlock.vrFrozen != nil {
-		// a Freeze v5: the derived body, the merged readiness receipts and the v5 view of the candidate, as for a V3 companion, and the
-		// canonical v6 bytes the readiness signed
+		// the handoff of a registry result: the derived body, the merged readiness receipts and the v5 view of the candidate, as for a V3
+		// companion, and the canonical v6 bytes the readiness signed
 		quorum := derivedRules(x.handoffAuth)
 		if quorum {
 			if err := x.stageFreezeEvidence(exeBlock, exeBlock.vrFrozen.Receipts); err != nil {

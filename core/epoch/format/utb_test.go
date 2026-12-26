@@ -89,11 +89,13 @@ func TestUTBTupleIsTheOnlyOtherValidProtocolConfig(t *testing.T) {
 	require.NotEqual(t, final.Identity(), derived.Identity())
 	for _, c := range []q3format.ProtocolConfig{plain} {
 		c.Revision = q3format.ConfigRevisionDerived
-		require.ErrorIs(t, c.Validate(), q3format.ErrConfig, "revision 4 with vote codec %d", c.VoteCodec)
+		require.ErrorIs(t, c.Validate(), q3format.ErrConfig, "revision 5 with vote codec %d", c.VoteCodec)
 	}
-	unknown := final
-	unknown.Revision = 5
-	require.ErrorIs(t, unknown.Validate(), q3format.ErrConfig)
+	for _, revision := range []uint64{4, 6} {
+		unknown := final
+		unknown.Revision = revision
+		require.ErrorIs(t, unknown.Validate(), q3format.ErrConfig, "revision %d", revision)
+	}
 }
 
 // A history whose activation carries the UTB tuple signs that epoch (and only that epoch) with the version 4 envelope.

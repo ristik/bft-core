@@ -332,7 +332,7 @@ def genesis_weights(plan):
 
 
 def standing_policy(generation, chain_id, root_network, root_genesis, custody, election, authorized=()):
-    """An authority's --registration-policy of a revision-4 (standing-consent) generation: the VR deployment and the standing deployment
+    """An authority's --registration-policy of a revision-5 (standing-consent) generation: the VR deployment and the standing deployment
     pinned at start, no registration, and the standing offers it may sign (empty at start; the genesis offer of its seat is authorized
     by a reload once the plan has allocated the ids)."""
     return {'network': dev_network_word(generation), 'chainId': chain_id, 'registry': VR, 'authorized': [],
@@ -364,7 +364,7 @@ def pos_measurement(a, out, module_hash, name, standing=False):
 # The Compose ceremony already has a trust base and pending authorities. Use
 # those exact node keys in the same two-pass plan and verifier as the CLI.
 def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, root_genesis, funded, flags, bridge=None, standing=None):
-    """`standing`: a revision-4 generation's genesis standing consent (#1511 Part C), {'deployment': the sample contracts deployment report
+    """`standing`: a revision-5 generation's genesis standing consent (#1511 Part C), {'deployment': the sample contracts deployment report
     naming the build's custody and election, 'sign_evm': f(requests) -> the EVM key proof files its authorities wrote}. The owner, root and
     transport keys sign here, with the keys this ceremony already holds; each EVM key signs inside its authority."""
     trust = home / 'trust-base.json'

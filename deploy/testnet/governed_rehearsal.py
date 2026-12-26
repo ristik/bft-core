@@ -48,6 +48,15 @@ def bridge_rotation(r):
     r.keep_redacted(r.evh() / 'rotate-payee.log', result.stdout + result.stderr)
 
 
+def election_work(r, member, log):
+    """Give the next election something to do: an election that changes nothing publishes no result. Genesis member `member` gets a new payee; every
+    member, key and lot stays. Use another member each time, so that each still has its original binding."""
+    r.wait('the participant sees the acknowledged committee', lambda: (q := quality(r))['acknowledged'] and q['caughtUp'] or None, 180)
+    done = vr_recover.Recovery(r, member).rotate_genesis_payee(member, '0x' + secrets.token_hex(20))
+    r.keep_redacted(log, done.stdout + done.stderr)
+    r.say(f'  member {member} has a new payee: the next election has a result')
+
+
 def quality(r):
     # The automatic participant already has a pinned validator configuration.
     report = json.loads(r.exec_in('participant1', 'ubft', 'validator', 'status', '--home', '/participant',

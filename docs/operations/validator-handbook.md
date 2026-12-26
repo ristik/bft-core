@@ -421,7 +421,7 @@ if [[ -f release/utb-manifest.json ]] || [[ -n "$PROTOCOL_PIN" ]]; then
     PROTOCOL_REVISION=$(jq -er '.utb.protocol_revision // 3' release/manifest.json) || exit 1
     RELEASE_UTB_GENESIS=$(jq -er '.utb.genesis_id' release/manifest.json) || exit 1
     jq -e --arg pin "$PROTOCOL_PIN" --arg genesis "$RELEASE_UTB_GENESIS" --argjson rev "$PROTOCOL_REVISION" '
-      .derived | ($rev == 3 or $rev == 4) and .protocolRevision == $rev and
+      .derived | ($rev == 3 or $rev == 5) and .protocolRevision == $rev and
       .voteCodec == 4 and .signingScheme == 2 and .protocolConfigId == $pin and .utbGenesisEntryId == $genesis
     ' release/utb-manifest.json >/dev/null || exit 1
     NODE_UTB_PROTOCOL=(--utb-protocol-config-id "$PROTOCOL_PIN")

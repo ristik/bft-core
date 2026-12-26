@@ -119,7 +119,7 @@ ROOT_CPUS = 2.0
 # (about one per root round, about 2 rounds/s: ~2 minutes; the mainnet trial value is 1200). One value per generation: every compose root gets it here and the release
 # manifest ('vr_recovery_after') carries the same constant to the off-host validator container (consensus.TestnetVRRecoveryAfter).
 TESTNET_VR_RECOVERY_AFTER = 240
-# Preserve the legacy build target outside governed genesis. Revision 4
+# Preserve the legacy build target outside governed genesis. Revision 5
 # derives the certified minimum from the target and T2 from both waits.
 BLOCK_INTERVAL_MS = 10000
 GOVERNED_BLOCK_INTERVAL_MS = {1: 1000, 2: 8000}
@@ -501,7 +501,7 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, wit
                 authority_flags += ['--follow-root-activations', vr_authority_follow,
                                     '--follow-client-credential', '/authority/client/client.cred']
             if vr_standing:
-                # revision 4: the standing deployment the EVM key signs genesis standing consent under, pinned for the authority's lifetime
+                # revision 5: the standing deployment the EVM key signs genesis standing consent under, pinned for the authority's lifetime
                 authority_flags += ['--registration-policy', '/authority/registration-policy.json']
         # One network namespace per validator ENTITY for its root and its shard node: the operator endpoints of both accept loopback peers only, so the existing
         # q3-readiness (which needs both) runs inside the entity's namespace. The holder owns the namespace and the DNS names, so recreating a root (the install
@@ -686,7 +686,7 @@ def build_parser(require_all=True):
     p.add_argument('--faucet-per-ip-limit',action='store_true',help='also one claim per client IP per 24 hours (off by default: clients behind one NAT would share a claim)')
     p.add_argument('--faucet-subnet',default=DEFAULT_SUBNETS['faucet'],help=f'the faucet network (default {DEFAULT_SUBNETS["faucet"]}); its first address is the guard\'s trusted proxy')
     p.add_argument('--block-interval-ms', type=int, help='EVM build target in ms (governed test 1000, main 8000, otherwise 10000; 0 disables build pacing). Shard T2 covers both waits')
-    p.add_argument('--min-certified-block-interval-ms', type=int, help='minimum time between certified EVM blocks (defaults to 1000 ms, or the target if larger on revision 4; 0 disables the signing wait)')
+    p.add_argument('--min-certified-block-interval-ms', type=int, help='minimum time between certified EVM blocks (defaults to 1000 ms, or the target if larger on revision 5; 0 disables the signing wait)')
     p.add_argument('--nb2-seal-spacing', type=int, help='minimum execution blocks between NB2 vault seals, fixed in the native vault and the ERC20 factory at '
                    f'deployment (default {NB2_SEAL_SPACING} with the certified block interval enabled, otherwise 0; 0 disables it)')
     p.add_argument('--root-cpus',type=float,default=ROOT_CPUS,help=f'each root node\'s CPU quota (default {ROOT_CPUS}; 0.25..8)')
@@ -765,7 +765,7 @@ def main():
         except operator_rpc.BindError as e: p.error(str(e))
     if a.vr_recovery_after<0: p.error('--vr-recovery-after must be >= 0')
     if a.pos and utb_protocol.derived(a.utb_rule):
-        p.error('revision 4 requires --vr-pos for standing consent; standalone --pos is unsupported')
+        p.error('revision 5 requires --vr-pos for standing consent; standalone --pos is unsupported')
     apply_timing_defaults(a)
     if a.vr_pos:
         try:

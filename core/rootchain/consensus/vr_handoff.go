@@ -108,7 +108,7 @@ func (x *ConsensusManager) VRReadinessProjection() (func(q3format.BodyV3, q3form
 		return nil, nil
 	}
 	if x.blockStore() == nil || !x.blockStore().DerivedRules() {
-		return nil, fmt.Errorf("%w: revision 4 needs a revision-4 Freeze authority", storage.ErrFreezeV3Disabled)
+		return nil, fmt.Errorf("%w: the derived rules need a Freeze authority with them", storage.ErrFreezeV3Disabled)
 	}
 	return func(b q3format.BodyV3, ctx q3format.ReceiptContext, preimage []byte) (*q3format.ReadinessRoster, error) {
 		return q3format.ProjectHandoffReadiness(cfg, b, ctx, preimage)
@@ -132,26 +132,21 @@ func (x *ConsensusManager) vrOpening() (storage.VROpening, bool, error) {
 	return x.blockStore().CommittedVROpening()
 }
 
-// VRPrepareAllowed applies the root's refusal policy to a locally held prepare candidate.
-func (x *ConsensusManager) VRPrepareAllowed(control *handoffstate.ControlState, predecessor []byte, attempt uint64, body q3format.BodyV3, round uint64, check func() error) bool {
+// VRHandoffAllowed applies the root's refusal policy to a locally held candidate.
+func (x *ConsensusManager) VRHandoffAllowed(control *handoffstate.ControlState, predecessor []byte, attempt uint64, body q3format.BodyV3, round uint64, check func() error) bool {
 	id := body.Identity()
-	key := refusalKey(control.Network, control.Epoch, predecessor, attempt, id[:], "prepare")
+	key := refusalKey(control.Network, control.Epoch, predecessor, attempt, id[:], registryHandoffKind)
 	if x.skipRefused(key, round) {
 		return false
 	}
 	if err := check(); err != nil {
 		if handoffRefusalClass(err) == handoffRefusedDeterministic {
-			x.noteHandoffRefused(context.Background(), key, "prepare", control.Epoch, attempt, id[:], round, err)
+			x.noteHandoffRefused(context.Background(), key, registryHandoffKind, control.Epoch, attempt, id[:], round, err)
 			return false
 		}
-		x.log.Debug("VR handoff: the candidate check before the Prepare is unavailable", "round", round, "error", err)
+		x.log.Debug("VR handoff: the candidate check before the handoff is unavailable", "round", round, "error", err)
 	}
 	return true
-}
-
-func (x *ConsensusManager) VRRecordAllowed(raw []byte, round uint64) bool {
-	r, err := storage.DecodeOrderedHandoffRecord(raw)
-	return err != nil || !x.skipRefused(recordRefusalKey(r), round)
 }
 
 // VRServices are the VR-mode collaborators installed into the control executor (nil on a root that is not in VR mode).
@@ -162,7 +157,7 @@ func (x *ConsensusManager) VRServices() *storage.VRServices {
 	return nil
 }
 
-// orderHandoffView adds the next HandoffView to a proposal that orders no handoff record (proposer priority: a Prepare is preferred), once
+// orderHandoffView adds the next HandoffView to a proposal that orders no handoff record (proposer priority: a handoff is preferred), once
 // the leader's own residence wait for the committed opening has passed and the trial execution over the parent (the replay rule) admits
 // it. The voters apply the same residence rule before voting.
 //
@@ -200,7 +195,7 @@ func (x *ConsensusManager) orderHandoffViewWith(ctx context.Context, block *rcty
 		return
 	}
 	if x.vr.LeaderState != nil && x.vr.CanPrepare() {
-		return // a complete verified certificate: the Prepare comes first, never another view
+		return // a complete verified certificate: the handoff comes first, never another view
 	}
 	o, on, err := x.vrOpening()
 	if err != nil || !on {

@@ -468,7 +468,7 @@ The pinned registry requires the quality gate before the first election. The
 generator refuses an ordinary VR plan before creating any files. Reset checks
 the replacement before teardown. Package validation and rehearsal startup
 also check the installed registry against the plan and the UTB profile.
-Governed genesis selects revision 4, vote codec 4 and signing scheme 2, including
+Governed genesis selects revision 5, vote codec 4 and signing scheme 2, including
 endorsements after handoff finality. Generation checks `network/utb-manifest.json`
 and uses its protocol config ID for every root, shard node and signing authority.
 The release and validator image lock carry the same pin. Pass it to seed restore
@@ -477,7 +477,7 @@ and checkpoint commands as shown in the [validator handbook](../../docs/operatio
 one, and derives a new pin from the replacement's genesis. Existing revision 3
 ceremonies use `--final-handoff-endorsement` for vote codec 4.
 
-For `pos-propose` on revision 4, the rehearsal submits the handoff once the root
+For `pos-propose` on revision 5, the rehearsal submits the handoff once the root
 verifies that the readiness receipts meet both the root and coupled shard
 thresholds. It lists the entities whose receipts were still missing at submission.
 Intent and endorsement delivery use the full incumbent trust base's voting
@@ -500,12 +500,12 @@ Governed genesis uses these defaults for the build target and certified minimum.
 | Test (1) | 1 s | 5 s | 24 rounds | 2.1 s |
 | Main (2, provisional) | 8 s | 18 s | 24 rounds | 9.1 s |
 
-The estimates include 1.1 s for certification in the private run. Revision 4
+The estimates include 1.1 s for certification in the private run. Revision 5
 derives the window from three certified intervals rounded up to nominal root
 rounds, with a floor of 24. Root block rate and registry clocks are independent
 of EVM pacing.
 
-Outside governed genesis the default 10-second build target uses a 20-second shard T2. Revision 4 commits
+Outside governed genesis the default 10-second build target uses a 20-second shard T2. Revision 5 commits
 a 10-second certified minimum at that target, giving a 30-round Prepare window
 with nominal one-second root rounds. Earlier revisions default to a 1-second
 certified minimum even at the 10-second build target. The fast rehearsal jobs use
@@ -543,7 +543,7 @@ certification quorum then contains an honest enforcing signer whose monotonic
 clock meets the 100 ppm premise. A deployment that cannot establish this
 condition cannot use the one-second bound. Use
 `--min-certified-block-interval-ms` to override the minimum (0 disables the
-wait). Revision-4 generation and root startup reject cadences that require more
+wait). Revision-5 generation and root startup reject cadences that require more
 than 120 rounds for a Prepare window. The generator also
 keeps it off by default with an older pin and rejects an explicit positive
 interval with that pin.
@@ -582,7 +582,7 @@ and `anchorTime()` and `attemptTime()`, at the same block.
 - The open-result alert `vr.rotation` uses three configured cadence periods,
   so it fires after 3,600 seconds at the new defaults. Root and shard stall
   alerts still track their own progress.
-- The revision 4 proposer still uses the 10-second readiness grace for a
+- The revision 5 proposer still uses the 10-second readiness grace for a
   cadence below one day when only a sufficient quorum has reported ready.
 - [Checkpoint publication](../../docs/operations/sync-seed.md#publishing-execution-checkpoints)
   runs on its own schedule. The default six-hour publishing interval spans
@@ -1083,6 +1083,15 @@ epoch boundary; after the next routine election the new weight must be in the
 frozen result, the trust base, the shard configuration and `validator status`.
 Five seats are needed: with four, the quarter limit leaves every seat one equal
 share. See `testnet-rehearsal-raise-evidence`.
+
+**Governed join** starts with four equal voters and uses manual publication.
+The first bidder joins with 100 UCT. With root 2 stopped, a new certified block
+and a committed quorum certificate must show the fifth root signing. Removing
+its weight from that certificate must put the remaining weight below quorum.
+Root 2 must then catch up and sign again. The next election seats a 200 UCT
+bidder with ten votes. The service margin rules out the larger entry awards,
+so the old `WeightChurn` refusal does not apply. Both handoffs must appear in
+the served history verified from genesis. See `testnet-rehearsal-join-evidence`.
 
 CI runs gateway refusal/topology tests, existing faucet tests, two fresh genesis
 ceremonies with fixture image IDs, Compose validation, Prometheus rule/config

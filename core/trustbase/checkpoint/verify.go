@@ -86,7 +86,7 @@ func Verify(t Trust, e Evidence) (Verified, error) {
 	}
 
 	if len(e.Commit.Control.FreezeCompanionHash) != hashLen {
-		return refuse("revision 4 control state must hold a 32-byte Freeze companion hash")
+		return refuse("revision 5 control state must hold a 32-byte Freeze companion hash")
 	}
 
 	// The outgoing epoch certifies H and separately endorses the successor entry after finality.

@@ -151,8 +151,7 @@ func TestVRReplaceAggregatorsFaultsAreRejectedAndInstallNothing(t *testing.T) {
 			g.verdicts = expected
 			g.orch = g.realOrchestration(t)
 			gen := g.genesis()
-			prep := g.must(gen, g.block(gen, 11, 1_010, [][]byte{g.record("prepare", 0, 11).Bytes()}))
-			_, err = g.exec(prep, g.block(prep, 12, 1_020, [][]byte{g.record("freeze", 0, 12).Bytes(), g.freezeV5(0)}))
+			_, err = g.exec(gen, g.handoff(gen, 11, 1_010, g.freezeV5(0)))
 			require.ErrorIs(t, err, errTestRegistryVerdict)
 		})
 	}
@@ -162,8 +161,7 @@ func TestVRReplaceAggregatorsWaitsForTheShardsAcknowledgement(t *testing.T) {
 	f := newVXAggregators(t, vxAggOK)
 	g := f.genesis()
 	g.ShardState.States[vxAgg].TR.Epoch++
-	prep := f.must(g, f.block(g, 11, 1_010, [][]byte{f.record("prepare", 0, 11).Bytes()}))
-	_, err := f.exec(prep, f.block(prep, 12, 1_020, [][]byte{f.record("freeze", 0, 12).Bytes(), f.freezeV5(0)}))
+	_, err := f.exec(g, f.handoff(g, 11, 1_010, f.freezeV5(0)))
 	require.ErrorIs(t, err, rootregistry.ErrAckGate)
 }
 

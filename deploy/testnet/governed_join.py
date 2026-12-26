@@ -1,0 +1,123 @@
+"""Two consecutive admissions on the governed four-validator rehearsal."""
+import json
+
+import checkpoint_live_gate
+import handoff_ops
+import utb_protocol
+import vr_genesis
+import vr_late_joiner
+import vr_weighted_roster
+from vr_exactk_member import UNIT_WEI, root_threshold
+
+
+def require_profile(r):
+    pos = r.manifest.get('pos') or {}
+    if (r.gen.name != 'tn-rehearsal-pos' or handoff_ops.compose_project(r.gen) != r.gen.name
+            or r.n != 4 or pos.get('profile') != 'vr-pos16' or not r.ubft or not r.manual_vr_publication
+            or (pos.get('cadence_rounds'), pos.get('cadence_seconds')) != (300, 600)
+            or utb_protocol.generation_rule(r.manifest.get('utb') or {}) != utb_protocol.GOVERNED_GENESIS):
+        raise ValueError('governed join requires the private four-validator rehearsal with manual publication')
+    checkpoint_live_gate.require_private_gateway(r.gen, r)
+
+
+def decisive_vote(qc, trust, voter, stopped):
+    """Recompute both quorums from the installed weights and the same committed QC."""
+    weights = {row['nodeId']: row['stake'] for row in trust['rootNodes']}
+    signed = {row['nodeId']: row['weight'] for row in qc['signers']}
+    threshold = trust['quorumThreshold']
+    total = sum(signed.values())
+    return (len(weights) == len(trust['rootNodes']) and len(signed) == len(qc['signers'])
+            and qc['epoch'] == trust['epoch'] and qc['quorum']
+            and voter in signed and stopped in weights and stopped not in signed
+            and all(weights.get(node) == weight for node, weight in signed.items())
+            and threshold == root_threshold(sum(weights.values())) == qc['threshold']
+            and total == qc['signedTotal'] and total - weights[voter] < threshold <= total)
+
+
+class GovernedJoin(vr_weighted_roster.Rehearsal):
+    def poll_roster(self, label, node, want_member, departure=None):
+        # seat() has enrolled the bidder. Replace the automatic participants with
+        # the same operator calls, including the first joiner on the second ballot.
+        r, rec = self.r, self.rec
+        epoch = self.active()
+        r.expect(epoch == node['index'] - 4, 'the bidder enrolled before the next handoff', str(epoch))
+        extra = {m['index']: (m['ident'], m['home'], m['auth']) for m in [*self.joiners, node]}
+        outputs = {}
+        target = rec.participate_until(epoch, extra=extra, pods={i: 1 for i in extra}, seconds=960, outputs=outputs)
+        (self.ev / f'publication-{target}.json').write_text(json.dumps(outputs, indent=2))
+        r.expect(target == epoch + 1, 'the next election activates exactly one successor', str(target))
+        j = node['index']
+        if rec.root_view(j)['activeEpoch'] < target:
+            vr_late_joiner.install_joiner_root(rec, j, r.gen / handoff_ops.JOINER_OVERRIDE, target)
+        r.wait(f'joining root {j} installed epoch {target}', lambda: rec.root_view(j)['activeEpoch'] == target, 180)
+        return super().poll_roster(label, node, want_member, departure)
+
+    def admit(self, index, bond):
+        r, rec = self.r, self.rec
+        unit = vr_genesis.genesis_plan(r.gen)['pos']['bondUnit']
+        votes = UNIT_WEI // int(unit)
+        # The governed policy tries 200, 150 and 100 UCT. With five incumbents
+        # the first two awards fail the service margin for a new seat.
+        epoch = self.seat(index, bond, votes)
+        member = self.joiners[-1]
+        r.expect(member['index'] == index and epoch == index - 3, 'the expected joiner took the next seat')
+        status = r.wait('the installed stake is visible to the operator',
+                        lambda: (s if (s := rec.status(1, member['home'], member['auth'])).get('member') else None), 120)
+        stake = status['stake']
+        r.expect(stake['live'] == str(bond) and stake['installed']['weight'] == votes,
+                 'the full bond backs the awarded votes', str(stake))
+        weights = [m['weight'] for m in self.seats]
+        r.expect(4 * max(weights) <= sum(weights), 'every installed weight is at most one quarter of the total')
+        rec.wait_for_signed_round(index, epoch, epoch - 1, rec.auth_status(index), 'the new shard validator signs')
+        r.wait('all seated roots certify in the successor epoch',
+               lambda: all(r.root_epoch(i, rec.transport) == epoch for i in range(1, index + 1)), 180)
+        (self.ev / f'stake-{index}.json').write_text(json.dumps(stake, indent=2))
+        return epoch
+
+    def check_vote(self, epoch):
+        r, rec = self.r, self.rec
+        voter = self.joiners[0]['root']
+        stopped = rec.transport.root_node_id(2)
+        trust = json.loads((self.ev / 'seated-5.json').read_text())['rootTrust']
+        outage = vr_weighted_roster.DepartureWatch(rec, 2, self.ev / 'outage.jsonl', parts=('root',))
+        outage.check('before stopping root2')
+        rec.dc('stop', 'root2')
+        try:
+            offline = outage.stopped()
+            def head(signer=None):
+                uc = rec.verified_uc(1, epoch, signer=signer)
+                code, data = rec.transport.post(1, '/api/v1/q3/signers', b'{}')
+                if uc and code == 200 and uc['shardEpoch'] == epoch - 1:
+                    return dict(uc=uc, height=int(rec.block(uc['blockHash'])['number'], 16), qc=json.loads(data))
+
+            before = r.wait('a certified head after root2 stopped', head, 90)
+
+            def advanced():
+                now = head(voter)
+                if (now and now['height'] > before['height'] and now['uc']['rootRound'] > before['uc']['rootRound']
+                        and now['qc']['round'] > before['qc']['round'] and decisive_vote(now['qc'], trust, voter, stopped)):
+                    return now
+
+            after = r.wait('a new certified block and a committed quorum that needs the fifth root', advanced, 180)
+            r.expect(outage.stopped() == offline, 'root2 stayed stopped throughout the check')
+        finally:
+            rec.dc('start', 'root2')
+
+        def caught_up():
+            uc = rec.verified_uc(2, epoch, signer=stopped)
+            if uc and uc['rootRound'] > after['uc']['rootRound'] and uc['shardEpoch'] == epoch - 1:
+                return uc
+
+        resumed = r.wait('root2 catches up and signs a newer verified certificate', caught_up, 180)
+        (self.ev / 'joiner-vote.json').write_text(json.dumps(dict(before=before, after=after, resumed=resumed,
+                                                                   voter=voter, stopped=stopped), indent=2))
+
+    def run(self):
+        self.r.expect(self.active() == 1 and len(self.seats) == 4, 'four genesis voters before the first election')
+        self.check_vote(self.admit(5, UNIT_WEI))
+        self.admit(6, 2 * UNIT_WEI)
+
+
+def run(r):
+    require_profile(r)
+    GovernedJoin(r).run()
