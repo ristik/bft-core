@@ -6,5 +6,5 @@
   "mongo": "mongo:7.0.45@sha256:c53852c00c23ca9f23fc39690350ffa9a80e3642fe8f96879726d8da0abe80a7",
   "runtime": "debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c",
   "python": "python:3.13.12-alpine3.22@sha256:41351b07080ccfaa27bf38dde20de79ee6a0ac74a58c00c6d7a7d96ac4e69716",
-  "vr-contracts": "edc51f19be6b8ccd86b2e3d69e67e90f559447af"
+  "vr-contracts": "74af15a94b28d346f8b6b03b089044282da79ea8"
 }

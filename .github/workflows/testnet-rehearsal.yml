@@ -36,6 +36,10 @@ on:
         description: Run only the governed stake raise and reward intervals
         type: boolean
         default: false
+      lost_members_only:
+        description: Run only the governed lost-members profile
+        type: boolean
+        default: false
       penalties_only:
         description: Run only the penalty for conflicting votes
         type: boolean
@@ -77,6 +81,7 @@ jobs:
           OUTAGES_ONLY: ${{ inputs.outages_only }}
           RECOVERY_ONLY: ${{ inputs.recovery_only }}
           RAISE_ONLY: ${{ inputs.raise_only }}
+          LOST_MEMBERS_ONLY: ${{ inputs.lost_members_only }}
           PENALTIES_ONLY: ${{ inputs.penalties_only }}
           STAGES: ${{ inputs.stages }}
         run: |
@@ -86,22 +91,24 @@ jobs:
           build=true
           poa=false
           profiles='[]'
-          if [[ "$OUTAGES_ONLY$RECOVERY_ONLY$PENALTIES_ONLY$RAISE_ONLY" == *true*true* ]]; then
+          if [[ "$OUTAGES_ONLY$RECOVERY_ONLY$PENALTIES_ONLY$RAISE_ONLY$LOST_MEMBERS_ONLY" == *true*true* ]]; then
             echo "Select only one profile" >&2
             exit 1
           elif [[ "$EVENT" == schedule ]]; then
-            profiles='["recovery","outages","penalties"]'
+            profiles='["recovery","outages","penalties","lost-members"]'
           elif [[ "$OUTAGES_ONLY" == true ]]; then
             profiles='["outages"]'
           elif [[ "$RECOVERY_ONLY" == true ]]; then
             profiles='["recovery"]'
           elif [[ "$RAISE_ONLY" == true ]]; then
             profiles='["raise"]'
+          elif [[ "$LOST_MEMBERS_ONLY" == true ]]; then
+            profiles='["lost-members"]'
           elif [[ "$PENALTIES_ONLY" == true ]]; then
             profiles='["penalties"]'
           elif [[ "$EVENT" == workflow_dispatch || "$FULL" == true ]]; then
             poa=true
-            if [[ -z "$STAGES" ]]; then profiles='["governed","raise","join","recovery","outages","penalties"]'; fi
+            if [[ -z "$STAGES" ]]; then profiles='["governed","raise","join","recovery","outages","penalties","lost-members"]'; fi
           elif [[ "$EVENT" == pull_request && "$DRAFT" == true ]]; then
             build=false
           elif [[ "$EVENT" == pull_request ]]; then
@@ -132,10 +139,20 @@ jobs:
                      deploy/testnet/check_rehearsal_abi.py deploy/testnet/service_lifecycle.py
                      deploy/testnet/vr_genesis.py deploy/testnet/vr_participant.py deploy/testnet/generate.py
                      evm/archive evm/registry cli/ubft/cmd/validator_status.go)
+            lost_members=(core/continuity/governed.go core/continuity/quality
+                          evm/registry/client/quality_status.go cli/ubft/cmd/validator_status.go
+                          cli/ubft/cmd/validator_topup.go cli/ubft/cmd/validator_pos.go cli/ubft/cmd/validator_tx.go
+                          cli/ubft/cmd/vr_genesis_quality.go deploy/testnet/vr_genesis.py
+                          deploy/testnet/pins.json deploy/testnet/governed_lost_members.py
+                          deploy/testnet/test_governed_lost_members.py deploy/testnet/governed_rehearsal.py
+                          deploy/testnet/pos_owner.py deploy/testnet/vr_weighted_roster.py
+                          deploy/testnet/vr_recover.py deploy/testnet/rehearse.py deploy/testnet/generate.py
+                          deploy/testnet/check_rehearsal_abi.py .github/workflows/testnet-rehearsal.yml)
             chosen=()
             if changed "${recovery[@]}"; then chosen+=('"recovery"'); fi
             if changed "${outages[@]}"; then chosen+=('"outages"'); fi
             if changed "${penalties[@]}"; then chosen+=('"penalties"'); fi
+            if changed "${lost_members[@]}"; then chosen+=('"lost-members"'); fi
             if [[ ${#chosen[@]} == 0 ]]; then build=false; else profiles="[$(IFS=,; echo "${chosen[*]}")]"; fi
           fi
           printf 'build=%s\npoa=%s\nprofiles=%s\n' "$build" "$poa" "$profiles" >> "$GITHUB_OUTPUT"
@@ -385,7 +402,7 @@ jobs:
           path: ${{ runner.temp }}/evidence
 
   rehearse-pos:
-    name: ${{ matrix.profile == 'penalties' && 'Rehearse governed penalties' || matrix.profile == 'outages' && 'Rehearse governed outages' || matrix.profile == 'recovery' && 'Rehearse governed recovery' || matrix.profile == 'raise' && 'Rehearse governed stake raise' || matrix.profile == 'join' && 'Rehearse governed join' || 'Rehearse governed PoS' }}
+    name: ${{ matrix.profile == 'lost-members' && 'Rehearse governed lost members' || matrix.profile == 'penalties' && 'Rehearse governed penalties' || matrix.profile == 'outages' && 'Rehearse governed outages' || matrix.profile == 'recovery' && 'Rehearse governed recovery' || matrix.profile == 'raise' && 'Rehearse governed stake raise' || matrix.profile == 'join' && 'Rehearse governed join' || 'Rehearse governed PoS' }}
     strategy:
       fail-fast: false
       matrix:
@@ -443,11 +460,11 @@ jobs:
           echo rehearsal-not-a-real-secret > /tmp/captcha-secret
       - name: Governed PoS genesis with the test election clocks
         env:
-          # Every profile but governed uses the bridge profile's shorter clocks. Genesis defaults to one bond per validator.
-          VALIDATORS: ${{ matrix.profile == 'penalties' && '6' || (matrix.profile == 'join' || matrix.profile == 'recovery') && '4' || '5' }}
-          UNITS: ${{ matrix.profile == 'penalties' && '--quality-genesis-units 2,1,1,2,2,1' || matrix.profile == 'outages' && '--quality-genesis-units 20000,20000,20000,1,1' || '' }}
-          ROUNDS: ${{ matrix.profile == 'governed' && '600' || '300' }}
-          SECONDS_UC: ${{ matrix.profile == 'governed' && '1200' || '600' }}
+          # The six-election profile has its own clocks. Genesis defaults to one bond per validator.
+          VALIDATORS: ${{ matrix.profile == 'lost-members' && '6' || matrix.profile == 'penalties' && '6' || (matrix.profile == 'join' || matrix.profile == 'recovery') && '4' || '5' }}
+          UNITS: ${{ matrix.profile == 'lost-members' && '--quality-genesis-units 2,1,1,1,1,1' || matrix.profile == 'penalties' && '--quality-genesis-units 2,1,1,2,2,1' || matrix.profile == 'outages' && '--quality-genesis-units 20000,20000,20000,1,1' || '' }}
+          ROUNDS: ${{ matrix.profile == 'lost-members' && '150' || matrix.profile == 'governed' && '600' || '300' }}
+          SECONDS_UC: ${{ matrix.profile == 'lost-members' && '300' || matrix.profile == 'governed' && '1200' || '600' }}
           REWARDS: ${{ matrix.profile == 'raise' && '--empty-reward-rehearsal' || '' }}
           RECOVERY: ${{ matrix.profile == 'recovery' && '--vr-recovery-after 0' || '' }}
         run: |
@@ -507,6 +524,12 @@ jobs:
         run: |
           sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-rehearsal-pos --evidence "$RUNNER_TEMP/evidence-pos" \
             --ubft pinned-bft/build/ubft --stages up,governed-outages
+      - name: Governed PoS, raises and departures without an applicant
+        if: matrix.profile == 'lost-members'
+        timeout-minutes: 45
+        run: |
+          sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-rehearsal-pos --evidence "$RUNNER_TEMP/evidence-pos" \
+            --ubft pinned-bft/build/ubft --stages up,governed-lost-members
       - name: Governed PoS, penalties for conflicting votes and the elections after them
         if: matrix.profile == 'penalties'
         run: |
