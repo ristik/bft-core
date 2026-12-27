@@ -357,7 +357,7 @@ jobs:
         if: matrix.profile == 'governed'
         run: |
           sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-rehearsal-pos --evidence "$RUNNER_TEMP/evidence-pos" \
-            --ubft pinned-bft/build/ubft --stages up,identity,first-tx,pos-smoke,pos-observe,governed-removal
+            --ubft pinned-bft/build/ubft --stages up,identity,first-tx,gateway-limits,faucet-guard,load,pos-smoke,pos-observe,governed-removal
       - name: Governed PoS, one validator raises its stake and the next election gives it the weight
         if: matrix.profile == 'raise'
         run: |

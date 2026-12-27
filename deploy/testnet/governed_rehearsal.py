@@ -8,6 +8,11 @@ import tempfile
 import time
 from pathlib import Path
 import secrets
+import sys
+from fractions import Fraction
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from core.continuity.testdata import validator_quality_reference as reference
 
 import checkpoint_live_gate
 import governed_join
@@ -21,10 +26,12 @@ from vr_weighted_roster import DepartureWatch, assert_weights, frozen_members
 
 CADENCE = {'rounds': 600, 'ucSeconds': 1200}
 RAISE_CADENCE = {'rounds': 300, 'ucSeconds': 600}   # the private bridge profile's clocks: one routine election is all the raise needs
-# IQuality.lastAssessment's first two results. Classes and departures are in
+# IQuality.lastAssessment's first three results. Classes and departures are in
 # the predecessor assignment's staking-ID order, never directory order.
 ASSESSMENT = ('lastAssessment()(bool,(uint64,bytes32,bytes32,(uint64,uint64),uint32,bytes32,bytes32,bytes32,'
-              'uint8,uint8,uint8,(uint16,uint16,uint16,uint16,uint16,uint16,uint16),uint8[]))')
+              'uint8,uint8,uint8,(uint16,uint16,uint16,uint16,uint16,uint16,uint16),uint8[]),'
+              '(bytes32,bytes32,bytes32,uint64,uint8,uint64,uint64,uint64,bytes32,uint8,uint16,uint64,uint16,'
+              '(uint16,uint16,uint16,uint16,uint16,uint8,uint8,uint32,uint8,uint8)[]))')
 POOR_SERVICE = 4
 
 
@@ -74,6 +81,31 @@ def quality(r):
     if not report.get('quality'):
         raise ValueError(f"missing governed registry status: {report.get('unknown')}")
     return report['quality']
+
+
+def check_decision(r, before, after, assessment, evidence):
+    """Replay the certified service rows in the predecessor's staking-ID order."""
+    ids = [s['id'] for s in before['seats']]
+    old = tuple(reference.Seat(s['id'], vr_genesis.POS_BOND_UNIT, s['weight']) for s in before['seats'])
+    samples, collectors, counted, rows = evidence[-4:]
+    r.expect(evidence[8] == before['assignmentDigest'] and evidence[9] == len(ids) == len(rows)
+             and samples == after['lastAssessment']['samples'] and not counted,
+             'the certified evidence covers the original roster without a counted override')
+    stats = {i: reference.Row(row[0], Fraction(*row[1:3]), Fraction(*row[3:5]), *row[5:])
+             for i, row in zip(ids, rows, strict=True)}
+    params = reference.Parameters(bond_unit=vr_genesis.QUALITY_VOTE_UNIT, min_bond=vr_genesis.POS_BOND_UNIT,
+                                  max_voting_stake=vr_genesis.QUALITY_MAX_VOTING_STAKE)
+    classes = reference.classify(old, reference.Evidence(samples, collectors, stats), params)
+    masks = assessment[-2]
+    for mask, group in zip(masks, (classes.healthy, classes.poor, classes.unmeasured, classes.silent)):
+        r.expect(mask == sum(1 << j for j, i in enumerate(ids) if i in group), 'independent service class agrees')
+    r.expect(all(classes.poor_duties[i] == sum((mask >> j) & 1 for mask in masks[4:])
+                 for j, i in enumerate(ids)), 'independent poor duty counts agree')
+    decision = reference.select(old, classes, (), params)
+    r.expect(decision.mode == reference.Mode.REPAIR and {s.identity: s.weight for s in decision.seats}
+             == {s['id']: s['weight'] for s in after['seats']}, 'independent repair roster and weights agree')
+    r.expect(decision.departures == tuple((i, 'service') for i, why in zip(ids, assessment[-1]) if why == POOR_SERVICE),
+             'independent service departures agree')
 
 
 def check_removal(r, before, after, victim, ack, assessment):
@@ -221,12 +253,13 @@ def run(r):
 
     ack = read(VR_REGISTRY, 'lastAcked()')
     decoded = json.loads(r.cast_run('abi-decode', ASSESSMENT, read(VR_REGISTRY, 'lastAssessment()'), '--json'))
-    exists, assessment = decoded['data'] if isinstance(decoded, dict) else decoded
+    exists, assessment, evidence = decoded['data'] if isinstance(decoded, dict) else decoded
     r.expect(exists, 'the certified block carries the service assessment')
     check_removal(r, before, after, victim['ident'], ack, assessment)
+    check_decision(r, before, after, assessment, evidence)
     r.expect(departure.stopped() == stopped, 'the silent services stayed stopped through certified progress')
     (directory / 'removal.json').write_text(json.dumps(dict(victim=victim, signed=signed, before=before, after=after,
-        assessment=assessment, ack=ack, baseline=baseline, later=later), indent=2))
+        assessment=assessment, evidence=evidence, ack=ack, baseline=baseline, later=later), indent=2))
     if publish:
         publish_after_removal(r, rec, baseline['height'])
     else:
