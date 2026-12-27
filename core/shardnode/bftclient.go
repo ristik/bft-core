@@ -1375,6 +1375,21 @@ func (c *BFTClient) observeConfiguredFeed(uc *types.UnicityCertificate, tr *cert
 	c.mu.Unlock()
 }
 
+func (c *BFTClient) logAcceptedCertificate(ctx context.Context, uc *types.UnicityCertificate, tr *certification.TechnicalRecord, class UCClass, retry bool) {
+	if c.log == nil {
+		return
+	}
+	c.log.InfoContext(ctx, "accepted certificate",
+		slog.String("class", class.String()),
+		slog.Bool("retryOfFailedApply", retry),
+		slog.Uint64("partitionRound", uc.GetRoundNumber()),
+		slog.Uint64("rootEpoch", uc.GetRootEpoch()),
+		slog.Uint64("rootRound", uc.GetRootRoundNumber()),
+		slog.String("blockHash", fmt.Sprintf("%x", uc.InputRecord.BlockHash)),
+		slog.Uint64("nextRound", tr.Round),
+		slog.String("nextLeader", tr.Leader))
+}
+
 // deliverConfigured is the sole configured-mode LUC adoption path. The coordinator calls it
 // only after durable commit and after releasing the finality gate.
 func (c *BFTClient) deliverConfigured(ctx context.Context, uc *types.UnicityCertificate, tr *certification.TechnicalRecord) error {
@@ -1422,6 +1437,9 @@ func (c *BFTClient) deliverConfigured(ctx context.Context, uc *types.UnicityCert
 	c.mu.Unlock()
 
 	health.updateCertificate(cursor.GetRoundNumber(), cursor.GetRootRoundNumber(), driverTR.Leader, c.nodeID)
+	if class != UCDuplicate {
+		c.logAcceptedCertificate(ctx, cursor, cursorTR, class, retry)
+	}
 	steptrace.From(ctx).Worked()
 	err = sink.HandleCertificate(ctx, driverUC, driverTR)
 	c.mu.Lock()
@@ -1653,16 +1671,7 @@ func (c *BFTClient) handleCertificationResponse(ctx context.Context, cr *certifi
 	}
 	health.updateCertificate(cr.UC.GetRoundNumber(), cr.UC.GetRootRoundNumber(), cr.Technical.Leader, c.nodeID)
 
-	if c.log != nil {
-		c.log.InfoContext(ctx, "accepted certificate",
-			slog.String("class", class.String()),
-			slog.Bool("retryOfFailedApply", retryOfFailedApply),
-			slog.Uint64("partitionRound", cr.UC.GetRoundNumber()),
-			slog.Uint64("rootRound", cr.UC.GetRootRoundNumber()),
-			slog.String("blockHash", fmt.Sprintf("%x", cr.UC.InputRecord.BlockHash)),
-			slog.Uint64("nextRound", cr.Technical.Round),
-			slog.String("nextLeader", cr.Technical.Leader))
-	}
+	c.logAcceptedCertificate(ctx, &cr.UC, &cr.Technical, class, retryOfFailedApply)
 
 	c.mu.Lock()
 	driver := c.driver
