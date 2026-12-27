@@ -27,7 +27,7 @@ func TestGovernedDifferential(t *testing.T) {
 		}
 	}
 	require.NoError(t, json.Unmarshal(data, &corpus))
-	require.Equal(t, "d15f8456ec5e105ceabff38d4dd43053078bddf6", corpus.Model)
+	require.Equal(t, "bae28e8f96aff804281ed1d15957e236e376ebc8", corpus.Model)
 	require.Equal(t, "15fb75af17f59215acd8f78d987dfa3ab29195fd", corpus.Shared)
 	require.Len(t, corpus.Cases, 13*26+6)
 	decode := func(rows [][]json.RawMessage) []Member {
