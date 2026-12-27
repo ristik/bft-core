@@ -7,9 +7,9 @@ on:
     # Opt in with rehearse (package pins) or rehearse-head (PR node and its paired VR fixtures).
     # If both labels are present, rehearse-head wins. Later pushes rerun the selected mode.
     # Use it when a PR changes what it runs: generate.py, compose/images, pins.json, rehearse.py, or the node code it boots (no paths filter, so any PR can
-    # opt in). The plan checks the changed paths for unlabelled PRs. Removing the label does not stop a run in progress:
+    # opt in). The plan checks changed paths only for unlabelled PRs ready for review. Removing the label does not stop a run in progress:
     # cancel it by hand. Adding an unrelated label neither starts nor cancels a run (a run that does not rehearse takes a concurrency group of its own).
-    types: [opened, labeled, synchronize, reopened]
+    types: [opened, labeled, synchronize, reopened, ready_for_review]
   push:
     # integration/enshrined-evm: a change of what the images are built from runs the image build alone (no profile), so that pull requests into it
     # restore that build (scripts/ci/rehearsal-bundle.py key names the same inputs)
@@ -60,6 +60,7 @@ jobs:
       - id: select
         env:
           EVENT: ${{ github.event_name }}
+          DRAFT: ${{ github.event.pull_request.draft }}
           FULL: ${{ contains(github.event.pull_request.labels.*.name, 'rehearse') || contains(github.event.pull_request.labels.*.name, 'rehearse-head') }}
           RECOVERY_ONLY: ${{ inputs.recovery_only }}
           STAGES: ${{ inputs.stages }}
@@ -75,6 +76,8 @@ jobs:
           elif [[ "$EVENT" == workflow_dispatch || "$FULL" == true ]]; then
             poa=true
             if [[ -z "$STAGES" ]]; then profiles='["governed","raise","join","recovery"]'; fi
+          elif [[ "$EVENT" == pull_request && "$DRAFT" == true ]]; then
+            build=false
           elif [[ "$EVENT" == pull_request ]]; then
             # Compare the PR merge commit with its base. A trigger-level paths filter
             # would also suppress the labels on unrelated PRs.
