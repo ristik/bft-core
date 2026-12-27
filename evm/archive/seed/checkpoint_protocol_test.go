@@ -17,6 +17,7 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/archive"
 	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
+	activationproof "github.com/unicitynetwork/bft-core/core/epoch/proof"
 	q3active "github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	utb "github.com/unicitynetwork/bft-core/core/trustbase"
 	testcertificates "github.com/unicitynetwork/bft-core/internal/testutils/certificates"
@@ -58,11 +59,11 @@ func newActivatedChain(t *testing.T, o q3fixture.Options) *activatedChain {
 	genesisRaw, err := genesis.MarshalCBOR()
 	require.NoError(t, err)
 	entries := [][]byte{genesisRaw}
-	if o.After != nil {
-		old := o.After.Proof.Endorsement.UTB
+	for parent := o.After; parent != nil; parent = parent.Prev {
+		old := parent.Proof.Endorsement.UTB
 		previous, err := utb.Signed(old.Unsigned, old.Signatures)
 		require.NoError(t, err)
-		entries = append(entries, previous)
+		entries = append(entries[:1], append([][]byte{previous}, entries[1:]...)...)
 	}
 	endorsed := f.Proof.CommitQC.UTB
 	if f.Proof.Endorsement != nil {
@@ -226,23 +227,114 @@ func TestCheckpointUsesSharedArchiveAndVerifiesOlderActivations(t *testing.T) {
 	require.NoFileExists(t, filepath.Join(catalog, published.ManifestDigest, activationName(2)))
 	server := httptest.NewServer(http.FileServer(http.Dir(catalog)))
 	t.Cleanup(server.Close)
-	dir := filepath.Join(t.TempDir(), "seed")
+	dir := filepath.Join(t.TempDir(), published.ManifestDigest)
+	cache := filepath.Join(dir+".activations", activationName(2))
+	require.NoError(t, os.Mkdir(filepath.Dir(cache), 0o700))
+	require.NoError(t, os.WriteFile(cache, c.activation, 0o600))
 	fetched, err := FetchCheckpoint(ctx, server.URL, dir, c.optionsWithProtocol())
 	require.NoError(t, err)
 	require.Equal(t, published.Pin, fetched.Pin)
 	old, err := fetched.Activation(2)
 	require.NoError(t, err)
 	require.Equal(t, first.activation, old)
-	_, err = ReadCheckpointPin(dir, c.optionsWithProtocol())
+	_, err = ReadCheckpointPin(dir+"/", c.optionsWithProtocol())
 	require.NoError(t, err)
-	require.NoError(t, os.Remove(filepath.Join(dir+".activations", activationName(2))))
+	t.Chdir(dir)
+	_, err = ReadCheckpointPin(".", c.optionsWithProtocol())
+	require.NoError(t, err)
+	_, err = ReadCheckpointPin(filepath.Join(catalog, published.ManifestDigest)+"/", c.optionsWithProtocol())
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(cache))
 	_, err = ReadCheckpointPin(dir, c.optionsWithProtocol())
 	require.Error(t, err)
+	_, err = FetchCheckpoint(ctx, server.URL, dir, c.optionsWithProtocol())
+	require.NoError(t, err)
+	for _, bad := range [][]byte{nil, make([]byte, MaxActivationBytes+1), c.activation} {
+		require.NoError(t, os.WriteFile(cache, bad, 0o600))
+		_, err = FetchCheckpoint(ctx, server.URL, dir, c.optionsWithProtocol())
+		require.NoError(t, err)
+		got, err := os.ReadFile(cache)
+		require.NoError(t, err)
+		require.Equal(t, first.activation, got)
+	}
+	require.NoError(t, os.Remove(cache))
+	require.NoError(t, os.Symlink(current, cache))
+	_, err = FetchCheckpoint(ctx, server.URL, dir, c.optionsWithProtocol())
+	require.NoError(t, err)
+	info, err := os.Lstat(cache)
+	require.NoError(t, err)
+	require.True(t, info.Mode().IsRegular())
+	require.NoError(t, os.WriteFile(cache, c.activation, 0o600))
+	replacement := c.optionsWithProtocol()
+	replacement.NewCheckpoint = true
+	_, err = FetchCheckpoint(ctx, server.URL, dir, replacement)
+	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(path, c.activation, 0o644))
 	_, err = FetchCheckpoint(ctx, server.URL, dir+"-bad", c.optionsWithProtocol())
-	require.Error(t, err)
+	require.ErrorContains(t, err, server.URL+"/activations")
 	require.NoFileExists(t, filepath.Join(dir+"-bad.activations", activationName(2)))
 	require.NoDirExists(t, dir+"-bad")
+}
+
+func TestPublisherOpensOlderCheckpointBeforeCachingIt(t *testing.T) {
+	first := newActivatedChain(t, q3fixture.Options{Checkpoint: true, Commitment: bytes.Repeat([]byte{0x5a}, 32)})
+	c := newActivatedChain(t, q3fixture.Options{Checkpoint: true, After: first.f})
+	in, export, _ := c.replica(t)
+	catalog := t.TempDir()
+	_, err := PublishCheckpoint(t.Context(), in, NewPublisher(c.optionsWithProtocol()), 2, catalog, 1, export)
+	require.ErrorContains(t, err, "activation bundle 2")
+	require.NoFileExists(t, filepath.Join(catalog, activationArchive, activationName(2)))
+	require.NoFileExists(t, filepath.Join(catalog, checkpointIndexName))
+}
+
+func TestPublisherResumesOnlyMatchingHistoryAndRepairsArchive(t *testing.T) {
+	first := newActivatedChain(t, q3fixture.Options{Checkpoint: true})
+	second := newActivatedChain(t, q3fixture.Options{Checkpoint: true, After: first.f})
+	third := newActivatedChain(t, q3fixture.Options{Checkpoint: true, After: second.f})
+	opt := NewPublisher(second.optionsWithProtocol())
+	catalog := t.TempDir()
+	in, export, _ := second.replica(t)
+	previous, err := PublishCheckpoint(t.Context(), in, opt, 2, catalog, 2, export)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, opt.prefix.lineage.Tip())
+	genesis, err := activationproof.NewPinnedLineage(opt.Genesis, opt.Protocol)
+	require.NoError(t, err)
+	resumed, _ := opt.prefix.resume(previous.Verified, genesis, nil)
+	require.Same(t, opt.prefix.lineage, resumed)
+	other := newActivatedChain(t, q3fixture.Options{Checkpoint: true, Chain: first.f, Commitment: bytes.Repeat([]byte{0x5a}, 32)})
+	foreign := *previous.Verified
+	foreign.Bundle = other.bundle
+	resumed, _ = opt.prefix.resume(&foreign, genesis, nil)
+	require.Same(t, genesis, resumed)
+
+	in, export, _ = third.replicaAt(t, 3)
+	in.FetchActivation = func(_ context.Context, epoch uint64) ([]byte, error) {
+		require.EqualValues(t, 4, epoch)
+		return third.activation, nil
+	}
+	next, err := PublishCheckpoint(t.Context(), in, opt, 3, catalog, 2, export)
+	require.NoError(t, err)
+	require.EqualValues(t, 4, next.Pin.RootEpoch)
+	require.EqualValues(t, 3, opt.prefix.lineage.Tip())
+	require.NotEqual(t, previous.ManifestDigest, next.ManifestDigest)
+	dir := filepath.Join(catalog, activationArchive)
+	require.NoError(t, os.Remove(filepath.Join(dir, activationName(2))))
+	in.FetchActivation = func(_ context.Context, epoch uint64) ([]byte, error) {
+		require.EqualValues(t, 2, epoch)
+		return first.activation, nil
+	}
+	_, err = PublishCheckpoint(t.Context(), in, opt, 3, catalog, 2, export)
+	require.NoError(t, err)
+	require.FileExists(t, filepath.Join(dir, activationName(2)))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, activationName(3)), first.activation, 0o644))
+	in.FetchActivation = func(_ context.Context, epoch uint64) ([]byte, error) {
+		require.EqualValues(t, 3, epoch)
+		return second.activation, nil
+	}
+	_, err = PublishCheckpoint(t.Context(), in, NewPublisher(third.optionsWithProtocol()), 3, catalog, 2, export)
+	require.NoError(t, err)
+	_, err = ReadCheckpointPin(filepath.Join(catalog, next.ManifestDigest), third.optionsWithProtocol())
+	require.NoError(t, err)
 }
 
 func TestPublisherRetriesMissingActivationAndReusesVerifiedArchive(t *testing.T) {
@@ -378,11 +470,16 @@ func TestACheckpointAfterTheFirstActivationIsPublishedFetchedAndRestored(t *test
 // export input and an export that counts its calls.
 func (c *activatedChain) replica(t *testing.T) (ExportInput, func(context.Context, uint64, string, *os.File) error, *int) {
 	t.Helper()
+	return c.replicaAt(t, 2)
+}
+
+func (c *activatedChain) replicaAt(t *testing.T, tip uint64) (ExportInput, func(context.Context, uint64, string, *os.File) error, *int) {
+	t.Helper()
 	archiveDir := filepath.Join(t.TempDir(), "archive")
 	store, err := archive.Open(archiveDir)
 	require.NoError(t, err)
 	var context0 archive.Context
-	for height := uint64(1); height <= 2; height++ {
+	for height := uint64(1); height <= tip; height++ {
 		m, files := c.checkpoint(t, height)
 		q := archive.Request{Context: archive.Context{
 			NetworkID: types.NetworkID(m.Network.NetworkID), PartitionID: types.PartitionID(m.Checkpoint.PartitionID),
@@ -400,7 +497,7 @@ func (c *activatedChain) replica(t *testing.T) (ExportInput, func(context.Contex
 		prev := c.f.Prev
 		raw, err := q3active.EncodeBundle(q3active.Bundle{Envelope: prev.EnvelopeBytes, Snapshot: prev.Snapshot, Candidate: prev.Candidate})
 		require.NoError(t, err)
-		_, err = store.PutBundle(archive.BundleRequest{Context: context0, Epoch: 2}, raw, nil)
+		_, err = store.PutBundle(archive.BundleRequest{Context: context0, Epoch: c.bundle.Tip().Epoch - 1}, raw, nil)
 		require.NoError(t, err)
 	}
 	_, err = store.PutBundle(archive.BundleRequest{Context: context0, Epoch: c.bundle.Tip().Epoch}, c.activation, nil)

@@ -3,7 +3,6 @@ package seed
 import (
 	"bytes"
 	"crypto"
-	"fmt"
 
 	"github.com/unicitynetwork/bft-go-base/types"
 
