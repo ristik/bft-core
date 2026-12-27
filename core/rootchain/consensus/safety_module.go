@@ -499,7 +499,7 @@ func (s *SafetyModule) vote(block *drctypes.BlockData, execStateID []byte, highQ
 		return nil, nil
 	}
 	if err := s.storage.SetHighestQcRound(qcRound, votingRound); err != nil {
-		return nil, fmt.Errorf("persisting voting rounds: %w", err)
+		return nil, uncertainWrite("persisting voting rounds", err)
 	}
 
 	// create vote info
@@ -749,7 +749,7 @@ func (s *SafetyModule) makeVoteDomainBound(cfg votesig.Config, block *drctypes.B
 			return nil, nil
 		}
 		if err := s.storage.SetHighestQcRound(qcRound, block.Round); err != nil {
-			return nil, fmt.Errorf("persisting voting rounds: %w", err)
+			return nil, uncertainWrite("persisting voting rounds", err)
 		}
 		return &voteMsg, nil
 	}
@@ -849,7 +849,7 @@ func (s *SafetyModule) makeVoteLegacyUTB(cfg votesig.Config, block *drctypes.Blo
 			return nil, nil
 		}
 		if err := s.storage.SetHighestQcRound(qcRound, block.Round); err != nil {
-			return nil, fmt.Errorf("persisting voting rounds: %w", err)
+			return nil, uncertainWrite("persisting voting rounds", err)
 		}
 		return &voteMsg, nil
 	}
@@ -992,6 +992,7 @@ func (s *SafetyModule) signTimeoutDomainBound(cfg votesig.Config, tmoVote *abdrc
 // It returns the message recorded for the statement, which the caller releases in place of its own when the two differ.
 func (s *SafetyModule) recordDecision(decisions DecisionStorage, kind storage.DecisionKind, epoch, round uint64, statement, message []byte, marks DecisionMarks) (recorded []byte, err error) {
 	if m, ok := decisions.(MarkedDecisionStorage); ok {
+		// this store marks its own uncertain writes: the journal's refusals write nothing
 		if recorded, err = m.RecordSignedDecisionMarked(kind, epoch, round, statement, message, marks); err != nil {
 			return nil, fmt.Errorf("persisting signing decision: %w", err)
 		}
@@ -1000,31 +1001,31 @@ func (s *SafetyModule) recordDecision(decisions DecisionStorage, kind storage.De
 	if r, ok := decisions.(RoundsDecisionStorage); ok {
 		// the root store: the decision, its rounds and the message as the last vote in one transaction
 		if recorded, err = r.RecordSignedDecisionWithRounds(kind, epoch, round, statement, message, marks.QCRound, marks.Voted); err != nil {
-			return nil, fmt.Errorf("persisting signing decision: %w", err)
+			return nil, uncertainWrite("persisting signing decision", err)
 		}
 		if l, ok := s.storage.(lockRecorder); ok && kind == storage.DecisionVote {
 			if err := l.RecordLock(epoch, marks.Lock); err != nil {
-				return nil, fmt.Errorf("persisting the lock certificate: %w", err)
+				return nil, uncertainWrite("persisting the lock certificate", err)
 			}
 		}
 		return recordedOrFault(recorded)
 	}
 	if recorded, err = decisions.RecordSignedDecision(kind, epoch, round, statement, message); err != nil {
-		return nil, fmt.Errorf("persisting signing decision: %w", err)
+		return nil, uncertainWrite("persisting signing decision", err)
 	}
 	if kind != storage.DecisionVote {
 		if err := s.storage.SetHighestVotedRound(marks.Voted); err != nil {
-			return nil, fmt.Errorf("storing voted round: %w", err)
+			return nil, uncertainWrite("storing voted round", err)
 		}
 		return recordedOrFault(recorded)
 	}
 	if err := s.storage.SetHighestQcRound(marks.QCRound, marks.Voted); err != nil {
-		return nil, fmt.Errorf("persisting voting rounds: %w", err)
+		return nil, uncertainWrite("persisting voting rounds", err)
 	}
 	if l, ok := s.storage.(lockRecorder); ok {
 		// the certificate the vote locks on, kept with the key's signing history
 		if err := l.RecordLock(epoch, marks.Lock); err != nil {
-			return nil, fmt.Errorf("persisting the lock certificate: %w", err)
+			return nil, uncertainWrite("persisting the lock certificate", err)
 		}
 	}
 	return recordedOrFault(recorded)
@@ -1068,6 +1069,15 @@ func journalRefusal(err error, rule error) error {
 		return fmt.Errorf("%w, %w: %w", rule, ErrAlreadyVotedForRound, err)
 	}
 	return err
+}
+
+// uncertainWrite is the failure of a write of the signing state. A store's refusal of a decision writes nothing.
+func uncertainWrite(what string, err error) error {
+	err = fmt.Errorf("%s: %w", what, err)
+	if errors.Is(err, storage.ErrDecisionConflict) || errors.Is(err, storage.ErrBelowMark) || errors.Is(err, storage.ErrDecisionEpoch) {
+		return err
+	}
+	return storage.PersistenceUncertain(err)
 }
 
 // recordedOrFault refuses a record call that succeeded without naming the message it recorded: nothing is released that the store did not
@@ -1129,7 +1139,7 @@ func (s *SafetyModule) RecordedTimeout(epoch, round uint64) (*abdrc.TimeoutMsg, 
 		return nil, err
 	}
 	if err := s.storage.SetHighestVotedRound(round); err != nil {
-		return nil, fmt.Errorf("storing voted round: %w", err)
+		return nil, uncertainWrite("storing voted round", err)
 	}
 	return recorded, nil
 }

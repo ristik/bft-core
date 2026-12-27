@@ -80,5 +80,5 @@ func Test_Followup_RecoveryRetainedParentMustMatchStaleQC(t *testing.T) {
 	require.Equal(t, stored, after)
 	require.Equal(t, votedRound, mustRound(t, cm.safety.storage.GetHighestVotedRound))
 	require.Empty(t, f.votes())
-	require.Same(t, prop, cm.recovery.currentTarget().trigger)
+	require.Same(t, prop, cm.recovery.proposals[0].ProposalMsg)
 }

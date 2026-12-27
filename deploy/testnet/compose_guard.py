@@ -26,9 +26,6 @@ NAME_RE = re.compile(r'tn-[a-z0-9][a-z0-9_-]*')
 PUBLIC_RE = re.compile(r'tn-public[a-z0-9._-]*')
 # the public testnet's project names (slot 0): refused like a tn-public* one
 PUBLIC_PROJECTS = frozenset({'tn-public-regen10'})
-# the only project a caller may derive from a generation: the remote joiner's fifth entity (bft-core#1589 review 5: a suffix has to be asked for
-# by the caller, as an argument, never read from a file or from the generation's own name)
-JOINER_SUFFIX_RE = re.compile(r'-joiner[1-9][0-9]*')
 # Compose arguments that would select another project or another file set: this module passes those itself, so a caller's own copy is refused
 SELECTORS = ('-p', '--project-name', '-f', '--file', '--project-directory', '--env-file')
 # global Compose options that take a value: the option after one of these is a value, not a selector
@@ -77,7 +74,7 @@ def project_of(gen, *, public=False, root_dir=None, require_root=False):
     elif require_root:
         raise Refused(f'{gen} is not a direct child of the generations root {r}: its project would be a subdirectory\'s name')
     elif NAME_RE.fullmatch(gen.parent.name):
-        # elsewhere (a tool's own work directory, a laptop rehearsal): still not a generation inside a generation
+        # elsewhere (a tool's own work directory): still not a generation inside a generation
         raise Refused(f'{gen} is inside the generation {gen.parent.name}: a generation is not nested in another one')
     _check_public(name, public, 'the generation')
     try:
@@ -160,37 +157,6 @@ def argv(gen, *args, public=False, root_dir=None, require_root=False, extra_file
     return out + [str(a) for a in args]
 
 
-def derived_project(generation, suffix='', public=False):
-    """The verified name of a project derived from a generation: `<generation><suffix>`, the suffix an argument, the public opt-in the
-    caller's. The caller names its stack from this, so it cannot name one from a file."""
-    generation = str(generation)
-    if not NAME_RE.fullmatch(generation):
-        raise Refused(f'{generation!r} is not a generation name')
-    if suffix and not JOINER_SUFFIX_RE.fullmatch(suffix):
-        raise Refused(f'{suffix!r} is not a derived project suffix: the only one is -joiner<N>')
-    project = f'{generation}{suffix}'
-    _check_public(project, public, 'the derived project')
-    return project
-
-
-def derived_argv(directory, generation, suffix='', *args, public=False, extra_files=()):
-    """A project built from a generation's name: `<generation><suffix>`, the remote joiner's fifth entity. The suffix is an argument the caller
-    passes (the only one this repository derives is `-joiner<N>`), never a name read back from a state file, and the public opt-in is the caller's
-    flag alone — a public generation does not grant it by being public."""
-    directory = Path(directory).resolve()
-    project = derived_project(generation, suffix, public)
-    if directory.name not in (str(generation), project):
-        raise Refused(f'{directory} is neither the generation {generation!r} nor its own derived project {project!r}: refusing to start another '
-                      'stack')
-    _check_selectors(args)
-    out = ['docker', 'compose', '-p', project, '--project-directory', str(directory)]
-    path = directory / 'compose.json'
-    out += ['-f', str(path if path.is_file() else directory / 'compose.yaml')]
-    for extra in _extra_files(extra_files):
-        out += ['-f', str(extra)]
-    return out + [str(a) for a in args]
-
-
 def plain_argv(directory, *args, project=None, files=None, file=None, public=False):
     """A Compose project that is not a generation (a fixture directory, a tool's own compose file): the project is the directory's own name, or
     one the caller passes, never the environment's — and a public name still needs the explicit opt-in. Every file it applies is checked here, so
@@ -218,10 +184,6 @@ def command(gen, *args, **kwargs):
     """A ready-to-run call: `(argv, env)` — the verified command and the cleared child environment. A caller that runs the argv itself (a Popen,
     a thread pool, a check_output with its own streams) must pass this env: `argv` alone would run with the caller's COMPOSE_* variables."""
     return argv(gen, *args, **kwargs), env()
-
-
-def derived_command(directory, generation, suffix='', *args, **kwargs):
-    return derived_argv(directory, generation, suffix, *args, **kwargs), env()
 
 
 def plain_command(directory, *args, **kwargs):

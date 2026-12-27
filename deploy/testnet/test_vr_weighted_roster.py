@@ -11,7 +11,8 @@ import governed_join
 import joiner
 import vr_exactk_member
 import vr_weighted_roster
-from vr_exactk import RECORD_ACK, SEAL_REGISTRY, word_hex
+from vr_contracts import SEAL_REGISTRY, VR_REGISTRY
+from vr_exactk import RECORD_ACK, word_hex
 
 
 class WeightedRosterTest(unittest.TestCase):
@@ -21,12 +22,15 @@ class WeightedRosterTest(unittest.TestCase):
         signers = [dict(nodeId=k, weight=weights[k]) for k in 'acde']
         qc = dict(epoch=2, threshold=37, signers=signers, signedTotal=44, quorum=True)
         self.assertTrue(governed_join.decisive_vote(qc, trust, 'e', 'b'))
+        self.assertTrue(governed_join.quorum_without(qc, trust, 'b'))
+        self.assertFalse(governed_join.quorum_without(qc, trust, 'e'))
         for bad in (dict(epoch=1), dict(threshold=34), dict(signedTotal=43), dict(quorum=False),
                     dict(signers=signers + [signers[-1]], signedTotal=54),
                     dict(signers=[dict(nodeId='a', weight=13), *signers[1:]], signedTotal=43),
                     dict(signers=signers + [dict(nodeId='b', weight=10)], signedTotal=54)):
             with self.subTest(bad=bad):
                 self.assertFalse(governed_join.decisive_vote(dict(qc, **bad), trust, 'e', 'b'))
+                self.assertFalse(governed_join.quorum_without(dict(qc, **bad), trust, 'b'))
         self.assertFalse(governed_join.decisive_vote(qc, trust, 'b', 'e'))
 
     def test_joiner_cannot_be_counted_as_decisive_when_the_other_signers_already_have_quorum(self):
@@ -79,7 +83,7 @@ class WeightedRosterTest(unittest.TestCase):
         return result.stderr
 
     def test_weighted_profile_refuses_public_and_legacy_generations_before_ceremony(self):
-        for name, flags in (('tn-cp-live-1511-probe', ['--pos']),
+        for name, flags in (('tn-cp-live-1511-probe', []),
                             ('tn-public-weighted', ['--vr-pos', '--governed-genesis', '--quality-profile', '1', '--public-project-name'])):
             with self.subTest(flags=flags):
                 self.assertIn('--vr-weighted-rehearsal needs a private generation', self.generate(name, *flags))
@@ -187,7 +191,7 @@ class WeightedRosterTest(unittest.TestCase):
                 return word_hex(len(records))
             if (address, signature) == (SEAL_REGISTRY, 'recordAt(uint64)'):
                 return records[int(args[0])]
-            if (address, signature) == ('vr', 'lastAcked()'):
+            if (address, signature) == (VR_REGISTRY, 'lastAcked()'):
                 return last_acked
             if (address, signature) == ('custody', 'lastAckedAssignment()'):
                 return custody

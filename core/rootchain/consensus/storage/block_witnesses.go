@@ -43,9 +43,6 @@ func (x *BlockStore) OfferedWitness(hash [32]byte) []byte {
 // PinProposal keeps the latest proposal available even if submissions turn
 // over the offer cache before the author processes its own message.
 func (x *BlockStore) PinProposal(block *rctypes.BlockData) error {
-	if len(block.Payload.PosControls) == 0 {
-		return nil
-	}
 	_, selected := x.blockServices(block, nil)
 	for _, c := range block.Payload.PosControls {
 		if c.CarriesWitness() && selected[c.WitnessHash] == nil && !x.HasWitness(c.WitnessHash) {

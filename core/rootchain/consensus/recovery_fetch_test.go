@@ -112,7 +112,7 @@ func TestRecoveryFetchUsesOnlySelectedBlocks(t *testing.T) {
 	cm.witnesses = func(context.Context, [32]byte, []peer.ID, int) ([]byte, error) { return raw, nil }
 	a.batch.store = cm.blockStore()
 	replay := &storage.RecoveryReplay{State: &abdrc.StateMsg{CommittedHead: a.state.CommittedHead}}
-	pull, err := cm.preparePull(a, replay, nil)
+	pull, err := cm.preparePull(a, replay)
 	require.NoError(t, err)
 	require.Nil(t, pull)
 }
@@ -130,7 +130,7 @@ func TestRecoveryFetchSharesOneDeadlineAcrossPeers(t *testing.T) {
 		return raw, nil
 	}
 	a.batch.store = cm.blockStore()
-	pull, err := cm.preparePull(a, &storage.RecoveryReplay{State: a.state}, nil)
+	pull, err := cm.preparePull(a, &storage.RecoveryReplay{State: a.state})
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
 	defer cancel()

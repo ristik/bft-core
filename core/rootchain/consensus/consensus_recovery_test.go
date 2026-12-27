@@ -33,6 +33,12 @@ func (rs *recoveryState) Set(trigger any) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if p, ok := trigger.(*abdrc.ProposalMsg); ok {
+		if err := rs.buffer(p, 1); err != nil {
+			return false, err
+		}
+		trigger = nil
+	}
 	return rs.setTarget(recoveryTarget{qc: qc, trigger: trigger}), nil
 }
 

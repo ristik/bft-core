@@ -21,7 +21,6 @@ import unittest
 import unittest.mock
 
 import docker_guard
-import remote_entity
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -899,49 +898,6 @@ class TheCallersUseIt(unittest.TestCase):
     def source(self, relative):
         return (REPO / relative).read_text()
 
-    def test_remote_relay_refuses_a_foreign_container_or_unauthorized_public_generation(self):
-        for project, owner in (('tn-relay-test', 'tn-other'), ('tn-public-fixture', 'tn-public-fixture')):
-            with self.subTest(project=project), tempfile.TemporaryDirectory() as d:
-                gen = pathlib.Path(d) / project
-                gen.mkdir()
-                (gen / 'compose.yaml').write_text(json.dumps({'name': project, 'services': {}}))
-                name = remote_entity.relay_name(gen)
-                with FakeDocker({('container', name): {'unicity.laptop-relay': owner}}) as fake:
-                    with self.assertRaisesRegex(RuntimeError, 'public testnet|refusing another run'):
-                        remote_entity.relay_up(gen, 5, gen / 'sock', gen / 'relay.py', os.getuid())
-                if project.startswith('tn-public'):
-                    self.assertEqual([], fake.calls)
-                else:
-                    self.assertEqual(['inspect'], [argv[1] for argv in fake.calls])
-
-    def test_remote_relay_replaces_its_stopped_container_by_id_on_its_validators_network(self):
-        with tempfile.TemporaryDirectory() as d:
-            gen = pathlib.Path(d) / 'tn-public-fixture'
-            gen.mkdir()
-            compose = {'name': gen.name, 'services': {'rpc': {'image': 'relay-image'}}}
-            (gen / 'compose.yaml').write_text(json.dumps(compose))
-            script = gen / 'source.py'
-            script.write_text('# relay\n')
-            name = remote_entity.relay_name(gen)
-            objects = {('container', name): {'unicity.laptop-relay': gen.name},
-                       ('network', 'validators'): {docker_guard.COMPOSE_OWNER_LABEL: gen.name,
-                                                   'com.docker.compose.network': 'validators'}}
-            objects[('network', 'validators')][docker_guard.COMPOSE_OWNER_LABEL] = 'tn-other'
-            with FakeDocker(objects, listing=['validators']) as fake:
-                with self.assertRaisesRegex(RuntimeError, '0 validators networks'):
-                    remote_entity.relay_up(gen, 5, gen / 'sock', script, os.getuid(), public=True)
-            self.assertTrue(all(argv[1] not in ('rm', 'run') for argv in fake.calls))
-
-            objects[('network', 'validators')][docker_guard.COMPOSE_OWNER_LABEL] = gen.name
-            with FakeDocker(objects, listing=['validators']) as fake, unittest.mock.patch.object(remote_entity.time, 'sleep'), \
-                    unittest.mock.patch.object(remote_entity.os, 'chown'):
-                result = remote_entity.relay_up(gen, 5, gen / 'sock', script, os.getuid(), public=True)
-            self.assertTrue(result['started'])
-            self.assertIn(['docker', 'rm', f'{name}-id'], fake.calls)
-            run = next(argv for argv in fake.calls if argv[1] == 'run')
-            self.assertEqual(f'unicity.laptop-relay={gen.name}', run[run.index('--label') + 1])
-            self.assertEqual('validators-id', run[run.index('--network') + 1])
-
     def test_mongo_up_labels_what_it_makes_and_removes_through_the_guard(self):
         script = self.source('scripts/ci/mongo-up.sh')
         self.assertIn('docker_guard.py', script)
@@ -986,24 +942,7 @@ class TheCallersUseIt(unittest.TestCase):
         self.assertIn('docker_guard.kill(name, owner=self.project', stage)
         self.assertIn("docker_guard.remove('container', name, owner=self.project)", stage)
 
-    def test_the_joiner_creates_its_volumes_with_the_project_label(self):
-        joiner = self.source('deploy/testnet/remote_joiner.py')
-        self.assertIn("docker_guard.create('volume'", joiner)
-        self.assertIn('JOINER_LABEL', joiner)
-        # review of #1627: the bridge name comes from the project's own Compose network, verified as such, and every create of an authorised
-        # public generation forwards the caller's flag
-        self.assertIn('docker_guard.network(f\'{project}_validators\', project=project)', joiner)
-        creates = [line for line in joiner.splitlines() if "docker_guard.create('volume'" in line]
-        self.assertEqual(2, len(creates), 'the volume set and the epoch backup')
-        for line in creates:
-            self.assertIn('public=', line, 'an authorised public generation\'s create receives the caller\'s flag')
-
-    def test_every_use_of_an_existing_object_verifies_it(self):
-        # review of #1627 (P2): a name is not an ownership claim; a writable reuse, a bridge change and a restart all re-check the label
-        joiner = self.source('deploy/testnet/remote_joiner.py')
-        self.assertIn('def vol_owned(self, volume):', joiner)
-        self.assertIn("docker_guard.verify('volume', name, owner=self.project, label=JOINER_LABEL, public=self.public)", joiner)
-        self.assertLess(joiner.index("docker_guard.verify('volume', backup"), joiner.index("self.dc('stop', f'root{j}')"))
+    def test_the_live_gate_checks_ownership_before_restart(self):
         stage = self.source('deploy/testnet/checkpoint_live_gate.py')
         self.assertIn('done = docker_guard.start(name, owner=self.project)', stage)
         self.assertNotIn("subprocess.run(['docker', 'start'", stage)
@@ -1020,8 +959,7 @@ class TheCallersUseIt(unittest.TestCase):
         for relative, marker in (('scripts/nb2-t7/run.sh', 'docker_guard.py'),
                                  ('scripts/h6/expiry/run.sh', 'docker_guard.py'),
                                  ('scripts/checkpoint-live-gate.sh', 'docker_guard.py'),
-                                 ('deploy/testnet/generate.py', 'docker_guard.networks('),
-                                 ('deploy/testnet/rehearse.py', 'docker_guard.networks(')):
+                                 ('deploy/testnet/generate.py', 'docker_guard.networks(')):
             self.assertIn(marker, self.source(relative), relative)
 
 

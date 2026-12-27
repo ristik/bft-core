@@ -44,11 +44,13 @@ type frontierFaultStore struct {
 
 type frontierFailVoteNet struct {
 	RootNet
-	fail atomic.Bool
+	fail   atomic.Bool
+	failed atomic.Int32
 }
 
 func (n *frontierFailVoteNet) Send(ctx context.Context, msg any, receivers ...peer.ID) error {
 	if _, ok := msg.(*abdrc.VoteMsg); ok && n.fail.Load() {
+		n.failed.Add(1)
 		return errors.New("recovered vote send fail")
 	}
 	return n.RootNet.Send(ctx, msg, receivers...)
@@ -382,7 +384,8 @@ func frontierRequestForManager(t *testing.T, cm *ConsensusManager) FrontierReque
 	return FrontierRequest{NetworkID: pdr.NetworkID, PartitionID: pdr.PartitionID, ShardID: pdr.ShardID, FullShardConfHash: hash}
 }
 
-func TestFrontierSamplerPostWriteRecoveryFailureStaysSticky(t *testing.T) {
+// A recovered vote which is stored but not sent leaves no write in doubt.
+func TestFrontierSamplerRecoveredVoteSendFailureDoesNotLatch(t *testing.T) {
 	var stores []*frontierFaultStore
 	cms, rootNet := createConsensusManagersWithOptions(t, 4, nil, func(tb *types.RootTrustBaseV1) []Option {
 		return []Option{WithFrontierSampler(FrontierSamplerConfig{TrustBase: tb, QueueSize: 1, MaxPending: 2})}
@@ -419,13 +422,8 @@ func TestFrontierSamplerPostWriteRecoveryFailureStaysSticky(t *testing.T) {
 	require.Eventually(t, late.recovery.InRecovery, 2*time.Second, 10*time.Millisecond)
 	failingNet.fail.Store(true)
 	rootNet.SetFirewall(func(from, to peer.ID, msg any) bool { return false })
-	require.Eventually(t, func() bool { return late.frontier.faulted.Load() }, 3*time.Second, 10*time.Millisecond, "post-write recovered-vote send failure must latch")
-	failingNet.fail.Store(false)
-	// The replacement root and safety write succeeded, but a later non-I/O
-	// continuation failure still leaves persistence status uncertain.
-	time.Sleep(100 * time.Millisecond)
-	_, err := late.SampleFrontier(context.Background(), frontierRequestForManager(t, late))
-	require.ErrorIs(t, err, ErrFrontierUnavailable)
+	require.Eventually(t, func() bool { return failingNet.failed.Load() > 0 }, 3*time.Second, 10*time.Millisecond)
+	require.Never(t, late.frontier.faulted.Load, 200*time.Millisecond, 10*time.Millisecond)
 }
 
 func TestFrontierSamplerStickyWriteFaultThroughRealLoop(t *testing.T) {

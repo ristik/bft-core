@@ -19,11 +19,9 @@ import (
 
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/libp2p/go-libp2p/core/peer"
-	"github.com/spf13/cobra"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
-	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
@@ -33,7 +31,6 @@ import (
 	"github.com/unicitynetwork/bft-core/evm/pos/reject"
 	"github.com/unicitynetwork/bft-core/evm/pos/retire"
 	evmstate "github.com/unicitynetwork/bft-core/evm/pos/state"
-	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/root"
 	"github.com/unicitynetwork/bft-core/evm/registry/schedule"
 	"github.com/unicitynetwork/bft-core/evm/registry/state"
@@ -42,11 +39,8 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types/hex"
 )
 
-// The VR handoff's root side, first stage (VT-05b PR A, ristik/bft-core#1159): the root observes VR through its execution client and
-// derives the intent; a complete view certificate reaches it through the loopback operator endpoints below, and its leader orders the
-// Prepare, the Freeze v5 and H. `ubft vr-handoff drive` is the development harness that makes that certificate on a generation whose
-// keys it holds (every successor's PoP and readiness, the assembler's assembly); the staged protocol among the roots and the successor
-// nodes replaces it (VT-05b PR B, VT-09).
+// Roots derive the intent from certified registry state and exchange the handoff
+// material over the peer protocol. An election handoff is ordered in one block.
 
 // ErrVRHandoffCmd reports a refused VR handoff command.
 var ErrVRHandoffCmd = errors.New("vr-handoff")
@@ -176,8 +170,7 @@ func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep ro
 }
 
 // enableVRHandoffInVRMode wires the VR handoff root side on a VR-mode root, one whose VR services (the generation's deployment and the
-// state authority over the pinned VR) are installed: it is the root side of every VR generation's handoff, replacing the P85 operator
-// script (handoff_drive.py) there. A root outside VR mode is unchanged. It must run after the VR services are installed (enableVRServices);
+// state authority over the pinned VR) are installed: it is the root side of every VR generation's handoff, including the peer protocol. A root outside VR mode is unchanged. It must run after the VR services are installed (enableVRServices);
 // checkVRHandoffWired, before the root starts, refuses a VR-mode root whose root side is off. It reports whether the root side is on.
 func enableVRHandoffInVRMode(ctx context.Context, cm *consensus.ConsensusManager, shardConfs []*types.PartitionDescriptionRecord, rpcURL, home, evmKeys, shardRPC string,
 	signer abcrypto.Signer, host *network.Peer, writes, memberWrites *vrschedule.DeferredBoundaryWrites, authority ...vrEVMAuthority) (*vrroot.Coordinator, error) {
@@ -293,16 +286,8 @@ func checkVRRejectionWired(reg *storage.VRServices, rejections storage.RejectPro
 type vrHandoffOperator interface {
 	VRIntent() (vrroot.VRIntentView, error)
 	VRBody(candidate []byte) (q3format.BodyV3, []byte, error)
-	SubmitVRCertificate(c handoffview.ViewCertificate) error
-	OfferVRMessage(m vrschedule.Message) error
 	VRStage(fromView uint64) (vrschedule.StageSet, [32]byte, error)
 	VRMemberStatus() vrroot.VRMemberStatus
-}
-
-type vrMessageRequest struct {
-	PoP       hex.Bytes `json:"pop,omitempty"`
-	Assembly  hex.Bytes `json:"assembly,omitempty"`
-	Readiness hex.Bytes `json:"readiness,omitempty"`
 }
 
 type vrStageResponse struct {
@@ -328,10 +313,6 @@ type vrBodyRequest struct {
 type vrBodyResponse struct {
 	Body      hex.Bytes `json:"body"`
 	TrustBase hex.Bytes `json:"trustBase"`
-}
-
-type vrCertificateRequest struct {
-	Certificate hex.Bytes `json:"certificate"`
 }
 
 const maxVRHandoffRequest = 4 << 20
@@ -378,46 +359,6 @@ func registerVRHandoffRoutes(mux *http.ServeMux, op vrHandoffOperator) {
 		}
 		writeVRJSON(w, vrBodyResponse{Body: body.Encode(), TrustBase: tb})
 	})
-	mux.HandleFunc("POST /api/v1/vr/certificate", func(w http.ResponseWriter, r *http.Request) {
-		if !localOperatorRequest(w, r) {
-			return
-		}
-		var req vrCertificateRequest
-		if json.NewDecoder(http.MaxBytesReader(w, r.Body, maxVRHandoffRequest)).Decode(&req) != nil {
-			http.Error(w, "invalid certificate submission", http.StatusBadRequest)
-			return
-		}
-		c, err := handoffview.DecodeViewCertificate(req.Certificate)
-		if err != nil {
-			http.Error(w, "invalid certificate: "+err.Error(), http.StatusBadRequest)
-			return
-		}
-		if err := op.SubmitVRCertificate(c); err != nil {
-			vrHandoffError(w, err)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-	})
-	mux.HandleFunc("POST /api/v1/vr/message", func(w http.ResponseWriter, r *http.Request) {
-		if !localOperatorRequest(w, r) {
-			return
-		}
-		var req vrMessageRequest
-		if json.NewDecoder(http.MaxBytesReader(w, r.Body, maxVRHandoffRequest)).Decode(&req) != nil {
-			http.Error(w, "invalid message", http.StatusBadRequest)
-			return
-		}
-		m, err := decodeVRMessage(req)
-		if err != nil {
-			http.Error(w, "invalid message: "+err.Error(), http.StatusBadRequest)
-			return
-		}
-		if err := op.OfferVRMessage(m); err != nil {
-			vrHandoffError(w, err)
-			return
-		}
-		w.WriteHeader(http.StatusAccepted)
-	})
 	mux.HandleFunc("GET /api/v1/vr/member", func(w http.ResponseWriter, r *http.Request) {
 		if !localOperatorRequest(w, r) {
 			return
@@ -457,45 +398,9 @@ func registerVRHandoffRoutes(mux *http.ServeMux, op vrHandoffOperator) {
 	})
 }
 
-func decodeVRMessage(req vrMessageRequest) (vrschedule.Message, error) {
-	var m vrschedule.Message
-	n := 0
-	if len(req.PoP) != 0 {
-		var p vrhandoff.PoPOffer
-		if err := types.Cbor.Unmarshal(req.PoP, &p); err != nil {
-			return m, err
-		}
-		m.PoP, n = &p, n+1
-	}
-	if len(req.Assembly) != 0 {
-		var a vrhandoff.Assembly
-		if err := types.Cbor.Unmarshal(req.Assembly, &a); err != nil {
-			return m, err
-		}
-		m.Assembly, n = &a, n+1
-	}
-	if len(req.Readiness) != 0 {
-		r, err := handoffview.DecodeReadiness(req.Readiness)
-		if err != nil {
-			return m, err
-		}
-		m.Readiness, n = &r, n+1
-	}
-	if n != 1 {
-		return m, fmt.Errorf("%w: exactly one of pop, assembly, readiness", ErrVRHandoffCmd)
-	}
-	return m, nil
-}
-
 func writeVRJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(v)
-}
-
-func newVRHandoffCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "vr-handoff", Short: "Validator-registry handoff tools (development)"}
-	cmd.AddCommand(newVRHandoffDriveCmd())
-	return cmd
 }
 
 // homeKeys reads the signing key and node id of every home's keys.json.
@@ -504,9 +409,9 @@ func homeKeys(homes []string) (map[string]abcrypto.Signer, error) {
 	for _, h := range homes {
 		if signerjournal.IsCustodyHome(h) {
 			// the key is in the home's key fence and signs only inside its root process, through the gated, typed readiness
-			return nil, fmt.Errorf("%w: %s holds its consensus key in signer custody: the driver does not sign for it", ErrVRHandoffCmd, h)
+			return nil, fmt.Errorf("%w: %s holds its consensus key in signer custody: the member key loader refuses it", ErrVRHandoffCmd, h)
 		}
-		// a checkpoint-started root without custody withholds its readiness; the driver does not sign it either. A running root holds its
+		// a checkpoint-started root without custody withholds its readiness; the member key loader refuses it too. A running root holds its
 		// store's lock, so its store is not read: the import's provenance file marks a checkpoint-started home whether or not it runs.
 		follower, _, err := storage.ProbeCheckpointFollower(filepath.Join(h, rootDBFileName))
 		if err != nil {
@@ -539,286 +444,6 @@ func homeKeys(homes []string) (map[string]abcrypto.Signer, error) {
 		out[id.String()] = s
 	}
 	return out, nil
-}
-
-// vrClient is the harness's view of the roots' operator endpoints.
-type vrClient struct {
-	http *http.Client
-}
-
-func (c vrClient) do(method, url string, in, out any) error {
-	var body io.Reader
-	if in != nil {
-		raw, err := json.Marshal(in)
-		if err != nil {
-			return err
-		}
-		body = bytes.NewReader(raw)
-	}
-	req, err := http.NewRequest(method, url, body)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxVRHandoffRequest))
-	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("%w: %s %s: %s: %s", ErrVRHandoffCmd, method, url, resp.Status, bytes.TrimSpace(raw))
-	}
-	if out != nil {
-		return json.Unmarshal(raw, out)
-	}
-	return nil
-}
-
-// vrDrive makes the complete view certificate of the current intent with keys the harness holds and delivers it to every root.
-func vrDrive(c vrClient, roots []string, rootKeys, evmKeys map[string]abcrypto.Signer, view uint64, out io.Writer) error {
-	if len(roots) == 0 {
-		return fmt.Errorf("%w: no root", ErrVRHandoffCmd)
-	}
-	var ir vrIntentResponse
-	if err := c.do(http.MethodGet, roots[0]+"/api/v1/vr/intent", nil, &ir); err != nil {
-		return err
-	}
-	in, err := handoffview.DecodeIntent(ir.Intent)
-	if err != nil {
-		return err
-	}
-	d, err := in.Digest()
-	if err != nil || !bytes.Equal(d[:], ir.Digest) {
-		return fmt.Errorf("%w: the served intent does not hash to its digest", ErrVRHandoffCmd)
-	}
-	cand, err := vrhandoff.CandidateOf(in)
-	if err != nil {
-		return err
-	}
-	// stage 2: every successor's sticky possession proof
-	var pops []vrhandoff.PoPOffer
-	for _, m := range cand.Identities {
-		s, ok := evmKeys[m.EVMNodeID]
-		if !ok {
-			return fmt.Errorf("%w: no EVM key of successor %s", ErrVRHandoffCmd, m.EVMNodeID)
-		}
-		p, err := vrhandoff.SignPoP(in, m, s)
-		if err != nil {
-			return err
-		}
-		pops = append(pops, p)
-	}
-	// stage 3: the assembly by the view's assembler
-	_, raw, _, err := vrhandoff.Assemble(in, pops)
-	if err != nil {
-		return err
-	}
-	who := vrhandoff.Assembler(d, ir.Incumbents, view)
-	as, ok := rootKeys[who]
-	if !ok {
-		return fmt.Errorf("%w: no root key of view %d's assembler %s", ErrVRHandoffCmd, view, who)
-	}
-	a, err := vrhandoff.SignAssembly(in, view, raw, as)
-	if err != nil {
-		return err
-	}
-	// Stage 4: readiness over the body and trust base the root derives.
-	var br vrBodyResponse
-	if err := c.do(http.MethodPost, roots[0]+"/api/v1/vr/body", vrBodyRequest{Candidate: raw}, &br); err != nil {
-		return err
-	}
-	body, err := q3format.DecodeBody(br.Body)
-	if err != nil {
-		return err
-	}
-	rs, err := driveReadiness(in, a, body, cand.Identities, br.TrustBase, rootKeys)
-	if err != nil {
-		return err
-	}
-	makeCertificate := vrhandoff.Certificate
-	if body.Config.Derived() {
-		makeCertificate = vrhandoff.CertificateSubset
-	}
-	cert, err := makeCertificate(a, cand.Identities, rs, body.Identity())
-	if err != nil {
-		return err
-	}
-	certRaw, err := cert.Encode()
-	if err != nil {
-		return err
-	}
-	for _, root := range roots {
-		if err := c.do(http.MethodPost, root+"/api/v1/vr/certificate", vrCertificateRequest{Certificate: certRaw}, nil); err != nil {
-			return err
-		}
-	}
-	bodyID := body.Identity()
-	summary := map[string]any{"intent": fmt.Sprintf("%x", d), "result": fmt.Sprintf("%x", cand.SourceRef), "rootEpoch": ir.RootEpoch,
-		"attempt": in.Attempt, "anchorRound": in.AnchorRound, "view": view, "assembler": who, "body": fmt.Sprintf("%x", bodyID),
-		"successors": successorNames(cand.Identities), "earliestActivation": body.EarliestActivation, "roots": len(roots)}
-	enc := json.NewEncoder(out)
-	enc.SetIndent("", " ")
-	return enc.Encode(summary)
-}
-
-// vrDriveProtocol plays the successor members on a development generation whose keys it holds, through the staged protocol: every
-// member's possession proof to every root; the committed view's assembler root assembles; then readiness over that assembly to every root.
-func vrDriveProtocol(c vrClient, roots []string, rootKeys, evmKeys map[string]abcrypto.Signer, wait time.Duration, out io.Writer) error {
-	if len(roots) == 0 {
-		return fmt.Errorf("%w: no root", ErrVRHandoffCmd)
-	}
-	var ir vrIntentResponse
-	if err := c.do(http.MethodGet, roots[0]+"/api/v1/vr/intent", nil, &ir); err != nil {
-		return err
-	}
-	in, err := handoffview.DecodeIntent(ir.Intent)
-	if err != nil {
-		return err
-	}
-	d, err := in.Digest()
-	if err != nil || !bytes.Equal(d[:], ir.Digest) {
-		return fmt.Errorf("%w: the served intent does not hash to its digest", ErrVRHandoffCmd)
-	}
-	cand, err := vrhandoff.CandidateOf(in)
-	if err != nil {
-		return err
-	}
-	for _, m := range cand.Identities {
-		s, ok := evmKeys[m.EVMNodeID]
-		if !ok {
-			return fmt.Errorf("%w: no EVM key of successor %s", ErrVRHandoffCmd, m.EVMNodeID)
-		}
-		p, err := vrhandoff.SignPoP(in, m, s)
-		if err != nil {
-			return err
-		}
-		raw, err := types.Cbor.Marshal(p)
-		if err != nil {
-			return err
-		}
-		for _, root := range roots {
-			if err := c.do(http.MethodPost, root+"/api/v1/vr/message", vrMessageRequest{PoP: raw}, nil); err != nil {
-				return err
-			}
-		}
-	}
-	// the committed view's assembler assembles from the proofs it holds
-	var a *vrhandoff.Assembly
-	deadline := time.Now().Add(wait)
-	for a == nil {
-		var sr vrStageResponse
-		if err := c.do(http.MethodGet, fmt.Sprintf("%s/api/v1/vr/stage?from=%d", roots[0], ir.View), nil, &sr); err == nil && bytes.Equal(sr.Intent, d[:]) {
-			for _, raw := range sr.Assemblies {
-				var x vrhandoff.Assembly
-				if types.Cbor.Unmarshal(raw, &x) == nil && x.Slot >= ir.View {
-					a = &x
-				}
-			}
-		}
-		if a == nil {
-			if time.Now().After(deadline) {
-				return fmt.Errorf("%w: no assembly of view %d from its assembler %s within %s", ErrVRHandoffCmd, ir.View, ir.Assembler, wait)
-			}
-			time.Sleep(time.Second)
-		}
-	}
-	var br vrBodyResponse
-	if err := c.do(http.MethodPost, roots[0]+"/api/v1/vr/body", vrBodyRequest{Candidate: a.Candidate}, &br); err != nil {
-		return err
-	}
-	body, err := q3format.DecodeBody(br.Body)
-	if err != nil {
-		return err
-	}
-	rs, err := driveReadiness(in, *a, body, cand.Identities, br.TrustBase, rootKeys)
-	if err != nil {
-		return err
-	}
-	for _, m := range cand.Identities {
-		r, ok := rs[m.RootNodeID]
-		if !ok {
-			continue
-		}
-		raw, err := r.Encode()
-		if err != nil {
-			return err
-		}
-		for _, root := range roots {
-			if err := c.do(http.MethodPost, root+"/api/v1/vr/message", vrMessageRequest{Readiness: raw}, nil); err != nil {
-				return err
-			}
-		}
-	}
-	bodyID := body.Identity()
-	enc := json.NewEncoder(out)
-	enc.SetIndent("", " ")
-	return enc.Encode(map[string]any{"intent": fmt.Sprintf("%x", d), "result": fmt.Sprintf("%x", cand.SourceRef), "rootEpoch": ir.RootEpoch,
-		"attempt": in.Attempt, "anchorRound": in.AnchorRound, "view": a.Slot, "assembler": ir.Assembler, "body": fmt.Sprintf("%x", bodyID),
-		"successors": successorNames(cand.Identities), "earliestActivation": body.EarliestActivation, "roots": len(roots), "mode": "protocol"})
-}
-
-func driveReadiness(in vrhandoff.Intent, a vrhandoff.Assembly, body q3format.BodyV3, members []assignment.Identity, trustBase []byte, keys map[string]abcrypto.Signer) (map[string]vrhandoff.Readiness, error) {
-	rs := make(map[string]vrhandoff.Readiness, len(members))
-	for _, member := range members {
-		signer, ok := keys[member.RootNodeID]
-		if !ok {
-			if body.Config.Derived() {
-				continue
-			}
-			return nil, fmt.Errorf("%w: no root key of successor %s", ErrVRHandoffCmd, member.RootNodeID)
-		}
-		r, err := vrhandoff.SignReadiness(in, a, body, member.RootNodeID, trustBase, nil, signer)
-		if err != nil {
-			return nil, err
-		}
-		rs[member.RootNodeID] = r
-	}
-	return rs, nil
-}
-
-func successorNames(ids []assignment.Identity) []string {
-	out := make([]string, len(ids))
-	for i, m := range ids {
-		out[i] = m.RootNodeID + "/" + m.EVMNodeID
-	}
-	return out
-}
-
-func newVRHandoffDriveCmd() *cobra.Command {
-	var roots, rootHomes, evmHomes []string
-	var view uint64
-	var certificate bool
-	var wait time.Duration
-	cmd := &cobra.Command{Use: "drive",
-		Short: "Play the successor members of the current intent with the generation's keys (development harness)",
-		Long: "Signs every successor's possession proof with its EVM key and collects readiness over the root-derived body and trust base. " +
-			"The genesis profile determines whether readiness needs all successor root keys or a quorum. " +
-			"With --certificate, the driver signs the assembly with the view's assembler key and submits the certificate to each root. " +
-			"Development generations only: it reads keys.json from every home it is given.",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			rk, err := homeKeys(rootHomes)
-			if err != nil {
-				return err
-			}
-			ek, err := homeKeys(evmHomes)
-			if err != nil {
-				return err
-			}
-			c := vrClient{http: &http.Client{Timeout: 30 * time.Second}}
-			if certificate {
-				return vrDrive(c, roots, rk, ek, view, cmd.OutOrStdout())
-			}
-			return vrDriveProtocol(c, roots, rk, ek, wait, cmd.OutOrStdout())
-		}}
-	cmd.Flags().StringSliceVar(&roots, "root-rpc", nil, "the roots' RPC base URLs (loopback), the first one serves the intent and the body")
-	cmd.Flags().StringSliceVar(&rootHomes, "root-home", nil, "root node homes with the required successor readiness keys and the assembler key for --certificate")
-	cmd.Flags().StringSliceVar(&evmHomes, "evm-home", nil, "EVM shard node homes (keys.json): every successor")
-	cmd.Flags().Uint64Var(&view, "view", 0, "with --certificate: the committed view the certificate is for")
-	cmd.Flags().BoolVar(&certificate, "certificate", false, "make the whole certificate here (the assembler's key from --root-home) and submit it, instead of playing the members through the protocol")
-	cmd.Flags().DurationVar(&wait, "assembly-wait", 2*time.Minute, "how long to wait for the committed view's assembler root to assemble")
-	_ = cmd.MarkFlagRequired("root-rpc")
-	return cmd
 }
 
 // vrShardSink is the paired shard node's staged-successor endpoint (--vr-shard-rpc): the root posts the EVM node ids of the derived intent's

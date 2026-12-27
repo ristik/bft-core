@@ -1,17 +1,18 @@
 """Private #1511 rehearsal from four unit seats to six units and one two-unit lot, which an eighth validator then replaces."""
 
 import json
+import re
 import subprocess
 
 import checkpoint_live_gate
-import handoff_drive
 import handoff_ops
 import joiner
 import utb_protocol
 import vr_genesis
 import vr_late_joiner
 import vr_recover
-from vr_exactk import RECORD_ACK, SEAL_REGISTRY, decode_record
+from vr_contracts import SEAL_REGISTRY, VR_REGISTRY
+from vr_exactk import RECORD_ACK, decode_record
 from vr_exactk_member import UNIT_WEI, enroll_joiner, root_threshold
 
 
@@ -32,6 +33,18 @@ def require_private(r):
 # member's they must stay within the fault allowance (20 + 10 of 80 exceed 26). A later election raises it to 14 and no further: a pair of it
 # and another member was within the allowance (20 of 70), so it must stay within (24 of 74 fits 24, 25 of 75 doesn't). See Limits.feasible.
 ENTRY_VOTES, FINAL_VOTES = (10, 10, 10), 14
+
+
+def frozen_members(text):
+    """The frozen members of `cast abi-decode frozenMembers(bytes32)((uint64,uint64,uint64,uint64,bytes32)[])`: stakingId, generation, weight (the
+    registry's committed weight q) and raw weight, in the result's order. The weight is what the member's bond covers: the successor trust base (root
+    weight) and the EVM validator's stake must both be it (the coupling checks equal weights), so nothing here may assume 1."""
+    rows = []
+    for m in re.finditer(r'\((\d+),\s*(\d+),\s*(\d+),\s*(\d+),\s*0x([0-9a-fA-F]*)\)', text):
+        rows.append({'stakingId': int(m.group(1)), 'generation': int(m.group(2)), 'weight': int(m.group(3)), 'raw': int(m.group(4)), 'bindingHash': m.group(5)})
+    if not rows:
+        raise ValueError(f'no frozen members in {text[:200]!r}')
+    return rows
 
 
 def assert_weights(r, seats, frozen, trust, conf):
@@ -55,13 +68,13 @@ def acknowledged_roster(r, deployment, call, first_index, h_round, boundary):
         return None
 
     result = ack['data'][0]
-    registry = call(deployment['registry'], 'lastAcked()')
+    registry = call(VR_REGISTRY, 'lastAcked()')
     custody = call(deployment['custody'], 'lastAckedAssignment()')
     domain = r.cast_run('keccak', 'unicity.p85.primary-assignment')
     r.expect(registry == result, 'VR lastAcked matches the primary Ack for this handoff')
     r.expect(custody == r.cast_run('keccak', domain + result[2:]), 'custody acknowledged the primary Ack assignment')
     encoded = call(deployment['election'], 'frozenMembers(bytes32)', result)
-    members = handoff_drive.frozen_members(r.cast_run('abi-decode', 'frozenMembers(bytes32)((uint64,uint64,uint64,uint64,bytes32)[])', encoded))
+    members = frozen_members(r.cast_run('abi-decode', 'frozenMembers(bytes32)((uint64,uint64,uint64,uint64,bytes32)[])', encoded))
     return ack, custody, members
 
 

@@ -46,7 +46,7 @@ import {
   encodeToken, evidenceOf, gapProofLen, log2, maxProofs, otherBytes, redeemCalldata, redeemCalldataLength, redeemFeatures, redeemGasTerms, redeemTxFraming,
   revertDataOf, signTx, verdictAbi, verifyPart, type ReturnRecord,
 } from '../../../packages/native-bridge-plugin/src/nb2/index.js';
-import { appendTransfer, headOf, transferRequest, freshMask } from '../../../packages/native-bridge-plugin/src/nb2/tokenops.js';
+import { headOf, transferRequest, freshMask } from '../../../packages/native-bridge-plugin/src/nb2/tokenops.js';
 import { signaturePredicate, encodeProof, type Token } from '../../../packages/native-bridge-plugin/src/nb2/token.js';
 import { HE, HU } from '../../../packages/native-bridge-plugin/src/nb2/crypto.js';
 import { decodeReceiptBacking } from '../../../packages/native-bridge-plugin/src/nb2/deposit.js';
@@ -56,6 +56,7 @@ import { marginals } from './boundary_shape.js';
 import { history, template } from './envelope_shape.js';
 import { readLedger, type Answer } from './ledger_check.js';
 import { LANE_OPEN } from './lane_open.js';
+import { chainTransfers } from './lineage.js';
 import {
   GatewayAggregator, Wallet as ReferenceWallet, burn as walletBurn, mint as walletMint, pinsOf, planDeposit, redeem as walletRedeem, retry as walletRetry,
   sendDeposit, split as walletSplit, transfer as walletTransfer, type OpenOptions, type TokenEntry,
@@ -345,35 +346,7 @@ async function split(w: Wallet, from: string, owner: number, outs: string[]): Pr
  * the next is submitted: GROUPS distinct certificates whatever the length (one more when a group straddles a round), for the boundary probes.
  */
 async function chain(w: Wallet, from: string, to: string, n: number, rounds: boolean, groups?: number): Promise<{ transfers: number; certificates: number }> {
-  const agg = new GatewayAggregator(lane.agg);
-  let token = w.token(from);
-  let owner = w.entry(from).owner;
-  const pending: { tx: Uint8Array; cd: Uint8Array }[] = [];
-  // build every request against the token as it will be: the source state of transfer k+1 is the result state of transfer k
-  let virt = token;
-  for (let k = 0; k < n; k++) {
-    const next = (owner + 1) % 4;
-    const req = await transferRequest(virt, w.owner(owner), { recipient: signaturePredicate(w.ownerPub(next)), mask: freshMask(), data: null, deadline: null });
-    pending.push(req);
-    // a placeholder proof is never verified: only the transfers' states matter for building the next request
-    virt = appendTransfer(virt, req.tx, placeholderProof(decodeToken(token)));
-    owner = next;
-    if (rounds) {
-      const proof = await agg.certify(req.cd);
-      token = appendTransfer(token, req.tx, proof);
-      virt = token;
-    }
-  }
-  if (!rounds) {
-    const g = groups === undefined ? 1 : Math.min(groups, pending.length);
-    for (let j = 0, at = 0; j < g; j++) {
-      const group = pending.slice(at, (at = Math.round((pending.length * (j + 1)) / g)));
-      for (let i = 0; i < group.length; i += 32) await Promise.all(group.slice(i, i + 32).map((p) => agg.submit(p.cd)));
-      for (const p of group) token = appendTransfer(token, p.tx, await agg.proof(p.cd));
-    }
-  }
-  const v = await w.bridge.verifyToken(token);
-  w.keep(to, token, owner, { amount: v.amount.toString() });
+  const token = await chainTransfers(w, new GatewayAggregator(lane.agg), from, to, n, rounds, groups);
   const ucs = new Set(decodeToken(token).proofs.map((p) => hx(HU(p.uc))));
   out(`chain-${to}`, { transfers: decodeToken(token).transfers.length, distinctCertificates: ucs.size, bytes: token.length });
   log(`  ${to}: ${decodeToken(token).transfers.length} transfers under ${ucs.size} certificates, ${token.length} bytes`);
@@ -384,12 +357,6 @@ async function chain(w: Wallet, from: string, to: string, n: number, rounds: boo
 function certificateSet(token: Uint8Array): string {
   const hs = [...new Set(decodeToken(token).proofs.map((q) => hx(HU(q.uc))))].sort();
   return `${hs.length} certificates ${toHex(sha256(new TextEncoder().encode(hs.join(',')))).slice(0, 16)}`;
-}
-
-let placeholder: Uint8Array | null = null;
-function placeholderProof(t: Token): Uint8Array {
-  if (placeholder === null) placeholder = encodeProof(t.mintProof);
-  return placeholder;
 }
 
 function recipientOf(w: Wallet, opt?: string): Uint8Array {

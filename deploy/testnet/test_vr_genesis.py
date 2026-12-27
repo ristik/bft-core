@@ -361,6 +361,57 @@ def fake_keys():
 
 
 class DevKeys(unittest.TestCase):
+    def test_public_governor_is_required_before_setup(self):
+        import generate
+
+        with tempfile.TemporaryDirectory() as d:
+            target = Path(d) / 'tn-public-next'
+            argv = ['generate.py', '--vr-pos', '--governed-genesis', '--quality-profile', '1',
+                    '--captcha-sitekey', 'fixture', '--captcha-secret-file', str(Path(d) / 'absent')]
+            for args in (['--out', str(target), '--public-project-name'],
+                         ['--out', str(Path(d) / 'tn-prepass'), '--prepare-only', '--prepare-for', str(target)]):
+                stderr = io.StringIO()
+                with patch.object(sys, 'argv', argv + args), redirect_stderr(stderr), self.assertRaises(SystemExit):
+                    generate.main()
+                self.assertIn('public --vr-pos requires --governor-signers', stderr.getvalue())
+                self.assertFalse(target.exists())
+
+    def test_governor_file_and_fixed_threshold(self):
+        name = 'tn-public-next'
+        addresses = ['0x%040x' % i for i in range(1, 6)]
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'addresses'
+            path.write_text('\n'.join(reversed(addresses)))
+            self.assertEqual(vr_genesis.governor_addresses(path, 3, name, public=True), addresses)
+            with self.assertRaisesRegex(ValueError, '3 of 5'):
+                vr_genesis.governor_addresses(path, 2, name, public=True)
+            for invalid in (addresses[:4], addresses[:4] + [addresses[0]], addresses[:4] + ['0x' + '0'*40],
+                            addresses + ['unexpected'], vr_genesis.dev_signers(name)):
+                path.write_text(','.join(invalid))
+                with self.assertRaises(ValueError):
+                    vr_genesis.governor_addresses(path, 3, name, public=True)
+            self.assertIsNone(vr_genesis.governor_addresses(None, 3, name, public=False))
+
+    def test_supplied_governor_reaches_the_plan_without_generating_signers(self):
+        addresses = ['0x%040x' % i for i in range(1, 6)]
+        args = argparse.Namespace(validators=4, quality_principals=[100]*4, vr_weighted_rehearsal=False,
+                                  governor_signers=addresses, pos_cadence_rounds=600, pos_cadence_seconds=120)
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            with patch.object(vr_dev_keys, 'write_exclusive'), patch.object(vr_genesis, 'dev_keys',
+                    side_effect=lambda out, n, **kw: vr_dev_keys.write(out / 'dev-keys', n, new_key=fake_keys(), **kw)) as keys, \
+                    patch.object(vr_genesis, 'run', side_effect=RuntimeError('stop at plan')) as run:
+                with self.assertRaisesRegex(RuntimeError, 'stop at plan'):
+                    vr_genesis.compose_pos_genesis(args, ubft='ubft', home=home, network=home,
+                        generation='tn-public-next', roots=list('abcd'), evms=list('efgh'),
+                        root_genesis='fixture', funded={'alloc': {}}, flags=[], standing={'deployment': 'fixture'})
+                self.assertEqual(keys.call_args.kwargs['governor_signers'], addresses)
+                plan = run.call_args.args
+                self.assertEqual(plan[plan.index('--governor-signers') + 1], ','.join(addresses))
+                balances = json.loads((home / 'funded-accounts.json').read_text())
+                self.assertEqual(len(balances), 9)
+                self.assertTrue(set(addresses) <= balances.keys())
+
     def test_the_keys_are_written_atomically_private_and_in_the_plans_shapes(self):
         with tempfile.TemporaryDirectory() as d:
             out = Path(d) / 'dev-keys'

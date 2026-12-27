@@ -191,125 +191,174 @@ The gateway allows basic `eth_*` reads, call/estimate and `eth_sendRawTransactio
 batches, 16 KiB bodies except raw transactions, `eth_call` and `eth_estimateGas` up to 4.5 MiB, 10 req/s per IP), and the aggregator on `/aggregator` and
 `/api/v1/trustbases` (its own 10 req/s per IP). Open nginx routing last (`nginx.conf.example` routes all three paths).
 
-### Handoff through the host wrapper (untested on containers)
+### Host wrapper for networks without a validator registry
+
+Use the host wrapper for a manually planned handoff on a network without
+a validator registry. For a governed election use section 5b.
+
 `ubft root handoff propose` calls every old root's operator endpoint from one process, which the namespace layout above forbids from outside an entity. `deploy/testnet/handoff_ops.py propose $G --ubft $UBFT --next-trust-base F [--next-evm-assignment F] [--readiness-receipts F,F] [--q3]` does the same phases from the host: it builds ONE plan request with the pinned `ubft root handoff plan-request` (the code `propose` uses), posts it to entity 1's root, distributes that exact plan as every other root's intent and asks every root to endorse it (retrying "before the handoff is prepared", re-planning a lapsed Prepare up to `--max-attempts`), each HTTP call made by a one-shot read-only helper container joined to that entity's namespace (`docker run --network container:<pod<i>>`; no mounts, no capabilities, no Docker socket in any node). It logs the request, plan and attempt hashes to `$G/handoff/log.jsonl`. Manual Abort: `handoff_ops.py abort $G -- --network N --old-epoch E ...` runs `ubft root handoff abort` by `docker compose exec` in each root (one local `--root-rpc` each) and collects the results. Readiness receipts need no wrapper: `docker compose exec root<i> ubft root handoff q3-readiness --root-rpc http://127.0.0.1:8002 --shard-rpc http://127.0.0.1:9101 ...` (in the root: it holds the entity's keys.json and now mounts that entity's Engine JWT read-only) (both are loopback in the shared namespace). **None of this has run on containers**; unit tests drive the wrapper against a fake transport and the helper against a local server.
 
-## 5a. Proof-of-stake profile (groundwork for the isolated PoS rehearsal, [#437](https://github.com/ristik/bft-core/issues/437))
+To prepare a manual install override for a non-registry handoff, run
+`python3 deploy/testnet/handoff.py install-override "$G" "$E"` for the
+successor root epoch. Keep the existing stores. The wrapper's `propose`
+and `abort` commands use the incumbent trust base. Supply `--old-trust-base`
+if it is outside the generation's usual paths.
 
-This section covers the legacy `--pos` rehearsal. For the next generation,
-use the [VR proof-of-stake runbook](../../../deploy/testnet/README.md#vr-proof-of-stake-package)
-and its 20-minute election defaults.
+## 5a. Governed proof of stake
 
-The package can generate the PoS genesis instead of the PoA one: the contracts' genesis state (factory, custody and its genesis implementation `genesisImpl`, election, evidence, selection, policy, reader) is allocated into
-the EVM genesis, the b1-profile pins the records hook and the election to them, and the roots run on the P85 flags (`--pos-deployment`, `--pos-genesis-identities`,
-`--pos-evm-rpc`; they replace `--genesis-identities`). It is the P85 lane's genesis (`scripts/lib/p85-lib.sh`), with the lane's rule: **the custody names the genesis
-assignment id of the FULL shard configuration**, never of the base one. A custody deployed with the base configuration's id halts the shard at the first
-`CloseLiability` (the roots close the full configuration's id; P85 runs 25 and 26). The generator therefore finalizes once without the PoS accounts, takes the id from
-that full configuration, builds the contracts genesis from it, merges the accounts, finalizes for real and runs `ubft pos-relayer verify-genesis` on the result.
+The tools for regen12 are in commit `d8c5ea3435a22878b534916159ff6284beb5c811`.
 
-Extra prerequisites: a clean checkout of `unicity-pos-contracts` at `contracts` in [pins.json](../../../deploy/testnet/pins.json) with its submodules, and `forge` v1.8.1 on
-PATH (the contracts' own CI pin: the registry's bytecode and code hash are protocol surface). Build `ubft` from the pinned `bft` revision, which must contain
-`pos-relayer verify-genesis`.
+For a fresh governed generation follow the [VR package instructions](../../../deploy/testnet/README.md#vr-proof-of-stake-package).
+Use `--vr-pos --utb --governed-genesis` with the selected quality profile,
+the contracts checkout at the `vr-contracts` pin and its independent measurement.
+For a public generation pass `--public-project-name --governor-signers "$ADDRESSES" --governor-threshold 3`.
+Use the same address file for the pre-pass and final ceremony. It contains five
+distinct nonzero Foundation addresses, one per line or comma-separated. Keep
+the signing keys with their holders. The reviewed contract requires three
+approvals. Check `manifest.json` under `pos` and compare the five addresses with
+`network/vr-input.json` before launch. The ceremony funds the addresses and
+generates validator owner keys. Private rehearsals can omit these options to
+generate development signers.
+Use `--chain-id random` once for a fresh public generation. Record the printed
+decimal ID. If using a pin pre-pass, draw there and pass that exact number as
+`--chain-id` in the final ceremony. Check the ID in the manifest, wallet RPC
+path and faucet network response. Add each published ID to
+`PREVIOUS_CHAIN_IDS` in `generate.py` for future draws.
+The testnet profile uses `--quality-profile 1`. Record the generation's chain
+ID, genesis hash, signed history pin and the assignment in
+`network/pos-genesis-assignment.txt`.
+
+After the checks in section 5, use the public RPC through the configured
+proxy. Confirm the registry, custody, election and reward pool have code at
+the addresses in `network/deployment.json`. Check that registry progress rises
+and custody has applied the records. The `pos-smoke` and `pos-observe` stages
+run these checks on the governed removal rehearsal.
+
 ```sh
-git clone https://github.com/ristik/unicity-pos-contracts.git /srv/src/contracts-pinned && cd /srv/src/contracts-pinned
-git checkout --detach "$(jq -r .contracts /srv/src/pkg/deploy/testnet/pins.json)" && git submodule update --init --recursive
-cd /srv/src/pkg; umask 077; G=/srv/testnet/tn-pos-$(date -u +%Y%m%d)
-sudo env PATH="$PATH:$HOME/.foundry/bin" python3 deploy/testnet/generate.py --out $G --validators 4 --chain-id 31337 \
-  --ubft /srv/src/bft-pinned/build/ubft --b1genesis /srv/src/bft-pinned/build/b1genesis --captcha-sitekey SITE_KEY --captcha-secret-file /srv/secrets/hcaptcha-secret \
-  --pos --pos-contracts /srv/src/contracts-pinned
+D=network/deployment.json
+REG=$(jq -r .registry "$D")
+CUSTODY=$(jq -r .custody "$D")
+for name in registry custody election rewardPool; do
+  cast code "$(jq -r ".$name" "$D")" --rpc-url "$RPC"
+done
+cast call "$REG" 'progress()(uint64)' --rpc-url "$RPC"
+cast call "$REG" 'recordCount()(uint64)' --rpc-url "$RPC"
+cast call "$CUSTODY" 'recordCursor()(uint64)' --rpc-url "$RPC"
 ```
-The generator refuses a contracts checkout that is not clean at the pin (the contracts' `p85-genesis.sh` writes a temporary directory inside that checkout and removes it on exit: after a failed run `git status` there may briefly show it; remove it by hand and rerun). It prints `pos: the genesis assignment of the base configuration (…) is not the full configuration's (…)`
-when it had to prepare the contracts genesis again (it always does: the base id is never the deployed one). Success adds to the manifest a `pos` block (`genesis_assignment`,
-`first_pass_assignment`, the custody and election addresses, the cadence) and to `network/`: `pos-deployment.json`, `pos-genesis-identities.json`, `pos-plan.json`,
-`pos-contracts-genesis.json`, `pos-genesis-assignment.txt`. **Cadence:** the election is due 400 ordinary root rounds and 300 UC seconds after the last acknowledged rotation
-(`--pos-cadence-rounds`, `--pos-cadence-seconds`): the P85 lane's rehearsal values. Set the rehearsal cadence before generating. The weight-distance
-bound is the package's churn budget (1/2), committed in the shard configuration and in the contracts.
 
-**Caps and hook gas.** The election and the records hook are priced at the caps `vMax,lMax,nMax` = 16,1,6 (`pos.CAPS`; the lane's too). The generator measures the cold
-worst record of the records hook at them (`script/measure-hook-gas.sh`, passed to `b1-profile --hook-measurement`, which refuses a per-record reservation below 1.25 x
-the largest figure) and checks the finished profile against a second, fresh measurement (`ubft engine-api check-hook-gas`). 16,2,8 is refused: its RecoveryAck costs
-3,629,888 cold against the 3,000,000 reservation; raising the limit or keeping lower caps is the owner's decision (Q12), not a package default.
+Set `RPC` to the proxied chain endpoint. Repeat after a minute. Check the
+assignment and both election clocks using the quality status in section 5b.
 
-**Weights.** `--pos-weights 1,1,1,1` (one per validator, trust-base order; default all 1) is the genesis weight of each identity: the bond units in the contracts genesis, the
-root member's weight and the EVM validator's weight, which must agree. The genesis rules only build 1: the shard configuration takes unit-stake validators (`node must have
-stake == 1`), so the generator refuses any other value before it generates a key, and says so.
+## 5b. Governed handoffs and exact recovery
 
-**Unequal weights are not reachable on this network, by owner decision §42 (Q21 = A).** A joiner bonds ONE lot (`lMax` 1), so a weight above 1 can only enter as a new identity, and under the churn bound (D ≤ 1/2, `nMax` 6) the election cannot take it in: a weight-2 identity next to four or five unit members is D = 4/7 ≈ 0.571. A stake that would break the bound simply cannot join. Since #854 (contracts `Selection`, pin `be6e86fb`) the election **skips** such an outsider and elects the best feasible committee, so it no longer blocks other identities from joining; `NoCandidate` with reason WeightChurn (4) remains when no feasible change exists. The weighted-epoch evidence is the native Q3 lane, not this network; `nMax` and D are not raised for the testnet. Rehearsed by stage `pos-join-heavy` (a weight-2 identity: no candidate, the committee of five stays).
+For a revision 5 generation made with `--vr-pos --utb --governed-genesis`,
+run Compose commands from the generation directory. Use the addresses in
+`network/deployment.json` and the signed history pinned at genesis. The examples
+use testnet quality profile 1 and the default loopback addresses. Each root
+shares its validator's network namespace with its execution client and shard.
 
-**Verify the ids once more on the shipped files, before `docker compose up`** (the generator did it; this is the independent check, and it needs no node):
+### Election handoff
+
+The roots order the election handoff in **one root block**. The steps below
+are checks for the operator. The roots derive the successor and carry out
+the switch.
+
+| # | Check | What to look for |
+|---|---|---|
+| 0 | Services | Run `docker compose ps`. Check the serving committee's pods, roots, shards, execution clients and signing authorities. Check the participant services in an ordinary Compose generation. |
+| 1 | Incumbent | Read the quality status below. Record the current assignment ID, root and shard epochs, seats, weights and both due clocks. Check that the registry is caught up and the assignment acknowledged. |
+| 2 | Election | Check `quality.lastAssessment` against the previous assignment. A healthy unchanged roster can return `NoChange`. In that case expect the same epoch. |
+| 3 | Publication | Standing consent supplies the elected bindings. The election publishes the assignment. The participant's `validator pos-publish --participate` sends no election transaction on this profile. |
+| 4 | Assignment | Compare the elected identities and weights with the successor seats once installed. The roots derive the candidate and trust base from the certified result. |
+| 5 | Readiness | Keep the proposed members online. The roots verify their readiness against both the successor root and shard weight thresholds. |
+| 6 | Ordering | The handoff block binds the latest certified EVM parent and commits the successor. The election has no separate Prepare, Freeze or operator endorsement step. |
+| 7 | Finality | After finality the outgoing quorum signs the successor entry in the trust history. Check the verified history against the original genesis pin. |
+| 8 | Installation | The roots switch in process. Keep the existing stores. Check the serving roots for the successor epoch and a committed quorum. |
+| 9 | Activation | Read the activation record for root epoch `E` from a serving root. Compare its body ID with the signed history. |
+| 10 | Signing authority | Each managed authority verifies the activation from its own root and replaces the client credential. Check its root and shard epochs and session status. Keep the authority running. |
+| 11 | Shard | Read the verified configuration for shard epoch `S`. Use the shard epoch reported for this assignment. The incumbent shard reloads its credential in process. |
+| 12 | Acknowledgement | The first certified successor EVM block acknowledges the assignment. Check the new `quality.assignmentId`, `rootEpoch`, `shardEpoch`, `acknowledged` and `caughtUp`. |
+| 13 | Progress | Send a paid transaction through the gateway as in section 5. Check the successful receipt on the serving execution clients and verify its block's certificate. Check that custody's `recordCursor()` equals the registry's `recordCount()`. |
+
+Read the quality status from a running participant.
+
 ```sh
-N=$G/network; /srv/src/bft-pinned/build/ubft pos-relayer verify-genesis --plan $N/pos-plan.json --trust-base $N/trust-base.json \
-  --shard-conf $N/full-shard-conf.json --contracts-genesis $N/pos-contracts-genesis.json
-# genesis assignment 0x… is the full shard configuration's   (it must equal $(cat $N/pos-genesis-assignment.txt) and manifest.pos.genesis_assignment)
+docker compose exec -T participant1 ubft validator status --home /participant \
+  --no-keys --quality-profile 1 --sample 0s --json | jq .quality
 ```
-**Owner keys.** The lane's plan derives each genesis identity's `owner`, `withdrawal` and `payee` addresses from the root node id by hash: addresses nobody holds the key of, so
-no identity could top up, exit, withdraw or claim a reward. The package's ceremony instead generates, per identity, three fresh secp256k1 keys (`tn-keygen owners`) and puts
-their addresses in `pos-plan.json` (public: the assignment id does not depend on them, `verify-genesis` recomputes from that plan). The keys are in
-`$G/pos-owner-keys/identity-<stakingId>/{owner,withdrawal,payee}.key` (0x-prefixed hex, mode 0600, directory 0700), generated at ceremony time, never in `network/`, never mounted into a
-container and never committed. Handling is that of `faucet-secrets/` and `funder-secrets/`: private host material; `backup.py` archives the whole generation (mode-0600 archive), so keep the archive
-as private as the directory; the section 4 `chown -R 10001` makes them readable only by that uid, so `sudo chown -R "$USER" $G/pos-owner-keys` before use. The owners hold
-no balance at genesis (a genesis balance would change the supply the bond accounting is audited against): fund the owner of an identity from the funder account for gas and
-bonds when rehearsing, e.g. `cast send OWNER --value 1ether --keystore $G/funder-secrets/keystore.json --password-file $G/funder-secrets/password --rpc-url $R`.
-Never from the faucet key: the faucet signer counts its nonce locally, and a transaction sent past it makes claims fail until the signer resyncs (bft-core#1287). Which custody calls each key makes is the contracts' interface, not this package's.
-Without `--pos` nothing of this exists.
 
-**Status: the PoS smoke below has not yet been executed on containers** (no Linux images/host yet; the CI probe starts native roots only). Treat everything it lists as untested on a package until its evidence is recorded.
-A different id fails with both ids printed; do not start such a package. Start as in section 4. **PoS smoke** (after `docker compose up -d`; the chain RPC is the gateway's, `cast` from
-`foundry`; `REG=0xff00000000000000000000000000000000000002`, `CUSTODY` and `ELECTION` are in `network/pos-deployment.json`):
+Set `E` to the successor root epoch, `S` to its shard epoch and `BLOCK_HASH`
+to the receipt's block hash. Repeat on the serving entities, adjusting the service
+numbers. The root writes the public records inside its container.
+
 ```sh
-R=http://127.0.0.1:8545; D=$G/network/pos-deployment.json; CUSTODY=$(jq -r .custody $D); ELECTION=$(jq -r .election $D)
-for a in $REG $CUSTODY $ELECTION; do cast code $a --rpc-url $R | wc -c; done                       # all three non-trivial (code is in the genesis)
-cast call $REG 'progress()(uint64)' --rpc-url $R; sleep 60; cast call $REG 'progress()(uint64)' --rpc-url $R   # the clock ticks: must rise
-cast call $ELECTION 'thresholds()(uint256,uint256)' --rpc-url $R                                   # (cadence rounds, cadence seconds) past the anchors
-cast call $REG 'recordCount()(uint64)' --rpc-url $R; cast call $CUSTODY 'recordCursor()(uint64)' --rpc-url $R   # equal: custody has applied every root record
-docker compose logs root1 | grep -ci 'revert\|AssignmentNotActive'                                    # 0
+ROOT_RPC=http://127.0.0.1:8002
+docker compose exec -T root1 ubft q3 history \
+  --root-rpc "$ROOT_RPC" --out /tmp/history.txt
+docker compose exec -T root1 ubft root handoff q3-activation \
+  --root-rpc "$ROOT_RPC" --epoch "$E" --out /tmp/activation.json
+docker compose exec -T root1 ubft q3 shard-conf \
+  --root-rpc "$ROOT_RPC" --epoch "$S" --out /tmp/shard-conf.json
+docker compose exec -T root1 cat /tmp/history.txt /tmp/activation.json /tmp/shard-conf.json
+docker compose exec -T authority1 ubft signing-authority status \
+  --operator-socket /authority/operator.sock --operator-credential /authority/operator.cred
+docker compose exec -T root1 ubft validator last-signed-uc \
+  --root-rpc "$ROOT_RPC" --execution http://127.0.0.1:8545 \
+  --epoch "$E" --block-hash "$BLOCK_HASH"
 ```
-Expect `progress` to rise while shard heights rise (section 5), `recordCursor == recordCount` after each epoch boundary, and no `AssignmentNotActive` anywhere. The first closure-bearing
-epoch boundary needs a handoff (the P85 lane's recovery steps, `scripts/p85-recovery-steps.sh`); this package's CI cannot run it, so the rehearsal does. The CI probe
-(`validate-pos.py`, in `testnet-package`) proves what needs no EVM node: the ids agree and a contracts genesis of the base configuration's id is refused naming both, the EVM
-genesis carries the contracts' code at the deployed addresses, the deployment file pins the profile's registry code hash, and the four roots start from the generated entrypoints on
-the P85 flags and certify rounds. It does **not** start the EVM shard, so it says nothing about the first blocks or the election clock: that is this smoke.
 
-## 5b. Packaged handoff runbook (DRAFT: not run on containers; the rehearsal host proves it)
-The P85 lane's handoff (`scripts/p85-recovery-steps.sh`) mapped to this package under arch's ruling: every operator call is made inside ONE
-entity's namespace or from the host through files; the one multi-root step (`propose`) is the wrapper. `$G` is the generation, `$UBFT` the pinned host binary, `W=$G/network/handoff`
-(host-written, uid 10001, mounted read-only into the nodes; **no key and no authority credential ever goes there**). `X1`... below are `docker compose exec -T <service> ubft ...`.
-CI (`validate-handoff.py`) checks that every command and flag below exists in the pinned binary, that the install override renders, and the wrapper's phases on a fake transport.
+### 14. Abort and exact recovery
 
-| # | Step | Where | Command (flags as in the lane) |
-|---|---|---|---|
-| 0 | Preflight: `docker compose ps` shows every `pod<i> root<i> shard<i> authority<i> ureth<i>` running and nothing restarting; every root reports the same epoch; the election has a reserved result | host + exec | the root's own endpoint from inside that entity's namespace: `POST /api/v1/q3/signers` with `{}` (the wrapper's sidecar, `handoff_ops.DockerTransport.post`) returns `epoch`, `round`, `signedTotal`, `threshold`, `quorum`; `ubft q3 signers --out` writes only the signer list, without the epoch (found by the rehearsal); `cast call $ELECTION 'openResult()(bytes32)'` (non-zero), `'result(bytes32)'` state 1 |
-| 1 | Next root trust base, signed by each member's root key | host | `$UBFT trust-base generate --home $W --network-id 3 --epoch E --epoch-start $((E*100000)) --previous-trust-base $G/network/trust-base.json --root-weights w1,w2,... --output-file-name trust-base-epochE.json --node-info $G/validator<i>/root/node-info.json ...`, then `$UBFT trust-base sign --home $G/validator<i>/root --trust-base $W/trust-base-epochE.json` for every member (the host holds the keys: the nodes cannot write `network/`) |
-| 2 | EVM context of the prospective assignment (one root) | exec | `X root1 ubft root handoff evm-context --root-rpc http://127.0.0.1:8002 --out /tmp/context.json`; copy out with `exec -T root1 cat /tmp/context.json > $W/context.json` |
-| 3 | Proposal, candidate, EVM proofs of possession per member, assemble, submit, finalize. **Deadline:** the Prepare (step 4) must be ordered within 16,384 canonical progress rounds of the result's reservation (`result(bytes32)` progress against the registry's `progress()`), about two hours at the observed ~2.2 rounds per second and longer if root rounds are slower: an attended session's budget, counted from the reservation. Publication and approvals neither reset it nor protect the result, only a root-ordered (live) handoff does; check the remaining budget before starting, and if it is short, wait for the next result and regenerate the result- and attempt-bound material. After that the roots order a RejectResult of the result by themselves (bft-core#857; no operator step), which closes it, and the election reserves a new result at once. The work of a late step 3 is then lost, nothing else | host (chain reads), exec in `authority<i>` (sockets) | `$UBFT pos-relayer proposal --eth-rpc http://127.0.0.1:8545 --pos-deployment $G/network/pos-deployment.json --context $W/context.json --result-id R --node-ids ... --trust-base $G/network/trust-base.json --out-dir $W/proposal`; `pos-relayer candidate`; `X authority<i> ubft pos-relayer sign-pop --candidate ... --authority-socket /authority/operator.sock --authority-credential /authority/operator.cred --out /authority/pop.json` (inputs copied into `validator<i>/auth/`, which only that entity's authority and shard mount); `pos-relayer assemble`; `pos-relayer tx submit-pops` and `tx finalize` with the funded owner key of a genesis identity as `--sender-key` (host; if the public gateway refuses an `eth_*` method the relayer needs, run them in a one-shot container on the validators network with the key mounted read-only) |
-| 4 | EVM assignment of the handoff | host | `$UBFT root handoff evm-assemble --context ... --validators ... --identities ... --authorization ... --pops ... --bindings ... --out $W/assignment.json` (a recovery: `--recovery --supersede`) |
-| 5 | Candidate (one root is enough) | exec | `X root1 ubft root handoff q3-candidate --next-trust-base /network/handoff/trust-base-epochE.json --next-evm-assignment /network/handoff/assignment.json --root-rpc http://127.0.0.1:8002 --out-dir /tmp/candidate`; copy `candidate.cbor` out to `$W/` |
-| 6 | Readiness receipt of EVERY successor entity, in that entity's namespace | exec in the ROOT | `X root<i> ubft root handoff q3-readiness --candidate /network/handoff/candidate.cbor --key-conf /state/keys.json --root-rpc http://127.0.0.1:8002 --shard-rpc http://127.0.0.1:9101 --eth-url http://ureth<i>:8545 --engine-url http://ureth<i>:8551 --jwt-secret /jwt/jwt.hex --execution-genesis-hash ... --execution-code-hash ... --out /tmp/receipt.json`: the root holds the entity's `keys.json`, the shared namespace gives it the shard's loopback RPC, and only THIS entity's Engine JWT is mounted into it (read-only). The pins (`--execution-*`) are the operator's own, from the generation's genesis, never read from the node under test. Copy the receipts to `$W/` |
-| 7 | Propose, as ONE plan | host wrapper | `handoff_ops.py propose $G --ubft $UBFT --next-trust-base $W/trust-base-epochE.json --next-evm-assignment $W/assignment.json --readiness-receipts $W/receipt-1.json,... [--q3 for a recovery]`; the log is `$G/handoff/log.jsonl` (request/plan hashes, attempts, and every `intent-refused` with the root's text); a root that refuses an intent because its committed state already plans a LATER attempt (the plan's Prepare lapsed before the intent arrived) makes the wrapper re-plan, any other refusal ends the attempt. A root accepts a late intent for a Prepare of the same plan that is still open (#795: the leader orders the Prepare as soon as it holds the plan, so a slow sequential delivery can reach a validator after it) |
-| 8 | Install barrier: back up each root's four stores, then recreate every root into epoch E | host | stop root, `cp -a validator<i>/root validator<i>/root.pre-epoch-E` (all four stores stay in place), `handoff.py install-override $G E`, `docker compose -f compose.yaml -f compose.install-epoch-E.json up -d --force-recreate root<i>` for each; wait for `ubft q3 signers` to report epoch E |
-| 9 | Activation record | exec | `X root1 ubft root handoff q3-activation --root-rpc http://127.0.0.1:8002 --epoch E --out /tmp/activation.json` |
-| 10 | **Gate: every online validator has activated the root epoch** (the lane waits for it before it advances any authority: `m2_install_epoch`) | host | for each online entity, up to 90 s: `docker compose logs shard<i> 2>&1 | grep -E '"message":"handoff activated","rootEpoch":E,'` must match (the package's logs are JSON; the lane's text format was `msg="handoff activated" rootEpoch=E`). An entity that does not log it within 90 s fails the step: do not advance anyone |
-| 11 | The epoch's shard configuration, from a RUNNING root | exec | `X root1 ubft q3 shard-conf --root-rpc http://127.0.0.1:8002 --epoch S --out /tmp/shard-conf-S.json` (S = the shard epoch the handoff activates; the root's derived index answers once the handoff has activated); copy it out to `$W/shard-conf-S.json` (`exec -T root1 cat ...`). This replaces the lane's `go run ./scripts/h3-pdr` over a root's `orchestration.db`, which is no operator command and not in the node image |
-| 12 | Authority advance and the node restart, per retained entity | exec + host | stop the shard (`docker compose stop shard<i>`); `X authority<i> ubft signing-authority advance-epoch --operator-socket /authority/operator.sock --operator-credential /authority/operator.cred --trust-base /network/handoff/trust-base-epochE.json --shard-conf /network/handoff/shard-conf-S.json`; `... replace-session --out /authority/client.cred`; `docker compose start shard<i>` (the shard is restarted with the SAME command line: the lane's `start_one_evm_validator` passes the genesis trust base too). Never recreate an authority |
-| 13 | Paid work at the new epoch, then the checks | host | a certified paid transaction through the gateway (the lane's `m2_send_paid`); the root epoch, `recordCursor == recordCount` |
-| 14 | Abort (manual rehearsal) | host wrapper | `handoff_ops.py abort $G -- --network 3 --old-epoch E-1 --predecessor-body-id ... --attempt A --next-body-id ...` (each root is asked with its own local endpoint, all roots at once because each waits for the committed Abort, which needs a quorum of approvals; results printed per entity). The rehearsal's `pos-abort` stage gets the target from `handoff_ops.py hold` (plan, intents, ONE endorsement, then prints the target), which a rehearsal can use in place of `propose`; run `abort` within the Prepare window (24 root rounds on the default testnet). **After a committed Abort the next attempt needs new approvals:** the possession proofs bind the attempt, so the assignment made for the Aborted attempt is refused ("invalid operator approval", and on the next line of the CLI output "invalid proof of possession"). Repeat steps 0-4 with the context at the new attempt but do NOT submit or finalize again: an Abort before the Freeze does not close the election's result, which stays published and accepts no more proofs. The `pos-abort` stage does exactly this. **After H** (the handoff is committed, the roots still at the old epoch) an Abort that names that handoff is not ordered: each root answers `too late: matching handoff H is committed as record <id> at round <n>; Abort was not ordered` and the command exits 1; no Abort record is committed and no epoch moves, so the install (step 8) proceeds. The target needs the context read before the plan (it answers only while idle), as for the pre-H Abort. The `pos-too-late` stage observed this on a hosted runner (4 roots, rehearsal 40038068832) |
-**The install flag is needed for step 8 only.** A plain `docker compose up -d` recreates the roots from `compose.yaml` WITHOUT `--install-handoff-epoch E`, and the rehearsal observed that this is accepted once the epoch is installed: the second handoff's install recreates the roots with `compose.install-epoch-3.json` ONLY (the epoch-2 flag dropped) and they accept that; `pos-restart`/`pos-restart-2` restart them with `start`; and `pos-recreate` recreated root 1 from `compose.yaml` alone after the second handoff (the container's entrypoint has no flag, recorded in `recreate-entrypoint.json`), stopped root 2 so that root 1 was needed for the quorum (4 roots, threshold 3), and the committed rounds advanced at epoch 3 signed by the 3 live roots, with the custody applied (recordCursor == recordCount). Evidence: a hosted runner, one root, unit weights, package only; the host's own reboot/recreate is not covered. Keeping the override file in the command line is harmless and still the safe habit before an install that has not yet completed.
-**Host Docker/exec access is operator access to every entity of the generation** (it reads each root key directory in step 1, holds a funded sender key in step 3, execs into every authority and root): restrict it to the operators and keep a record of who ran what (the wrapper's `log.jsonl` is part of that record). That is what a one-host rehearsal means, and what arch's ruling says; production remote management is a different design (authenticated operator RPC, owner decision Q2).
-Joiners (item 2 of the plan) are not part of the numbered steps above: a new entity needs a new pod in Compose, its keys, a signing authority enrolled at the SUCCESSOR scope, a restore of its shard node after the Commit and the contracts' registration/bonding/delegation. The rehearsal drives them as stages `pos-joiner` .. `pos-join-signs` (generation `join`, `deploy/testnet/pos_join.py`; a unit-weight joiner, 4 → 5, D = 0.4). Unequal weights are not reachable by decision §42 (see Weights).
-Checks the rehearsal records for each step: the command's output, the root epoch after install, `recordCursor == recordCount`, a certified paid transaction at the new epoch, `$G/handoff/log.jsonl`, and the SHA-256 of every artifact as written to `$W/` (`sha256sum $W/*.json $W/candidate.cbor` after steps 1-7: the next trust base, the assignment, the candidate and each receipt; the wrapper already logs the plan request and the plan), as arch's ruling asks.
-For arch to confirm together with the `metrics<i>` relay: each root now holds its entity's Engine JWT read-only for the whole of its life, not only for the readiness run (it is the entity's own, the shard already has it).
+An ordered election handoff cannot be aborted. If the successor fails to
+acknowledge it, the roots can recover to the exact committee retained in the
+handoff's authorization. Keep that committee's keys, signing state and archive
+available until acknowledgement or recovery completes. The installed successor
+still needs a live root quorum.
 
-## 5c. Owner-key operations: bond, exit, claim (PoS profile)
-**Status.** Written from the contracts' interface (`unicity-pos-contracts`, `StakeCustody`, `RewardPool`). The rehearsal stage `pos-owner` (`pos_owner.py`, runner run 40063422404 on top of all the PoS stages) has run these on a package: `reward settle` closed intervals up to progress 1,031; the payee of identity 1 claimed half, then the rest, of its credit (257,750,000,000,000,000 wei) to a fresh address, each time the recipient got exactly the amount and the pool paid exactly it; a further claim and a claim by a key without credit reverted `InsufficientCredit`; `requestRetirement` reverted `NotOwner` for a stranger and for the withdrawal key, succeeded for the owner (event `RetirementRequested`) and then reverted `RetirementAlreadyRequested`; a new bond reverted `GenerationClosing`; `mature` of the lot reverted `LotStillReferenced` (the identity is still in the active assignment); the withdrawal address held no credit. **Not yet run:** a successful `mature` and withdrawal claim (the identity has to leave the committee through a handoff and its retirement has to be imported by the roots), a bond that succeeds (the package's `lMax` is 1), and anything on the public network. Runner evidence, not host. Roles, not people: the **owner** key manages an identity (bond, retirement), the **withdrawal** key claims released principal, the **payee** key claims reward credit. The keys are `$G/pos-owner-keys/identity-<stakingId>/{owner,withdrawal,payee}.key` (section 5a); `CUSTODY` and `REWARDS` (`rewardPool`) are in `network/pos-deployment.json`. Use the gateway (`R` below, as in 5a) with `--legacy` for `cast` (the `ubft pos-relayer tx` commands take the execution clients' own RPCs through `--eth-rpc` instead, as the rehearsal does), and fund the key's address first (it holds nothing at genesis).
-```sh
-R=http://127.0.0.1:8545   # the gateway, as in 5a. The rehearsal signs with `cast mktx` and submits through the gateway itself with X-Forwarded-For (cast cannot set it); do the same if `cast send` is refused
-D=$G/network/pos-deployment.json; CUSTODY=$(jq -r .custody $D); REWARDS=$(jq -r .rewardPool $D); K=$G/pos-owner-keys/identity-$ID
-cast send $(cast wallet address --private-key $(cat $K/owner.key)) --value 1ether --legacy --private-key <funded-key> --rpc-url $R   # gas and bond value for the owner
-```
-- **Bond.** `cast send $CUSTODY 'bond(uint64)(uint256)' $ID --value <wei> --private-key $(cat $K/owner.key) --legacy --rpc-url $R` returns the lot id (event `Bonded`). The package's caps are `lMax` 1: a genesis identity has used its one lot, so a second bond reverts `LotCapacity`; a new lot is possible only after `requestRetirement` and the maturity of every old lot (then a new generation opens). Other reverts: `ZeroValue` (no value), `NotOwner` (not the owner key), `GenerationClosing`.
-- **Declare an exit.** `cast send $CUSTODY 'requestRetirement(uint64)' $ID --private-key $(cat $K/owner.key) --legacy --rpc-url $R`. It stops new lots and future primary eligibility and releases nothing (`NoOpenLots` if nothing is bonded, `RetirementAlreadyRequested` the second time). The identity's lots are read with `cast call $CUSTODY 'generationLots(uint64,uint64)(uint256[])' $ID 1 --rpc-url $R` (generation 1 for a genesis identity).
-- **Withdraw.** Principal is released in two steps. (1) Once the root has imported the retirement (`recordCursor == recordCount`) and the round and UC-time gates have passed, anyone calls `cast send $CUSTODY 'mature(uint256[])' '[<lot-id>]' ...`; it credits the identity's withdrawal address. It reverts with the named gate that has not been met (`RetirementNotImported`, `RoundGateNotMet`, `TimeGateNotMet`, `EvidenceHoldPending`, `LotStillReferenced`, `RecordsPending`): wait and retry. (2) The withdrawal key claims: `cast send $CUSTODY 'claim(uint256,address)' <wei> <to> --private-key $(cat $K/withdrawal.key) --legacy --rpc-url $R` (`InsufficientCredit` above its credit). The withdrawal credit is read with `cast call $CUSTODY 'credit(address)(uint256)' <withdrawal-address>`.
-- **Rewards.** Anyone closes the next interval: `cast send $REWARDS 'closeInterval()' --legacy ...` (or `ubft pos-relayer tx reward settle`); it reverts `NothingToDo` when none is due and `NotCaughtUp` while the custody or pool has unread root records. While an election result is open (a reserved candidate not yet acknowledged) the tail closes only up to the progress at which the candidate was reserved (contracts#72); the rest closes when the session resolves. The payee claims: `ubft pos-relayer tx reward claim --amount-wei <wei> --to <address> --sender-key $K/payee.key ...` (the same flags as the rehearsal's relayer, see `rehearse.py`) or `cast send $REWARDS 'claim(uint256,address)' <wei> <to> --private-key $(cat $K/payee.key) --legacy`. Credits are `cast call $REWARDS 'credits(address)(uint256)' <payee>`; the pool's funded balance is `available()`. `fund()` (payable, anyone) adds to the pool.
+The roots start recovery after `--vr-recovery-after` units of canonical root
+progress beyond the pending handoff. The package default is 240. Zero disables
+automatic recovery. For an early request, `ubft root handoff propose --vr-recovery`
+requires access to the incumbent root RPCs. The Compose endpoints are local to
+each pod. The `vr-exactk-recover` rehearsal sends the recovery request through
+those namespaces. The roots derive the plan from committed state without a new
+trust base, assignment or readiness receipts from the operator.
+
+Exact recovery orders **Prepare, Freeze and Commit (H)** separately. Prepare
+fixes the EVM parent and pauses certification. The incumbent root quorum
+endorses the prepared state. A Prepare can lapse before Freeze. A quorum can
+abort a prepared or endorsed recovery before H. If the expiry rule applies
+and H has yet to commit, the first eligible block at or after expiry must
+carry the expiry Abort. An aborted recovery leaves the original result
+pending. Once H commits, Abort is too late. Check for the recovery
+acknowledgement, the restored seats and renewed certification.
+
+For a normal restart use the generated Compose configuration and preserve the
+root database, signing state and protocol pin. The automatic switch needs no
+install override. Never restart a signing authority as part of a pod restart.
+If the root store is lost, keep that identity offline and follow the
+[lost-store procedure](../h6/authority-loss.md#2-cloned-or-restored-disks-concurrent-old-and-new-hosts).
+An empty store cannot account for earlier signatures. A conflicting certificate
+fences the root from signing.
+For a package without automatic authority follow, `vr_advance.py` verifies
+activation proofs through each authority and restarts the shard clients.
+
+## 5c. Owner operations
+
+Use the operator's own validator home and the [validator handbook](../validator-handbook.md).
+For a seated validator use `ubft validator top-up` with the expected principal
+and the additional amount. Preview with `--dry-run` and verify the live stake
+after the payment. The installed weight changes only at an election boundary.
+
+Use `ubft validator exit` to request retirement. Keep the validator available
+through the handoff. Check the successor and wait for the retirement record,
+term anchors and maturity gates before withdrawing with `ubft validator claim`.
+Use `validator exit --check-stop` before stopping services.
+
+Reward credits belong to the payee. Use `ubft pos-relayer tx reward` with
+the execution RPC, the pool deployment pins and the sender's key file.
+See the [reward pool instructions](../../../deploy/testnet/README.md#reward-pool-pos-profile)
+for funding, permissionless settlement and claims. The governed raise
+rehearsal checks two partial claims and refuses premature withdrawal.
 
 ## 6. Routine operations
 In a new shell, first: `G=/srv/testnet/tn-…; cd $G && SERVICES=$(docker compose config --services | sed '/^authority/d')`.
@@ -334,9 +383,8 @@ sudo env PATH="$PATH" python3 /srv/src/pkg/deploy/testnet/backup.py restore /srv
 sudo chown -R 10001:10001 /srv/testnet/tn-restored && cd /srv/testnet/tn-restored && docker compose up -d $SERVICES
 ```
 
-**Not yet supported in the container stack (record as such, do not improvise):** coupled validator rotation,
-operator Abort of a rotation attempt, and archive restore of a *single* validator. No tooling creates a successor
-pod. Native procedures: rotation [H6 §1](../h6/scenarios.md#1-coupled-key-rotation-joiners-stalled-successors-and-supersession-h3)
+**For networks without a validator registry**, see the native procedures for coupled rotation,
+operator Abort and archive restore of a single validator. See rotation [H6 §1](../h6/scenarios.md#1-coupled-key-rotation-joiners-stalled-successors-and-supersession-h3)
 and [H3](../h3-evm-assignment-runbook.md), Abort [H6 §6](../h6/scenarios.md#6-abort-before-and-after-h)
 and [root-handoff-abort.md](../root-handoff-abort.md), restore [M2 §3](../m2-runbook.md#3-replace-a-validator-after-complete-disk-loss); H6 is validated on macOS x86_64 only.
 
@@ -356,8 +404,20 @@ sudo env PATH="$PATH" python3 /srv/src/pkg/deploy/testnet/reset.py --old $G --lo
   --keygen /srv/src/pkg/build/tn-keygen --captcha-sitekey SITE_KEY --captcha-secret-file /srv/secrets/hcaptcha-secret
 ```
 Success: `Old balances, transactions and keys destroyed. ...`. Start and verify as in sections 4–5; require a new
-block-zero hash and faucet address. The old pin must get 409 (checked before the captcha); then announce the reset:
-`curl -s -XPOST http://127.0.0.1:8088/api/claim -d "{\"address\":\"0x$(printf %040d 1)\",\"chain_id\":31337,\"genesis_hash\":\"$(jq -r .genesis_hash $G.retired-manifest.json)\"}"`
+block-zero hash and faucet address. Compare `/api/network` with the new manifest
+and check that the wallet RPC URL names the new chain. The old pin must get 409
+before the captcha check. Use the actual retired chain ID and hash.
+
+```sh
+curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:8088/api/claim \
+  -d "$(jq -c '{address:"0x0000000000000000000000000000000000000001",chain_id,genesis_hash}' "$G.retired-manifest.json")"
+```
+
+Run `python3 -m unittest test_gateway` in `deploy/testnet/faucet` for the local
+checks. They use a test captcha and simulated RPC and signer responses. On the
+running generation check `/healthz` for the balance and remaining claims. An
+empty faucet returns 503. Refill from the separate funding account, wait for
+confirmation and check for 200 before announcing the reset.
 
 ## 8. Troubleshooting
 | Symptom / log line | Cause and fix |

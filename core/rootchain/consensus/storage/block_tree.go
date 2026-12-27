@@ -62,7 +62,9 @@ type persistenceUncertainError struct{ err error }
 
 func (e persistenceUncertainError) Error() string   { return e.err.Error() }
 func (e persistenceUncertainError) Unwrap() []error { return []error{e.err, ErrPersistenceUncertain} }
-func persistenceUncertain(err error) error          { return persistenceUncertainError{err: err} }
+
+// PersistenceUncertain marks the failure of a write that was started: whether it is on disk isn't known.
+func PersistenceUncertain(err error) error { return persistenceUncertainError{err: err} }
 
 func newNode(b *ExecutedBlock) *node {
 	return &node{data: b, child: make([]*node, 0, 2)}
@@ -363,7 +365,7 @@ func (bt *BlockTree) Add(block *ExecutedBlock) error {
 		return fmt.Errorf("cannot add block for round %d, parent block %d not found", round, parentRound)
 	}
 	if err := bt.blocksDB.WriteBlock(block, false); err != nil {
-		return err
+		return PersistenceUncertain(err)
 	}
 
 	bt.m.Lock()
@@ -537,11 +539,11 @@ func (bt *BlockTree) commit(commitQc *abdrc.QuorumCert, quorumReadiness bool, lo
 	// Readers can use the previous committed state while persistence waits.
 	// Tree writers cannot change the path or its certificates until publish.
 	if err := bt.persistCommit(pending); err != nil {
-		return nil, persistenceUncertain(err)
+		return nil, PersistenceUncertain(err)
 	}
 	synced, err := bt.syncedRound()
 	if err != nil {
-		return nil, persistenceUncertain(err)
+		return nil, PersistenceUncertain(err)
 	}
 
 	bt.m.Lock()
@@ -594,7 +596,7 @@ func (bt *BlockTree) prepareCommit(commitQc *abdrc.QuorumCert, quorumReadiness b
 		if quorumReadiness {
 			ref, ok, err := freezeEvidenceRef(cb)
 			if err != nil {
-				return pending, persistenceUncertain(err)
+				return pending, PersistenceUncertain(err)
 			}
 			if ok {
 				pending.freezes = append(pending.freezes, ref)
@@ -603,7 +605,7 @@ func (bt *BlockTree) prepareCommit(commitQc *abdrc.QuorumCert, quorumReadiness b
 	}
 	prune, err := bt.findBlocksToPrune(commitRound)
 	if err != nil {
-		return pending, persistenceUncertain(fmt.Errorf("finding blocks to prune on round %d: %w", commitRound, err))
+		return pending, PersistenceUncertain(fmt.Errorf("finding blocks to prune on round %d: %w", commitRound, err))
 	}
 	certified, ok := bt.roundToNode[commitQc.GetRound()]
 	if !ok {
@@ -611,7 +613,7 @@ func (bt *BlockTree) prepareCommit(commitQc *abdrc.QuorumCert, quorumReadiness b
 	}
 	certs, err := certifyCommit(pending.old, path, &block, certified.data, commitQc, log)
 	if err != nil {
-		return pending, persistenceUncertain(fmt.Errorf("generating certificates for round %d: %w", block.GetRound(), err))
+		return pending, PersistenceUncertain(fmt.Errorf("generating certificates for round %d: %w", block.GetRound(), err))
 	}
 	for _, cr := range certs {
 		if shard := block.ShardState.States[basetypes.PartitionShardID{PartitionID: cr.Partition, ShardID: cr.Shard.Key()}]; shard != nil {

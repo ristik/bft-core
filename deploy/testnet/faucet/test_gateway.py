@@ -177,6 +177,60 @@ class GuardTests(unittest.TestCase):
             with self.guard.db() as db:
                 self.assertEqual(db.execute('SELECT count(*) FROM claims').fetchone()[0], 2)
 
+    def test_empty_faucet_and_refill(self):
+        server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), gateway.Handler)
+        server.guard = self.guard
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f'http://127.0.0.1:{server.server_port}'
+        body = dict(address='0x' + '56'*20, chain_id=self.cfg['chain_id'], genesis_hash=self.cfg['genesis_hash'])
+        claim = urllib.request.Request(url + '/api/claim', json.dumps(body).encode(), {'h-captcha-response': 'fixture-captcha'})
+        rpc = {'eth_chainId': hex(self.cfg['chain_id']), 'eth_getBlockByNumber': {'hash': self.cfg['genesis_hash']},
+               'eth_getBalance': '0x0'}
+        info = {'account': self.cfg['funding_address'], 'payout': '200', 'hcaptcha_sitekey': 'site'}
+        with patch.object(self.guard, 'rpc', side_effect=lambda method, params: rpc[method]), \
+                patch.object(gateway, 'request', side_effect=[info, info, info, info, {'msg': 'tx'}]) as backend:
+            for request in (url + '/healthz', claim):
+                with self.assertRaises(urllib.error.HTTPError) as error:
+                    urllib.request.urlopen(request, timeout=5)
+                self.assertEqual(error.exception.code, 503)
+                error.exception.close()
+            self.assertEqual([call.args[0] for call in backend.call_args_list], ['http://signer/api/info'] * 2)
+            rpc['eth_getBalance'] = hex(self.cfg['minimum_balance_wei'])
+            with urllib.request.urlopen(url + '/healthz', timeout=5) as response:
+                health = json.load(response)
+            self.assertEqual(health['status'], 'ready')
+            self.assertEqual(health['remaining_claims'], self.cfg['daily_claims'])
+            with urllib.request.urlopen(claim, timeout=5) as response:
+                self.assertEqual(response.status, 200)
+            self.assertEqual(backend.call_args.args[0], 'http://signer/api/claim')
+
+    def test_new_generation_advertises_new_identity_and_rejects_the_old_pin(self):
+        server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), gateway.Handler)
+        server.guard = self.guard
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f'http://127.0.0.1:{server.server_port}'
+        with urllib.request.urlopen(url + '/api/network', timeout=5) as response:
+            old = json.load(response)
+        new = dict(self.cfg, chain_id=31338, genesis_hash='0x' + '99'*32, funding_address='0x' + '77'*20,
+                   public_rpc_url='https://pos.example.org/rpc/31338')
+        server.guard = gateway.Guard(new, str(Path(self.tmp.name) / 'reset.sqlite'))
+        with urllib.request.urlopen(url + '/api/network', timeout=5) as response:
+            current = json.load(response)
+        self.assertEqual(current['rpc_url'], new['public_rpc_url'])
+        for field in ('chain_id', 'genesis_hash'):
+            self.assertEqual(current[field], new[field])
+            self.assertNotEqual(current[field], old[field])
+        body = dict(address='0x' + '56'*20, chain_id=old['chain_id'], genesis_hash=old['genesis_hash'])
+        with patch.object(gateway, 'request') as backend, self.assertRaises(urllib.error.HTTPError) as error:
+            urllib.request.urlopen(url + '/api/claim', json.dumps(body).encode(), timeout=5)
+        self.assertEqual(error.exception.code, 409)
+        error.exception.close()
+        backend.assert_not_called()
+
     def test_network_page_names_payout_and_limit(self):
         server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), gateway.Handler)
         server.guard = self.guard

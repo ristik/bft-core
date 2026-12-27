@@ -27,11 +27,13 @@ func TestRecoveryStepWithMovingTarget(t *testing.T) {
 				return nil
 			}}
 			ctx := t.Context()
-			require.ErrorContains(t, root.onProposalMsg(ctx, c.proposals[len(c.proposals)-1]), "triggers recovery")
+			// Only certificates arrive. Without the bodies the voter must
+			// keep requesting state, even as the goal advances.
+			require.NoError(t, root.sendRecoveryRequests(ctx, c.proposals[len(c.proposals)-1].Block.Qc))
 			for range 3 {
 				state := clone(t, c.state())
 				for range delay {
-					require.ErrorContains(t, root.onProposalMsg(ctx, c.advance()), "triggers recovery")
+					require.NoError(t, root.sendRecoveryRequests(ctx, c.advance().Block.Qc))
 				}
 				target := root.recovery.currentTarget()
 				floor := root.blockStore().CommittedRound()
@@ -51,6 +53,7 @@ func TestRecoveryStepWithMovingTarget(t *testing.T) {
 				require.Error(t, root.onStateResponse(ctx, state), "a duplicate cannot advance the commit")
 				require.Equal(t, before+1, requests)
 			}
+			require.ErrorContains(t, root.onProposalMsg(ctx, c.proposals[len(c.proposals)-1]), "triggers recovery")
 			require.NoError(t, root.onStateResponse(ctx, clone(t, c.state())))
 			require.False(t, root.recovery.InRecovery())
 			require.NotNil(t, root.pacemaker.GetVoted())
@@ -173,11 +176,12 @@ func TestRecoveryStepRepeatsTheRecordedTimeoutAfterRestart(t *testing.T) {
 	require.NoError(t, restoreOnly(t, root))
 	require.NoError(t, root.startContext(ctx))
 	c.pastTheFirstSuccessor()
-	require.ErrorContains(t, root.onProposalMsg(ctx, c.advance()), "triggers recovery")
+	// Withhold the proposals to keep recovery open through the timeout.
+	require.NoError(t, root.sendRecoveryRequests(ctx, c.advance().Block.Qc))
 	for range 8 {
 		state := clone(t, c.state())
 		for range 3 {
-			require.ErrorContains(t, root.onProposalMsg(ctx, c.advance()), "triggers recovery")
+			require.NoError(t, root.sendRecoveryRequests(ctx, c.advance().Block.Qc))
 		}
 		before := root.blockStore().CommittedRound()
 		require.NoError(t, root.onStateResponse(ctx, state))

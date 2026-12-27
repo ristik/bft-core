@@ -516,8 +516,8 @@ func TestSignerCustodyGate(t *testing.T) {
 	require.Equal(t, false, custodyReportOf(t, out)["gate"])
 }
 
-// The development driver refuses a home whose key is in custody: it would sign readiness outside the gate (review P1).
-func TestVRDriveRefusesCustodyHomes(t *testing.T) {
+// The VR member key loader refuses a home whose key is in custody.
+func TestVRMemberKeyLoaderRefusesCustodyHomes(t *testing.T) {
 	keys := testKeys(t)
 	g := newCustodyGen(t, keys)
 	home := newCustodyHome(t, keys, g, custodyOpts{kind: homeFollower})
@@ -526,8 +526,8 @@ func TestVRDriveRefusesCustodyHomes(t *testing.T) {
 	require.ErrorContains(t, err, "signer custody")
 }
 
-// Review round 2, P3-4: nor does it sign for a checkpoint-started home without custody, whatever its keys.json holds.
-func TestVRDriveRefusesCheckpointHomes(t *testing.T) {
+// The loader also refuses a checkpoint-started home without custody.
+func TestVRMemberKeyLoaderRefusesCheckpointHomes(t *testing.T) {
 	keys := testKeys(t)
 	g := newCustodyGen(t, keys)
 	home := newCustodyHome(t, keys, g, custodyOpts{kind: homeFollower})

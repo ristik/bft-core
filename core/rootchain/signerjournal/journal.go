@@ -85,6 +85,8 @@ var (
 	ErrTransferDestination = errors.New("the transfer package names another destination home")
 	// ErrDecisionConflict is returned for a different statement at a slot that already has one.
 	ErrDecisionConflict = errors.New("conflicting signing decision already recorded in the signer journal")
+	// ErrWriteUncertain marks a write that was started: whether it is on disk isn't known.
+	ErrWriteUncertain = errors.New("signer journal write uncertain")
 	// ErrBelowMark is returned for a decision at or below the epoch's recorded high-water mark.
 	ErrBelowMark = errors.New("the decision is at or below the signer journal's high-water mark")
 	// ErrBelowHistory is returned for a signature in an epoch older than one the key already signed in.
@@ -515,6 +517,7 @@ func (j *Journal) writeLocked(check func(h Header) error, fn func(tx *bbolt.Tx, 
 // commitLocked is writeLocked without the broken check: only a fault that could not be recorded before writes past it (Fault).
 func (j *Journal) commitLocked(check func(h Header) error, fn func(tx *bbolt.Tx, h *Header) error) error {
 	var h Header
+	applied := false // the commit was started
 	err := j.db.Update(func(tx *bbolt.Tx) (err error) {
 		if h, err = readHeader(tx); err != nil {
 			return err
@@ -528,9 +531,16 @@ func (j *Journal) commitLocked(check func(h Header) error, fn func(tx *bbolt.Tx,
 			return err
 		}
 		h.Seq++
-		return writeHeader(tx, h)
+		if err := writeHeader(tx, h); err != nil {
+			return err
+		}
+		applied = true
+		return nil
 	})
 	if err != nil {
+		if applied {
+			return fmt.Errorf("%w: %w", ErrWriteUncertain, err)
+		}
 		return err
 	}
 	if err := j.fence.update(func(r *fenceRecord) error {
@@ -540,7 +550,7 @@ func (j *Journal) commitLocked(check func(h Header) error, fn func(tx *bbolt.Tx,
 		r.Seq = h.Seq
 		return nil
 	}); err != nil {
-		j.setBroken(fmt.Errorf("the key fence did not follow the journal: %w", err))
+		j.setBroken(fmt.Errorf("%w: the key fence did not follow the journal: %w", ErrWriteUncertain, err))
 		return j.broken
 	}
 	return nil

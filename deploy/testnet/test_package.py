@@ -24,7 +24,6 @@ import operator_rpc
 import generate
 import vr_genesis
 import utb_protocol
-import pos
 import metrics_relay
 import handoff_ops
 import handoff
@@ -33,7 +32,6 @@ import joiner
 import pos_join
 import root_keys
 import pos_sample
-import pos_crash
 
 
 def utb_manifest(revision, codec, genesis_entry, profile=None, network=3, root='0x' + '12' * 32):
@@ -62,33 +60,6 @@ class FakeRelay:
         self.calls.append((method,params)); self.max_bytes.append(max_bytes)
         if self.too_large: raise gateway.ResponseTooLarge('over')
         return {'jsonrpc':'2.0','id':1,'result':'0x1'}
-
-class LaneKeysAreNotInherited(unittest.TestCase):
-    def test_the_plan_key_variables_never_reach_the_deployment_environment(self):
-        with patch.dict(os.environ, {'P85_PLAN_OWNER_KEYS': '/x', 'P85_PLAN_WITHDRAWAL_KEYS': '/y', 'P85_PLAN_KEEP': '1', 'P85_CHAIN_ID': '7'}):
-            env = pos.clean_environ()
-        self.assertNotIn('P85_PLAN_OWNER_KEYS', env)
-        self.assertNotIn('P85_PLAN_WITHDRAWAL_KEYS', env)
-        self.assertEqual((env['P85_PLAN_KEEP'], env['P85_CHAIN_ID']), ('1', '7'))
-
-    def test_the_plan_subprocess_gets_the_cleaned_environment(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            genesis=pos.Genesis(Path(tmp)/'work','ubft',tmp,generate.REPO,'tn-x',1,(1,2))
-            tb,conf=Path(tmp)/'tb.json',Path(tmp)/'conf.json'
-            tb.write_text(json.dumps({'rootNodes':[{'nodeId':'r1','sigKey':'k1'},{'nodeId':'r2','sigKey':'k2'}]}))
-            conf.write_text(json.dumps({'validators':[{'nodeId':'e1','sigKey':'q1'},{'nodeId':'e2','sigKey':'q2'}]}))
-            seen=[]
-            real=subprocess.check_output
-            def spy(cmd,**kw):
-                seen.append(kw.get('env'))
-                return real(cmd,**kw)
-            with patch.dict(os.environ,{'P85_PLAN_OWNER_KEYS':'/x','P85_PLAN_PAYEE_KEYS':'/y','P85_CAST':'cast'}), patch.object(pos.subprocess,'check_output',spy):
-                genesis.plan(tb,conf)
-            self.assertEqual(len(seen),1)
-            self.assertIsNotNone(seen[0],'the plan script inherited os.environ (no env= given)')
-            self.assertFalse([k for k in seen[0] if k.startswith('P85_PLAN_') and k.endswith('KEYS')])
-            self.assertEqual(seen[0].get('P85_CAST'),'cast')
-
 
 class PortOffset(unittest.TestCase):
     """--port-offset (the lane slot scheme, scripts/lib/lane-slot.sh): host-published ports shift together, the default is 8545/8088/9090."""
@@ -307,7 +278,7 @@ class B1Layout(unittest.TestCase):
     def test_the_package_is_on_the_single_b1_layout(self):
         source=(generate.HERE/'generate.py').read_text()
         self.assertNotIn('registry-layout',source)
-        self.assertEqual(source.count("'--b1-profile'"),3)   # the genesis, the PoS profile's reconciling genesis, and the shard nodes: one profile is the source of all
+        self.assertEqual(source.count("'--b1-profile'"),2)   # the PoA genesis and the shard nodes
         self.assertEqual(generate.ureth_flags_of('x\nureth flags: --unicity.a 1 --unicity.b 0xab\ny\n'),['--unicity.a','1','--unicity.b','0xab'])
         for bad in ('', 'ureth flags:\n', 'ureth flags: --a\nureth flags: --b\n'):
             with self.assertRaises(ValueError): generate.ureth_flags_of(bad)
@@ -323,6 +294,7 @@ class B1Layout(unittest.TestCase):
             self.assertRegex(workflow,r'ref: \$\{\{ steps\.pins\.outputs\.%s \}\}\s+path: %s'%(out,path))
         self.assertIn('./scripts/b1genesis',workflow)
         self.assertIn('--pos-contracts pinned-contracts',workflow)
+        self.assertNotIn('contracts', generate.PINS)
         self.assertIn('--governed-genesis --quality-profile 1', workflow)
         self.assertNotIn('--successor-derivation', workflow)
         self.assertNotIn('vr-hook-pos16-independent.json', workflow)
@@ -470,7 +442,7 @@ class UtbProfile(unittest.TestCase):
     def topo(self,n,pin,**kwargs):
         with tempfile.TemporaryDirectory() as tmp:
             out=Path(tmp)/'tn-fixture';out.mkdir()
-            return generate.topology(out,n,{'root':['r%d'%i for i in range(n)],'evm':['e%d'%i for i in range(n)]},self.images,'captcha',(),30000000,False,'127.0.0.1',pin,**kwargs)
+            return generate.topology(out,n,{'root':['r%d'%i for i in range(n)],'evm':['e%d'%i for i in range(n)]},self.images,'captcha',(),30000000,'127.0.0.1',pin,**kwargs)
     def flags(self,entry):
         at=entry.index('--utb-genesis')
         return entry[at:at+6]
@@ -719,43 +691,6 @@ class UtbProfile(unittest.TestCase):
                     verify.assert_called_once_with(native, check=True, stdin=subprocess.DEVNULL, timeout=30)
                 launch.assert_not_called()
 
-    def test_revision5_install_validates_a_reused_override_before_the_first_stop(self):
-        import rehearse
-
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / 'tn-fixture'
-            work = path / 'network' / 'handoff'
-            work.mkdir(parents=True)
-            (work / 'v3-body-id.txt').write_text('ab' * 32)
-            pin, doc = utb_manifest(5, 4, self.PIN, 'D3-checkpoint-consent-v2')
-            manifest = {'utb': {'genesis_id': self.PIN, 'protocol_config_id': pin, 'protocol_revision': 5}}
-            (path / 'network' / utb_protocol.MANIFEST).write_text(json.dumps(doc))
-            ids = {'root': ['r1', 'r2'], 'evm': ['s1', 's2']}
-            compose = generate.topology(path, 2, ids, self.images, 'captcha', utb=self.PIN, utb_protocol_pin=pin)
-            (path / 'compose.yaml').write_text(json.dumps(compose))
-            stale = path / 'compose.install-epoch-2.json'
-            install = handoff.install_override(compose, 2)
-            entry = install['services']['root2']['entrypoint']
-            entry[entry.index(utb_protocol.NODE_FLAG) + 1] = self.PIN
-            stale.write_text(json.dumps(install))
-            for name, spec in json.loads(stale.read_text())['services'].items():
-                compose['services'][name].update(spec)
-
-            r = rehearse.Rehearsal.__new__(rehearse.Rehearsal)
-            r.gen, r.manifest, r.n, r.target, r.joiners = path, manifest, 2, 2, set()
-            r.say = lambda _: None
-            with patch.object(r, 'switched_roots', return_value=set()), patch.object(r, 'root_epoch', return_value=1), \
-                    patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, stdout=json.dumps(compose))) as launch:
-                with self.assertRaisesRegex(ValueError, 'root2: mixed or missing'):
-                    r.pos_install()
-            # one validation before the first stop, through compose_guard: the project is pinned from the generation's file, the caller's
-            # COMPOSE_* variables are cleared, and the call is bounded
-            launch.assert_called_once()
-            self.assertEqual(launch.call_args.args[0], ['docker', 'compose', '-p', compose['name'], '-f', str((path / 'compose.yaml').resolve()),
-                                                        '-f', str(stale.resolve()), 'config', '--format', 'json'])
-            self.assertEqual((launch.call_args.kwargs['timeout'], launch.call_args.kwargs['check']), (600, True))
-            self.assertFalse({'COMPOSE_PROJECT_NAME', 'COMPOSE_FILE', 'COMPOSE_PROFILES'} & set(launch.call_args.kwargs['env']))
-
     def test_revision5_refuses_standalone_pos_before_generation(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / 'tn-standalone'
@@ -764,7 +699,7 @@ class UtbProfile(unittest.TestCase):
                                      '--captcha-sitekey', 'fixture', '--captcha-secret-file', str(out / 'secret')],
                                     capture_output=True, text=True, timeout=15)
             self.assertEqual(result.returncode, 2, result.stderr)
-            self.assertIn('revision 5 requires --vr-pos for standing consent', result.stderr)
+            self.assertIn('ambiguous option: --pos', result.stderr)
             self.assertFalse(out.exists())
 
     def test_reset_retains_revision5_and_refuses_an_older_binary_before_teardown(self):
@@ -953,8 +888,6 @@ class UtbProfile(unittest.TestCase):
                 if '--governed-genesis' in call:
                     self.assertIn('--vr-pos --utb', call)
                     self.assertNotIn('--no-utb', call)
-                elif '--pos ' in call:
-                    self.assertIn('--no-utb', call, wf)
                 else:
                     self.assertIn('--utb', call, wf)
                     self.assertNotIn('--no-utb', call, wf)
@@ -976,7 +909,7 @@ class UtbProfile(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out=Path(tmp)/'tn-fixture';out.mkdir()
             roots,evms=['r%d'%i for i in range(4)],['e%d'%i for i in range(4)]
-            cfg=generate.topology(out,4,{'root':roots,'evm':evms},self.images,'captcha',(),30000000,False,'127.0.0.1',self.PIN,'upstream',network_id=17)
+            cfg=generate.topology(out,4,{'root':roots,'evm':evms},self.images,'captcha',(),30000000,'127.0.0.1',self.PIN,'upstream',network_id=17)
         agg=cfg['services']['aggregator']
         env=agg['environment']
         self.assertEqual((env['UTB_BUNDLE_FILE'],env['UTB_GENESIS_ID'],env['UTB_EXPECTED_NETWORK']),('/network/utb-bundle.cbor',self.PIN,'17'))
@@ -992,7 +925,7 @@ class UtbProfile(unittest.TestCase):
         persistent volume of the package, the shipped bundle is only ever mounted read-only, and exactly one service reads UTB_BUNDLE_FILE."""
         with tempfile.TemporaryDirectory() as tmp:
             out=Path(tmp)/'tn-fixture';out.mkdir()
-            cfg=generate.topology(out,4,{'root':['r%d'%i for i in range(4)],'evm':['e%d'%i for i in range(4)]},self.images,'captcha',(),30000000,False,'127.0.0.1',self.PIN,'upstream')
+            cfg=generate.topology(out,4,{'root':['r%d'%i for i in range(4)],'evm':['e%d'%i for i in range(4)]},self.images,'captcha',(),30000000,'127.0.0.1',self.PIN,'upstream')
         svc=cfg['services']
         self.assertIn('./mongo:/data/db',svc['mongo']['volumes'],'the tail survives a recreated aggregator')
         from urllib.parse import urlparse
@@ -1181,28 +1114,6 @@ class ReadAfterReceipt(unittest.TestCase):
         self.assertEqual(r.ureth.call_args_list, [unittest.mock.call(1, 'eth_getBlockByNumber', ['0x8', False]),
                                                 unittest.mock.call(1, 'eth_getTransactionCount', ['sender', '0x8'])])
 
-    def test_election_bond_uses_the_validator_that_has_the_funding_block(self):
-        import rehearse
-        r = self.r
-        r.evidence = r.gen
-        (r.gen / 'network/pos-deployment.json').write_text(json.dumps(dict(custody='custody', election='election')))
-        (r.gen / 'network/pos-plan.json').write_text(json.dumps(dict(identities=[dict(owner='owner', stakingId=2)])))
-        r.view_text = Mock(side_effect=['0x' + '00' * 32, '0x1', '[(1)]'])
-        r.view = Mock(return_value=[1])
-        r.result_state = Mock(return_value=rehearse.RESULT_RESERVED)
-        r.balance = Mock(return_value=0)
-        r.funder_send = Mock(return_value=self.receipt)
-        r.cast_run = Mock(side_effect=lambda cmd, *args: '0xdata' if cmd == 'calldata' else '0x12345678')
-        r.rpc = Mock(side_effect=AssertionError('the gateway may serve stale state'))
-        r.inner_reply = Mock(side_effect=[{'result': None}, {'result': {'hash': '0xabc'}}, {'error': {'data': '0x12345678'}}])
-        with patch('rehearse.time.sleep'):
-            r.pos_election()
-        r.funder_send.assert_called_once_with('owner', 10 ** 18)
-        block = unittest.mock.call('http://ureth1:8545', 'eth_getBlockByNumber', ['0x8', False])
-        bond = {'from': 'owner', 'to': 'custody', 'value': '0x1', 'data': '0xdata'}
-        self.assertEqual(r.inner_reply.call_args_list, [block, block, unittest.mock.call('http://ureth1:8545', 'eth_call', [bond, '0x8'])])
-
-
 class Aggregator(unittest.TestCase):
     def test_height_reply_for_released_java_clients(self):
         import importlib.util
@@ -1273,6 +1184,13 @@ class GovernedRemoval(unittest.TestCase):
                 patch.object(self.stage.checkpoint_live_gate, 'require_private_gateway') as guard:
             self.stage.require_profile(self.r)
             guard.assert_called_once_with(self.r.gen, self.r)
+            self.r.gen = Path('/srv/testnet/tn-regen13-rehearsal-pos-31415')
+            with self.assertRaises(ValueError):
+                self.stage.require_profile(self.r)
+            with patch.object(handoff_ops, 'compose_project', return_value=self.r.gen.name):
+                self.stage.require_profile(self.r)
+                guard.assert_called_with(self.r.gen, self.r)
+            self.r.gen = Path('/srv/tn-rehearsal-pos')
             self.r.manifest['pos']['cadence_seconds'] = 60
             with self.assertRaises(ValueError):
                 self.stage.run(self.r)
@@ -1347,7 +1265,7 @@ class GovernedRaise(unittest.TestCase):
         import rehearse
         workflow = (generate.REPO / '.github/workflows/testnet-rehearsal.yml').read_text()
         self.assertTrue(callable(rehearse.Rehearsal.governed_raise))
-        self.assertIn('["pos","governed","raise","join"]', workflow)
+        self.assertIn('profile: [governed, raise, join]', workflow)
         self.assertIn('--stages up,governed-raise\n', workflow)
         for name, key in (('ROUNDS', 'rounds'), ('SECONDS_UC', 'ucSeconds')):
             self.assertIn(f"{name}: ${{{{ matrix.profile == 'governed' && '{stage.CADENCE[key]}' || '{stage.RAISE_CADENCE[key]}' }}}}", workflow)
@@ -1391,9 +1309,9 @@ class GovernedRaiseBoundary(unittest.TestCase):
                 rec.status.side_effect = [report(bond, bond, 10), report(new, bond, 10), report(new, bond, 10, held),
                                           report(new, principal, 11, held, acknowledged), report(new, new, 11)]
                 rec.cli.side_effect = [Mock(stdout='dry run: nothing sent', stderr=''), Mock(stdout='sent: 0x1', stderr='')]
-                with patch.object(stage, 'require_profile'), patch.object(stage, 'quality', return_value=q), \
+                with patch.object(stage, 'require_profile'), patch.object(stage, 'fund_rewards'), patch.object(stage, 'quality', return_value=q), \
                      patch.object(stage.vr_genesis, 'genesis_plan', return_value=plan), \
-                     patch.object(stage.vr_recover, 'Recovery', return_value=rec), patch.object(stage.vr_recover, 'authority_dir'), \
+                     patch.object(stage.vr_recover, 'Recovery', return_value=rec), patch.object(stage.vr_recover, 'authority_dir', return_value=Path(work)), patch.object(stage.os, 'link'), \
                      patch.object(stage.vr_recover, 'genesis_identity', side_effect=lambda _gen, i: (i, 'payee', f'root{i}', f'evm{i}')):
                     with self.assertRaisesRegex(AssertionError, 'before the epoch boundary'):
                         stage.raise_stake(r)
@@ -1454,42 +1372,20 @@ class ProofOfStake(unittest.TestCase):
             with self.assertRaisesRegex(rehearse.Failure, '8 genesis members'):
                 r.pos_smoke()
 
-    def test_the_assignment_id_is_read_from_the_single_line_the_tool_prints(self):
-        self.assertEqual(pos.assignment_id('x\ngenesis assignment id '+self.ID1+'\n'),self.ID1)
-        for bad in ('','genesis assignment id 0x12\n','genesis assignment id %s\ngenesis assignment id %s\n'%(self.ID1,self.ID2)):
-            with self.assertRaises(pos.PosError): pos.assignment_id(bad)
-    def test_the_pos_accounts_never_overwrite_the_funding(self):
-        g={'alloc':{'ABCD':{'balance':'0x1'}}}
-        self.assertEqual(pos.merge_alloc(g,{'0x1234':{'code':'0x00'}})['alloc']['0x1234'],{'code':'0x00'})
-        for clash in ('0xabcd','0xABCD','abcd'):
-            with self.assertRaises(pos.PosError): pos.merge_alloc({'alloc':{'ABCD':{}}},{clash:{}})
-    def test_the_deployment_file_and_profile_flags_follow_the_contracts_deployment(self):
-        d={'networkWord':'0xaa','chainId':31337,'custody':'0xc','custodyCodeHash':'0xch','election':'0xe','electionCodeHash':'0xeh','rewardPool':'0xrp','rewardPoolCodeHash':'0xrph'}
-        self.assertEqual(pos.deployment_of(d,{'runtimeHash':'0xrh'}),{'networkWord':'0xaa','chainId':'31337','custody':'0xc','custodyCodeHash':'0xch',
-            'registry':pos.REGISTRY,'registryCodeHash':'0xrh','election':'0xe','electionCodeHash':'0xeh','rewardPool':'0xrp','rewardPoolCodeHash':'0xrph'})
-        args=pos.profile_args(d,{'election':'/m.json','hook':'/h.jsonl'})
-        self.assertEqual((args[args.index('--records-custody')+1],args[args.index('--election')+1],args[args.index('--elect-caps')+1]),('0xc','0xe','16,1,6'))
-        self.assertEqual((args[args.index('--elect-measurement')+1],args[args.index('--hook-measurement')+1]),('/m.json','/h.jsonl'))
-    def test_the_deployment_file_carries_exactly_the_fields_the_pinned_roots_and_relayer_read(self):
-        # the pinned roots refuse unknown fields and the relayer's loadRewardPool needs the pool pair: the generated keys are the deployment struct's json keys
-        go=(generate.REPO/'cli/ubft/cmd/pos_deployment.go').read_text()
-        struct=go[go.index('type posDeploymentFile struct'):]
-        keys=set(re.findall(r'`json:"(\w+)(?:,omitempty)?"`',struct[:struct.index('\n}')]))
-        d={'networkWord':'0xaa','chainId':31337,'custody':'0xc','custodyCodeHash':'0xch','election':'0xe','electionCodeHash':'0xeh','rewardPool':'0xrp','rewardPoolCodeHash':'0xrph'}
-        self.assertEqual(set(pos.deployment_of(d,{'runtimeHash':'0xrh'})),keys)
     def test_the_rehearsal_stages_are_methods_and_the_workflow_runs_it(self):
         import rehearse
         for name,method in rehearse.STAGES: self.assertTrue(callable(getattr(rehearse.Rehearsal,method)),name)
         self.assertIn('deploy/testnet/rehearse.py',(generate.REPO/'.github/workflows/testnet-rehearsal.yml').read_text())
-    def test_the_pos_stages_are_methods_the_workflow_runs_and_the_default_list_excludes_them(self):
+    def test_the_pos_stages_are_methods_and_the_default_list_excludes_them(self):
         import rehearse
         workflow=(generate.REPO/'.github/workflows/testnet-rehearsal.yml').read_text()
         for name,method in rehearse.POS_STAGES:
             self.assertTrue(callable(getattr(rehearse.Rehearsal,method)),name)
-            self.assertIn(name,workflow)
             self.assertNotIn(name,[n for n,_ in rehearse.STAGES])   # the PoA generation has no registry: the default run must not name them
         self.assertIn('--pos-contracts pinned-contracts',workflow)
-        self.assertIn('ref: ${{ steps.pins.outputs.contracts }}',workflow)
+        self.assertNotIn('contracts', generate.PINS)
+        self.assertNotIn('rehearse-join:', workflow)
+        self.assertIn('ref: ${{ steps.pins.outputs.vr_contracts }}',workflow)
     def test_every_pos_stage_attached_from_another_module_is_in_the_stage_list(self):
         # a merge once dropped ('pos-resources', ...) from POS_STAGES while the method stayed attached: the stage silently could not be named (#853)
         import rehearse
@@ -1530,13 +1426,6 @@ class ProofOfStake(unittest.TestCase):
             with self.assertRaises(rehearse.Failure):
                 Fake().pod_restart(rotated=rotated)
             self.assertEqual([x for what,x in waits if 'mines it' in what],[rehearse.MINE_SECONDS_ROTATED if rotated else rehearse.MINE_SECONDS])
-        seen=[]
-        class Pos(Fake):
-            def root_epoch(self,i,t): return 2
-            def pod_restart(self,rotated=False): seen.append(rotated); raise rehearse.Failure('stop here')
-            gen=Path(tempfile.mkdtemp())
-        with patch('rehearse.handoff_ops.DockerTransport',lambda gen: None), self.assertRaises(rehearse.Failure): Pos().pos_restart()
-        self.assertEqual(seen,[True])
     def test_the_restart_latency_is_recorded_on_the_passing_path_and_the_note_is_only_for_the_rotated_limit(self):
         import rehearse
         said=[]
@@ -1657,35 +1546,6 @@ class ProofOfStake(unittest.TestCase):
             ('eth_sendRawTransaction', ['0xraw']),
         ])
 
-    def test_the_next_result_is_any_open_result_but_the_last_handoffs(self):
-        import rehearse
-        done,other,zero='0x'+'aa'*32,'0x'+'bb'*32,'0x'+'00'*32
-        self.assertEqual(rehearse.next_open_result(other,done),other,'also when it was already open as the stage started')
-        self.assertIsNone(rehearse.next_open_result(done,done))
-        self.assertIsNone(rehearse.next_open_result(zero,done))
-    def handoff_2_fake(self,state,open_result='0x'+'bb'*32):
-        import rehearse
-        gen=Path(tempfile.mkdtemp()); (gen/'network'/'handoff').mkdir(parents=True)
-        (gen/'network'/'pos-deployment.json').write_text(json.dumps({'election':'0xe','custody':'0xc'}))
-        (gen/'network'/'handoff'/'result-epoch-2.txt').write_text('0x'+'aa'*32+'\n')
-        class Fake(rehearse.Rehearsal):
-            def __init__(self): self.n,self.gen,self.target=1,gen,2
-            def say(self,m): pass
-            def expect(self,ok,what,detail=''):
-                if not ok: raise rehearse.Failure(what+' '+detail)
-            def root_epoch(self,i,transport=None): return 2
-            def view_text(self,*a): return open_result
-            def view(self,*a): return [0]
-            def wait(self,what,probe,seconds): return probe()
-            def cast_run(self,*a): return '0xdata'
-            def call(self,*a,**k): return '0x'+f'{state:064x}'
-            def pos_proposal(self): raise rehearse.Failure('reached the proposal')
-        return Fake()
-    def test_the_second_handoff_needs_the_first_result_acknowledged(self):
-        import rehearse
-        with patch('rehearse.handoff_ops.DockerTransport'):
-            with self.assertRaisesRegex(rehearse.Failure,'reached the proposal'): self.handoff_2_fake(rehearse.RESULT_ACKNOWLEDGED).pos_handoff_2()
-            with self.assertRaisesRegex(rehearse.Failure,'is Acknowledged'): self.handoff_2_fake(5).pos_handoff_2()   # Closed also clears openResult
     def test_the_rotated_stop_window_is_kept_redacted_and_fails_closed(self):
         import rehearse
         gen=self._secret_generation()
@@ -1804,46 +1664,9 @@ class ProofOfStake(unittest.TestCase):
         self.assertIn('hunter2-faucet-password',rehearse.known_secrets(restored))
         shutil.rmtree(original)
         with self.assertRaises(rehearse.SecretScanError): rehearse.known_secrets(restored)
-    def test_the_join_profile_runs_the_heavy_joiner_before_the_slow_restart(self):
-        import rehearse
-        text=(Path(__file__).resolve().parents[2]/'.github'/'workflows'/'testnet-rehearsal.yml').read_text()
-        wanted=re.search(r'"(?:\$\{JOIN_STAGES:-)?(up,[^"}]*pos-join-heavy[^"}]*)\}?"',text).group(1).split(',')   # the default list; JOIN_STAGES overrides it (#905)
-        runs=[name for name,_ in rehearse.STAGES+rehearse.POS_STAGES if name in wanted]   # main() walks these and uses --stages only as a filter
-        self.assertEqual(set(runs),set(wanted),'a stage the workflow names does not exist')
-        self.assertLess(runs.index('pos-join-heavy'),runs.index('pos-restart'),'pos-restart can outlast the election cadence, and the open attempt never sees the heavy joiner')
-    def test_the_restore_abort_pattern_matches_compose_log_lines(self):
-        """#905: `compose logs --timestamps` prefixes a line with the service and the time, so a panic is not at the start of the line."""
-        import rehearse
-        hit=rehearse.Rehearsal.ABORT_LINES
-        for line in ('shard5-1  | 2026-11-08T13:57:36.388735271Z panic: runtime error: index out of range',
-                     'shard5-1  | 2026-11-08T13:57:36.388735271Z runtime/cgo: pthread_create failed: Resource temporarily unavailable',
-                     'shard5-1  | 2026-11-08T13:57:36.390850679Z SIGABRT: abort', 'shard5-1  | fatal error: all goroutines are asleep', 'panic: boom'):
-            self.assertTrue(hit.search(line),line)
-        for line in ('shard5-1  | 2026-11-08T13:57:36Z goroutine 1 [running]:', 'shard5-1  | Error: restore requires a fresh BFT data directory: /state/execution-journal.db already exists'):
-            self.assertFalse(hit.search(line),line)
-    def test_a_restore_keeps_the_whole_log_redacted(self):
-        import rehearse
-        gen=self._secret_generation()
-        whole='fatal error: the first line of the crash\nt2 hunter2-faucet-password\n'
-        class Fake(rehearse.Rehearsal):
-            def __init__(self,up): self.gen,self.dir,self.up=gen,Path(tempfile.mkdtemp()),up
-            def evh(self): return self.dir
-            def say(self,m): pass
-            def expect(self,ok,what,detail=''):
-                if not ok: raise rehearse.Failure(what)
-            def compose(self,*a,**k):
-                if a[0]=='ps': return 'shard5' if self.up else 'shard1'
-                return 'the last lines' if '--tail' in a else whole
-        with patch('rehearse.time.sleep'):
-            r=Fake(False)
-            with self.assertRaisesRegex(rehearse.Failure,'runs as a restore'): r.expect_restore_running(5)
-            out=(r.dir/'joiner-shard-5-restore-whole.log').read_text()
-            self.assertIn('the first line of the crash',out); self.assertNotIn('hunter2',out)
-            r=Fake(True); r.expect_restore_running(5)
-            self.assertIn('the first line of the crash',(r.dir/'joiner-shard-5-restore-whole.log').read_text(),'a restart loop can read as running at the look')
     def test_every_log_of_a_service_is_kept_redacted(self):
         here=Path(__file__).resolve().parent
-        for name in ('rehearse.py','pos_crash.py','pos_join.py'):
+        for name in ('rehearse.py','governed_rehearsal.py','governed_join.py'):
             for n,line in enumerate((here/name).read_text().splitlines(),1):
                 if 'head + body' in line: continue   # capture_restart_window, which has redacted it
                 self.assertFalse(re.search(r"\.log'?\)\.write_text\(",line),f'{name}:{n} writes a log raw: {line.strip()}')
@@ -2044,273 +1867,13 @@ class ProofOfStake(unittest.TestCase):
         real=generate.subprocess.run
         generate.subprocess.run=lambda *a,**k: Done()
         try:
-            reg=pos.REGISTRY.lower().removeprefix('0x')
+            reg='0xff00000000000000000000000000000000000002'.lower().removeprefix('0x')
             word='0x'+'01'*32
-            self.assertEqual(generate.genesis_commitment({'alloc':{pos.REGISTRY:{'storage':{slot.upper().replace('0X','0x'):word}}}}),word)
+            self.assertEqual(generate.genesis_commitment({'alloc':{'0xff00000000000000000000000000000000000002':{'storage':{slot.upper().replace('0X','0x'):word}}}}),word)
             self.assertEqual(generate.genesis_commitment({'alloc':{reg:{'storage':{slot:'0x5'}}}}),'0x'+'00'*31+'05')
             for bad in ({}, {slot:'0x0'}):
                 with self.assertRaises(ValueError): generate.genesis_commitment({'alloc':{reg:{'storage':bad}}})
         finally: generate.subprocess.run=real
-    def test_the_shadow_profile_has_the_hook_and_no_election(self):
-        d={'custody':'0xc','election':'0xe'}
-        args=pos.profile_args(d,{'election':'/m.json','hook':'/h.jsonl'},shadow=True)
-        self.assertNotIn('--election',args);self.assertNotIn('--elect-measurement',args)
-        self.assertEqual((args[args.index('--records-custody')+1],args[args.index('--hook-measurement')+1],args[args.index('--elect-caps')+1]),('0xc','/h.jsonl','16,1,6'))
-        full=pos.profile_args(d,{'election':'/m.json','hook':'/h.jsonl'})
-        self.assertEqual(sorted(set(full)-set(args)),sorted(['--election','--elect-measurement','0xe','/m.json']))
-    def test_the_rehearsal_trust_base_carries_the_elected_weights(self):
-        """The rehearsal's own handoff stages (#1505): next_trust_base reads the result's frozen weights and passes them as --root-weights, so a weighted
-        election becomes a weighted successor trust base (the candidate and the shard configuration carry the same weights)."""
-        import rehearse
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            class Fake:
-                gen, evidence, n, target, calls, joiners = root / 'gen', root / 'ev', 4, 2, [], set()
-                network_id = rehearse.Rehearsal.network_id
-                previous_trust_base = rehearse.Rehearsal.previous_trust_base
-
-                def view_text(self, *args):
-                    return '[(1, 1, 1, 1, 0xaa), (2, 1, 1, 1, 0xbb), (3, 1, 1, 1, 0xcc), (4, 1, 2, 2, 0xdd)]'
-                def expect(self, cond, what, detail=''):
-                    assert cond, f'{what}: {detail}'
-                def host_ubft(self, *args):
-                    self.calls.append(args)
-                    return ''
-            Fake.elected_weights, Fake.next_trust_base = rehearse.Rehearsal.elected_weights, rehearse.Rehearsal.next_trust_base
-            fake = Fake()
-            (fake.gen / 'network').mkdir(parents=True)
-            (fake.gen / 'network' / 'trust-base.json').write_text(json.dumps({'networkId': 17}))
-            (fake.gen / 'network' / 'pos-deployment.json').write_text(json.dumps({'election': '0xe', 'custody': '0xc'}))
-            (fake.gen / 'network' / 'pos-plan.json').write_text(json.dumps({'identities': [{'stakingId': i} for i in (1, 2, 3, 4)]}))
-            fake.evidence.mkdir()
-            fake.next_trust_base('result')
-            generate_call = [c for c in fake.calls if c[:2] == ('trust-base', 'generate')][0]
-            self.assertEqual(generate_call[generate_call.index('--network-id') + 1], 17)
-            self.assertEqual(generate_call[generate_call.index('--root-weights') + 1], '1,1,1,2')
-            self.assertEqual(fake.elected_weights('result'), {1: 1, 2: 1, 3: 1, 4: 2})
-    def test_a_higher_lots_cap_must_name_the_hook_reservation_its_measurement_admits(self):
-        """At (16,2,6) the cold recovery record measures 2,897,998 gas (script/measure-hook-gas.sh), so the package's 3,500,000 is below the 25% margin
-        (3,622,498): a --pos-lots above 1 generation must name its own reservation instead of silently keeping the pin."""
-        d = {'custody': '0xc', 'election': '0xe'}
-        args = pos.profile_args(d, {'election': '/m.json', 'hook': '/h.jsonl'}, caps=(16, 2, 6), hook_record_gas=3_700_000)
-        self.assertEqual(args[args.index('--hook-record-gas') + 1], '3700000')
-        default = pos.profile_args(d, {'election': '/m.json', 'hook': '/h.jsonl'})
-        self.assertEqual(default[default.index('--hook-record-gas') + 1], str(pos.HOOK_RECORD_GAS))
-        base = [sys.executable, str(Path(__file__).parent / 'generate.py'), '--out', '/nonexistent/tn-x', '--validators', '4', '--ubft', 'x', '--keygen', 'x',
-                '--b1genesis', 'x', '--images', 'x', '--captcha-sitekey', 'a', '--captcha-secret-file', 'x', '--first-generation', '--pos', '--pos-contracts', 'x']
-        done = subprocess.run([*base, '--pos-lots', '2'], text=True, capture_output=True)
-        self.assertEqual(done.returncode, 2)
-        self.assertIn('measure script/measure-hook-gas.sh', done.stderr)
-        done = subprocess.run([*base, '--hook-record-gas', '3700000'], text=True, capture_output=True)
-        self.assertNotIn('measure script/measure-hook-gas.sh', done.stderr)
-    def test_the_rehearsal_lots_change_the_caps_the_measurement_is_taken_at(self):
-        """--pos-lots (rehearsal only) raises lMax: the profile's caps follow it, so b1-profile's AtCaps check is taken at the same caps. The package's own
-        caps stay (16,1,6) and the genesis-weight rule stays unit: unequal weights are elected, never a genesis."""
-        d={'custody':'0xc','election':'0xe'}
-        args=pos.profile_args(d,{'election':'/m.json','hook':'/h.jsonl'},caps=(16,2,6))
-        self.assertEqual(args[args.index('--elect-caps')+1],'16,2,6')
-        self.assertEqual(pos.CAPS,(16,1,6))
-        with tempfile.TemporaryDirectory() as tmp:
-            g=pos.Genesis(Path(tmp)/'w','x','x',Path(tmp),'tn-x',31337,(1,2),caps=(16,2,6))
-            self.assertEqual(g.caps,(16,2,6))
-    def test_pos_lots_needs_pos_and_stays_in_the_contracts_ceiling(self):
-        base=[sys.executable,str(Path(__file__).parent/'generate.py'),'--out','/nonexistent/tn-x','--validators','4','--ubft','x','--keygen','x','--b1genesis','x',
-              '--images','x','--captcha-sitekey','a','--captcha-secret-file','x','--first-generation']
-        done=subprocess.run([*base,'--pos-lots','2'],text=True,capture_output=True)
-        self.assertEqual(done.returncode,2);self.assertIn('--pos-lots needs --pos',done.stderr)
-        done=subprocess.run([*base,'--pos','--pos-contracts','x','--pos-lots','9'],text=True,capture_output=True)
-        self.assertEqual(done.returncode,2);self.assertIn('--pos-lots must be 1..8',done.stderr)
-    def test_the_caps_are_covered_by_the_per_record_reservation(self):
-        # Hosted CI reported 3,174,198 after margin for the cold RecoveryAck at the legacy caps.
-        self.assertEqual(pos.CAPS,(16,1,6))
-        self.assertLessEqual(3_174_198,pos.HOOK_RECORD_GAS)
-        self.assertGreater(3_629_888*125//100,pos.HOOK_RECORD_GAS)
-    def test_pos_refuses_more_validators_than_the_caps_cover_before_any_key(self):
-        done=subprocess.run([sys.executable,str(Path(__file__).parent/'generate.py'),'--out','/nonexistent/tn-x','--validators',str(pos.CAPS[2]+1),'--ubft','x','--keygen','x','--b1genesis','x',
-            '--images','x','--captcha-sitekey','a','--captcha-secret-file','x','--first-generation','--pos','--pos-contracts','x'],text=True,capture_output=True)
-        self.assertEqual(done.returncode,2);self.assertIn('cover at most %d genesis identities'%pos.CAPS[2],done.stderr)
-    def test_genesis_weights_default_to_one_and_nothing_else_is_buildable(self):
-        self.assertEqual(pos.genesis_weights(4),[1,1,1,1]);self.assertEqual(pos.genesis_weights(3,['1','1','1']),[1,1,1])
-        for bad,why in ((['1','1'],'one per identity'),(['0','1','1'],'positive'),(['2','1','1'],'stake == 1'),(['1','1','4'],'elected by a handoff')):
-            with self.assertRaises(pos.PosError) as e: pos.genesis_weights(3,bad)
-            self.assertIn(why,str(e.exception))
-    def test_the_plan_carries_one_weight_per_identity_in_the_trust_base_order(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp=Path(tmp);(tmp/'tb.json').write_text(json.dumps({'rootNodes':[{'nodeId':'r%d'%i,'sigKey':'0x0%d'%i} for i in (1,2,3)]}))
-            (tmp/'c.json').write_text(json.dumps({'validators':[{'nodeId':'e%d'%i,'sigKey':'0x1%d'%i} for i in (1,2,3)]}))
-            script=Path(__file__).resolve().parents[2]/'scripts/p85-genesis-plan.py'
-            plan=lambda units:subprocess.run([sys.executable,str(script),str(tmp/'tb.json'),str(tmp/'c.json'),'100',units],text=True,capture_output=True)
-            self.assertEqual([r['bondUnits'] for r in json.loads(plan('1').stdout)['identities']],[1,1,1])          # the lane's single number
-            self.assertEqual([r['bondUnits'] for r in json.loads(plan('1,2,4').stdout)['identities']],[1,2,4])
-            self.assertNotEqual(plan('1,2').returncode,0)
-    def test_the_topology_runs_the_roots_on_the_pos_flags_and_not_the_poa_records(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            out=Path(tmp)/'tn-fixture';out.mkdir()
-            images={k:'sha256:'+'a'*64 for k in ['node','rpc','guard','signer']}
-            ids={'root':['r%d'%i for i in range(3)],'evm':['e%d'%i for i in range(3)]}
-            for with_pos in (False,True):
-                cfg=generate.topology(out,3,ids,images,'captcha',(),30000000,with_pos)
-                for i in (1,2,3):
-                    root=cfg['services']['root%d'%i]['entrypoint']
-                    self.assertIn('--q3-lane',root);self.assertIn('--b1-registry',root);self.assertIn('--profile-3',root)
-                    if with_pos:
-                        self.assertEqual(root[root.index('--pos-deployment')+1],'/network/pos-deployment.json')
-                        self.assertEqual(root[root.index('--pos-genesis-identities')+1],'/network/pos-genesis-identities.json')
-                        self.assertEqual(root[root.index('--pos-evm-rpc')+1],'http://ureth%d:8545'%i)
-                        self.assertNotIn('--genesis-identities',root)
-                    else:
-                        self.assertNotIn('--pos-deployment',root);self.assertIn('--genesis-identities',root)
-    def test_the_contracts_checkout_must_be_clean_at_the_pin(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            repo=Path(tmp)/'contracts';(repo/'script').mkdir(parents=True);(repo/'script/p85-genesis.sh').write_text('#!/bin/sh\n')
-            git=lambda *a:subprocess.run(['git','-C',str(repo),*a],check=True,capture_output=True,text=True)
-            git('init','-q');git('-c','user.name=t','-c','user.email=t@t','add','-A');git('-c','user.name=t','-c','user.email=t@t','commit','-qm','x')
-            head=git('rev-parse','HEAD').stdout.strip()
-            genesis=pos.Genesis(Path(tmp)/'work','ubft',repo,generate.REPO,'tn-x',1,(1,2))
-            with patch('pos.shutil.which',return_value='/bin/forge'):
-                genesis.check_tools(head)
-                with self.assertRaisesRegex(pos.PosError,'pinned commit'): genesis.check_tools('0'*40)
-                (repo/'script/dirty').write_text('x')
-                with self.assertRaisesRegex(pos.PosError,'modified'): genesis.check_tools(head)
-            with patch('pos.shutil.which',return_value=None):
-                with self.assertRaisesRegex(pos.PosError,'forge'): genesis.check_tools(head)
-            with patch('pos.shutil.which',side_effect=lambda t:'/bin/forge' if t=='forge' else None):
-                with self.assertRaisesRegex(pos.PosError,'cast'): genesis.check_tools(head)
-    def test_the_genesis_is_prepared_again_from_the_full_configuration_when_the_ids_differ(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            genesis=pos.Genesis(Path(tmp)/'work','ubft',tmp,generate.REPO,'tn-x',1,(1,2))
-            calls=[]
-            def run(*args,**kw):
-                class R: stderr='genesis assignment id '+self.ID2
-                return R
-            def prepare(conf,provisional):
-                calls.append((str(conf),provisional));genesis.assignment=self.ID2;return genesis.assignment
-            genesis.assignment=genesis.first=self.ID1;genesis.trust_base=Path('tb')
-            with patch.object(genesis,'_run',side_effect=run),patch.object(genesis,'prepare',side_effect=prepare):
-                self.assertEqual(genesis.reconcile('full.json'),self.ID2)
-            self.assertEqual(calls,[('full.json',False)])
-            genesis.assignment=self.ID2;calls.clear()
-            with patch.object(genesis,'_run',side_effect=run),patch.object(genesis,'prepare',side_effect=prepare):
-                genesis.reconcile('full.json')
-            self.assertEqual(calls,[],'an id that already is the full configuration\'s is not prepared again')
-            genesis.assignment=self.ID1
-            with patch.object(genesis,'_run',side_effect=run),patch.object(genesis,'prepare',side_effect=lambda c,provisional:setattr(genesis,'assignment',self.ID1)):
-                with self.assertRaisesRegex(pos.PosError,'carries'): genesis.reconcile('full.json')
-    def test_verify_refuses_a_changed_full_configuration_and_an_unconfirmed_id(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            a,b=Path(tmp)/'a.json',Path(tmp)/'b.json';a.write_text('1');b.write_text('2')
-            genesis=pos.Genesis(Path(tmp)/'work','ubft',tmp,generate.REPO,'tn-x',1,(1,2));genesis.assignment=self.ID1;genesis.trust_base=Path('tb')
-            class R: stderr="genesis assignment %s is the full shard configuration's\n"%self.ID1
-            with patch.object(genesis,'_run',return_value=R):
-                with self.assertRaisesRegex(pos.PosError,'changed after'): genesis.verify(a,b)
-                self.assertEqual(genesis.verify(a,a),self.ID1)
-            class Other: stderr="genesis assignment %s is the full shard configuration's\n"%self.ID2
-            with patch.object(genesis,'_run',return_value=Other):
-                with self.assertRaisesRegex(pos.PosError,'did not confirm'): genesis.verify(a,a)
-
-    def test_a_second_contracts_genesis_that_deploys_elsewhere_is_refused(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            genesis=pos.Genesis(Path(tmp)/'work','ubft',tmp,generate.REPO,'tn-x',1,(1,2));genesis.trust_base=Path('tb')
-            deployed={'custody':'0xc','custodyCodeHash':'0x1','election':'0xe','electionCodeHash':'0x2','assignmentId':self.ID1}
-            def run(*args,**kw):
-                class R: stderr='genesis assignment id '+self.ID1;stdout='{}'
-                if 'utb-manifest' in map(str,args): R.stdout='x\nroot genesis id  0x'+'ab'*32+'\nroot network id  5\nutb genesis id    0x00\n'
-                if str(args[0]).endswith('p85-genesis.sh'):
-                    (genesis.dir/'genesis').mkdir(exist_ok=True);(genesis.dir/'genesis/deployment.json').write_text(json.dumps(deployed))
-                return R
-            with patch.object(genesis,'_run',side_effect=run):
-                genesis.prepare('base.json',provisional=True)
-                deployed['assignmentId']=self.ID2;deployed['manifestHash']='0x9'   # the id and the manifest hash over it may differ
-                genesis.prepare('full.json',provisional=False)
-                deployed['custody']='0xd'                  # an address may not
-                with self.assertRaisesRegex(pos.PosError,'custody'): genesis.prepare('full.json',provisional=False)
-    def test_the_root_identity_reaches_the_contracts_genesis_and_is_never_guessed(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            genesis=pos.Genesis(Path(tmp)/'work','ubft',tmp,generate.REPO,'tn-x',1,(1,2));genesis.trust_base=Path('tb')
-            (Path(tmp)/'script').mkdir();(Path(tmp)/'script/P85Genesis.s.sol').write_text('vm.envBytes32("P85_ROOT_GENESIS")')
-            envs=[]
-            def run(*args,**kw):
-                class R: stderr='genesis assignment id '+self.ID1;stdout='{}'
-                if 'utb-manifest' in map(str,args): R.stdout='root genesis id  0x'+'ab'*32+'\nroot network id  5\n'
-                if str(args[0]).endswith('p85-genesis.sh'):
-                    envs.append(kw['env']);(genesis.dir/'genesis').mkdir(exist_ok=True)
-                    (genesis.dir/'genesis/deployment.json').write_text(json.dumps({'custody':'0xc','custodyCodeHash':'0x1','election':'0xe','electionCodeHash':'0x2','assignmentId':self.ID1}))
-                return R
-            with patch.object(genesis,'_run',side_effect=run):
-                genesis.prepare('base.json',provisional=True)
-            self.assertEqual((envs[0]['P85_ROOT_NETWORK'],envs[0]['P85_ROOT_GENESIS']),('5','0x'+'ab'*32))
-            for out in ('root genesis id  0x'+'ab'*32+'\n','root genesis id  0x12\nroot network id  5\n','root genesis id  0x'+'ab'*32+'\nroot network id  0\n'):
-                bad=pos.Genesis(Path(tmp)/('w'+str(hash(out))),'ubft',tmp,generate.REPO,'tn-x',1,(1,2));bad.trust_base=Path('tb')
-                class R: stdout=out;stderr=''
-                with patch.object(bad,'_run',return_value=R):
-                    with self.assertRaisesRegex(pos.PosError,'no root network id'): bad.root_identity()
-    def test_an_older_contracts_checkout_gets_no_root_identity_and_the_manifest_tool_is_not_asked(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            genesis=pos.Genesis(Path(tmp)/'work','ubft',tmp,generate.REPO,'tn-x',1,(1,2));genesis.trust_base=Path('tb')
-            (Path(tmp)/'script').mkdir();(Path(tmp)/'script/P85Genesis.s.sol').write_text('vm.envBytes32("P85_NETWORK_WORD")')
-            self.assertFalse(genesis.contracts_take_root_identity())
-            seen=[]
-            def run(*args,**kw):
-                class R: stderr='genesis assignment id '+self.ID1;stdout='{}'
-                seen.append((list(map(str,args)),kw.get('env')))
-                if str(args[0]).endswith('p85-genesis.sh'):
-                    (genesis.dir/'genesis').mkdir(exist_ok=True)
-                    (genesis.dir/'genesis/deployment.json').write_text(json.dumps({'custody':'0xc','custodyCodeHash':'0x1','election':'0xe','electionCodeHash':'0x2','assignmentId':self.ID1}))
-                return R
-            with patch.object(genesis,'_run',side_effect=run):
-                genesis.prepare('base.json',provisional=True)
-            self.assertFalse(any('utb-manifest' in a for a,_ in seen))
-            genv=[e for a,e in seen if a[0].endswith('p85-genesis.sh')][0]
-            self.assertNotIn('P85_ROOT_GENESIS',genv)
-            (Path(tmp)/'script/P85Genesis.s.sol').write_text('P85_ROOT_GENESIS')
-            self.assertTrue(genesis.contracts_take_root_identity())
-    def test_the_owner_keys_replace_the_hash_derived_addresses_and_must_cover_every_identity(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            genesis=pos.Genesis(Path(tmp)/'work','ubft',tmp,generate.REPO,'tn-x',1,(1,2))
-            tb,conf=Path(tmp)/'tb.json',Path(tmp)/'conf.json'
-            tb.write_text(json.dumps({'rootNodes':[{'nodeId':'r1','sigKey':'k1'},{'nodeId':'r2','sigKey':'k2'}]}))
-            conf.write_text(json.dumps({'validators':[{'nodeId':'e1','sigKey':'q1'},{'nodeId':'e2','sigKey':'q2'}]}))
-            owners=[{'stakingId':i,'owner':'0xo%d'%i,'withdrawal':'0xw%d'%i,'payee':'0xp%d'%i} for i in (1,2)]
-            genesis.plan(tb,conf,owners)
-            rows=json.loads((genesis.dir/'plan.json').read_text())['identities']
-            self.assertEqual([(r['owner'],r['withdrawal'],r['payee'],r['rootNodeId']) for r in rows],[('0xo1','0xw1','0xp1','r1'),('0xo2','0xw2','0xp2','r2')])
-            other=pos.Genesis(Path(tmp)/'work2','ubft',tmp,generate.REPO,'tn-x',1,(1,2))
-            with self.assertRaisesRegex(pos.PosError,'one to one'): other.plan(tb,conf,owners[:1])
-            hashed=pos.Genesis(Path(tmp)/'work3','ubft',tmp,generate.REPO,'tn-x',1,(1,2));hashed.plan(tb,conf)
-            self.assertNotEqual(json.loads((hashed.dir/'plan.json').read_text())['identities'][0]['owner'],'0xo1')
-    def test_the_code_hash_is_taken_from_the_code_the_genesis_carries(self):
-        genesis={'alloc':{'0xAA':{'code':'0x6001'},'0xbb':{'balance':'0x1'}}}
-        class R: returncode=0;stdout='0xABCD\n';stderr=''
-        with patch('pos.subprocess.run',return_value=R) as run:
-            self.assertEqual(pos.code_hash(genesis,'0xaa'),'0xabcd');self.assertEqual(run.call_args[0][0],['cast','keccak','0x6001'])
-        for address in ('0xbb','0xcc'):
-            with self.assertRaisesRegex(pos.PosError,'no code'): pos.code_hash(genesis,address)
-        d=pos.Genesis.__new__(pos.Genesis);d.deployment={'custody':'0xaa','custodyCodeHash':'0xdead','election':'0xaa','electionCodeHash':'0xabcd','electionPublication':'0xaa'}
-        with patch('pos.subprocess.run',return_value=R):
-            with self.assertRaisesRegex(pos.PosError,'custody code'): d.alloc_code_hashes(genesis)
-    def test_the_reward_pool_code_and_funding_are_checked_against_the_genesis_state(self):
-        class R: returncode=0;stdout='0xABCD\n';stderr=''
-        dep={'custody':'0xaa','custodyCodeHash':'0xabcd','election':'0xaa','electionCodeHash':'0xabcd','policy':'0xaa','policyCodeHash':'0xabcd',
-             'rewardPool':'0xcc','rewardPoolCodeHash':'0xabcd','rewardFunding':'1000','electionPublication':'0xdd','electionPublicationCodeHash':'0xabcd'}
-        def genesis(balance, publication=True):
-            return {'alloc':{'0xAA':{'code':'0x6001'},'0xCC':{'code':'0x6001','balance':balance},**({'0xDD':{'code':'0x6001'}} if publication else {})}}
-        d=pos.Genesis.__new__(pos.Genesis);d.deployment=dep
-        with patch('pos.subprocess.run',return_value=R):
-            d.alloc_code_hashes(genesis(hex(1000)))
-            for wrong in (hex(999),hex(1001),'0x0'):
-                with self.assertRaisesRegex(pos.PosError,'recorded funding'): d.alloc_code_hashes(genesis(wrong))
-            d.deployment=dict(dep,rewardPoolCodeHash='0xdead')
-            with self.assertRaisesRegex(pos.PosError,'rewardPool code'): d.alloc_code_hashes(genesis(hex(1000)))
-            d.deployment=dict(dep,policyCodeHash='0xdead')
-            with self.assertRaisesRegex(pos.PosError,'policy code'): d.alloc_code_hashes(genesis(hex(1000)))
-            # the election's publication implementation (PoPs, finalization): recorded, allocated and the recorded code (contracts P85Genesis)
-            d.deployment=dict(dep,electionPublicationCodeHash='0xdead')
-            with self.assertRaisesRegex(pos.PosError,'electionPublication code'): d.alloc_code_hashes(genesis(hex(1000)))
-            d.deployment=dep
-            with self.assertRaisesRegex(pos.PosError,'no code at 0xdd'): d.alloc_code_hashes(genesis(hex(1000),publication=False))
-            d.deployment={k:v for k,v in dep.items() if not k.startswith('electionPublication')}
-            with self.assertRaisesRegex(pos.PosError,'records no electionPublication'): d.alloc_code_hashes(genesis(hex(1000)))
-
 class EntityNamespace(unittest.TestCase):
     def cfg(self,n=4):
         tmp=tempfile.mkdtemp();self.addCleanup(shutil.rmtree,tmp)
@@ -2353,7 +1916,7 @@ class EntityNamespace(unittest.TestCase):
             out=Path(tmp)/'tn-fixture';out.mkdir()
             images={k:'sha256:'+'a'*64 for k in ['node','rpc','guard','signer']}
             ids={'root':['r%d'%i for i in range(3)],'evm':['e%d'%i for i in range(3)]}
-            cfg=generate.topology(out,3,ids,images,'captcha',(),30000000,False,'127.0.0.2')
+            cfg=generate.topology(out,3,ids,images,'captcha',(),30000000,'127.0.0.2')
             generate.write(out/'compose.yaml',cfg)
             for i in (1,2,3):
                 root=cfg['services']['root%d'%i]['entrypoint'];shard=cfg['services']['shard%d'%i]['entrypoint']
@@ -2463,6 +2026,12 @@ class MetricsRelay(unittest.TestCase):
         self.assertFalse(headers&{'origin','content-type','x-forwarded-for','cookie'},headers)
 
 class HandoffWrapper(unittest.TestCase):
+    def test_the_elected_weights_are_read_never_assumed(self):
+        from vr_weighted_roster import frozen_members
+        text = '[(1, 1, 1, 1, 0xab), (2, 1, 2, 2, 0xcd), (7, 1, 3, 3, 0xef)]'
+        rows = frozen_members(text)
+        self.assertEqual([(r['stakingId'], r['weight'], r['raw']) for r in rows], [(1, 1, 1), (2, 2, 2), (7, 3, 3)])
+
     class Fake:
         """A transport that records every call. `endorse_script[entity]` is the list of (status, body) the entity answers, last one repeating."""
         def __init__(self,entities,plans=None,endorse_script=None):
@@ -2553,22 +2122,6 @@ class HandoffWrapper(unittest.TestCase):
         self.assertEqual(list(rows[-1]['unavailable']), [4])
         self.assertEqual(rows[-1]['refusals'], ['entity 3: 422 endorsement refused'])
 
-    def test_revision5_hold_distributes_to_an_incumbent_quorum_and_only_one_endorses(self):
-        fake = self.Fake([1, 2, 3, 4])
-        original = fake.post
-
-        def post(entity, path, body, timeout=10):
-            if entity == 4 and path.endswith('/intent'):
-                raise handoff_ops.HandoffError('root4 is down')
-            return original(entity, path, body, timeout)
-
-        fake.post = post
-        rows = []
-        with tempfile.TemporaryDirectory() as tmp:
-            base = self.incumbent_base(tmp, [1, 1, 1, 1], 3)
-            self.assertEqual(self.wrapper(fake, rows, incumbent_trust_base=base).hold(b'REQUEST'), b'PLAN-1')
-        self.assertEqual([entity for entity, path, _ in fake.calls if path.endswith('/endorse')], [1])
-        self.assertEqual(list(rows[-1]['unavailable']), [4])
     def test_one_plan_from_the_first_entity_the_same_bytes_as_every_intent_then_endorsements_of_that_plan(self):
         fake=self.Fake([1,2,3,4]);rows=[]
         self.assertEqual(self.wrapper(fake,rows).propose(b'REQUEST'),4)
@@ -2579,37 +2132,6 @@ class HandoffWrapper(unittest.TestCase):
         self.assertEqual(fake.calls.index(plans[0]),0,'the plan precedes every intent and endorsement')
         self.assertEqual([r['event'] for r in rows],['plan','intent','endorse'])
         self.assertEqual(rows[0]['plan_sha256'],handoff_ops.sha(b'PLAN-1'));self.assertEqual(rows[0]['request_sha256'],handoff_ops.sha(b'REQUEST'))
-    def test_hold_endorses_at_the_first_entity_only_and_the_abort_target_is_derived_from_the_context_and_the_plan(self):
-        import base64,json
-        body=b'CANONICAL-BODY';plan=json.dumps({'Attempt':3,'Body':base64.b64encode(body).decode()}).encode()
-        fake=self.Fake([1,2,3,4],plans=[plan]);rows=[]
-        self.assertEqual(self.wrapper(fake,rows).hold(b'R'),plan)
-        self.assertEqual([c[0] for c in fake.calls if c[1].endswith('/endorse')],[1],'one endorsement, below the quorum: no Freeze follows')
-        self.assertEqual(sorted(c[0] for c in fake.calls if c[1].endswith('/intent')),[2,3,4])
-        self.assertEqual([r['event'] for r in rows],['plan','intent','hold'])
-        class Context(self.Fake):
-            def post(self,entity,path,body,timeout=10):
-                return (200,json.dumps({'network':7,'attempt':3,'predecessor':'0x'+'ab'*32}).encode()) if path.endswith('/evm-assignment/context') else (422,b'invalid operator approval')
-        context=handoff_ops.abort_context(Context([1]),1)
-        target=handoff_ops.abort_target(context,plan,1)
-        self.assertEqual(target,{'network':7,'oldEpoch':1,'predecessorBodyId':'0x'+'ab'*32,'attempt':3,'nextBodyId':'0x'+handoff_ops.sha(body)})
-        with self.assertRaisesRegex(handoff_ops.HandoffError,'planned attempt 3'):
-            handoff_ops.abort_target(context,json.dumps({'Attempt':2,'Body':base64.b64encode(body).decode()}).encode(),1)
-        with self.assertRaises(ValueError,msg='a tampered plan (a body that is not canonical base64) names no target'):
-            handoff_ops.abort_target(context,json.dumps({'Attempt':3,'Body':'not base64!'}).encode(),1)
-        with self.assertRaises(KeyError,msg='a plan without a body names no target'):
-            handoff_ops.abort_target(context,json.dumps({'Attempt':3}).encode(),1)
-        with self.assertRaisesRegex(handoff_ops.HandoffError,'refused the context: 422'):
-            handoff_ops.abort_context(type('Busy',(),{'post':lambda self,*a,**k:(422,b'invalid operator approval')})(),1)
-    def test_hold_is_not_held_when_the_first_endorsement_is_refused_and_a_proposal_records_the_plan_identity_abort_names(self):
-        import base64,json
-        body=b'B2';plan=json.dumps({'Attempt':1,'Body':base64.b64encode(body).decode()}).encode()
-        fake=self.Fake([1,2,3,4],plans=[plan],endorse_script={1:[(422,b'refused')]});rows=[]
-        with self.assertRaises(handoff_ops.HandoffError):
-            self.wrapper(fake,rows).hold(b'R')
-        self.assertEqual(rows[-1]['event'],'hold');self.assertEqual(rows[-1]['endorsed'],[],'nothing is held when the endorsement is refused')
-        rows=[];self.wrapper(self.Fake([1,2,3,4],plans=[plan]),rows).propose(b'R')
-        self.assertEqual((rows[0]['plan_attempt'],rows[0]['next_body_id']),(1,'0x'+handoff_ops.sha(body)),'the plan row carries what pos-too-late names in the Abort')
     def test_an_endorsement_refused_before_the_prepare_is_retried_until_it_is_prepared(self):
         fake=self.Fake([1,2,3,4],endorse_script={2:[(409,b'endorsed before the handoff is prepared')]*2+[(204,b'')]})
         self.assertEqual(self.wrapper(fake,[]).propose(b'R'),4)
@@ -2642,12 +2164,6 @@ class HandoffWrapper(unittest.TestCase):
         fake.post=lambda e,p,b,timeout=10:(422,b'no') if (e==3 and p.endswith('/intent')) else original(e,p,b,timeout)
         with self.assertRaisesRegex(handoff_ops.HandoffError,'validator 3 refused the plan'): self.wrapper(fake,[]).propose(b'R')
         self.assertFalse([c for c in fake.calls if c[1].endswith('/endorse')])
-    def test_the_intent_delay_pauses_before_each_intent_only(self):
-        fake=self.Fake([1,2,3,4]);clock=[0.0];slept=[]
-        def sleep(s): slept.append(s);clock[0]+=s
-        wrapper=handoff_ops.Wrapper(fake,[1,2,3,4],[].append,sleep=sleep,now=lambda:clock[0],intent_delay=1.5)
-        self.assertEqual(wrapper.propose(b'R'),4)
-        self.assertEqual(slept,[1.5,1.5,1.5],'one pause for each of the three intents')
     def test_an_intent_refused_because_its_prepare_lapsed_replans_and_any_other_refusal_is_final_and_recorded(self):
         later=(422,b"root handoff: invalid operator approval: the plan is for attempt 0, this validator's committed state plans attempt 1")
         fake=self.Fake([1,2,3,4],plans=[b'PLAN-1',b'PLAN-2']);original=fake.post
@@ -4501,6 +4017,8 @@ class NB2DriverKeys(unittest.TestCase):
                 smoke = checkout / 'smoke.ts'
                 smoke.write_bytes(b'// Native wallet smoke fixture\n')
                 smoke.chmod(0o600)
+                for module in ('lineage.ts', 'meter.ts', 'proof.ts', 'pressure.ts'):
+                    (checkout / module).write_bytes(b'// Private checkout module\n')
                 evidence = Path(tmp) / 'evidence'
                 argv = ['smoke_nb2.py', str(gen), '--evidence', str(evidence)]
                 network = 'container:' + pod if vr_pos else 'generation_validators'
@@ -4510,16 +4028,17 @@ class NB2DriverKeys(unittest.TestCase):
                 phases = iter(['0x1234', '{"stage":"mint"}', '{"stage":"return"}'])
                 staged = []
 
-                def check_output(command, *, text):
+                def check_output(command, *, text, timeout=None):
                     # Apply subprocess's path-like argument contract to the generated argv.
                     for arg in command:
                         os.fsencode(arg)
                     if command[:2] != ['docker', 'run']:
                         return next(inspect)
-                    suffix = f':{smoke_nb2.NBP}/tests/live/nb2lane/smoke.ts:ro'
+                    suffix = f':{smoke_nb2.NBP}/tests/live/nb2lane:ro'
                     mounts = [arg.removesuffix(suffix) for arg in command if arg.endswith(suffix)]
                     self.assertEqual(len(mounts), 1)
-                    copy = Path(mounts[0])
+                    copy = Path(mounts[0]) / 'smoke.ts'
+                    self.assertEqual({p.name for p in copy.parent.iterdir()}, {p.name for p in checkout.iterdir()})
                     self.assertNotEqual(copy, smoke)
                     self.assertEqual(copy.read_bytes(), smoke.read_bytes())
                     self.assertEqual(copy.stat().st_mode & 0o777, 0o644)
@@ -4903,11 +4422,6 @@ class UrethKey(unittest.TestCase):
         services=joiner.joiner_services(self.cfg(),5,'r5','e5')
         self.assertIn('./validator5/ureth-key:/ureth-key:ro',services['ureth5']['volumes'])
         self.assertNotIn('./validator4/ureth-key:/ureth-key:ro',services['ureth5']['volumes'])
-    def test_the_laptop_entity_keeps_the_key_in_a_volume_of_its_own_that_a_cold_restore_never_mounts(self):
-        import remote_joiner
-        self.assertEqual(remote_joiner.volume_mount('./validator5/ureth-key:/ureth-key:ro',5),'ureth-key:/ureth-key:ro')
-        self.assertIn('ureth-key',remote_joiner.PRIVATE);self.assertNotIn('ureth-key',remote_joiner.COLD_RESTORE_VOLUMES)
-        self.assertNotIn('ureth-key',remote_joiner.COLD_RESTORE_WIPE)
     def test_create_makes_one_private_key_and_never_replaces_it(self):
         import stat,ureth_key
         with tempfile.TemporaryDirectory() as d:
@@ -4946,33 +4460,6 @@ class UrethKey(unittest.TestCase):
                     r=run();self.assertEqual((r.returncode,r.stdout),(78,''),'an unreadable key');self.assertIn('unreadable',r.stderr)
             finally: key.chmod(0o600)
             r=run();self.assertEqual(r.returncode,0,'the readable regular file again')
-    def test_a_repeated_laptop_init_never_replaces_a_lost_key(self):
-        import remote_joiner
-        class Lap:
-            rpc_image='sha256:rpc'
-            def __init__(self): self.state={};self.saved=[];self.made=[]
-            def vol(self,v): return 'p_'+v
-            def save(self): self.saved.append(dict(self.state))
-            def one(self,image,args,mounts,**kw): self.made.append(mounts);volume['key']=True
-        with tempfile.TemporaryDirectory() as d:
-            compose=Path(d)/'compose.json';volume={'key':False}
-            have=lambda v,rel:(v,rel)==('ureth-key','p2p-secret') and volume['key']
-            lap=Lap()
-            self.assertEqual(remote_joiner.ensure_ureth_key(lap,have,compose),'created')   # the first init
-            self.assertEqual(lap.made,[['p_ureth-key:/k']]);self.assertIn(remote_joiner.URETH_KEY_MARK,lap.saved[-1],'the marker is saved at once')
-            compose.write_text(json.dumps({'services':{'ureth5':{'volumes':['ureth:/state','ureth-key:/ureth-key:ro']}}}))
-            self.assertEqual(remote_joiner.ensure_ureth_key(lap,have,compose),'kept');self.assertEqual(len(lap.made),1)   # init again: the key is there
-            volume['key']=False   # the file (or the whole volume) lost
-            with self.assertRaises(remote_joiner.Failure) as e: remote_joiner.ensure_ureth_key(lap,have,compose)
-            self.assertIn('restore the file',str(e.exception));self.assertEqual(len(lap.made),1,'no new key')
-            fresh=Lap()   # state.json lost too: the compose that mounts the key still says the entity was initialized with one
-            with self.assertRaises(remote_joiner.Failure): remote_joiner.ensure_ureth_key(fresh,have,compose)
-            self.assertEqual(fresh.made,[])
-            compose.unlink()   # the marker alone suffices
-            with self.assertRaises(remote_joiner.Failure): remote_joiner.ensure_ureth_key(lap,have,compose)
-            self.assertEqual(len(lap.made),1)
-            volume['key']=True;old=Lap()   # an entity whose key predates the marker: kept, and marked
-            self.assertEqual(remote_joiner.ensure_ureth_key(old,have,compose),'kept');self.assertIn(remote_joiner.URETH_KEY_MARK,old.state);self.assertEqual(old.made,[])
     def test_reruns_of_generate_and_prepare_cannot_make_a_second_key(self):
         import ureth_key
         source=(Path(__file__).parent/'generate.py').read_text()
@@ -5017,7 +4504,7 @@ class Joiner(unittest.TestCase):
     images={k:'sha256:'+'a'*64 for k in ['node','rpc','guard','signer']}
     def topology(self,n):
         with tempfile.TemporaryDirectory() as d:
-            return generate.topology(Path(d),n,{'root':['r%d'%i for i in range(n)],'evm':['e%d'%i for i in range(n)]},self.images,'captcha',['--unicity.network-id','3'],123456,True)
+            return generate.topology(Path(d),n,{'root':['r%d'%i for i in range(n)],'evm':['e%d'%i for i in range(n)]},self.images,'captcha',['--unicity.network-id','3'],123456)
     def test_the_joiner_services_are_exactly_what_a_generation_of_one_more_validator_writes(self):
         four,five=self.topology(4),self.topology(5)
         got=joiner.joiner_services(four,5,'r4','e4')
@@ -5027,107 +4514,11 @@ class Joiner(unittest.TestCase):
         for name in want: self.assertEqual(got[name],want[name],name)
         # the one difference: the joiner follows the genesis shard nodes, never a root, until its activation
         self.assertEqual([a.split('/')[2] for a in follow.split(',')],['shard1','shard2','shard3','shard4'])
-    def test_the_relayer_identity_file_has_the_fields_it_reads_and_no_evm_key(self):
-        f=pos_join.joiner_file('0x'+'1'*64,'0x'+'2'*64,'0x'+'3'*40,'0x'+'4'*40,'rid','eid')
-        self.assertEqual(sorted(f),['evmNodeId','expiry','ownerKey','payee','rootKey','rootNodeId','withdrawal'])
-        self.assertNotIn('evmKey',f,'the EVM key stays in the signing authority')
     def test_a_fresh_wallet_is_read_from_whatever_cast_prints(self):
         one={'address':'0x'+'a'*40,'private_key':'0x'+'b'*64}
         for out in (json.dumps(one),json.dumps([one]),json.dumps({'Address':one['address'],'PrivateKey':one['private_key']}),'Address: %s\nPrivate key: %s'%(one['address'],one['private_key'])):
             self.assertEqual(pos_join.new_wallet(type('R',(),{'cast_run':lambda self,*a,out=out:out})()),one)
         with self.assertRaises(RuntimeError): pos_join.new_wallet(type('R',(),{'cast_run':lambda self,*a:'nothing'})())
-    def test_the_heavy_joiner_runs_before_the_slow_restore_stage_and_signing_is_proved_after_it(self):
-        """#1006: pos-restore-repeat outlasts several election cadences; an attempt that came due meanwhile leaves a result open that only the automatic RejectResult
-        clears (16384 progress rounds), so pos-join-heavy, which needs none open, runs straight after pos-advance, before it. pos-join-signs runs after the repeated
-        restores (arch): it proves the joiner still signs after them."""
-        import rehearse
-        names=[n for n,_ in rehearse.POS_STAGES]
-        order=['pos-advance','pos-join-heavy','pos-restore-repeat','pos-join-signs','pos-restart']
-        self.assertEqual([names.index(n) for n in order],sorted(names.index(n) for n in order),'stage order: '+' < '.join(order))
-        self.assertEqual(names.index('pos-advance')+1,names.index('pos-join-heavy'),'nothing slow between the advance and the heavy joiner')
-        self.assertEqual(names.index('pos-join-heavy')+1,names.index('pos-restore-repeat'),'nothing slow between the heavy joiner and the election attempt it provokes')
-        src=Path(pos_join.__file__).read_text()
-        body=src[src.index('def pos_join_heavy'):]
-        self.assertLess(body.index("'openResult()(bytes32)'"),body.index('cursor_before = '),'the cursor is read with no result open')
-    # --- the joiner-reuse branch of pos_proposal (review of #1598, P1): the weight check joined entities to node ids backwards and every entity
-    # "mismatched", so the existing join path failed even with unit weights. It is exercised here, not stubbed: the branch, its file, and the
-    # failure it raises when the file is stale.
-    def _reuse_branch(self, file_stakes, frozen, joiner_weight=1):
-        """A Rehearsal over a temporary generation with the reuse branch's inputs: a pre-built trust base of five entities, a five-member frozen result."""
-        import rehearse
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        gen, evidence = Path(tmp.name), Path(tmp.name) / 'ev'
-        (gen / 'network' / 'handoff').mkdir(parents=True)
-        (gen / 'network' / 'pos-deployment.json').write_text(json.dumps({'election': '0x' + 'e' * 40, 'custody': '0x' + 'c' * 40}))
-        (gen / 'network' / 'pos-plan.json').write_text(json.dumps({'identities': [{'stakingId': i, 'owner': '0x' + str(i) * 40} for i in (1, 2, 3, 4)]}))
-        evidence.mkdir()
-        (evidence / 'joiner.json').write_text(json.dumps({'stakingId': 5, 'rootNodeId': 'node5'}))
-        for i in range(1, 5):
-            (gen / f'validator{i}' / 'root').mkdir(parents=True)
-            (gen / f'validator{i}' / 'root' / 'node-info.json').write_text(json.dumps({'nodeId': f'node{i}'}))
-        (gen / 'network' / 'handoff' / 'trust-base-epoch2.json').write_text(json.dumps({'rootNodes': [{'nodeId': f'node{i}', 'stake': w} for i, w in file_stakes.items()]}))
-        r = object.__new__(rehearse.Rehearsal)
-        r.gen, r.evidence, r.n, r.target, r.joiners, r.manifest = gen, evidence, 4, 2, {5}, {'pos': {'owner_keys': 'pos-owner-keys'}}
-        r.log = open(os.devnull, 'w')
-        self.addCleanup(r.log.close)
-        members = '[' + ', '.join(f'({i}, 1, {w}, {w}, 0x{ i:02x})' for i, w in frozen.items()) + ']'
-        r.view_text = lambda *a: members if 'frozenMembers' in a[1] else '0x' + 'aa' * 32
-        r.compose = lambda *a: ' '.join(f'{role}{i}' for i in range(1, 5) for role in ('pod', 'root', 'shard', 'authority', 'ureth'))
-        r.root_certifies = lambda transport, i: True
-        r.members = lambda: [1, 2, 3, 4]
-        r.entity_ids = lambda: {i: (f'node{i}', f'evm{i}') for i in range(1, 6)}
-        reached = []
-        r.build_assignment = lambda *a, **k: (reached.append(a[0]), (_ for _ in ()).throw(RuntimeError('stop here')))[1]
-        return r, reached
-
-    def test_the_joiner_reuse_branch_accepts_the_weights_the_result_froze(self):
-        import handoff_ops
-        r, reached = self._reuse_branch({1: 1, 2: 1, 3: 1, 4: 2, 5: 1}, {1: 1, 2: 1, 3: 1, 4: 2, 5: 1})
-        with unittest.mock.patch.object(handoff_ops, 'DockerTransport', lambda gen: object()), self.assertRaises(RuntimeError) as stopped:
-            r.pos_proposal()
-        self.assertEqual(str(stopped.exception), 'stop here', 'the branch passed its weight check and went on to the assignment')
-        self.assertEqual(reached, ['reserved'])
-
-    def test_the_joiner_reuse_branch_refuses_a_unit_weight_file_over_a_weighted_result(self):
-        import handoff_ops, rehearse
-        r, reached = self._reuse_branch({1: 1, 2: 1, 3: 1, 4: 1, 5: 1}, {1: 1, 2: 1, 3: 1, 4: 2, 5: 1})
-        with unittest.mock.patch.object(handoff_ops, 'DockerTransport', lambda gen: object()), self.assertRaises(rehearse.Failure) as refused:
-            r.pos_proposal()
-        self.assertIn('(1, 2)', str(refused.exception), 'the refusal names the entity, the file\'s stake and the frozen weight')
-        self.assertIn('separate runs', str(refused.exception), 'and says a stake change and a join cannot be one run')
-        self.assertEqual(reached, [], 'nothing is built over a stale file')
-
-    def test_the_quorum_probe_is_never_the_root_it_stops(self):
-        """P2 of the #1598 review: the stage read root 1 while stopping the heaviest member, and entity 1 is the heaviest in a four-member run when
-        only it weighs 2 (ties would also pick 1). The probe must be another root, and a one-root set must be refused rather than read."""
-        self.assertEqual(pos_join.heavy_and_probe({1: 1, 2: 1, 3: 1, 4: 2}), (4, 1))
-        self.assertEqual(pos_join.heavy_and_probe({1: 2, 2: 1, 3: 1, 4: 1}), (1, 2), 'the heaviest is entity 1: the probe is not')
-        self.assertEqual(pos_join.heavy_and_probe({2: 3, 1: 1}), (2, 1))
-        self.assertEqual(pos_join.heavy_and_probe({1: 2}), (1, None), 'nothing to read with the only root stopped')
-
-    def test_the_weight_mismatch_joins_by_node_id_not_by_entity_position(self):
-        import rehearse
-        self.assertEqual(rehearse.trust_base_weight_mismatch({1: 2, 2: 1}, {'n1': 2, 'n2': 1}, {1: 'n1', 2: 'n2'}), {})
-        self.assertEqual(rehearse.trust_base_weight_mismatch({2: 2}, {'n1': 2, 'n2': 1}, {1: 'n1', 2: 'n2'}), {2: (1, 2)})
-        self.assertEqual(rehearse.trust_base_weight_mismatch({3: 1}, {'n1': 1}, {3: 'n3'}), {3: (None, 1)}, 'a file that omits the entity is a mismatch, not a KeyError')
-
-    def test_the_pos_stage_boundaries_log_the_election_state(self):
-        import rehearse
-        gen=Path(tempfile.mkdtemp()); (gen/'network').mkdir(); (gen/'network'/'pos-deployment.json').write_text(json.dumps({'election':'0xe'}))
-        said=[]
-        class Fake(rehearse.Rehearsal):
-            def __init__(self,g): self.gen,self.results=g,[]
-            def say(self,m): said.append(m)
-            def view_text(self,*a): return '0x'+'cc'*32
-            def view(self,*a): return [9]
-        r=Fake(gen); r.stage('pos-join-heavy',lambda:None); r.stage('up',lambda:None)
-        self.assertEqual([m for m in said if m.startswith('  election at')],[f'  election at the start of pos-join-heavy: openResult 0x{"cc"*32}, attemptCursor 9',f'  election at the end of pos-join-heavy: openResult 0x{"cc"*32}, attemptCursor 9'],'PoS stages only')
-        said.clear()
-        def boom(): raise rehearse.Failure('x')
-        with self.assertRaises(rehearse.Failure): r.stage('pos-join-heavy',boom)
-        self.assertTrue(any('at the failure of pos-join-heavy' in m for m in said))
-        self.assertIsNone(Fake(Path(tempfile.mkdtemp())).election_state(),'no election: nothing logged, nothing raised')
     def test_the_joiner_override_makes_its_services_part_of_every_compose_operation(self):
         with tempfile.TemporaryDirectory() as d:
             compose=self.topology(4);compose['name']='tn-joiner';gen=Path(d).resolve()/'tn-joiner';gen.mkdir();(gen/'compose.yaml').write_text(json.dumps(compose))
@@ -5167,38 +4558,6 @@ class Joiner(unittest.TestCase):
             self.assertEqual(sorted(override['services']),['authority5','metrics5','pod5','root5','shard5','ureth5'])
             self.assertIn('./validator5/ureth-key:/ureth-key:ro',override['services']['ureth5']['volumes'])
             self.assertIn('id-evm',override['services']['authority5']['entrypoint'])
-    def test_set_scope_moves_only_the_authority_epochs_and_trust_base(self):
-        with tempfile.TemporaryDirectory() as d:
-            gen=Path(d);compose=self.topology(4)
-            services=joiner.joiner_services(compose,5,'r4','e4');(gen/'compose.joiner.json').write_text(json.dumps({'services':services}))
-            joiner.set_scope(gen,5,2,1,'/network/handoff/trust-base-epoch2.json')
-            got=json.loads((gen/'compose.joiner.json').read_text())['services']
-            entry=got['authority5']['entrypoint'];at=lambda f:entry[entry.index(f)+1]
-            self.assertEqual((at('--root-epoch'),at('--shard-epoch'),at('--trust-base')),('2','1','/network/handoff/trust-base-epoch2.json'))
-            self.assertEqual(at('--node-id'),'e4',"the node id is untouched")
-            for name in services:
-                if name!='authority5': self.assertEqual(got[name],services[name],name)
-    def test_the_restore_override_changes_only_the_joiner_shard_entrypoint_and_only_while_it_exists(self):
-        with tempfile.TemporaryDirectory() as d:
-            compose=self.topology(4);compose['name']='tn-joiner';gen=Path(d).resolve()/'tn-joiner';gen.mkdir();(gen/'compose.yaml').write_text(json.dumps(compose))
-            services=joiner.joiner_services(compose,5,'r4','e4');(gen/'compose.joiner.json').write_text(json.dumps({'services':services}))
-            plain=handoff_ops.load_compose(gen)['services']['shard5']
-            entry=list(plain['entrypoint']);entry[entry.index('run')]='restore'
-            (gen/handoff_ops.RESTORE_OVERRIDE).write_text(json.dumps({'services':{'shard5':{'entrypoint':entry}}}))
-            got=handoff_ops.load_compose(gen)['services']['shard5']
-            self.assertEqual(got['entrypoint'][2],'restore');self.assertEqual({k:v for k,v in got.items() if k!='entrypoint'},{k:v for k,v in plain.items() if k!='entrypoint'})
-            self.assertEqual(handoff_ops.compose_files(gen)[-1],str(gen/handoff_ops.RESTORE_OVERRIDE))
-            (gen/handoff_ops.RESTORE_OVERRIDE).unlink()
-            self.assertEqual(handoff_ops.load_compose(gen)['services']['shard5']['entrypoint'][2],'run')
-    def test_the_restore_is_anchored_to_the_activation_records_not_to_what_a_survivor_archived(self):
-        # the package runs the Q3 lane, whose activations are never archived as bundles: a wait for the archive passed only while the newest archived record was of epoch 1
-        import rehearse
-        with tempfile.TemporaryDirectory() as d:
-            r=rehearse.Rehearsal.__new__(rehearse.Rehearsal);r.evidence=Path(d)
-            self.assertEqual(r.restore_body_ids(),'','no activation yet: the stage refuses to run')
-            for sub,epoch,body in (('handoff-epoch3',3,'c'*64),('handoff',2,'b'*64)):
-                (Path(d)/sub).mkdir();(Path(d)/sub/('activation-record-%d.json'%epoch)).write_text(json.dumps({'epoch':epoch,'v3BodyId':body}))
-            self.assertEqual(r.restore_body_ids(),'2=%s,3=%s'%('b'*64,'c'*64))
     def test_the_genesis_services_are_untouched_and_a_taken_index_is_refused(self):
         four=self.topology(4);before=json.dumps(four,sort_keys=True)
         joiner.joiner_services(four,5,'r4','e4')
@@ -5359,15 +4718,21 @@ class PosSample(unittest.TestCase):
                      pos_sample.SELECTORS['recordCursor']:word(4),pos_sample.SELECTORS['liveCount']:word(4),pos_sample.SELECTORS['thresholds']:word(500)+word(300)[2:],
                      pos_sample.SELECTORS['openResult']:word(0),pos_sample.SELECTORS['available']:word(10**18),pos_sample.SELECTORS['totalCredits']:word(2),
                      pos_sample.SELECTORS['accounted']:word(10**18+2),pos_sample.SELECTORS['nextStart']:word(1000)}
+        from vr_contracts import SEAL_REGISTRY
+        targets = {pos_sample.SELECTORS[name]: address for address, names in (
+            (SEAL_REGISTRY, ('progress', 'ucTime', 'recordCount')), ('0xc', ('recordCursor',)),
+            ('0xe', ('liveCount', 'thresholds', 'openResult')), ('0xp', ('available', 'totalCredits', 'accounted', 'nextStart'))
+        ) for name in names}
         refuse=set();hosts=[]
         def fake(host,method,params):
             hosts.append(host)
             if method=='eth_getBalance': return hex(10**18+2)
             data=params[0]['data']
+            self.assertEqual(params[0]['to'], targets[data])
             if data in refuse: raise ValueError('eth_call: 403 forbidden')
             return by_selector[data]
         with tempfile.TemporaryDirectory() as d:
-            Path(d,'network').mkdir();Path(d,'network','pos-deployment.json').write_text(json.dumps({'custody':'0xc','election':'0xe','rewardPool':'0xp'}))
+            Path(d,'network').mkdir();Path(d,'network','deployment.json').write_text(json.dumps({'custody':'0xc','election':'0xe','rewardPool':'0xp'}))
             Path(d,'compose.yaml').write_text(json.dumps({'services':{'rpc':{'ports':['127.0.0.1:9545:8545']},'faucet':{'ports':['127.0.0.1:9088:8080']}}}))
             with patch.object(pos_sample,'eth',fake):
                 got=pos_sample.pos_collect(d)
@@ -5418,26 +4783,6 @@ class PosSample(unittest.TestCase):
         with patch.object(pos_sample,'not_healthy',health), patch.object(pos_sample.subprocess,'run',lambda *a,**k:(_ for _ in ()).throw(RuntimeError('sampler started'))):
             with self.assertRaises(RuntimeError): pos_sample.pos_observe(Fake())   # healthy on the third look: only then does it start the sampler
         self.assertEqual(len(calls),3)
-    def test_pos_crash_scans_logs_and_runs_before_the_stage_that_must_stay_last(self):
-        import rehearse
-        self.assertEqual(pos_crash.scan_log("ok\nlevel=error msg=x\nthread 'main' panicked at src/x.rs\nWARN y\npanic: boom\n"),(2,2))
-        self.assertEqual(pos_crash.scan_log("all quiet\n"),(0,0))
-        names=[n for n,_ in rehearse.POS_STAGES]
-        names=[n for n in names if n!='pos-joiner']   # the joiner runs on its own fresh generation, not after pos-owner on this one
-        self.assertEqual(names[-1],'pos-owner','pos-owner declares a retirement: nothing may follow it')
-        for name,_ in pos_crash.STAGES:
-            self.assertLess(names.index('pos-recreate'),names.index(name));self.assertLess(names.index(name),names.index('pos-owner'))
-            self.assertTrue(callable(getattr(rehearse.Rehearsal,dict(rehearse.POS_STAGES)[name])),name)
-        workflow=(generate.REPO/'.github/workflows/testnet-rehearsal.yml').read_text()
-        default=re.search(r'POS_STAGES:-([^}]*)\}',workflow).group(1).split(',')
-        for name,_ in pos_crash.STAGES: self.assertNotIn(name,default,'the crash stages are opt-in: bft-core #843 fails today')
-        self.assertNotIn('pos-resources',default,'opt-in until it has run on a runner')
-    def test_restart_counts_reads_each_container_and_reports_a_missing_one(self):
-        class R:
-            def compose(self,*a,check=True): return {'ureth2':'abc\n','root2':'def\n'}.get(a[-1],'')
-        def run(cmd,**k): return type('P',(),{'stdout':{'abc':'3\n','def':'x\n'}[cmd[-1]]})()
-        with patch.object(pos_crash.subprocess,'run',run):
-            self.assertEqual(pos_crash.restart_counts(R(),['ureth2','root2','shard2']),{'ureth2':3,'root2':None,'shard2':None})
     def test_parse_mem_reads_docker_stats_cells_and_refuses_others(self):
         used,limit=pos_sample.parse_mem('345.2MiB / 1.5GiB')
         self.assertAlmostEqual(used/1024**2,345.2);self.assertEqual(limit,1.5*1024**3)
@@ -5945,6 +5290,25 @@ class StagingKnobs(unittest.TestCase):
             for zone in set(re.findall(r'zone=(\w+)',routes))|set(re.findall(r'limit_conn (\w+)',routes)):
                 self.assertIn(f'zone={zone}:',zones)
             with self.assertRaises(SystemExit), patch('sys.stderr'): public_routes.main([str(gen),'--hostname','pos.staging.unicity.network'])   # never overwrites
+    def test_random_chain_id_skips_previous_generations(self):
+        previous = [31337, 31338, 496562270, 1451541132, 1480579750]
+        with patch.object(generate.secrets, 'randbelow', side_effect=[n - 1 for n in previous] + [900000000]):
+            self.assertEqual(generate.random_chain_id(), 900000001)
+        parser = generate.build_parser(require_all=False)
+        self.assertEqual(parser.parse_args(['--chain-id', 'random']).chain_id, 'random')
+        self.assertEqual(parser.parse_args(['--chain-id', '31337']).chain_id, 31337)
+        self.assertEqual(parser.parse_args([]).chain_id, 31337)
+
+    def test_random_chain_id_printed_before_wallet_url_check(self):
+        argv = ['generate.py', '--out', 'tn-fixture', '--first-generation', '--chain-id', 'random',
+                '--public-rpc-url', 'https://pos.example.org/rpc/31337',
+                '--captcha-sitekey', 'fixture', '--captcha-secret-file', 'absent']
+        with patch.object(sys, 'argv', argv), patch.object(generate, 'random_chain_id', return_value=900000001), \
+                patch('builtins.print') as output, patch('sys.stderr') as errors, self.assertRaises(SystemExit):
+            generate.main()
+        output.assert_called_once_with('EVM chain ID: 900000001', flush=True)
+        self.assertIn('/rpc/900000001', errors.write.call_args.args[0])
+
     def test_wallet_rpc_url_binds_the_generation_chain_id(self):
         origin = 'https://pos.example.org'
         for url in (origin, origin + '/', origin + '/rpc', origin + '/rpc/70'):
@@ -6092,166 +5456,6 @@ class RootCpus(unittest.TestCase):
 
 
 
-class PosReadiness(unittest.TestCase):
-    def test_revision5_submits_a_verified_quorum_while_one_member_is_silent(self):
-        import rehearse
-
-        with tempfile.TemporaryDirectory() as tmp:
-            run = rehearse.Rehearsal.__new__(rehearse.Rehearsal)
-            run.gen = Path(tmp)
-            run.evidence = run.gen / 'evidence'
-            run.evidence.mkdir()
-            run.n, run.target, run.joiners = 4, 2, set()
-            run.ubft = run.gen / 'ubft'
-            run.manifest = {'utb': {'protocol_revision': 5, 'protocol_config_id': 'selected'}}
-            messages = []
-            run.say = messages.append
-            run.keep_redacted = lambda path, text: path.write_text(text)
-            network = run.gen / 'network'
-            work = network / 'handoff'
-            work.mkdir(parents=True)
-            for name in ('trust-base-epoch2.json', 'published-assignment.json'):
-                (work / name).write_text('{}')
-            (network / 'trust-base.json').write_text(json.dumps({'rootNodes': [
-                {'nodeId': f'root{i}', 'stake': 1} for i in range(1, 5)], 'quorumThreshold': 3}))
-            (network / 'genesis.json').write_text(json.dumps({'alloc': {run.REGISTRY: {'code': '0x00'}}}))
-            silent = threading.Event()
-            submitted = threading.Event()
-            checked = []
-            intents = []
-            endorsements = []
-            plan = b'{"Attempt":1,"Body":"YQ=="}'
-
-            def execute(service, *args, **options):
-                if 'q3-readiness' in args:
-                    if service == 'root4':
-                        silent.set()
-                        if not submitted.wait(10):
-                            raise rehearse.Failure('silent member was waited on')
-                        raise rehearse.Failure('silent member produced no receipt')
-                    # The executor may cancel queued work as soon as the quorum forms.
-                    # Make the silent probe in flight before any receipt can finish.
-                    if not silent.wait(10):
-                        raise AssertionError('the silent probe never started')
-                    return json.dumps({'nodeId': service})
-                if args[0] == 'cat':
-                    return b'{"signingScheme":2}' if args[-1].endswith('/config.json') else b'candidate'
-
-            class Transport:
-                entities = [1, 2, 3, 4]
-
-                def root_node_id(self, i):
-                    return f'root{i}'
-
-                def post(self, i, path, body):
-                    if i == 4:
-                        if path.endswith('/endorse'):
-                            raise AssertionError('the wrapper tried to endorse from the unavailable incumbent')
-                        raise handoff_ops.HandoffError('root4 is down')
-                    if path.endswith('/context'):
-                        return 200, b'{"network":3,"predecessor":"00","attempt":1}'
-                    if path.endswith('/plan'):
-                        ready = set(json.loads(body))
-                        checked.append(ready)
-                        # The root accepts only once the collected receipts also meet the shard threshold.
-                        if ready == {'root1', 'root2', 'root3'}:
-                            return 200, plan
-                        return 422, b'q3format: readiness quorum not reached'
-                    if path.endswith('/intent'):
-                        intents.append(body)
-                        submitted.set()
-                    if path.endswith('/endorse'):
-                        endorsements.append((i, body))
-                    return 200, b'{}'
-
-            def request(_ubft, _out, _trust, _assignment, receipts):
-                return json.dumps([json.loads(Path(p).read_text())['nodeId'] for p in receipts.split(',')]).encode()
-
-            try:
-                with patch.object(run, 'exec_in', side_effect=execute), patch.object(run, 'call', return_value={'hash': '0x01'}), \
-                        patch.object(handoff_ops, 'load_compose'), patch.object(operator_rpc, 'common_urls', return_value=('root', 'shard')), \
-                        patch.object(handoff_ops, 'proposal_transport', return_value=Transport()), patch.object(handoff_ops, 'build_request', side_effect=request), \
-                        patch.object(handoff_ops, 'Wrapper', wraps=handoff_ops.Wrapper) as wrapper:
-                    run.pos_propose()
-            finally:
-                submitted.set()
-            self.assertTrue(silent.is_set())
-            self.assertEqual(wrapper.call_args.kwargs['prepare_timeout'], 180)
-            self.assertEqual(list(map(len, checked)), [1, 2, 3])
-            self.assertEqual(intents, [plan] * 2)
-            self.assertEqual(sorted(endorsements), [(i, plan) for i in (1, 2, 3)])
-            self.assertTrue(any('Missing: root4' in line for line in messages))
-            self.assertIn('  incumbents that did not answer: root4', messages)
-            self.assertEqual(sorted(p.name for p in run.evh().glob('receipt-*.json')), ['receipt-1.json', 'receipt-2.json', 'receipt-3.json'])
-
-
-class PosInstallAfterAnInProcessSwitch(unittest.TestCase):
-    """bft-core#1086: the rehearsal's pos-install restarts only the roots that did not switch into the epoch in process, after the check that each of those holds
-    no certificate of the epoch; a switched root (q3/status: the switch published Running or Following in it) is installed and is neither checked nor restarted."""
-
-    class Stop(Exception):
-        pass
-
-    def run_install(self, statuses, signers):
-        import rehearse
-        gen = Path(tempfile.mkdtemp()).resolve() / 'tn-install'
-        gen.mkdir()
-        (gen / 'compose.yaml').write_text(json.dumps({'name': 'tn-install', 'services': {}}))
-        (gen / 'network' / 'handoff').mkdir(parents=True)
-        (gen / 'network' / 'handoff' / 'v3-body-id.txt').write_text('ab' * 32)
-        asked, restarted = [], []
-
-        class Transport:
-            def post(self, i, path, body):
-                if path == '/api/v1/q3/status':
-                    s = statuses[i]
-                    return (503, b'') if s is None else (200, json.dumps(s).encode())
-                asked.append(i)
-                return (200, json.dumps({'epoch': signers[i]}).encode())
-
-        class Fake(rehearse.Rehearsal):
-            def __init__(self):
-                self.n, self.gen, self.target, self.joiners = len(statuses), gen, 2, set()
-                self.manifest = {}
-            def say(self, *a): pass
-            def expect(self, ok, what, detail=''):
-                if not ok: raise rehearse.Failure(what)
-
-        def run(cmd, **k):
-            if 'stop' in cmd:
-                restarted.append(cmd[-1])
-                raise self.Stop()   # the restarts are not under test
-            services = {f'root{i}': {'entrypoint': ['ubft', 'root-node', 'run', handoff.FLAG, '2']} for i in statuses}
-            return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({'services': services}))
-        with unittest.mock.patch.object(handoff_ops, 'DockerTransport', lambda gen: Transport()), \
-                unittest.mock.patch.object(handoff_ops, 'load_compose', return_value={'services': {}}), \
-                unittest.mock.patch.object(handoff_ops, 'compose_files', return_value=[]), \
-                unittest.mock.patch.object(handoff, 'install_override', return_value={}), \
-                unittest.mock.patch.object(handoff, 'SWITCH_WAIT_SECONDS', 0), unittest.mock.patch('subprocess.run', side_effect=run):
-            try:
-                Fake().pos_install()
-            except self.Stop:
-                pass
-        return asked, restarted
-
-    def test_switched_roots_are_not_restarted(self):
-        published = {'activeEpoch': 2, 'switch': {'phase': 'running', 'epoch': 2, 'target': 2}}
-        statuses = {1: published, 2: published, 3: published, 4: {'activeEpoch': 1, 'switch': {'phase': 'running', 'epoch': 1, 'declined': 2}}}
-        asked, restarted = self.run_install(statuses, {1: None, 2: None, 3: None, 4: 1})
-        self.assertEqual(asked, [4], 'only the root to restart is checked for a certificate of the epoch (a switched one answers 422)')
-        self.assertEqual(restarted, ['root4'])
-
-    def test_an_older_image_or_a_faulted_switch_is_restarted_after_the_check(self):
-        import rehearse
-        statuses = {1: {'activeEpoch': 1}, 2: {'activeEpoch': 2, 'switch': {'phase': 'faulted', 'epoch': 1, 'target': 2}}}
-        asked, restarted = self.run_install(statuses, {1: 1, 2: 1})
-        self.assertEqual(asked, [1, 2])
-        self.assertEqual(restarted, ['root1'])
-        with self.assertRaises(rehearse.Failure):
-            self.run_install({1: {'activeEpoch': 1}}, {1: 2})   # a certificate of the epoch before the restart: the barrier fails
-
-
-
 class PosAbort(unittest.TestCase):
     record = '0x' + 'ab' * 32
 
@@ -6335,150 +5539,15 @@ class PosAbort(unittest.TestCase):
             self.assertEqual(handoff_ops.run_abort(self.gen, [], {1: 1}, 1, output.append, exec_timeout=0.1), (None, []))
         self.assertIn('entity 1 (root1): Docker exec timed out after 0.1 s', output)
 
-    def test_pos_abort_prepares_the_next_attempt_with_root_four_offline(self):
-        import rehearse
-
-        run = rehearse.Rehearsal.__new__(rehearse.Rehearsal)
-        run.gen, run.manifest = self.gen, self.manifest
-        run.n, run.target, run.joiners = 4, 2, set()
-        run.evidence = self.gen / 'evidence'
-        run.evidence.mkdir()
-        messages, assembled, signed, probed = [], [], [], []
-        run.say = messages.append
-        run.keep_redacted = lambda path, text: path.write_text(text)
-        plan = b'{"Attempt":1,"Body":"YQ=="}'
-        run.pos_candidate = lambda transport: (None, None, b'request', plan)
-
-        def post(i, path, body, **kwargs):
-            if i == 4:
-                self.assertTrue(path.endswith('/intent'), path)
-                raise handoff_ops.HandoffError('root4 is offline')
-            if path.endswith('/evm-assignment/context'):
-                return 200, json.dumps({'network': 3, 'attempt': 1, 'predecessor': '01' * 32}).encode()
-            if path.endswith('/signers'):
-                return 200, b'{"epoch":1,"quorum":true}'
-            self.assertTrue(path.endswith(('/intent', '/endorse')), path)
-            return 204, b''
-
-        # The receipt proves advancement even if a subsequent latest head read would still return 0x1.
-        rpc = {'eth_blockNumber': iter(('0x1', '0x1')), 'eth_getTransactionCount': iter(('0x0',)), 'eth_gasPrice': iter(('0x1',)),
-               'eth_sendRawTransaction': iter(('tx',)), 'eth_getTransactionReceipt': iter((None, {'status': '0x1', 'blockNumber': '0x2'}))}
-        run.call = lambda method, *args: next(rpc[method])
-        run.funder_address = lambda: 'sender'
-        run.raw_tx = lambda *args: 'raw-tx'
-        run.compose = lambda *args: 'root1 root2 root3 ureth1 authority1 authority2 authority3 authority4'
-        run.view_text = lambda *args: 'reserved-result'
-        run.entity_ids = lambda: [(f'id{i}', f'evm{i}') for i in range(1, 5)]
-        run.next_trust_base = lambda result=None: (self.gen / 'network/handoff/trust-base-epoch2.json').write_text('{}')
-
-        def build_assignment(tag, work, result, ids, reserved, evm_pops=None, *, root):
-            self.assertEqual(root, 'root1')
-            proposal = work / f'{tag}-proposal'
-            proposal.mkdir()
-            (proposal / 'attempt.txt').write_text('2')
-            assignment = work / f'{tag}-assignment.json'
-            assignment.write_text('{}')
-            return assignment, proposal, work / 'context.json'
-
-        def host_ubft(*args):
-            args[args.index('--out') + 1].write_text('{}')
-            if args[1] == 'assemble':
-                assembled.append(args[args.index('--attempt') + 1])
-
-        def exec_in(service, *args):
-            if 'sign-pop' in args:
-                signed.append((service, args[args.index('--attempt') + 1]))
-                (self.gen / f'validator{service[-1]}/auth/evmpop.json').write_text('{}')
-            elif 'q3-candidate' in args:
-                probed.append(service)
-                self.assertTrue((self.gen / 'network/handoff/published-assignment.json').is_file())
-            elif args[0] == 'ls':
-                return 'candidate.cbor'
-
-        run.build_assignment, run.host_ubft, run.exec_in = build_assignment, host_ubft, exec_in
-        self.transport.post = post
-        with patch.object(handoff_ops, 'proposal_transport', return_value=self.transport), \
-                patch('subprocess.Popen', side_effect=self.stub_abort_exec(self.abort_response)), patch.object(handoff_ops, 'kill_abort_exec'), \
-                patch.object(rehearse.time, 'sleep'), patch.object(rehearse.os, 'chown'):
-            run.pos_abort()
-        self.assertEqual(sorted(self.commands), [1, 2, 3, 4])
-        self.assertEqual(signed, [(f'authority{i}', '2') for i in range(1, 5)])
-        self.assertEqual(assembled, ['2'])
-        self.assertEqual(probed, ['root1'])
-        self.assertIn('  roots without a matching Abort confirmation: root4', messages)
-
-
-class PosTooLateAfterAnInProcessSwitch(unittest.TestCase):
-    """bft-core#1095: pos-too-late after the commit. A root that switched into the epoch at its commit certifies it and the Abort does not move it; a root that did not
-    switch still certifies the old epoch, before and after; a root read mid-switch is not taken for either."""
-
-    def run_too_late(self, statuses, signers, after_signers=None):
-        import rehearse
-        gen = Path(tempfile.mkdtemp())
-        phase = {'after': False}
-
-        class Transport:
-            def post(self, i, path, body):
-                if path == '/api/v1/q3/status':
-                    s = statuses[i]
-                    if isinstance(s, list):   # answers in turn, the last one repeating
-                        s = s.pop(0) if len(s) > 1 else s[0]
-                    return (503, b'') if s is None else (200, json.dumps(s).encode())
-                epochs = after_signers if (phase['after'] and after_signers) else signers
-                return (422, b'{}') if epochs[i] is None else (200, json.dumps({'epoch': epochs[i]}).encode())
-
-        class Fake(rehearse.Rehearsal):
-            def __init__(self):
-                self.n, self.gen, self.target, self.joiners = len(statuses), gen, 2, set()
-                self.committed_target = {'network': 3, 'oldEpoch': 1, 'predecessorBodyId': '0x' + '11' * 32, 'attempt': 1, 'nextBodyId': '0x' + '22' * 32}
-            def say(self, *a): pass
-            def evh(self): return gen
-            def keep_redacted(self, path, text): path.write_text(text)
-            def expect(self, ok, what, detail=''):
-                if not ok: raise rehearse.Failure(f'{what}: {detail}')
-
-        out = ''.join(f'entity {i}: exit 1\ntoo late: matching handoff H is committed as record 0xab at round 7; Abort was not ordered\n' for i in statuses)
-
-        def run(cmd, **k):
-            phase['after'] = True
-            return unittest.mock.Mock(returncode=1, stdout=out, stderr='')
-        with unittest.mock.patch.object(handoff_ops, 'DockerTransport', lambda gen: Transport()), \
-                unittest.mock.patch.object(handoff, 'SWITCH_WAIT_SECONDS', 0), unittest.mock.patch('subprocess.run', side_effect=run), \
-                unittest.mock.patch.object(rehearse.time, 'sleep'):
-            Fake().pos_too_late()
-
-    published = {'activeEpoch': 2, 'switch': {'phase': 'running', 'epoch': 2, 'target': 2}}
-
-    def test_every_root_switched_at_the_commit(self):
-        self.run_too_late({i: self.published for i in (1, 2, 3, 4)}, {1: None, 2: None, 3: 2, 4: 2})   # the raw signers mid-switch do not matter
-
-    def test_a_root_that_did_not_switch_stays_in_the_old_epoch(self):
-        import rehearse
-        statuses = {1: {'activeEpoch': 1}, 2: self.published}
-        self.run_too_late(statuses, {1: 1, 2: None})
-        with self.assertRaises(rehearse.Failure):
-            self.run_too_late(statuses, {1: 1, 2: None}, after_signers={1: 2, 2: None})   # it moved during the Abort
-        with self.assertRaises(rehearse.Failure):
-            self.run_too_late(statuses, {1: 2, 2: None})   # it had installed the epoch without a switch
-
-    def test_a_restarted_root_is_not_taken_for_a_switched_one(self):
-        import rehearse
-        restarted = {'activeEpoch': 2, 'switch': {'phase': 'running', 'epoch': 2}}   # Running in the epoch with no switch target: installed by a restart
-        with self.assertRaises(rehearse.Failure) as raised:
-            self.run_too_late({1: restarted, 2: self.published}, {1: 2, 2: None})
-        self.assertIn('installed nothing', str(raised.exception), 'it gets the certificate check, which a root already in the epoch fails')
-
-    def test_a_switched_root_that_stops_answering_fails(self):
-        import rehearse
-        # the first two answers are switched_roots' (handoff.awaits_switch, then handoff.switched_in_process): the root has switched; then it stops answering
-        for name, answers in (('unavailable before and after', [self.published, self.published, None]),
-                              ('unavailable before, good after', [self.published, self.published] + [None] * 10 + [self.published])):
-            with self.assertRaises(rehearse.Failure, msg=name) as raised:
-                self.run_too_late({1: list(answers), 2: self.published}, {1: None, 2: None})
-            self.assertIn('reports its switch into epoch 2 published', str(raised.exception), name)
-
-
 class RootKeyIsolation(unittest.TestCase):
+    def test_keccak_and_addresses_match_known_vectors(self):
+        import evm_keys
+        self.assertEqual(evm_keys.keccak256(b'').hex(), 'c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470')
+        self.assertEqual(evm_keys.keccak256(b'abc').hex(), '4e03657aea45a94fc7d47ba826c8d667c0d1e6e33a64a036ec44f58fa12d6c45')
+        self.assertEqual(evm_keys.address('0x' + '00' * 31 + '01'), '0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf')
+        self.assertEqual(evm_keys.address('0x4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318'), '0x2c7536E3605D9C16a7a3D7b1898e529396a65c23')
+
+
     """#1297 (astra): a root key signs one root history only. A generation records its root keys and publishes the retired ones of the earlier
     histories it was generated against; generation, joiners, enrollment and rotation refuse a retired key."""
     K1 = '0x02' + '11' * 32
@@ -6580,7 +5649,6 @@ class RootKeyIsolation(unittest.TestCase):
         self.assertIn("root_keys.write(out/'network',retired | public_keys)", source)
         self.assertIn("root_identities = root_keys.manifest_entries(roots, root_signing)", source)
         self.assertIn("'root_signing_keys':root_identities", source)
-        for name in ('joiner.py', 'pos_join.py', 'remote_joiner.py'):
-            self.assertIn('root_keys.check_', (generate.HERE / name).read_text(), name)
+        self.assertIn('root_keys.check_', (generate.HERE / 'joiner.py').read_text())
 
 if __name__=='__main__': unittest.main()
