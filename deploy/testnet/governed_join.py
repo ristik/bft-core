@@ -134,7 +134,7 @@ def bridge_refusal(r):
     governed_rehearsal.require_bridge(r)
     rec = vr_recover.Recovery(r, 1)
     epoch = 2
-    parent, _ = certified_freeze_parent(rec.activation_record(1, epoch), epoch)
+    parent = certified_freeze_parent(rec.activation_record(1, epoch), epoch)
 
     def state():
         roots = [r.root_epoch(i, rec.transport) for i in r.members()]

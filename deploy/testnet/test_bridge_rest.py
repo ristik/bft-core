@@ -1,8 +1,10 @@
 """Checks for the governed bridge rehearsal."""
 import hashlib
+import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
 import bridge_archive
 
@@ -27,6 +29,28 @@ class ReplacementLimits(unittest.TestCase):
             self.assertEqual(trial[i+2:i+4], [10, 10])
             self.assertNotEqual(trial[i+4:i+8], self.output[i+4:i+8])
         self.assertEqual(self.output[93], 3)
+
+    def test_refusal_uses_the_single_parent_hash_and_compares_every_live_epoch(self):
+        r = Mock()
+        r.members.return_value = [1, 2, 3, 4]
+        r.root_epoch.return_value = 2
+        r.view_text.return_value = '0x42'
+        r.expect.side_effect = lambda ok, *args: self.assertTrue(ok)
+        parent = '0x' + 'ab' * 32
+        limits = Mock(return_value={'result': governed_join.word_hex(0)})
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch('governed_rehearsal.require_bridge'), patch('vr_recover.Recovery'), \
+                patch.object(governed_join, 'certified_freeze_parent', return_value=parent), \
+                patch.object(governed_join, 'frozen_candidate', return_value=(self.output, limits, lambda: True)) as frozen:
+            r.evidence = Path(tmp)
+            governed_join.bridge_refusal(r)
+            frozen.assert_called_once_with(r, parent, 1)
+            evidence = json.loads((r.evidence / 'two-replacements.json').read_text())
+            self.assertEqual(evidence['before'], evidence['after'])
+            self.assertEqual(r.root_epoch.call_count, 8)
+            r.root_epoch.side_effect = [2] * 7 + [3]
+            with self.assertRaises(AssertionError):
+                governed_join.bridge_refusal(r)
 
     def test_refuses_a_malformed_or_unequal_control(self):
         for i in (65, 70, 73, 115):
