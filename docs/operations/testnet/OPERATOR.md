@@ -195,6 +195,7 @@ batches, 16 KiB bodies except raw transactions, `eth_call` and `eth_estimateGas`
 
 Use the host wrapper for a manually planned handoff on a network without
 a validator registry. For a governed election use section 5b.
+For a public project put `--public` immediately after `propose` or `abort`, before the generation path.
 
 `ubft root handoff propose` calls every old root's operator endpoint from one process, which the namespace layout above forbids from outside an entity. `deploy/testnet/handoff_ops.py propose $G --ubft $UBFT --next-trust-base F [--next-evm-assignment F] [--readiness-receipts F,F] [--q3]` does the same phases from the host: it builds ONE plan request with the pinned `ubft root handoff plan-request` (the code `propose` uses), posts it to entity 1's root, distributes that exact plan as every other root's intent and asks every root to endorse it (retrying "before the handoff is prepared", re-planning a lapsed Prepare up to `--max-attempts`), each HTTP call made by a one-shot read-only helper container joined to that entity's namespace (`docker run --network container:<pod<i>>`; no mounts, no capabilities, no Docker socket in any node). It logs the request, plan and attempt hashes to `$G/handoff/log.jsonl`. Manual Abort: `handoff_ops.py abort $G -- --network N --old-epoch E ...` runs `ubft root handoff abort` by `docker compose exec` in each root (one local `--root-rpc` each) and collects the results. Readiness receipts need no wrapper: `docker compose exec root<i> ubft root handoff q3-readiness --root-rpc http://127.0.0.1:8002 --shard-rpc http://127.0.0.1:9101 ...` (in the root: it holds the entity's keys.json and now mounts that entity's Engine JWT read-only) (both are loopback in the shared namespace). **None of this has run on containers**; unit tests drive the wrapper against a fake transport and the helper against a local server.
 
@@ -371,17 +372,20 @@ docker compose exec -T authority2 ubft signing-authority status --operator-socke
   --operator-credential /authority/operator.cred | jq '{generation,reservedRound,faulted,keyLost}'   # same generation, higher round
 ```
 
-**Backup and restore (whole generation).** Stop public routing first. `backup` stops every non-authority service;
-restore works only while the authorities have not signed since. To resume instead, `docker compose up -d $SERVICES` in `$G`.
-Copy the archive **and its `.sha256` sidecar** off host (restore refuses without it). After a restore, operate only from
-the restored directory (same Compose project, authority mounts under the old `$G`); never delete `$G` while its authorities run.
+**Backup and restore (whole generation).** Close ingress and stop the snapshot services first. Keep authorities live. Use the [same-generation procedure](../../../deploy/testnet/README.md#quiesced-backup-and-same-generation-restore) and retain the archive with its `.sha256` file. Restore only in place while every stopped container and authority still matches the backup.
+
+From the package checkout, for a public project:
+
 ```sh
-sudo env PATH="$PATH" python3 /srv/src/pkg/deploy/testnet/backup.py backup $G /srv/backups/$(basename $G).tar.gz
-#   -> "Non-authority services stopped; authorities MUST stay live. SHA256: ..."
-sudo env PATH="$PATH" python3 /srv/src/pkg/deploy/testnet/backup.py restore /srv/testnet/tn-restored \
-  /srv/backups/$(basename $G).tar.gz --live-generation $G     # -> "Restored offline. ..."
-sudo chown -R 10001:10001 /srv/testnet/tn-restored && cd /srv/testnet/tn-restored && docker compose up -d $SERVICES
+sudo python3 deploy/testnet/backup.py backup "$G" "$ARCHIVE" --public
+# Only if a restore is needed, before any service resumes:
+sudo python3 deploy/testnet/backup.py restore "$G" "$ARCHIVE" --live-generation "$G" --public
+sudo python3 deploy/testnet/start_generation.py "$G" --public
 ```
+
+Check section 5, resume snapshots with the original release, then enable the signer with
+`sudo python3 deploy/testnet/compose_guard.py --public --require-root "$G" -- up -d --no-deps signer`.
+Check the faucet before opening ingress. For a private project omit `--public`.
 
 **For networks without a validator registry**, see the native procedures for coupled rotation,
 operator Abort and archive restore of a single validator. See rotation [H6 §1](../h6/scenarios.md#1-coupled-key-rotation-joiners-stalled-successors-and-supersession-h3)

@@ -319,6 +319,16 @@ predecessor. The inventory is cumulative:
 The new generation publishes the union as `network/retired-root-keys.json`.
 The release ships it. `joiner.py`, `ubft validator apply` and `rotate` refuse any key on it by default.
 
+Before retiring a public generation, keep its gateway and roots running. Use the
+authenticated genesis pin and a fresh destination outside the generation.
+
+```sh
+sudo python3 deploy/testnet/root_keys.py "$OLD" --public --ubft "$UBFT" --utb-genesis-id "$OLD_PIN" --out "$FINAL"
+```
+
+The tool checks the signed history against the installed epochs before publishing
+`history.cbor`, `history-keys.json` and `retired-root-keys.json` together.
+
 In this historical regeneration example, the prior generation was `tn-public-20261126` on the dev server under
 `~/public-testnet-20261126`. Read it only through its public gateway (127.0.0.1:9545
 behind the proxy) and its published release. No private key leaves the server,
@@ -833,6 +843,10 @@ sudo -E python3 /path/to/repo/deploy/testnet/backup.py restore \
 sudo -E python3 /path/to/repo/deploy/testnet/start_generation.py /srv/testnet/tn-20261007
 ```
 
+For a public project, close ingress and stop the [snapshot services](../../docs/operations/sync-seed.md#publishing-execution-checkpoints)
+first. Use `--public` for backup, in-place restore and startup. Verify the chain before
+starting the signer separately and resuming snapshots.
+
 Use the **original directory** under the generations root (default
 `/srv/testnet`, configurable with `CHECKPOINT_GENERATIONS_ROOT`). The target and
 `--live-generation` must resolve to that same directory. The stopped services
@@ -948,6 +962,9 @@ profile: it does not establish one-validator fault tolerance. Never claim a
 single-host run proves independent failure domains. Test malformed/limited requests
 during observation and confirm recovery of normal requests. Preserve receipts,
 certification logs and before/after manifest IDs. Record failures as failures.
+
+For a public project, use `python3 deploy/testnet/observe.py "$G" --public --out "$OUT"` or
+`python3 deploy/testnet/pos_sample.py "$G" --public --out "$OUT"`. Use a fresh output directory for each run.
 
 The sampler is `observe.py` (read-only: no key, credential or signing method): `python3 deploy/testnet/observe.py $G --out /secure/path/observe` takes one sample a minute for 24 hours (`--interval`, `--duration`, `--samples`): every root's certified epoch and round, the gateway's `/healthz` and block number, the faucet guard's `/healthz` (its body, with the budget and balance, is kept for the OPERATOR to compare with the reserve: not judged by the tool; the aggregator's `/health` and the `mongo` healthcheck are likewise manual), every service's state, health and restart count, memory of this project's containers and disk use. It prints an `ALERT` and exits 1 for the notification rules above: certified heads stopped for `--stall` seconds (120; no root's round moved, or the execution chain's block at the gateway did not: the roots keep certifying while a stuck shard does not), a service not running or unhealthy, a restart count that went up, disk above `--disk-limit` percent (80), the gateway or faucet not answering 200, a container's memory above `--mem-limit` percent (90) of its limit for `--mem-samples` (5) samples in a row while its tasks stall on memory (cgroup memory pressure, PSI full avg60, at least `--mem-pressure` percent, 1.0; docker's figure counts page cache, which can sit at a limit for a whole run without stalling anyone; without pressure figures the samples in a row alone), an OOM kill in a container, and the execution chain's block rate over the last `--rate-window` seconds (3600) below `--rate-drop` (0.5) of the median of such rates, counted after the first `--rate-warmup` seconds (one window) so that a catch-up when sampling starts, or a later burst, is not the usual rate. These catch a starving shard hours before it stalls (#1018: the rate fell from 2800/h to 350/h over four hours, and the memory sat at its limit throughout, at 4 to 11 % memory pressure). The rehearsal runs it as a four-sample smoke (stage `observe`, `--no-faucet`: the faucet guard's health needs the signer, which a rehearsal does not start); that proves the collection and the alert rules on a runner, not a day on the host.
 

@@ -14,7 +14,9 @@ from admission_envelopes import (MAX_FRAME, RETIRED_FIELDS, SCHEMA, checked_exec
                                  covers_required_shapes, digest, funding_disabled, integer,
                                  release_specifications, valid_bounds, valid_ingress, verify_block_profile, word)
 
-sys.path.insert(0, str(TESTNET))
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent.parent))
+import compose_guard
 from bridge_receipts import require_wallet_release
 
 ISSUER_TEMPLATES = ('FixedSupplyToken', 'CappedMintToken')
@@ -250,9 +252,14 @@ def main():
     parser.add_argument('release', type=Path)
     parser.add_argument('qualification', type=Path, help='reviewed native admission or issuer template calibration')
     parser.add_argument('output', type=Path)
+    parser.add_argument('--public', action='store_true', help='publish for a public generation under the generations root')
     parser.add_argument('--issuer-network', action='store_true', help='publish one reusable profile for the v2 network')
     parser.add_argument('--calibration-sha256', help='independently verified issuer calibration SHA-256')
     args = parser.parse_args()
+    try:
+        compose_guard.project_of(args.generation, public=args.public, require_root=args.public)
+    except compose_guard.Refused as error:
+        parser.error(str(error))
     release = json.loads(args.release.read_bytes())
     if args.issuer_network != (args.calibration_sha256 is not None):
         parser.error('use --issuer-network and --calibration-sha256 together')

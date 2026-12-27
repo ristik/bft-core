@@ -15,6 +15,9 @@ go build -o /tmp/nb2-evidence ./scripts/nb2-evidence
 sudo python3 deploy/testnet/bridge/nb2/deploy_nb2.py "$GENERATION" --nb2-evidence /tmp/nb2-evidence
 ```
 
+For a public generation pass `--public` to both `deploy_nb2.py` and `publish_admission.py`.
+Use the reviewed digests in [governed-inputs.json](../governed-inputs.json) for both issuer calibrations.
+
 The dedicated bridge deployer starts at nonce zero. Before signing, the
 package compares the genesis table at `0xff000000000000000000000000000000000000e1`
 with the EVM shard configuration and the deployment plan, and verifies the

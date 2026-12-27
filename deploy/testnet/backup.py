@@ -14,22 +14,28 @@ import tempfile
 import tarfile
 
 
-def compose(generation,*args):
+def compose(generation, *args, public=False):
     # the generation's verified project through compose_guard: an inherited COMPOSE_PROJECT_NAME cannot select another project's services
-    return compose_guard.output(generation, *args, check=True)
+    return compose_guard.output(generation, *args, check=True, public=public, require_root=public)
 
 SERVICE_RECORD = 'backup-services.json'
 RESET_REASON = 'a root may have voted and an older store could let it vote again in the same rounds. Use a fresh reset.'
 
 
-def stopped_services(generation, rows, services):
+def stopped_services(generation, rows, services, *, public=False):
     """A stopped container can have run and exited again without any shard signature."""
     stopped = {}
     for row in rows:
         service = row['Service']
         if service.startswith('authority'):
             continue
-        ident = docker_guard.owned('container', row['ID'], owner=generation.name, label=docker_guard.COMPOSE_OWNER_LABEL)
+        # Public container IDs are opaque. Check the public name and owner, then
+        # bind the inspected identity to the ID returned by this project's ps.
+        name = row['Name'] if public else row['ID']
+        ident = docker_guard.owned('container', name, owner=generation.name,
+                                   label=docker_guard.COMPOSE_OWNER_LABEL, public=public)
+        if public and ident != row['ID']:
+            raise ValueError(f'{service} changed during backup. ' + RESET_REASON)
         detail = docker_guard.call('inspect', '--format', '{{.State.Status}} {{.State.StartedAt}}', ident).stdout.split()
         if len(detail) != 2 or detail[0] not in ('exited', 'created', 'dead'):
             raise ValueError(f'cannot confirm {service} is stopped. ' + RESET_REASON)
@@ -41,12 +47,12 @@ def stopped_services(generation, rows, services):
     return stopped
 
 
-def status(generation):
+def status(generation, *, public=False):
     config=json.loads((generation/'compose.yaml').read_text())
     authorities=[name for name in config['services'] if name.startswith('authority')]
     # Include restarting and paused containers. A second authority or a signer
     # that could resume is not a quiesced project.
-    text = compose(generation, 'ps', '-a', '--format', 'json').strip()
+    text = compose(generation, 'ps', '-a', '--format', 'json', public=public).strip()
     rows = json.loads(text) if text.startswith('[') else [json.loads(line) for line in text.splitlines()]
     active = [(row['Service'], row['State']) for row in rows if row['State'] not in ('exited', 'created', 'dead')]
     if not authorities or sorted(active) != sorted((name, 'running') for name in authorities):
@@ -54,10 +60,10 @@ def status(generation):
     result={}
     for name in authorities:
         result[name]=json.loads(compose(generation,'exec','-T',name,'ubft','signing-authority','status',
-            '--operator-socket','/authority/operator.sock','--operator-credential','/authority/operator.cred'))
+            '--operator-socket','/authority/operator.sock','--operator-credential','/authority/operator.cred', public=public))
         if not result[name]['enrollmentComplete'] or result[name]['faulted'] or result[name]['keyLost']:
             raise ValueError('authority is not enrolled and healthy: '+name)
-    return result, stopped_services(generation, rows, config['services'])
+    return result, stopped_services(generation, rows, config['services'], public=public)
 
 
 def extract(archive,generation, *, owner=None):
@@ -132,11 +138,11 @@ def install(live, staged, previous):
         raise
 
 
-def restore(live, archive):
+def restore(live, archive, *, public=False):
     if live in archive.parents:
         raise ValueError('backup must be outside the live generation')
-    compose_guard.project_of(live, require_root=True)
-    current = status(live)
+    compose_guard.project_of(live, public=public, require_root=True)
+    current = status(live, public=public)
     tmp = Path(tempfile.mkdtemp(prefix='.restore-', dir=live.parent))
     try:
         staged = tmp / 'staged'
@@ -155,7 +161,7 @@ def restore(live, archive):
         if not record.is_file():
             raise ValueError('backup has no stopped-service record. ' + RESET_REASON)
         stopped = json.loads(record.read_text())
-        for authorities, services in (current, status(live)):
+        for authorities, services in (current, status(live, public=public)):
             if services != stopped:
                 raise ValueError('services ran or containers changed after the backup. ' + RESET_REASON)
             if authorities != previous:
@@ -173,6 +179,7 @@ def main():
     p.add_argument('action',choices=['backup','restore'])
     p.add_argument('generation',type=Path)
     p.add_argument('archive',type=Path)
+    p.add_argument('--public', action='store_true', help='operate on a public generation under the generations root')
     p.add_argument('--live-generation',type=Path,help='restore in place only: repeat the original directory with surviving authorities')
     a=p.parse_args()
     generation=a.generation.resolve(); archive=a.archive.resolve()
@@ -188,6 +195,7 @@ def main():
         except BlockingIOError:
             p.error('another backup or restore holds the generation lock')
         try:
+            compose_guard.project_of(generation, public=a.public, require_root=a.public)
             run(a, generation, archive, p)
         except (ValueError, compose_guard.Refused, docker_guard.Refused, docker_guard.DockerError) as exc:
             p.error(str(exc))
@@ -201,8 +209,10 @@ def run(a, generation, archive, p):
         if manifest.get('offline_validation_only'): p.error('offline fixture cannot be backed up as live')
         config=json.loads((generation/'compose.yaml').read_text())
         stopped=[name for name in config['services'] if not name.startswith('authority')]
-        compose(generation,'stop',*stopped)
-        authority_status, services = status(generation)
+        if not stopped:
+            p.error('no non-authority services to stop')
+        compose(generation, 'stop', *stopped, public=a.public)
+        authority_status, services = status(generation, public=a.public)
         (generation / SERVICE_RECORD).write_text(json.dumps(services, indent=2) + '\n')
         (generation/'backup-authorities.json').write_text(json.dumps(authority_status,indent=2)+'\n')
         def keep(info):
@@ -215,7 +225,7 @@ def run(a, generation, archive, p):
         archive.with_suffix(archive.suffix+'.sha256').write_text(digest+'\n')
         print('Non-authority services stopped; authorities MUST stay live. SHA256:',digest)
     else:
-        restore(generation, archive)
+        restore(generation, archive, public=a.public)
         print('Restored in place. Authorities remain live. Start non-authority services ONLY.')
 
 if __name__=='__main__': main()
