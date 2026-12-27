@@ -20,7 +20,7 @@ sudo -E env PATH="$PATH" python3 deploy/testnet/generate.py "${ARGS[@]}" --prepa
 PIN=$(sudo jq -er .utb_genesis_id "$PRE/utb-pin.json")
 ```
 
-**2. Start.** On newer Linux hosts build in the [Bookworm container in section 3b](../../docs/operations/testnet/OPERATOR.md#3-build-images-from-exact-revisions) with the same allowlist argument. Check the image allowlist and manifest against `PIN` and `CHAIN`. Verify [genesis and advancing certified heights](../../docs/operations/testnet/OPERATOR.md#5-verify-before-opening-to-the-public). Keep authorities running. A failed final pass consumes the pre-pass. Check for running authorities before cleanup. Use fresh keys and a new pre-pass and rebuild for the new pin.
+**2. Start.** On newer Linux hosts build in the [Bookworm container in section 3b](../../docs/operations/testnet/OPERATOR.md#3-build-images-from-exact-revisions) with the same allowlist argument. Check the image allowlist and manifest against `PIN` and `CHAIN`. Verify [genesis and advancing certified heights](../../docs/operations/testnet/OPERATOR.md#5-verify-before-opening-to-the-public). Wait for the first certified parent on every shard before timing the two reads. While the parent is unavailable, retry the read for up to three minutes. Keep authorities running. A failed final pass consumes the pre-pass. Check for running authorities before cleanup. Use fresh keys and a new pre-pass and rebuild for the new pin.
 
 ```bash
 python3 deploy/testnet/build-images.py --bft-source "$BFT" --ureth-source "$URETH" --aggregator-go-source "$AGG" --checkpoint-voting-generation "$PIN"
@@ -30,6 +30,9 @@ docker run --rm --network none --user 10001:10001 --entrypoint python3 "$(jq -er
 docker run --rm --network none --user 10001:10001 --entrypoint /bin/sh "$(jq -er .images.signer "$IMAGES")" -c 'test -r /app/backend-entrypoint.sh'
 sudo -E env PATH="$PATH" python3 deploy/testnet/generate.py "${ARGS[@]}" --out "$GEN" --public-project-name --chain-id "$CHAIN" --checkpoint-voting-generation "$PIN"
 sudo python3 deploy/testnet/start_generation.py "$GEN" --public
+for i in $(seq 1 "$N"); do
+  timeout 180 bash -c 'until sudo python3 deploy/testnet/compose_guard.py --public --require-root "$1" -- exec -T "shard$2" ubft shard-node certified-parent --url http://localhost:9101; do sleep 5; done' bash "$GEN" "$i"
+done
 ```
 
 **3. Bridge.** Check [finalized deployment](bridge/README.md). Check both issuer profiles against the reviewed package pins.
