@@ -426,7 +426,8 @@ class DevKeys(unittest.TestCase):
     def test_supplied_governor_reaches_the_plan_without_generating_signers(self):
         addresses = ['0x%040x' % i for i in range(1, 6)]
         args = argparse.Namespace(validators=4, quality_principals=[100]*4, vr_weighted_rehearsal=False,
-                                  governor_signers=addresses, pos_cadence_rounds=600, pos_cadence_seconds=120)
+                                  governor_signers=addresses, pos_cadence_rounds=600, pos_cadence_seconds=120,
+                                  empty_reward_rehearsal=False)
         with tempfile.TemporaryDirectory() as d:
             home = Path(d)
             with patch.object(vr_dev_keys, 'write_exclusive'), patch.object(vr_genesis, 'dev_keys',

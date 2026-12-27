@@ -1,5 +1,6 @@
 """Two consecutive admissions on the governed four-validator rehearsal."""
 import json
+import re
 
 import checkpoint_live_gate
 import handoff_ops
@@ -7,12 +8,16 @@ import utb_protocol
 import vr_genesis
 import vr_late_joiner
 import vr_weighted_roster
+from vr_contracts import VR_REGISTRY
+from vr_exactk import word_hex, words
 from vr_exactk_member import UNIT_WEI, root_threshold
+from vr_recover import certified_freeze_parent
 
 
 def require_profile(r):
     pos = r.manifest.get('pos') or {}
-    if (r.gen.name != 'tn-rehearsal-pos' or handoff_ops.compose_project(r.gen) != r.gen.name
+    if (not re.fullmatch(r'tn-(?:rehearsal-pos|regen13-rehearsal-pos-[0-9]+)', r.gen.name)
+            or handoff_ops.compose_project(r.gen) != r.gen.name
             or r.n != 4 or pos.get('profile') != 'vr-pos16' or not r.ubft or not r.manual_vr_publication
             or (pos.get('cadence_rounds'), pos.get('cadence_seconds')) != (300, 600)
             or utb_protocol.generation_rule(r.manifest.get('utb') or {}) != utb_protocol.GOVERNED_GENESIS):
@@ -80,6 +85,45 @@ def check_vote(rec, epoch, trust, voter, index, directory, filename):
                                                     voter=voter, stopped=stopped), indent=2))
 
 
+def check_excess(r, parent, predecessor, member, votes):
+    """Try the full award against the same installed assignment as the actual second bid."""
+    at = {'blockHash': parent, 'requireCanonical': True}
+
+    def call(data):
+        return r.ureth(1, 'eth_call', [{'to': VR_REGISTRY, 'data': data}, at])
+
+    assignment = r.cast_run('calldata', 'qualityAssignment()')
+    before = call(assignment)
+    r.expect(words(before)[1] == predecessor, 'the freeze parent still has the preceding root epoch')
+    result = call(r.cast_run('calldata', 'openOutput()'))
+    raw = words(call(r.cast_run('calldata', 'qualityOutput(bytes32)', result)))
+    # qualityOutput returns (exists, result). Drop the flag and rebase the tuple
+    # for checkLimits. The primary roster is the second of the three dynamic tails.
+    r.expect(raw[:2] == [1, 64], 'the published quality output is available at the freeze parent')
+    body = raw[2:]
+    first = body[61] // 32
+    seats = [first + 1 + 11 * i for i in range(body[first])]
+    entrant, = [i for i in seats if body[i] == member['ident']]
+    full = body[entrant + 10] // vr_genesis.QUALITY_VOTE_UNIT
+    r.expect(body[entrant + 2:entrant + 4] == [votes, votes] and full == 2 * votes,
+             'the second bid was awarded half its backed votes')
+
+    def limits():
+        data = '0xf14627f2' + ''.join(word_hex(w)[2:] for w in [32, *body])
+        return r.inner_reply('http://ureth1:8545', 'eth_call', [{'to': VR_REGISTRY, 'data': data}, at])
+
+    r.expect(limits().get('result') == word_hex(1), 'the published candidate passes the registry limits')
+    # Twenty votes exceed the quarter cap, so load() rejects the snapshot
+    # before the service margin is tested. Fifteen fits the cap but fails that margin.
+    body[entrant + 2:entrant + 4] = [full, full]
+    error = limits().get('error', {})
+    r.expect(error.get('data') == r.cast_run('sig', 'InvalidSnapshot()'),
+             'the registry rejects the full award as an invalid snapshot', str(error))
+    body[entrant + 2:entrant + 4] = [15, 15]
+    r.expect(limits().get('result') == word_hex(0), 'the registry refuses the fifteen-vote award')
+    r.expect(call(assignment) == before, 'the refusal left the assignment unchanged')
+
+
 class GovernedJoin(vr_weighted_roster.Rehearsal):
     def poll_roster(self, label, node, want_member, departure=None):
         # seat() has enrolled the bidder. Replace the automatic participants with
@@ -107,6 +151,9 @@ class GovernedJoin(vr_weighted_roster.Rehearsal):
         epoch = self.seat(index, bond, votes)
         member = self.joiners[-1]
         r.expect(member['index'] == index and epoch == index - 3, 'the expected joiner took the next seat')
+        if index == 6:
+            parent = certified_freeze_parent(rec.activation_record(1, epoch), epoch)
+            check_excess(r, parent, epoch - 1, member, votes)
         status = r.wait('the installed stake is visible to the operator',
                         lambda: (s if (s := rec.status(1, member['home'], member['auth'])).get('member') else None), 120)
         stake = status['stake']

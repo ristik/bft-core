@@ -1,6 +1,6 @@
 {
   "commits": {
-    "bft": "443a738eadd21eecc70187339071e7f23d7109ef",
+    "bft": "711855860846b749ed7ee3de504e3f168868ee01",
     "ureth": "95eba8b6f0d3a1c7248ab8f68c62a6725a9a0616",
     "vr-contracts": "edc51f19be6b8ccd86b2e3d69e67e90f559447af"
   },
@@ -23,7 +23,7 @@
     "deploy/testnet/bridge/nb2/rsmt-member-v1-tip.json": "f00025519904603cb671c28efa0c2ffa64541029e1816c06c41bd3be7dd5ba1f",
     "deploy/testnet/bridge/nb2/semantic-profile-sources-tip.json": "9e13a43f2168f9d2c33ddc9d6ec5b5674a1178f376e8e38aaffbcc64362f1585",
     "deploy/testnet/bridge/nb2/semantic-profile-tip.json": "f6429a83c08cf153557cd90d89e425ead2c5565ce933eb644ddeee5eaf63ca6d",
-    "deploy/testnet/bridge/pins.json": "8e2c65c225499cacd58d2dde5016279f09d4be14aa80eab5af3b0c8444d2a5ab",
+    "deploy/testnet/bridge/pins.json": "82f07b80a8586b15a584d40c9204cd780caf54b412f378f01ac36f8e7e982fa2",
     "deploy/testnet/measurements/vr-hook-pos16-independent.json": "f6c0bb7ec4dea504952c9907390ec45d259a4a64e34665401de5f1eb755b5f86",
     "deploy/testnet/measurements/vr-hook-pos16-standing-independent.json": "67229a637ccf96068a87fcc200cb59c6589ae6b12c9b1532cca5a31f5018446a",
     "deploy/testnet/measurements/vr-hook-pos16-standing.json": "67229a637ccf96068a87fcc200cb59c6589ae6b12c9b1532cca5a31f5018446a",

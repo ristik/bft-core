@@ -136,9 +136,12 @@ Build on Debian 12/bookworm (the runtime ABI); building on a newer glibc host
 can produce incompatible ELF files. Build requirements and Go/Rust versions are in [the operator guide](../../docs/operations/testnet/OPERATOR.md#2-prerequisites).
 Linux packaging is new groundwork; H6's native macOS evidence does not validate it.
 
-From this PR's repository root, on the target Linux build host:
+From the repository root, on the target Linux build host, use a build umask
+that lets UID 10001 read and execute the binaries copied into the node image.
+Keep the generation itself private as shown below.
 
 ```sh
+umask 022
 python3 deploy/testnet/build-images.py \
   --bft-source /srv/src/bft-pinned \
   --ureth-source /srv/src/ureth-pinned \
@@ -316,6 +319,16 @@ predecessor. The inventory is cumulative:
 The new generation publishes the union as `network/retired-root-keys.json`.
 The release ships it. `joiner.py`, `ubft validator apply` and `rotate` refuse any key on it by default.
 
+Before retiring a public generation, keep its gateway and roots running. Use the
+authenticated genesis pin and a fresh destination outside the generation.
+
+```sh
+sudo python3 deploy/testnet/root_keys.py "$OLD" --public --ubft "$UBFT" --utb-genesis-id "$OLD_PIN" --out "$FINAL"
+```
+
+The tool checks the signed history against the installed epochs before publishing
+`history.cbor`, `history-keys.json` and `retired-root-keys.json` together.
+
 In this historical regeneration example, the prior generation was `tn-public-20261126` on the dev server under
 `~/public-testnet-20261126`. Read it only through its public gateway (127.0.0.1:9545
 behind the proxy) and its published release. No private key leaves the server,
@@ -418,9 +431,13 @@ PYTHON
 ### Checkpoint voting
 
 For a checkpoint-voting package, run `--prepare-only --prepare-for "$GEN"`
-with a fresh `--keys-dir`. `--out` for the pre-pass is a different scratch
-path. Once the images are built for the reported UTB genesis ID, generate
-with `--out "$GEN" --keys-dir "$KEYS" --checkpoint-voting-generation "$PIN"`.
+with a fresh `--keys-dir`. Give the scratch output its own valid generation
+name, such as `--out /srv/testnet/tn-regen13-example-prepass`. If you pass
+`--chain-id random`, record the printed EVM chain ID. Read the UTB genesis
+EntryID from the pre-pass output and pass it to `build-images.py` with
+`--checkpoint-voting-generation "$PIN"`. For the final ceremony use
+`--out "$GEN" --keys-dir "$KEYS" --checkpoint-voting-generation "$PIN"`
+and the same numeric chain ID and validator count.
 The generator binds the pre-pass to that final path, chain ID, and root
 identities and consumes it before signing. Generate fresh keys for another
 generation, including a private rehearsal of a public package.
@@ -512,8 +529,9 @@ certified minimum even at the 10-second build target. The fast rehearsal jobs us
 `--block-interval-ms 0` and default to a 1-second certified minimum with a
 supporting pinned `ubft`. Shard signers wait from their
 first local verification of the execution parent, with a 100 ppm fast-clock
-margin. A T2 repeat keeps the prior observation while the signing role is
-the same. Shard T2 must cover the longer of the signing wait and the remaining
+margin. A repeat of the same execution parent keeps the prior observation
+across a T2 timeout or a handover. A new process starts its own wait.
+Shard T2 must cover the longer of the signing wait and the remaining
 build pacing, plus two nominal root block intervals and one second for UC
 delivery, execution and request collection. This is a healthy-path budget.
 Late delivery or slow execution can still cause a repeat.
@@ -665,8 +683,10 @@ Stage the release with `public_routes.py --release-source` and serve it at
 `/release/`. Before announcing the release, check the deployed HTTPS route
 with `python3 deploy/testnet/public_routes.py verify-release "$RELEASE" "$ORIGIN/release"`.
 This downloads both manifests and every file they name. Announce the release
-URL, chain ID, execution genesis hash, UTB genesis EntryID, and the digest
-from `sha256sum "$RELEASE/validator-container/SHA256SUMS"`. Outside operators
+URL, chain ID, execution genesis hash, UTB genesis EntryID, both inventory
+digests and the image ID and handoff revision from
+`validator-container/manifest.json`. The export writes the two inventories.
+Publish the authenticated announcement separately. Outside operators
 follow the [validator container quick start](../../docs/operations/validator-handbook.md#quick-start-with-the-validator-container).
 
 Start [execution checkpoint publication](../../docs/operations/sync-seed.md#publishing-execution-checkpoints)
@@ -824,6 +844,10 @@ sudo -E python3 /path/to/repo/deploy/testnet/backup.py restore \
 sudo -E python3 /path/to/repo/deploy/testnet/start_generation.py /srv/testnet/tn-20261007
 ```
 
+For a public project, close ingress and stop the [snapshot services](../../docs/operations/sync-seed.md#publishing-execution-checkpoints)
+first. Use `--public` for backup, in-place restore and startup. Verify the chain before
+starting the signer separately and resuming snapshots.
+
 Use the **original directory** under the generations root (default
 `/srv/testnet`, configurable with `CHECKPOINT_GENERATIONS_ROOT`). The target and
 `--live-generation` must resolve to that same directory. The stopped services
@@ -940,6 +964,9 @@ single-host run proves independent failure domains. Test malformed/limited reque
 during observation and confirm recovery of normal requests. Preserve receipts,
 certification logs and before/after manifest IDs. Record failures as failures.
 
+For a public project, use `python3 deploy/testnet/observe.py "$G" --public --out "$OUT"` or
+`python3 deploy/testnet/pos_sample.py "$G" --public --out "$OUT"`. Use a fresh output directory for each run.
+
 The sampler is `observe.py` (read-only: no key, credential or signing method): `python3 deploy/testnet/observe.py $G --out /secure/path/observe` takes one sample a minute for 24 hours (`--interval`, `--duration`, `--samples`): every root's certified epoch and round, the gateway's `/healthz` and block number, the faucet guard's `/healthz` (its body, with the budget and balance, is kept for the OPERATOR to compare with the reserve: not judged by the tool; the aggregator's `/health` and the `mongo` healthcheck are likewise manual), every service's state, health and restart count, memory of this project's containers and disk use. It prints an `ALERT` and exits 1 for the notification rules above: certified heads stopped for `--stall` seconds (120; no root's round moved, or the execution chain's block at the gateway did not: the roots keep certifying while a stuck shard does not), a service not running or unhealthy, a restart count that went up, disk above `--disk-limit` percent (80), the gateway or faucet not answering 200, a container's memory above `--mem-limit` percent (90) of its limit for `--mem-samples` (5) samples in a row while its tasks stall on memory (cgroup memory pressure, PSI full avg60, at least `--mem-pressure` percent, 1.0; docker's figure counts page cache, which can sit at a limit for a whole run without stalling anyone; without pressure figures the samples in a row alone), an OOM kill in a container, and the execution chain's block rate over the last `--rate-window` seconds (3600) below `--rate-drop` (0.5) of the median of such rates, counted after the first `--rate-warmup` seconds (one window) so that a catch-up when sampling starts, or a later burst, is not the usual rate. These catch a starving shard hours before it stalls (#1018: the rate fell from 2800/h to 350/h over four hours, and the memory sat at its limit throughout, at 4 to 11 % memory pressure). The rehearsal runs it as a four-sample smoke (stage `observe`, `--no-faucet`: the faucet guard's health needs the signer, which a rehearsal does not start); that proves the collection and the alert rules on a runner, not a day on the host.
 
 For a generation made with `--vr-pos`, `pos_sample.py` (same options, same read-only rule, reuses `observe.collect` and `observe.Watch`) adds the contracts' clock and books to every sample, read through the gateway: the registry's `progress()`, `ucTime()`, `recordCount()`, the custody's `recordCursor()`, the election's `thresholds()`, `openResult()`, `liveCount()`, and the reward pool's balance, `available()`, `totalCredits()`, `accounted()`, `nextStart()`. Extra alerts: registry progress stopped (`--stall`), the custody behind the registry's record count for more than `--lag` s, an election result open for more than `--open-limit` s (while one is open the pool closes the tail only up to the reservation progress, contracts#72), the pool holding less than it has accounted for, no funded balance left, an unreadable view. On a rehearsal runner use `--no-faucet`; the gateway needs the forwarded address, which the sampler sets. The rehearsal stage `pos-observe` runs it for two samples against the running package. It samples the package where it runs; it says nothing about a host unless it runs on that host.
@@ -957,12 +984,16 @@ No pins are committed. The image job reports the mode and the full revision
 from the built ubft binary, including on package cache hits.
 
 Both PR labels also run **governed PoS** in parallel. The profile uses
-`vr-contracts`, UTB and five equal voters on a dedicated runner. After verifying
+`vr-contracts`, UTB and five equal voters on a dedicated runner. Before the
+outage it checks gateway and faucet refusals, sends 20 transfers per second for
+20 seconds and verifies mining and nonce agreement. After verifying
 a signed certificate, `governed-removal` stops validator 5's participant, root,
 shard and execution client while keeping its signing authority alive. The test
 waits for 600 progress rounds and 1,200 certified seconds. It checks the silent
 member's poor-service departure, the acknowledged four-seat repair and continued
-root and EVM certification. With a build supporting `--activation-rpc`, it then
+certification. The independent quality model replays the certified service rows
+and checks the classifications, departure and successor weights. With a build
+supporting `--activation-rpc`, it then
 publishes an execution checkpoint in epoch 2 using the surviving root's journal.
 See `testnet-rehearsal-governed-evidence` for the assessment, service lifetimes,
 certificates and checkpoint manifest.
@@ -976,7 +1007,9 @@ frozen result, the trust base, the shard configuration and `validator status`.
 Five seats are needed: with four, the quarter limit leaves every seat one equal
 share. The job restarts two validators, checks session fencing and requires a
 decisive vote after recreating a root container with its original store. It
-funds and settles the reward pool, checks two claims, retirement and premature
+uses `--empty-reward-rehearsal` to close an empty interval before funding the
+pool. It checks two claims and replays the reward events against the state at
+the second claim, then checks retirement and premature
 maturity. Finally, the disposable run starts the old identity with an empty
 store. It must report a signing conflict while the other roots keep certifying.
 See `testnet-rehearsal-raise-evidence`.
@@ -986,8 +1019,9 @@ The first bidder joins with 100 UCT. With root 2 stopped, a new certified block
 and a committed quorum certificate must show the fifth root signing. Removing
 its weight from that certificate must put the remaining weight below quorum.
 Root 2 must then catch up and sign again. The next election seats a 200 UCT
-bidder with ten votes. The service margin rules out the larger entry awards,
-so the old `WeightChurn` refusal does not apply. Both handoffs must appear in
+bidder with ten votes. At the certified freeze parent the rehearsal checks
+the published award and the refused twenty-vote trial against the same
+assignment. Both handoffs must appear in
 the served history verified from genesis. See `testnet-rehearsal-join-evidence`.
 
 CI runs gateway refusal/topology tests, existing faucet tests, two fresh genesis

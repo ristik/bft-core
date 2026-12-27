@@ -668,6 +668,7 @@ def build_parser(require_all=True):
     p.add_argument('--governor-signers', type=Path, help='file of five public FoundationMultisig addresses, separated by commas or whitespace')
     p.add_argument('--governor-threshold', type=int, default=3, help='required approvals for the reviewed FoundationMultisig (fixed at 3 of 5)')
     p.add_argument('--vr-weighted-rehearsal',action='store_true',help='select target seven for a private standing-consent rehearsal, with four genesis validators and one lot per identity')
+    p.add_argument('--empty-reward-rehearsal', action='store_true', help='start the private governed raise rehearsal with an empty reward pool')
     p.add_argument('--vr-recovery-after',type=int,default=TESTNET_VR_RECOVERY_AFTER,help=f'VR: the generation\'s T_ack, every root\'s `--vr-recovery-after` and the '
                    f'release manifest\'s vr_recovery_after (default {TESTNET_VR_RECOVERY_AFTER}, a trial value; 0 turns the automatic exact recovery off, as the '
                    'manual vr-exactk-recover stage requires: its operator request must find the one recovery unused)')
@@ -852,6 +853,10 @@ def main():
             p.error('mount a regular captcha secret owned by UID 10001 with mode 0400')
     else:
         secret = './faucet-secrets/hcaptcha-secret'
+    if a.empty_reward_rehearsal and (not governed or a.quality_profile != 1 or a.validators != 5
+            or a.public_project_name or a.port_offset not in (1000, 2000, 3000)
+            or not re.fullmatch(r'tn-(?:rehearsal-pos|regen13-rehearsal-pos-[0-9]+)', a.out.name)):
+        p.error('--empty-reward-rehearsal requires a private five-validator governed rehearsal')
     if not a.vr_weighted_rehearsal:
         try: operator_rpc.check_bind(a.rpc_bind)
         except operator_rpc.BindError as e: p.error(str(e))

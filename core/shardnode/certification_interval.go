@@ -87,56 +87,51 @@ func executionParentOf(ir *types.InputRecord) certifiedExecutionParent {
 	return certifiedExecutionParent{quietRound: ir.RoundNumber, stateRoot: string(ir.Hash)}
 }
 
-type certificationObservation struct {
-	parent    certifiedExecutionParent
-	roleToken uint64
-}
-
 // certificationInterval holds local monotonic readings. The receive loop keeps recent observations
 // while the round retains the deadline of the parent it is handling, even if the cache turns over.
+// The first verification of the same execution parent counts across a handover. The role lease
+// still gates every signature and send, but a new lease does not certify a new block.
 type certificationInterval struct {
 	wait time.Duration
 	mu   sync.Mutex
-	seen map[certificationObservation]time.Time
-	keys [16]certificationObservation
+	seen map[certifiedExecutionParent]time.Time
+	keys [16]certifiedExecutionParent
 	next int
 
 	// Only the round accesses the held deadline, under Round.mu.
-	held         certificationObservation
+	held         certifiedExecutionParent
 	heldDeadline time.Time
 }
 
-func (i *certificationInterval) hold(parent certifiedExecutionParent, token uint64, now time.Time) time.Time {
-	key := certificationObservation{parent: parent, roleToken: token}
-	if i.heldDeadline.IsZero() || i.held != key {
-		i.held = key
-		i.heldDeadline = i.deadline(parent, token, now)
+func (i *certificationInterval) hold(parent certifiedExecutionParent, now time.Time) time.Time {
+	if i.heldDeadline.IsZero() || i.held != parent {
+		i.held = parent
+		i.heldDeadline = i.deadline(parent, now)
 	}
 	return i.heldDeadline
 }
 
-func (i *certificationInterval) deadline(parent certifiedExecutionParent, token uint64, now time.Time) time.Time {
-	key := certificationObservation{parent: parent, roleToken: token}
+func (i *certificationInterval) deadline(parent certifiedExecutionParent, now time.Time) time.Time {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	if first, ok := i.seen[key]; ok {
+	if first, ok := i.seen[parent]; ok {
 		return first.Add(i.wait)
 	}
 	if i.seen == nil {
-		i.seen = make(map[certificationObservation]time.Time, len(i.keys))
+		i.seen = make(map[certifiedExecutionParent]time.Time, len(i.keys))
 	}
 	if len(i.seen) == len(i.keys) {
 		delete(i.seen, i.keys[i.next])
 	}
-	i.keys[i.next] = key
+	i.keys[i.next] = parent
 	i.next = (i.next + 1) % len(i.keys)
-	i.seen[key] = now
+	i.seen[parent] = now
 	return now.Add(i.wait)
 }
 
 func (r *Round) observeCertification(parent certifiedExecutionParent) {
-	if token, active := r.role.Load().current(); active {
-		r.certificationInterval.deadline(parent, token, time.Now())
+	if _, active := r.role.Load().current(); active {
+		r.certificationInterval.deadline(parent, time.Now())
 	}
 }
 

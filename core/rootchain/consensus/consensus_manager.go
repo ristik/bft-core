@@ -2125,7 +2125,9 @@ func (x *ConsensusManager) processQC(ctx context.Context, qc *drctypes.QuorumCer
 	if err := x.noteOwnLiveQC(qc); err != nil {
 		return err
 	}
+	var handoff bool
 	if parent, err := x.blockStore().Block(qc.GetRound()); err == nil && parent.BlockData.Anchor == nil {
+		handoff = parent.BlockData.Payload != nil && len(parent.BlockData.Payload.HandoffRecords) != 0
 		if err := drctypes.VerifyTimestampProof(parent.BlockData, qc); err != nil {
 			x.log.WarnContext(ctx, "QC timestamp differs from executed block", logger.Error(err))
 			if e := x.sendRecoveryRequests(ctx, qc); e != nil {
@@ -2154,6 +2156,9 @@ func (x *ConsensusManager) processQC(ctx context.Context, qc *drctypes.QuorumCer
 			x.log.WarnContext(ctx, "sending recovery requests failed", logger.Error(e))
 		}
 		return fmt.Errorf("QC of round %d not accepted: %w", qc.GetRound(), err)
+	}
+	if handoff {
+		x.log.InfoContext(ctx, "handoff proposal certified", "epoch", qc.VoteInfo.Epoch, "round", qc.GetRound())
 	}
 	if x.log.Enabled(ctx, slog.LevelDebug) {
 		for _, cert := range certs {
@@ -2733,6 +2738,9 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 	}
 	// broadcast proposal message (also to self)
 	span.AddEvent(proposalMsg.Block.String())
+	if len(payload.HandoffRecords) != 0 {
+		x.log.InfoContext(ctx, "broadcasting handoff proposal", "epoch", block.Epoch, "round", block.Round, "records", len(payload.HandoffRecords))
+	}
 	x.log.LogAttrs(ctx, slog.LevelDebug, "broadcast proposal", logger.Data(proposalMsg.Block.String()))
 
 	defer trace.Phase("proposalSend")()

@@ -340,24 +340,25 @@ jobs:
           VALIDATORS: ${{ matrix.profile == 'join' && '4' || '5' }}
           ROUNDS: ${{ matrix.profile == 'governed' && '600' || '300' }}
           SECONDS_UC: ${{ matrix.profile == 'governed' && '1200' || '600' }}
+          REWARDS: ${{ matrix.profile == 'raise' && '--empty-reward-rehearsal' || '' }}
         run: |
           sudo install -o 10001 -m 0400 /tmp/captcha-secret /tmp/governed-captcha
           sudo -E env "PATH=$PATH" python3 deploy/testnet/generate.py --first-generation --out /srv/tn-rehearsal-pos --validators "$VALIDATORS" --chain-id 31337 \
             --ubft pinned-bft/build/ubft --b1genesis /tmp/tn-b1genesis --keygen /tmp/tn-keygen --port-offset 1000 \
             --captcha-sitekey rehearsal-sitekey --captcha-secret-file /tmp/governed-captcha \
-            --vr-pos --utb --governed-genesis --quality-profile 1 \
+            --vr-pos --utb --governed-genesis --quality-profile 1 $REWARDS \
             --pos-cadence-rounds "$ROUNDS" --pos-cadence-seconds "$SECONDS_UC" --pos-contracts pinned-contracts \
             --vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json
       - name: Check the rehearsal calls against the pinned contracts
         run: |
           # The genesis step built here as root and keeps its output private to root.
-          (cd pinned-contracts && sudo -E env "PATH=$PATH" forge build --no-lint script/VRPosGenesis.s.sol src/SealRegistry.sol src/vr/pos/build/ValidatorRegistryPos.sol)
+          (cd pinned-contracts && sudo -E env "PATH=$PATH" forge build --no-lint script/VRPosGenesis.s.sol src/SealRegistry.sol src/vr/pos/build/ValidatorRegistryPos.sol src/vr/QualityQueueFacet.sol)
           sudo python3 -B deploy/testnet/check_rehearsal_abi.py pinned-contracts
       - name: Governed PoS, remove a silent voter and verify continued certification
         if: matrix.profile == 'governed'
         run: |
           sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-rehearsal-pos --evidence "$RUNNER_TEMP/evidence-pos" \
-            --ubft pinned-bft/build/ubft --stages up,identity,first-tx,pos-smoke,pos-observe,governed-removal
+            --ubft pinned-bft/build/ubft --stages up,identity,first-tx,gateway-limits,faucet-guard,load,pos-smoke,pos-observe,governed-removal
       - name: Governed PoS, one validator raises its stake and the next election gives it the weight
         if: matrix.profile == 'raise'
         run: |
