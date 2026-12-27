@@ -1,6 +1,7 @@
 """Check a restored bridge follower without registering it or changing the committee."""
 import hashlib
 import json
+import os
 import re
 import subprocess
 
@@ -49,9 +50,15 @@ def trust_history(r, index, epoch):
     subprocess.run([str(r.ubft), 'trust-base', 'utb-export', '--utb-genesis', str(r.gen / 'network/utb-genesis.cbor'),
                     '--utb-genesis-id', pin, '--utb-entries-db', str(store), '--out', str(output)],
                    check=True, timeout=60, capture_output=True)
-    ok, first, tip, _, detail = r.utb_verify(output, pin)
-    r.expect(ok and first == r.utb_genesis_epoch() and tip == epoch, f'shard {index} verifies the full signed history', detail)
-    return output.read_bytes()
+    # Verify both bundles separately. The signed bytes can differ when a different quorum
+    # signed the same entry. Compare just the authenticated epoch and EntryID pairs.
+    tool = os.environ.get('BRIDGE_HISTORY_TOOL', '/tmp/tn-bridge-history')
+    result = subprocess.run([tool, pin, str(output)], check=True, timeout=60, capture_output=True)
+    ids = json.loads(result.stdout)
+    first = r.utb_genesis_epoch()
+    r.expect(set(ids) == {str(e) for e in range(first, epoch + 1)},
+             f'shard {index} verifies the full signed history', f'expected epochs {first}..{epoch}, got {list(ids)}')
+    return ids
 
 
 def run(r):
@@ -80,10 +87,11 @@ def run(r):
     r.compose('stop', *services)
     try:
         trust = trust_history(r, 1, epoch)
-        r.expect(trust == trust_history(r, index, epoch), 'the restored signed trust history is byte-identical')
+        restored_trust = trust_history(r, index, epoch)
+        r.expect(trust == restored_trust, 'the restored signed trust history has the same epochs and EntryIDs')
     finally:
         r.compose('start', *services)
     (r.evidence / 'archive-continuity.json').write_text(json.dumps({
         'epoch': epoch, 'restored': index, 'records': before, 'newBlock': block, 'newDigest': copy[block],
-        'transaction': receipt['transactionHash'], 'trustSha256': hashlib.sha256(trust).hexdigest(),
+        'transaction': receipt['transactionHash'], 'trustEntryIDs': trust,
     }, indent=2))

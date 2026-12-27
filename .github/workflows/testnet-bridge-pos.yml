@@ -7,7 +7,7 @@ on:
             'deploy/testnet/bridge/pins.json', 'deploy/testnet/sdk-clients/**', 'scripts/dnb-tool/**', '.github/workflows/testnet-bridge-pos.yml',
             'deploy/testnet/bridge/ci_generation.py', 'deploy/testnet/utb_protocol.py', 'deploy/testnet/bridge_receipts.py',
             'deploy/testnet/rehearse.py', 'deploy/testnet/governed_rehearsal.py', 'deploy/testnet/governed_join.py', 'deploy/testnet/vr_recover.py',
-            'deploy/testnet/bridge_archive.py', 'deploy/testnet/vr_late_joiner.py', 'deploy/testnet/test_bridge_rest.py',
+            'deploy/testnet/bridge_archive.py', 'deploy/testnet/bridge/history/**', 'deploy/testnet/vr_late_joiner.py', 'deploy/testnet/test_bridge_rest.py',
             'deploy/testnet/pins.json', 'deploy/testnet/generate.py', 'scripts/lib/utb-repair-check.py']
   workflow_dispatch:
     inputs:
@@ -220,8 +220,9 @@ jobs:
       - name: Check two replacements against the first handoff and restore across the second
         if: matrix.profile == 'rest' && steps.generation.outputs.generated == 'true'
         run: |
+          go build -o "$RUNNER_TEMP/bridge-history" ./deploy/testnet/bridge/history
           rehearse() {
-            sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-bridge-pos \
+            sudo -E env "PATH=$PATH" "BRIDGE_HISTORY_TOOL=$RUNNER_TEMP/bridge-history" python3 deploy/testnet/rehearse.py --generation /srv/tn-bridge-pos \
               --evidence "$RUNNER_TEMP/evidence/$1" --ubft pinned-bft/build/ubft --restore-pin /tmp/tn-h4pin \
               --stages "$2" --vr-target-epoch "$3"
           }
