@@ -9,6 +9,20 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
+func TestCertificationIntervalAcrossHandover(t *testing.T) {
+	wait, err := certificationWait(8*time.Second, 18*time.Second)
+	require.NoError(t, err)
+	start := time.Now()
+	parent := &types.InputRecord{RoundNumber: 34, BlockHash: []byte{1}, Hash: []byte{3}}
+	old := &types.UnicityCertificate{InputRecord: parent, UnicitySeal: &types.UnicitySeal{Epoch: 1, RootChainRoundNumber: 100}}
+	repeat := &types.UnicityCertificate{InputRecord: parent, UnicitySeal: &types.UnicitySeal{Epoch: 2, RootChainRoundNumber: 108}}
+	tracker := &certificationInterval{wait: wait}
+	tracker.deadline(executionParentOf(old.InputRecord), 3, start)
+	afterSwitch := start.Add(7 * time.Second)
+	deadline := tracker.hold(executionParentOf(repeat.InputRecord), 5, afterSwitch)
+	require.Equal(t, time.Second+800*time.Microsecond, deadline.Sub(afterSwitch))
+}
+
 func TestCertificationIntervalLearnsEachParentUnderItsRole(t *testing.T) {
 	const wait = time.Second + 100*time.Microsecond
 	start := time.Now()
