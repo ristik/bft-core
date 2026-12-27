@@ -548,8 +548,6 @@ duration, including `0s` and `0ms`, leaves the startup flag off and can run with
 an older release binary.
 Keep the flag and use the generation's pinned image or its digest-verified
 release binary through joins, rotations, restores and rollbacks.
-For standalone `vr_genesis.py` output, use the executable SHA-256 and startup
-flag recorded in `vr-genesis-summary.json`.
 
 Root certification accepts shard signatures even if an operator bypasses
 the launch check. The spacing bound therefore requires operators to restrict

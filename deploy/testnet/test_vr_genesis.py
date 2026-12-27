@@ -255,7 +255,6 @@ class QualityRequired(unittest.TestCase):
                 ('generate.py', flags + ['--successor-derivation']),
                 ('generate.py', flags + ['--governed-genesis']),
                 ('validate-generation.py', tools + ['--pos-contracts', str(contracts), '--vr-fresh-measurement', '/absent']),
-                ('vr_genesis.py', ['--contracts', str(contracts), '--out', str(out), '--pos', '--ureth', '/absent']),
             ):
                 with self.subTest(name=name, args=args):
                     result = subprocess.run([sys.executable, str(HERE/name), *args], text=True, capture_output=True)
@@ -471,24 +470,6 @@ class DevKeys(unittest.TestCase):
             vr_dev_keys.write(Path(d) / 'k', 2, new_key=lambda: {'address': '0x' + '11' * 20, 'privateKey': '0x01'})
 
 
-class DevFundArguments(unittest.TestCase):
-    def run_tool(self, *args):
-        return subprocess.run([sys.executable, str(HERE / 'vr_genesis.py'), '--contracts', '/nonexistent', '--measurement', '/nonexistent',
-                               '--out', '/nonexistent/out', *args], text=True, capture_output=True)
-
-    def test_dev_fund_excludes_the_choices_it_makes_itself(self):
-        for extra in (['--network-word', '0x' + '11' * 32], ['--owners', 'o.json'], ['--governor-signers', 'a,b,c,d,e']):
-            done = self.run_tool('--fresh-measurement', '/x', '--dev-fund', *extra)
-            self.assertEqual(done.returncode, 2, done.stderr)
-            self.assertIn('--dev-fund generates the owners and signers', done.stderr)
-
-    def test_the_fresh_measurement_is_exactly_one_explicit_source(self):
-        for extra in ([], ['--ureth', '/u', '--fresh-measurement', '/x']):
-            done = self.run_tool(*extra)
-            self.assertEqual(done.returncode, 2, done.stderr)
-            self.assertIn('the fresh measurement is a generation step', done.stderr)
-
-
 class PublicExecutionFixture(unittest.TestCase):
     def test_only_checked_public_files_and_no_partial_export(self):
         import governed_artifacts as ga
@@ -625,33 +606,6 @@ class FreezeCommitExpiryGate(unittest.TestCase):
                     self.assertRaises(Stop):
                 generate.main()
             self.assertEqual(seen, [self.vg.freeze_commit_release_digest(ubft)])
-
-    def test_vr_genesis_gives_its_genesis_the_default_digest(self):
-        class Stop(Exception):
-            pass
-
-        seen = []
-
-        def run(*args):
-            if args[1:3] == ('shard-conf', 'generate'):
-                seen.extend(args[args.index('--partition-params') + 1].split(','))
-                raise Stop
-            return 'node'
-
-        with tempfile.TemporaryDirectory() as d:
-            d = Path(d)
-            (d / 'ubft').write_bytes(b'a release')
-            (d / 'measurement.json').write_text(json.dumps(dict(self.MEASUREMENT, registry=self.vg.VR)))
-            (d / 'script').mkdir()
-            (d / 'script/vr-genesis.sh').touch()
-            args = argparse.Namespace(out=d / 'generation', ubft=d / 'ubft', contracts=d, freeze_commit_release_digest=None,
-                                      min_certified_block_interval_ms=0, ureth=None, pos=False, measurement=d / 'measurement.json',
-                                      generation=None, validators=1, chain_id=3)
-            with patch.object(self.vg, 'run', run), patch.object(self.vg, 'certified_block_interval_flags', return_value=[]), \
-                    self.assertRaises(Stop):
-                self.vg.plan(args, 5)
-            digest = self.vg.freeze_commit_release_digest(d / 'ubft')
-        self.assertIn(f'genesis_freeze_commit_expiry_release_digest={digest}', seen)
 
     def test_a_recognizing_ureth_enables_the_opt_in(self):
         known = 'a' * 40

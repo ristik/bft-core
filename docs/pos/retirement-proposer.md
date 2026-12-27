@@ -1,5 +1,8 @@
 # The root builds the Retirement itself ([X4 #58](https://github.com/ristik/bft-core/issues/58))
 
+This describes the historical standalone deployment. Current roots use the governed VR path with the paired execution RPC.
+
+
 An identity leaves the validator set by its owner's on-chain `requestRetirement(id)`. Nothing else is needed from an operator: a root that runs with
 `--pos-deployment` **and** `--pos-evm-rpc` builds the `Retirement` control itself, as the proposer, against the EVM state its selected proposal parent certified.
 The acceptance rules are unchanged (`storage/pos_control.go`: `certifiedState`, `VerifyRetirement`, the liability anchor, the in-flight handoff and acknowledgement
