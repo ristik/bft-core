@@ -673,6 +673,104 @@ class ExactK:
         self.mark('utb-checkpoint-opened')
 
 
+class GovernedRecovery(ExactK):
+    """The disposable four-node run adds an operator Abort and a retry to the exact-K driver."""
+
+    def baseline(self):
+        import governed_join
+        governed_join.require_profile(self.r)
+        r, rec = self.r, self.rec
+        services = handoff_ops.load_compose(self.gen)['services']
+        r.expect(all(services[f'root{i}'].get('environment', {}).get('UBFT_H6_COMMIT_GATE') == '/state/recovery-gate'
+                     for i in self.members), 'the private roots have the H6 Commit gate')
+        r.compose('up', '-d', '--no-deps', *[f'participant{i}' for i in self.members])
+        super().baseline()
+        before = self.vote(1)
+        r.expect(before is not None, 'root1 signed a vote before the outage')
+        r.compose('stop', 'root4')
+        try:
+            r.wait('the other roots advanced at least twelve rounds', lambda: self.vote(1) >= before + 12, 180)
+        finally:
+            rec.since = utc()
+            r.compose('start', 'root4')
+        r.wait('root4 imported state from a peer', lambda: 'completed recovery' in rec.logs('root4'), 120)
+        r.wait('root4 voted after importing state', lambda: self.vote(4) > before + 12, 120)
+
+    def vote(self, root):
+        return last_vote_round(self.rec.logs(f'root{root}'))
+
+    def ask_recovery(self, transport, trust2):
+        r = self.r
+        pending = self.custody_state()
+        code, data = transport.post(1, '/api/v1/handoff/evm-assignment/context', b'{}')
+        context = json.loads(data)
+        r.expect(code == 200 and context['acknowledgementPending'], 'the primary still awaits acknowledgement')
+        weights, threshold = handoff_ops.incumbent_quorum(transport, self.members, trust2)
+        gates = [m.with_name('recovery-gate') for m in self.markers]
+        for gate in gates:
+            with gate.open('x') as out:
+                out.write(f"hold {context['network']} 2 0\n")
+            self.created.append(gate)
+        plan = super().ask_recovery(transport, trust2)
+        attempt, body = handoff_ops.plan_identity(plan)
+        r.expect(attempt == 0, 'the first exact recovery is held before Commit')
+        predecessor = context['predecessor']
+        flags = ['--network', str(context['network']), '--old-epoch', '2', '--attempt', str(attempt),
+                 '--predecessor-body-id', predecessor, '--next-body-id', body]
+        log = []
+        record, _ = handoff_ops.run_abort(self.gen, flags, weights, threshold, log.append)
+        r.keep_redacted(self.ev / 'abort.log', '\n'.join(log))
+        r.expect(record and any('signed_abort' in line for line in log), 'the operator Abort committed by quorum', record)
+        for gate in gates:
+            gate.unlink()
+        self.created = []
+        r.expect(self.custody_state() == pending and pending['openOutput'] != ZERO,
+                 'the primary is still pending after Abort')
+        # J still lacks a shard quorum. The payment can only certify after K resumes.
+        sender = r.funder_address()
+        nonce = int(r.call('eth_getTransactionCount', [sender, 'latest']), 16)
+        self.payment = r.call('eth_sendRawTransaction', [r.raw_tx('0x' + '66' * 20, nonce, int(r.call('eth_gasPrice'), 16), 1)])
+        retry = super().ask_recovery(transport, trust2)
+        number, successor = handoff_ops.plan_identity(retry)
+        r.expect(number == 1, 'the recovery retried at the next attempt')
+        self.retry_flags = flags[:4] + ['--attempt', str(number), '--predecessor-body-id', predecessor, '--next-body-id', successor]
+        return retry
+
+    def conclude(self, stall, *args):
+        import governed_join
+        import governed_rehearsal
+        r, rec = self.r, self.rec
+        for i, (cmd, env) in handoff_ops.abort_commands(self.gen, self.members, self.retry_flags).items():
+            refused = subprocess.run(cmd, env=env, text=True, capture_output=True, timeout=30)
+            r.expect(refused.returncode and 'too late' in refused.stdout + refused.stderr,
+                     f'root{i} refuses Abort after the retry committed')
+        super().conclude(stall, *args)
+        receipt = r.wait('the post-Abort payment was mined', lambda: r.call('eth_getTransactionReceipt', [self.payment]), 180)
+        r.expect(receipt['status'] == '0x1' and rec.verified_uc(1, 3, block_hash=receipt['blockHash']),
+                 'the post-Abort payment is certified by K', self.payment)
+        trust = json.loads(rec.fetch('root1', 'q3', 'trust-base', '--root-rpc', rec.root_rpc, '--epoch', '3'))
+        governed_join.check_vote(rec, 3, trust, self.transport.root_node_id(4), 3, self.ev, 'recovered-vote.json')
+        governed_rehearsal.check_empty_store(rec, trust, stall['jShardEpoch'] + 1, epoch=3)
+
+    def check_state(self, result, before, *args):
+        super().check_state(result, before, *args)
+        r, custody = self.r, self.rec.deployment['custody']
+        records = self.registry_records()
+        primary = word_hex(words(self.word(custody, 'session(bytes32)', result))[1])
+        recovered = recovery_ack(records, result)
+        ack = next(row for row in records if row['kind'] == RECORD_RECOVERY_ACK and row['data'][0] == result)
+        genesis = before['lastAckedAssignment']
+        r.expect(len({genesis, primary, recovered}) == 3, 'genesis, primary and recovery have distinct assignments')
+        for assignment in (genesis, primary):
+            closure, = [row for row in records if row['kind'] == 4 and row['data'][0] == assignment]
+            state = words(self.word(custody, 'assignments(bytes32)', assignment))
+            r.expect(closure['index'] < ack['index'] and state[0] == 2 and state[6] == state[7] == state[9] == 1
+                     and state[10:12] == [closure['progress'], closure['ucTime']],
+                     'the assignment closed at its own liability anchors before RecoveryAck', assignment)
+        state = words(self.word(custody, 'assignments(bytes32)', recovered))
+        r.expect(state[0] == 2 and state[6] == 1 and not state[9], 'the recovered assignment is active and open')
+
+
 def vr_exactk_recover(r, helper):
     if (r.manifest.get('pos') or {}).get('profile') != 'vr-pos16':
         raise ValueError('vr-exactk-recover needs a VR/P85 Compose generation')

@@ -49,14 +49,22 @@ def require_profile(r, cadence=CADENCE):
     checkpoint_live_gate.require_private_gateway(r.gen, r)
 
 
-def bridge_rotation(r):
-    """Give each bridge election real work. An unchanged healthy roster returns NoChange."""
-    if (r.gen.name != 'tn-bridge-pos' or handoff_ops.compose_project(r.gen) != r.gen.name
-            or r.n != 4 or r.chain_id != 31337 or r.target not in (2, 3)
+def require_bridge(r):
+    private = r.gen.name == f'tn-regen13-bridge-pos-{r.chain_id}'
+    if (not (private or (r.gen.name == 'tn-bridge-pos' and r.chain_id == 31337))
+            or handoff_ops.compose_project(r.gen) != r.gen.name or r.n != 4
             or (r.manifest.get('pos') or {}).get('profile') != 'vr-pos16'
             or utb_protocol.generation_rule(r.manifest.get('utb') or {}) != utb_protocol.GOVERNED_GENESIS):
-        raise ValueError('payee rotation requires the disposable governed bridge rehearsal')
+        raise ValueError('requires the disposable governed bridge rehearsal')
+    if private:
+        checkpoint_live_gate.require_private_gateway(r.gen, r)
     r.check_compose_protocol()
+
+
+def bridge_rotation(r):
+    """Give each bridge election real work. An unchanged healthy roster returns NoChange."""
+    require_bridge(r)
+    r.expect(r.target in (2, 3), 'the bridge rotates into epoch 2 or 3')
     before = r.wait('the participant sees the acknowledged committee',
                     lambda: q if (q := quality(r))['acknowledged'] and q['caughtUp'] else None, 180)
     r.expect(before['profile'] == 1 and before['rootEpoch'] == r.target - 1,
@@ -415,13 +423,13 @@ def restart(rec, trust, shard, old_session):
            lambda: r.view(custody, 'recordCursor()(uint64)')[0] == r.view(SEAL_REGISTRY, 'recordCount()(uint64)')[0], 180)
 
 
-def check_empty_store(rec, trust, shard):
+def check_empty_store(rec, trust, shard, epoch=2):
     """End the disposable run with root2 fenced. Never start the old store again."""
     r = rec.r
     voter = rec.transport.root_node_id(2)
     r.expect(not rec.root_view(2).get('signingFault'), 'root2 starts this check without a signing conflict')
     root = r.gen / 'validator2/root'
-    saved = root.with_name('root-epoch2')
+    saved = root.with_name(f'root-epoch{epoch}')
     r.expect(not saved.exists() and not root.is_symlink(), 'a single empty-store trial')
     rec.dc('stop', 'root2')
     root.rename(saved)
@@ -438,7 +446,7 @@ def check_empty_store(rec, trust, shard):
                  'root2 reports an uncleared signing conflict')
 
         def head():
-            uc = rec.verified_uc(1, 2)
+            uc = rec.verified_uc(1, epoch)
             code, data = rec.transport.post(1, '/api/v1/q3/signers', b'{}')
             if uc and uc['shardEpoch'] == shard and code == 200:
                 return dict(uc=uc, height=int(rec.block(uc['blockHash'])['number'], 16), qc=json.loads(data))

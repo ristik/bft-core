@@ -309,6 +309,26 @@ class B1Layout(unittest.TestCase):
         source=(Path(__file__).parent/'bridge/build-bridge-image.py').read_text()
         self.assertIn("NODE_PINS['bft'] if name == 'bft'",source)
         self.assertNotIn("rev-parse', '--show-toplevel'",source)   # not the package's own checkout any more
+    def test_bridge_build_requires_both_tracked_contract_libraries(self):
+        import runpy
+        tool = runpy.run_path(str(generate.HERE / 'bridge/build-bridge-image.py'))
+        files = ['lib/forge-std/src/Script.sol', 'lib/openzeppelin-contracts/contracts/token/ERC20/ERC20.sol']
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp).resolve()
+            for name in files:
+                path = src / name
+                path.parent.mkdir(parents=True)
+                path.touch()
+            for tracked in ([], files[:1], files[1:], files):
+                run = Mock(side_effect=[tool['PINS']['contracts'], '\n'.join(tracked), ''])
+                with patch.dict(tool['verified'].__globals__, run=run):
+                    if tracked == files:
+                        self.assertEqual(tool['verified']('contracts', src), src)
+                    else:
+                        with self.assertRaisesRegex(SystemExit, 'submodule update --init --recursive'):
+                            tool['verified']('contracts', src)
+                    self.assertIn('--recurse-submodules', run.call_args_list[1].args)
+
     def test_the_tools_refuse_a_bridge_image_built_for_another_bft(self):
         import importlib.util
         spec=importlib.util.spec_from_file_location('deploy_bridge',Path(__file__).parent/'bridge/deploy_bridge.py'); ov=importlib.util.module_from_spec(spec); spec.loader.exec_module(ov)
@@ -1262,17 +1282,29 @@ class GovernedGenesisWeights(unittest.TestCase):
         self.assertEqual([10, 10, 10, 10], list(vr_genesis.genesis_weights(self.plan(2, 1, 1, 1)).values()))
 
 
+class RehearsalCalls(unittest.TestCase):
+    def test_every_scanned_call_names_a_known_contract(self):
+        # The workflow compares the signatures after building the contracts. A local helper it mistakes for a call fails here first.
+        import check_rehearsal_abi as abi
+        calls = [(path.name, line, address) for path in abi.sources() for line, address, _ in abi.queries(path)]
+        self.assertGreater(len(calls), 50)
+        self.assertEqual([call for call in calls if call[2] not in abi.ROLES], [])
+
+
 class GovernedRaise(unittest.TestCase):
     def test_the_raise_has_its_own_profile_with_the_clocks_the_stage_requires(self):
         import governed_rehearsal as stage
         import rehearse
         workflow = (generate.REPO / '.github/workflows/testnet-rehearsal.yml').read_text()
         self.assertTrue(callable(rehearse.Rehearsal.governed_raise))
-        self.assertIn('profile: [governed, raise, join]', workflow)
+        self.assertIn('profiles=\'["governed","raise","join","recovery"]\'', workflow)
+        self.assertIn('--stages up,governed-recovery', workflow)
+        self.assertIn('--vr-recovery-after 0', workflow)
+        self.assertIn('-tags vrdev,h6hooks', workflow)
         self.assertIn('--stages up,governed-raise\n', workflow)
         for name, key in (('ROUNDS', 'rounds'), ('SECONDS_UC', 'ucSeconds')):
             self.assertIn(f"{name}: ${{{{ matrix.profile == 'governed' && '{stage.CADENCE[key]}' || '{stage.RAISE_CADENCE[key]}' }}}}", workflow)
-        self.assertIn("VALIDATORS: ${{ matrix.profile == 'join' && '4' || '5' }}", workflow)
+        self.assertIn("VALIDATORS: ${{ (matrix.profile == 'join' || matrix.profile == 'recovery') && '4' || '5' }}", workflow)
         self.assertIn('--stages up,identity,first-tx,governed-join,utb-live', workflow)
         self.assertIn(('governed-join', 'governed_join'), rehearse.VR_STAGES)
 

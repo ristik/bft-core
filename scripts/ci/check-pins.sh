@@ -2,9 +2,7 @@
 # Verifies the components of a lane run against the reviewed manifest scripts/ci/lane-pins.json and refuses a wrong pin.
 #   scripts/ci/check-pins.sh component NAME VALUE      VALUE (a 40-hex commit) must equal the pinned commit of NAME
 #   scripts/ci/check-pins.sh git NAME DIR              the HEAD of the checkout DIR (clean, no local change) must equal the pinned commit of NAME
-#   scripts/ci/check-pins.sh env                       every component the lane reads from the environment (AGG_COMMIT + the aggregator provenance, P85_CONTRACTS,
-#                                                      UTB_SDK_JS, M2_URETH_COMMIT + M2_URETH_BIN's reported commit, FOUNDRY) against the manifest; prints one line each
-#   scripts/ci/check-pins.sh env-core                  the same for a lane without the aggregator and the SDK (ureth, contracts, Foundry)
+#   scripts/ci/check-pins.sh env-core                  verify the lane inputs (ureth, contracts, Foundry)
 #   scripts/ci/check-pins.sh selftest                  chain-free tests: a right pin is accepted, a wrong one, a short one and an unknown component are refused
 # PINS=<file> selects another manifest (the self-test uses it); without it the manifest of LANE_PRODUCT (scripts/ci/lane-product.sh manifest). Exit status 0 only when everything checked matches.
 set -uo pipefail
@@ -42,21 +40,8 @@ case "${1:-}" in
     grep -q "foundry/releases/download/v$v/" "$t6s" && say "ok    t6 foundry v$v" || { say "FAIL  t6: the script does not download Foundry v$v"; bad=1; }
     grep -q "T6_URETH_COMMIT:-$u}" "$t6s" && say "ok    t6 ureth default is the lane's $u" || { say "FAIL  t6: the script's default ureth commit is not the lane's $u"; bad=1; }
     ;;
-  env-core)   # the components a P85 / H6 lane without the aggregator reads: ureth (binary + provenance), contracts, Foundry
+  env-core)   # the components a P85 or X4 lane reads: ureth (binary + provenance), contracts, Foundry
     check_git contracts "${P85_CONTRACTS:-/nonexistent}" || bad=1
-    reported=$("${M2_URETH_BIN:-/nonexistent}" --version 2>&1 | sed -n 's/^Commit SHA: //p' | head -1)
-    check_component ureth "${reported:-none}" || bad=1
-    check_component ureth "${M2_URETH_COMMIT:-none}" || bad=1
-    want=$(jq -r '.toolchains.foundry.version' "$PINS"); got=$(cast --version 2>/dev/null | sed -n 's/^cast Version: *\([0-9.]*\).*/\1/p; s/^cast \([0-9.]*\).*/\1/p' | head -1)
-    if [ -n "$got" ] && [ "$got" = "${want#v}" ]; then say "ok    foundry $got"; else say "FAIL  foundry: cast reports '${got:-nothing}', the manifest pins '$want'"; bad=1; fi
-    ;;
-  env)
-    check_component aggregator-go "${AGG_COMMIT:-none}" || bad=1
-    if [ -n "${AGG_BIN:-}" ]; then
-      prov=$(dirname "$AGG_BIN"); [ -s "$prov/commit.txt" ] && check_component aggregator-go "$(tr -d '[:space:]' <"$prov/commit.txt")" || { say "FAIL  aggregator-go: no provenance commit.txt beside AGG_BIN"; bad=1; }
-    else say "FAIL  aggregator-go: AGG_BIN is not set"; bad=1; fi
-    check_git contracts "${P85_CONTRACTS:-/nonexistent}" || bad=1
-    check_git state-transition-sdk-js "${UTB_SDK_JS:-/nonexistent}" || bad=1
     reported=$("${M2_URETH_BIN:-/nonexistent}" --version 2>&1 | sed -n 's/^Commit SHA: //p' | head -1)
     check_component ureth "${reported:-none}" || bad=1
     check_component ureth "${M2_URETH_COMMIT:-none}" || bad=1
@@ -95,6 +80,6 @@ case "${1:-}" in
     printf '{"components":{"bft-core":{"commit":"%s"}}}\n' "$good" >"$t/pins6.json"
     n=$((n + 1)); if PINS=$t/pins6.json "$0" git bft-core "$t/product" >/dev/null 2>&1; then echo "  FAIL  a checkout that is not the bft-core pin was accepted as the product"; fails=$((fails + 1)); else echo "  ok    a checkout that is not the bft-core pin is refused as the product"; fi
     echo "check-pins self-test: $n cases, $fails failures"; [ "$fails" -eq 0 ]; exit $? ;;
-  *) echo "usage: $0 component NAME VALUE | git NAME DIR | env | env-core | t6 | selftest" >&2; exit 2 ;;
+  *) echo "usage: $0 component NAME VALUE | git NAME DIR | env-core | t6 | selftest" >&2; exit 2 ;;
 esac
 exit $bad

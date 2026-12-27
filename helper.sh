@@ -178,8 +178,8 @@ function start_root_nodes() {
         profileArgs+=($(p85_root_flags "$i" "http://127.0.0.1:${rethEthBase:-$((18545+LANE_PORT_OFFSET))}"))
       fi
       if [ "${UTB_LANE:-0}" = 1 ]; then
-        # the signed trust-base entry profile from the first voting epoch (scripts/utb-lane.sh): the generated genesis entry and its pin, read from the files
-        source scripts/lib/utb-lib.sh
+        # the signed trust-base entry profile from the first voting epoch: the generated genesis entry and its pin, read from the files
+        declare -F utb_root_flags >/dev/null || source scripts/lib/vr-lib.sh
         utbFlags=$(utb_root_flags "$i") || exit 1
         profileArgs+=($utbFlags)
       fi
@@ -727,7 +727,7 @@ function start_one_evm_validator() {
     [ "${Q3_B1:-0}" != 1 ] || profileArgs+=(--q3-lane)
   fi
   if [ "${UTB_LANE:-0}" = 1 ]; then   # the shard node keeps its own store of the finalized entries, rooted in the same pinned genesis
-    source scripts/lib/utb-lib.sh
+    source scripts/lib/vr-lib.sh
     local utbShardFlags
     utbShardFlags=$(utb_shard_flags "$i") || return 1
     profileArgs+=($utbShardFlags)

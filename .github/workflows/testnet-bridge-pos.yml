@@ -7,7 +7,7 @@ on:
             'deploy/testnet/bridge/pins.json', 'deploy/testnet/sdk-clients/**', 'scripts/dnb-tool/**', '.github/workflows/testnet-bridge-pos.yml',
             'deploy/testnet/bridge/ci_generation.py', 'deploy/testnet/utb_protocol.py', 'deploy/testnet/bridge_receipts.py',
             'deploy/testnet/rehearse.py', 'deploy/testnet/governed_rehearsal.py', 'deploy/testnet/vr_recover.py',
-            'deploy/testnet/pins.json', 'deploy/testnet/generate.py']
+            'deploy/testnet/pins.json', 'deploy/testnet/generate.py', 'scripts/lib/utb-repair-check.py']
   workflow_dispatch:
     inputs:
       cadence_seconds:
@@ -184,7 +184,7 @@ jobs:
         run: sudo -E env "PATH=$PATH" python3 deploy/testnet/bridge/nb2/rehearse_nb2.py --generation /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/7-sdk-clients" --nb2-evidence /tmp/nb2-evidence --ubft pinned-bft/build/ubft --stages pos-sdk-clients
       - name: 8. The roots' signed history (utb-live)
         if: steps.generation.outputs.generated == 'true'
-        run: sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/8-utb-live" --ubft pinned-bft/build/ubft --stages utb-live
+        run: sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/8-utb-live" --ubft pinned-bft/build/ubft --stages utb-live,utb-repair
       - name: 9. Return an issuer ERC20 and recover long histories under seal load
         if: steps.generation.outputs.generated == 'true'
         shell: bash

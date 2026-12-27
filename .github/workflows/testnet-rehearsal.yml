@@ -1,15 +1,15 @@
 name: testnet-rehearsal
 # The container package, built from pins.json and run on a hosted runner: deploy/testnet/rehearse.py. Evidence of the PACKAGE only (TN-1 #432/#433/#434/#435),
 # never of the host: nothing here measures capacity, DNS/TLS, real hCaptcha or a second operator. No third-party service is contacted (the faucet signer, which
-# verifies hCaptcha, is not started). Manual: it builds ureth from source, which takes the better part of an hour.
+# verifies hCaptcha, is not started). The nightly run exercises recovery with the package pins.
 on:
   pull_request:
     # Opt in with rehearse (package pins) or rehearse-head (PR node and its paired VR fixtures).
     # If both labels are present, rehearse-head wins. Later pushes rerun the selected mode.
     # Use it when a PR changes what it runs: generate.py, compose/images, pins.json, rehearse.py, or the node code it boots (no paths filter, so any PR can
-    # opt in). Tooling with unit tests is covered by testnet-package. Removing the label does not stop a run in progress:
+    # opt in). The plan checks changed paths only for unlabelled PRs ready for review. Removing the label does not stop a run in progress:
     # cancel it by hand. Adding an unrelated label neither starts nor cancels a run (a run that does not rehearse takes a concurrency group of its own).
-    types: [opened, labeled, synchronize, reopened]
+    types: [opened, labeled, synchronize, reopened, ready_for_review]
   push:
     # integration/enshrined-evm: a change of what the images are built from runs the image build alone (no profile), so that pull requests into it
     # restore that build (scripts/ci/rehearsal-bundle.py key names the same inputs)
@@ -20,8 +20,14 @@ on:
             'deploy/testnet/utb_protocol.py', 'deploy/testnet/release_cpu.py', 'deploy/testnet/check_release_cpu.py',
             'deploy/testnet/validator-container/build.py', 'scripts/ci/lane-pins.json',
             'scripts/ci/rehearsal-bundle.py', '.github/workflows/testnet-rehearsal.yml', 'go.mod']
+  schedule:
+    - cron: '17 2 * * *'
   workflow_dispatch:
     inputs:
+      recovery_only:
+        description: Run only the governed recovery profile
+        type: boolean
+        default: false
       stages:
         description: 'rehearse.py stages, comma separated (default: all that exist)'
         required: false
@@ -29,27 +35,84 @@ on:
 permissions:
   contents: read
 env:
-  REHEARSE_HEAD: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'rehearse-head') && github.event.pull_request.head.sha || '' }}
+  REHEARSE_HEAD: ${{ github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'rehearse-head') || !contains(github.event.pull_request.labels.*.name, 'rehearse')) && github.event.pull_request.head.sha || '' }}
 concurrency:
-  # A newer push supersedes the PR run in progress (the whole run: the image build and every profile). A run that does not rehearse (an unrelated
+  # A newer push supersedes the PR run in progress. A run that does not rehearse (an unrelated
   # label) takes a group of its own, so it never cancels a rehearsal. Dispatch runs (refs/heads/...) never share a group with a PR and are never cancelled.
   group: testnet-rehearsal-${{ github.ref }}${{ !(github.event_name != 'pull_request' || ((contains(github.event.pull_request.labels.*.name, 'rehearse') || contains(github.event.pull_request.labels.*.name, 'rehearse-head')) && (github.event.action != 'labeled' || github.event.label.name == 'rehearse' || github.event.label.name == 'rehearse-head'))) && format('-idle-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: github.event.action != 'labeled' || github.event.label.name == 'rehearse' || github.event.label.name == 'rehearse-head'
+    outputs:
+      revision: ${{ steps.select.outputs.revision }}
+      profiles: ${{ steps.select.outputs.profiles }}
+      poa: ${{ steps.select.outputs.poa }}
+      build: ${{ steps.select.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request' || github.event_name == 'schedule'
+        with:
+          ref: ${{ github.event_name == 'schedule' && 'integration/enshrined-evm' || github.sha }}
+          fetch-depth: 2
+      - id: select
+        env:
+          EVENT: ${{ github.event_name }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+          FULL: ${{ contains(github.event.pull_request.labels.*.name, 'rehearse') || contains(github.event.pull_request.labels.*.name, 'rehearse-head') }}
+          RECOVERY_ONLY: ${{ inputs.recovery_only }}
+          STAGES: ${{ inputs.stages }}
+        run: |
+          revision="$GITHUB_SHA"
+          if [[ "$EVENT" == schedule ]]; then revision=$(git rev-parse HEAD); fi
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+          build=true
+          poa=false
+          profiles='[]'
+          if [[ "$EVENT" == schedule || "$RECOVERY_ONLY" == true ]]; then
+            profiles='["recovery"]'
+          elif [[ "$EVENT" == workflow_dispatch || "$FULL" == true ]]; then
+            poa=true
+            if [[ -z "$STAGES" ]]; then profiles='["governed","raise","join","recovery"]'; fi
+          elif [[ "$EVENT" == pull_request && "$DRAFT" == true ]]; then
+            build=false
+          elif [[ "$EVENT" == pull_request ]]; then
+            # Compare the PR merge commit with its base. A trigger-level paths filter
+            # would also suppress the labels on unrelated PRs.
+            paths=(core/rootchain core/handoff core/epoch core/trustbase core/rootrecords
+                   core/continuity core/quorumweight core/signingauthority core/network/protocol/abdrc
+                   evm/registry/root evm/registry/pairedadmission
+                   ':(glob)**/*recover*.go' ':(glob)**/*handoff*.go'
+                   ':(glob)**/*checkpoint*.go' ':(glob)**/*abort*.go'
+                   ':(glob)deploy/testnet/*recover*.py' ':(glob)deploy/testnet/*handoff*.py'
+                   ':(glob)deploy/testnet/vr_exactk*.py' deploy/testnet/governed_rehearsal.py
+                   deploy/testnet/checkpoint-evidence
+                   .github/workflows/testnet-rehearsal.yml)
+            if git diff --quiet HEAD^1 HEAD -- "${paths[@]}"; then
+              build=false
+            elif [[ $? == 1 ]]; then
+              profiles='["recovery"]'
+            else
+              exit 1
+            fi
+          fi
+          printf 'build=%s\npoa=%s\nprofiles=%s\n' "$build" "$poa" "$profiles" >> "$GITHUB_OUTPUT"
   # The image build runs once; each profile then runs on its own runner from the same verified images and tools (the profile steps below are
   # the steps of the former single job, unchanged). `rehearse` is the one result the merge tooling reads.
   images:
     name: Build the images
-    if: >-
-      github.event_name != 'pull_request' ||
-      ((contains(github.event.pull_request.labels.*.name, 'rehearse') || contains(github.event.pull_request.labels.*.name, 'rehearse-head')) &&
-       (github.event.action != 'labeled' || github.event.label.name == 'rehearse' || github.event.label.name == 'rehearse-head'))
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
     # ubuntu-22.04 (glibc 2.35), not -latest (2.39): a binary needs a glibc no newer than the runtime image's (bookworm, 2.36). The first run built on 2.39 and
     # build-images.py's own --help check in the runtime image refused it, as the package README says (build on Debian 12 or older).
     runs-on: ubuntu-22.04
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.revision }}
       - name: Free disk (the ureth release build is large)
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
@@ -204,13 +267,15 @@ jobs:
 
   rehearse-poa:
     name: Rehearse PoA
-    needs: images
-    if: github.event_name != 'push'
+    needs: [plan, images]
+    if: needs.plan.outputs.poa == 'true'
     # ubuntu-22.04 as the build job: the same runtime as before the split (one profile per runner, after the same image build).
     runs-on: ubuntu-22.04
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.revision }}
       - name: Free disk (the loaded images and the generations)
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
@@ -231,7 +296,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.27.4'
-          cache: false   # nothing is built here; generate.py reads the tools' build info with go version -m
+          cache: false   # generate.py checks tool build info. Recovery also builds its private root binary.
       - uses: ./.github/actions/foundry   # Foundry v1.8.1 (digest-pinned archive): cast, offline signing of the rehearsal's transactions
       - uses: actions/download-artifact@v4
         with:
@@ -280,18 +345,20 @@ jobs:
           path: ${{ runner.temp }}/evidence
 
   rehearse-pos:
-    name: ${{ matrix.profile == 'raise' && 'Rehearse governed stake raise' || matrix.profile == 'join' && 'Rehearse governed join' || 'Rehearse governed PoS' }}
+    name: ${{ matrix.profile == 'recovery' && 'Rehearse governed recovery' || matrix.profile == 'raise' && 'Rehearse governed stake raise' || matrix.profile == 'join' && 'Rehearse governed join' || 'Rehearse governed PoS' }}
     strategy:
       fail-fast: false
       matrix:
-        profile: [governed, raise, join]
-    needs: images
-    if: ${{ github.event_name != 'push' && inputs.stages == '' }}
+        profile: ${{ fromJSON(needs.plan.outputs.profiles) }}
+    needs: [plan, images]
+    if: needs.plan.outputs.profiles != '[]'
     # ubuntu-22.04 as the build job: the same runtime as before the split (one profile per runner, after the same image build).
     runs-on: ubuntu-22.04
     timeout-minutes: ${{ matrix.profile == 'join' && 45 || 60 }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.revision }}
       - name: Free disk (the loaded images and the generations)
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
@@ -312,7 +379,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.27.4'
-          cache: false   # nothing is built here; generate.py reads the tools' build info with go version -m
+          cache: false   # generate.py checks tool build info. Recovery also builds its private root binary.
       - uses: actions/checkout@v4
         with:
           repository: ristik/unicity-pos-contracts
@@ -336,17 +403,18 @@ jobs:
           echo rehearsal-not-a-real-secret > /tmp/captcha-secret
       - name: Governed PoS genesis with the test election clocks
         env:
-          # Join and raise use the bridge profile's shorter clocks. Genesis defaults to one bond per validator.
-          VALIDATORS: ${{ matrix.profile == 'join' && '4' || '5' }}
+          # Join, recovery and raise use the bridge profile's shorter clocks. Genesis defaults to one bond per validator.
+          VALIDATORS: ${{ (matrix.profile == 'join' || matrix.profile == 'recovery') && '4' || '5' }}
           ROUNDS: ${{ matrix.profile == 'governed' && '600' || '300' }}
           SECONDS_UC: ${{ matrix.profile == 'governed' && '1200' || '600' }}
           REWARDS: ${{ matrix.profile == 'raise' && '--empty-reward-rehearsal' || '' }}
+          RECOVERY: ${{ matrix.profile == 'recovery' && '--vr-recovery-after 0' || '' }}
         run: |
           sudo install -o 10001 -m 0400 /tmp/captcha-secret /tmp/governed-captcha
           sudo -E env "PATH=$PATH" python3 deploy/testnet/generate.py --first-generation --out /srv/tn-rehearsal-pos --validators "$VALIDATORS" --chain-id 31337 \
             --ubft pinned-bft/build/ubft --b1genesis /tmp/tn-b1genesis --keygen /tmp/tn-keygen --port-offset 1000 \
             --captcha-sitekey rehearsal-sitekey --captcha-secret-file /tmp/governed-captcha \
-            --vr-pos --utb --governed-genesis --quality-profile 1 $REWARDS \
+            --vr-pos --utb --governed-genesis --quality-profile 1 $REWARDS $RECOVERY \
             --pos-cadence-rounds "$ROUNDS" --pos-cadence-seconds "$SECONDS_UC" --pos-contracts pinned-contracts \
             --vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json
       - name: Check the rehearsal calls against the pinned contracts
@@ -369,6 +437,30 @@ jobs:
         run: |
           sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-rehearsal-pos --evidence "$RUNNER_TEMP/evidence-pos" \
             --ubft pinned-bft/build/ubft --stages up,identity,first-tx,governed-join,utb-live
+      - uses: actions/checkout@v4
+        if: matrix.profile == 'recovery'
+        with:
+          ref: ${{ steps.pins.outputs.bft }}
+          path: recovery-bft
+      - name: Run exact recovery with the private root hooks
+        if: matrix.profile == 'recovery'
+        run: |
+          go build -C recovery-bft -tags vrdev,h6hooks -o "$RUNNER_TEMP/recovery-ubft" ./cli/ubft
+          go build -o "$RUNNER_TEMP/checkpoint-evidence" ./deploy/testnet/checkpoint-evidence
+          # Only the four roots in this disposable generation use the tagged binary.
+          sudo python3 - "$RUNNER_TEMP/recovery-ubft" <<'PY'
+          import json, pathlib, sys
+          path = pathlib.Path('/srv/tn-rehearsal-pos/compose.yaml')
+          doc = json.loads(path.read_text())
+          for i in range(1, 5):
+              root = doc['services'][f'root{i}']
+              root['entrypoint'].extend(['--log-level', 'DEBUG', '--log-format', 'json'])
+              root.setdefault('environment', {})['UBFT_H6_COMMIT_GATE'] = '/state/recovery-gate'
+              root['volumes'].append(f'{sys.argv[1]}:/usr/local/bin/ubft:ro')
+          path.write_text(json.dumps(doc))
+          PY
+          sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-rehearsal-pos --evidence "$RUNNER_TEMP/evidence-pos" \
+            --ubft pinned-bft/build/ubft --checkpoint-evidence "$RUNNER_TEMP/checkpoint-evidence" --stages up,governed-recovery
       - name: Preserve governed root and shard logs across the outage
         if: always()
         run: |
@@ -385,15 +477,15 @@ jobs:
           # The rehearsal creates the evidence directory as root.
           gzip -c "$raw" | sudo tee "$RUNNER_TEMP/evidence-pos/governed-consensus.log.gz" >/dev/null
       - uses: actions/upload-artifact@v4
-        if: always() && inputs.stages == ''
+        if: always()
         with:
           name: testnet-rehearsal-${{ matrix.profile }}-evidence
           path: ${{ runner.temp }}/evidence-pos
           if-no-files-found: ignore
 
   result:
-    needs: [images, rehearse-poa, rehearse-pos]
-    if: ${{ !cancelled() && github.event_name != 'push' && needs.images.result != 'skipped' }}
+    needs: [plan, images, rehearse-poa, rehearse-pos]
+    if: ${{ !cancelled() && github.event_name != 'push' && needs.plan.outputs.build == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -402,9 +494,10 @@ jobs:
           IMAGES: ${{ needs.images.result }}
           POA: ${{ needs.rehearse-poa.result }}
           POS: ${{ needs.rehearse-pos.result }}
-          STAGES: ${{ inputs.stages }}
+          WANT_POA: ${{ needs.plan.outputs.poa }}
+          PROFILES: ${{ needs.plan.outputs.profiles }}
         run: |
           echo "images: $IMAGES, PoA: $POA, PoS: $POS"
           [[ "$IMAGES" == success ]]
-          [[ "$POA" == success ]]
-          [[ "$POS" == success || ("$POS" == skipped && -n "$STAGES") ]]
+          [[ "$POA" == success || ("$POA" == skipped && "$WANT_POA" == false) ]]
+          [[ "$POS" == success || ("$POS" == skipped && "$PROFILES" == '[]') ]]

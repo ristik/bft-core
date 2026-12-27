@@ -16,6 +16,7 @@ in the validators network, and are compared with the roots' served history.
 
 The clients are built by `build_sdk_clients` (docker build, from the pinned commits); the stage builds an image that is missing.
 """
+import hashlib
 import json
 import os
 import shutil
@@ -45,7 +46,11 @@ class SdkClients:
         return json.loads((CLIENTS / 'pins.json').read_text())
 
     def sdk_image(self, lang):
-        return f'tnops-sdk-{lang}:{self.sdk_pins()[lang]["commit"][:12]}'
+        tag = self.sdk_pins()[lang]['commit'][:12]
+        if lang == 'js':
+            # A cached SDK at the same pin can still contain the earlier acceptance client.
+            tag += '-' + hashlib.sha256((CLIENTS / 'js/client.mjs').read_bytes()).hexdigest()[:12]
+        return f'tnops-sdk-{lang}:{tag}'
 
     def build_sdk_client(self, lang):
         """docker build of one client from the pinned SDK commit; returns the image id."""
@@ -78,7 +83,8 @@ class SdkClients:
             args += ['--negatives', '/negatives']
         if token is not None:
             args += ['--token', token]
-        run = subprocess.run(['docker', 'run', '--rm', '--read-only', '--network', validators_network(self.gen), '--user', '10001:10001', '--tmpfs', '/tmp', '-e', 'HOME=/tmp/home',
+        network = 'none' if mode == 'offline' else validators_network(self.gen)
+        run = subprocess.run(['docker', 'run', '--rm', '--read-only', '--network', network, '--user', '10001:10001', '--tmpfs', '/tmp', '-e', 'HOME=/tmp/home',
                               *mounts, self.sdk_image(lang), *args], text=True, capture_output=True, timeout=RUN_TIMEOUT)
         (out / f'{lang}-{mode}.stderr.log').write_text(run.stderr)
         lines = [line for line in run.stdout.splitlines() if line.startswith('{')]
@@ -89,7 +95,14 @@ class SdkClients:
         (out / f'{lang}-{mode}.json').write_text(json.dumps(result, indent=2) + '\n')
         self.say(f'  $ sdk-{lang} {mode} (exit {run.returncode}): tip {result.get("tipEpoch")}, held at open {result.get("heldAtOpen")}, fetched {result.get("fetched")}'
                  + (f', ERROR {result.get("error")}: {result.get("message")}' if 'error' in result else ''))
+        self.expect(run.returncode == 0, f'{lang} {mode} exited successfully', result.get('message', ''))
         return result
+
+    def offline_token(self, store, public, out, prior, history):
+        result = self.sdk_run('js', 'offline', store, public, None, out, token=prior['token'])
+        self.expect(result.get('commit') == self.sdk_pins()['js']['commit']
+                    and result.get('entryIds') == history and result.get('reverified') is True,
+                    'the receiver token verifies without a network against the exact saved history')
 
     def served_ids(self, bundle):
         """{epoch: EntryID hex} of the complete served history file (already verified offline by utb_history)."""
@@ -146,6 +159,8 @@ class SdkClients:
                         and bool(result.get('token')), f'{lang} verified the transferred token at epoch {epoch}',
                         result.get('message', ''))
             shutil.copy(out / f'{lang}-cold.json', work / f'{lang}.json')
+            if lang == 'js':
+                self.offline_token(store, public, out, result, result['entryIds'])
 
     def pos_sdk_clients(self):
         public = self.sdk_context()
@@ -184,6 +199,11 @@ class SdkClients:
                 runs[mode] = self.sdk_run(lang, mode, path, public, negatives, out,
                                           token=prior['token'] if mode == 'cold' else None)
             shutil.copytree(work / lang / 'cold', out / f'{lang}-cold-store')
+            if lang == 'js':
+                retry = runs['cold'].get('retry', {})
+                self.expect(retry.get('missing') == retry.get('tip') == epoch and retry.get('calls'),
+                            'JS fetched the missing history and retried the new proof', str(retry))
+                self.offline_token(work / lang / 'cold', public, out, prior, runs['cold']['entryIds'])
             results[lang] = runs
 
         tip1, _, history1 = self.utb_history('sdk-clients-after', self.sdk_pin)

@@ -966,7 +966,7 @@ For a generation made with `--vr-pos`, `pos_sample.py` (same options, same read-
 The hosted rehearsal (`.github/workflows/testnet-rehearsal.yml`) builds the images once
 and runs fresh generations on separate runners. Manual dispatch with a stage
 list runs the selected PoA checks. With an empty list it runs the full PoA
-rehearsal and all three governed jobs.
+rehearsal and all four governed jobs. Set `recovery_only` to run only recovery.
 
 Use `rehearse` to test the packaged BFT revision or `rehearse-head` to test
 the PR’s exact BFT head. The latter takes precedence if both labels are present.
@@ -1015,6 +1015,13 @@ bidder with ten votes. At the certified freeze parent the rehearsal checks
 the published award and the refused twenty-vote trial against the same
 assignment. Both handoffs must appear in
 the served history verified from genesis. See `testnet-rehearsal-join-evidence`.
+
+**Governed recovery** runs on its own four-validator generation. It uses
+`up,governed-recovery`, automatic recovery off, and a tagged binary only on
+the private roots. The nightly schedule and the recovery-only dispatch use
+the package pins. An unlabelled PR touching the recovery, handover or root
+consensus paths runs this profile against the PR head. See
+`testnet-rehearsal-recovery-evidence` and [CI lanes](../../docs/ci-lanes.md).
 
 CI runs gateway refusal/topology tests, existing faucet tests, two fresh genesis
 ceremonies with fixture image IDs, Compose validation, Prometheus rule/config

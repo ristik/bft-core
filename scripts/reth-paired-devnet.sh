@@ -62,15 +62,6 @@ if [ "${INGRESS_LOSS_LANE:-0}" = 1 ]; then
 fi
 postM2aMode=${POST_M2A_MODE:-}
 postM2aChainID=${POST_M2A_CHAIN_ID:-31337}
-# The any-age final lane (scripts/anyage-lane.sh, briefs/anyage-final-lane-plan.md): the P85 genesis AND the aggregator in one devnet. ANYAGE_LANE=1 adds
-# the aggregator-go shard(s) as BFT shard(s) of the same root chain (partition 7, the aggregation partition, scripts/lib/agg-lib.sh) beside the EVM shard. Nothing in the
-# P85 path changes when the flag is unset. (The protocol 6/7 bridge the lane once deployed here was removed, bft-core#1106.)
-if [ "${ANYAGE_LANE:-0}" = 1 ]; then
-  [ "${P85_LANE:-0}" = 1 ] && [ "${M2_PROFILE2:-0}" = 1 ] && [ "$validators" -eq 4 ] ||
-    { echo "ANYAGE_LANE=1 requires the P85 lane (P85_LANE=1, M2_PROFILE2=1, four validators)" >&2; exit 2; }
-  chainID=$postM2aChainID partitionID=8 rootRpcPort=$((25866+LANE_PORT_OFFSET))
-  source scripts/lib/agg-lib.sh
-fi
 if [ -n "$postM2aMode" ]; then
   case "$postM2aMode" in f7 | t1 | t4 | t6) ;; *) echo "POST_M2A_MODE must be f7, t1, t4 or t6" >&2; exit 2 ;; esac
   [ "${M2_PROFILE2:-0}" = 1 ] || { echo "post-M2a evidence requires M2_PROFILE2=1" >&2; exit 2; }
@@ -109,7 +100,7 @@ if [ "${VR_LANE:-0}" = 1 ]; then
   done
   [ -z "$postM2aMode" ] || { echo "VR_LANE=1 refuses POST_M2A_MODE=$postM2aMode: the manifest genesis path bypasses the VR plan and verify" >&2; exit 2; }
   # The signed trust-base history (UTB, briefs/utb-signed-entries-design.md) is ON in a VR generation: its handoffs install epoch E+1 and an old-epoch token has to
-  # keep verifying across them. VR_UTB=0 runs without it (the runs before VT-UTB did). The UTB profile is the one the UTB lane runs with (scripts/lib/utb-lib.sh,
+  # keep verifying across them. VR_UTB=0 runs without it (the runs before VT-UTB did). The paired VR launcher defines the UTB profile (scripts/lib/vr-lib.sh,
   # UTB_LANE's consumers in helper.sh, h3-lib.sh and m2-handoff-lib.sh), so a VR run switches it on there; UTB_LANE itself is still refused from the environment above.
   VR_UTB=${VR_UTB:-1}
   case "$VR_UTB" in 0 | 1) ;; *) echo "VR_UTB must be 0 or 1" >&2; exit 2 ;; esac
@@ -136,9 +127,13 @@ if [ "${M2A_FINAL_RESTORE:-0}" = 1 ] && { [ "${M2_PROFILE2:-0}" != 1 ] || [ "${S
   echo "M2a final restore requires M2_PROFILE2=1, SIGNING=authority and four validators" >&2
   exit 2
 fi
+if [ "${VR_LANE:-0}" != 1 ] && { [ "${ANYAGE_LANE:-0}" != 0 ] || [ "${H6_ABORT_LANE:-0}" != 0 ]; }; then
+  echo "standalone any-age and Abort runs have been retired" >&2
+  exit 2
+fi
 if [ "${UTB_LANE:-0}" = 1 ]; then
-  [ "${ANYAGE_LANE:-0}" = 1 ] || [ "${VR_UTB:-0}" = 1 ] || { echo "UTB_LANE=1 requires ANYAGE_LANE=1 (the aggregator partition)" >&2; exit 2; }
-  source scripts/lib/utb-lib.sh || exit 2
+  [ "${VR_LANE:-0}" = 1 ] && [ "${VR_UTB:-0}" = 1 ] || { echo "UTB_LANE=1 requires a VR generation" >&2; exit 2; }
+  source scripts/utb-evidence/check-pack.sh || exit 2
   utb_resolve_verifier || exit 2
 fi
 partitionID=8
@@ -206,8 +201,7 @@ laneStallDumpSecs=${LANE_STALL_DUMP_SECS:-15}
 # nodes only, and a reth is stopped by its pid file only if that pid is still a `reth node` running
 # from this checkout. This runs nested inside scripts/reth-smoke.sh, whose own teardown cannot undo
 # anything a machine-wide sweep here had already killed.
-# At teardown, dump roots whose logs have been quiet for LANE_STALL_DUMP_SECS. After an H6
-# timeout, dump the whole owned committee: a wedged consensus goroutine can coexist with active RPC or network logs (#1063).
+# At teardown, dump roots whose logs have been quiet for LANE_STALL_DUMP_SECS.
 # SIGQUIT writes the Go stacks to debug.log (m2_start_root) and exits. The lane copies the logs into its evidence.
 dump_stalled_roots() {
   local secs=$laneStallDumpSecs now p home log age reason dumped=()
@@ -217,12 +211,9 @@ dump_stalled_roots() {
     home=$(ps -o args= -p "$p" 2>/dev/null | sed -n 's/.*--home \([^ ]*\).*/\1/p')
     log=$home/debug.log
     [ -n "$home" ] && [ -f "$log" ] || continue
-    reason=${H6_ROOT_DUMP_REASON:-}
-    if [ -z "$reason" ]; then
-      age=$(( now - $(p_mtime "$log") ))
-      [ "$age" -ge "$secs" ] || continue
-      reason="no log output for ${age}s at teardown"
-    fi
+    age=$(( now - $(p_mtime "$log") ))
+    [ "$age" -ge "$secs" ] || continue
+    reason="no log output for ${age}s at teardown"
     owned_pid "$p" 'ubft root-node run' || continue
     echo "STALL: root $home (pid $p), $reason: SIGQUIT, goroutine dump in $log"
     printf '\n=== #1063 stall dump: %s, SIGQUIT at %s ===\n' "$reason" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$log"
@@ -234,7 +225,6 @@ dump_stalled_roots() {
   done
 }
 
-H6_ROOT_DUMP_REASON=
 rootStallWatchPid=
 stop_root_stall_watch() {
   if [ -n "$rootStallWatchPid" ]; then
@@ -503,7 +493,7 @@ if [ "${SIGNING:-local}" = authority ]; then
 fi
 
 if [ "${UTB_LANE:-0}" = 1 ]; then
-  # the combined UTB lane (scripts/utb-lane.sh): the any-age machinery with the signed trust-base entry profile on from the first voting epoch. The genesis
+  # The paired VR generation uses signed trust-base history from the first voting epoch. The genesis
   # entry, its pin and the deployment manifest are generated once, here, from the epoch-1 trust base the roots will start with. A VR generation (VR_UTB) has
   # no aggregator partition of its own here: its genesis entry came from `vr-genesis plan` and was checked by `vr-genesis verify`; the manifest is generated
   # from the same trust base and must hold the same entry.
@@ -521,10 +511,10 @@ if [ "${UTB_LANE:-0}" = 1 ]; then
 fi
 
 if [ "${ANYAGE_LANE:-0}" = 1 ] && [ -n "${ANYAGE_PREP_ONLY:-}" ]; then
-  # A dry run of the combined genesis: every offline input exists (P85 genesis, profile, identities, enrolled authorities, aggregator shard configurations);
+  # The VR aggregator prep verifies genesis and the shard configurations before startup.
   # no reth, root, validator or aggregator process is started and no port is taken.
   agg_prepare_confs || { echo "aggregator shard configuration failed" >&2; exit 1; }
-  echo "anyage prep only: P85 genesis, profile, identities, aggregator shard configurations generated; nothing started"
+  echo "VR aggregator prep only: genesis and shard configurations generated; nothing started"
   exit 0
 fi
 
@@ -1145,7 +1135,6 @@ if [ "${M2_PROFILE2:-0}" = 1 ] && [ "${POST_M2A_SKIP_HANDOFF:-0}" != 1 ] && [ "$
   if [ "${Q4_LIVE_LANE:-0}" = 1 ]; then handoffScript=scripts/q4-live-steps.sh; fi
   if [ "${P85_LANE:-0}" = 1 ]; then handoffScript=scripts/p85-recovery-steps.sh; fi
   if [ "${P85_SHADOW:-0}" = 1 ]; then handoffScript=scripts/x4-shadow-steps.sh; fi   # X4: the records hook without an election, and the shadow adapter's scripted scenario
-  if [ "${H6_ABORT_LANE:-0}" = 1 ]; then handoffScript=scripts/h6/abort-rehearsal-steps.sh; fi
   # the steps files act on the devnet at source time: they start only when this script, the runner, says so (and each lane adds its own flags)
   PAIRED_DEVNET_STEPS=1
   if ! source "$handoffScript"; then
@@ -1172,8 +1161,6 @@ if [ "${M2_PROFILE2:-0}" = 1 ] && [ "${POST_M2A_SKIP_HANDOFF:-0}" != 1 ] && [ "$
     f8_trace || { fail "aggregator shards lost root coverage after handoff"; exit 1; }
     pass "one root handoff (same members, Q3 flow) certified paid transactions"
     pass "all three aggregator shards remained live through the root handoff"
-  elif [ "${H6_ABORT_LANE:-0}" = 1 ]; then
-    pass "H6 Abort rehearsal: Abort before H committed and attempt+1 installed; Abort after H refused and the handoff installed"
   else
     pass "two profile-2 handoffs (same members, Q3 flow) certified paid transactions"
   fi

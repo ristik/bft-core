@@ -5,9 +5,9 @@
   classify.py --paths FILE|-                                                  one path per line
   classify.py selftest
 
-Prints one JSON object: {"lanes": ["combined", "overbound", ...], "t6": bool, "targeted": bool, "selftests": bool, "reason": {...}}.
-`lanes` is what the matrix run job takes (combined / overbound / abort); `t6` and `targeted` are the other two jobs; `selftests` is the chain-free self-test job.
-A docs-only change selects nothing. A path no rule names selects `combined` (the umbrella lane) only; the classifier errs toward running, never toward skipping.
+Prints one JSON object: {"lanes": ["overbound"], "t6": bool, "targeted": bool, "selftests": bool, "reason": {...}}.
+`lanes` is what the matrix run job takes (overbound); `t6` and `targeted` are the other two jobs; `selftests` is the chain-free self-test job.
+Only the named paths and shared inputs select live jobs. Docs-only changes select nothing.
 """
 import json, os, re, subprocess, sys
 
@@ -44,7 +44,7 @@ def compile_all(rules):
 def classify(paths, rules):
     c = compile_all(rules)
     reason = {}
-    sel = {"combined": False, "overbound": False, "abort": False, "t6": False, "ureth-targeted": False}
+    sel = {"overbound": False, "t6": False, "ureth-targeted": False}
     selftests = False
     for p in paths:
         p = p.strip()
@@ -61,17 +61,11 @@ def classify(paths, rules):
             selftests = True
         if any(r.match(p) for r in c["ignore"]):
             continue
-        named = False
         for lane, globs in c["lanes"].items():
             if any(r.match(p) for r in globs):
-                named = True
                 if not sel[lane]:
                     sel[lane] = True; reason[lane] = p
-        # the umbrella lane runs for any lane-relevant code: every non-ignored path
-        if not sel["combined"]:
-            sel["combined"] = True; reason["combined"] = p
-        _ = named
-    lanes = [k for k in ("combined", "overbound", "abort") if sel[k]]
+    lanes = ["overbound"] if sel["overbound"] else []
     return {"lanes": lanes, "t6": sel["t6"], "targeted": sel["ureth-targeted"], "selftests": selftests, "reason": reason}
 
 
@@ -81,7 +75,7 @@ def changed_paths(base, head):
 
 
 ENTRY_POINTS = [
-    "scripts/utb-lane.sh", "scripts/p85-lane.sh", "scripts/anyage-lane.sh", "scripts/h6/abort-rehearsal-lane.sh", "scripts/t6-rehearsal.sh",
+    "scripts/p85-lane.sh", "scripts/t6-rehearsal.sh",
     "scripts/reth-paired-devnet.sh", "helper.sh",
 ]
 
@@ -162,30 +156,28 @@ def selftest():
         ("docs only", ["docs/ci-lanes.md", "briefs/x.md", "README.md"], [], False, False, False),
         ("markdown anywhere", ["core/rootchain/README.md"], [], False, False, False),
         ("faucet and deploy", ["faucet/main.go", "deploy/testnet/pins.json"], [], False, False, False),
-        ("a root consensus change", ["core/rootchain/consensus/consensus_manager.go"], ["combined", "overbound", "abort"], True, False, False),
-        ("a unit test file of consensus is still consensus code", ["core/rootchain/consensus/consensus_manager_test.go"], ["combined", "overbound", "abort"], True, False, False),
-        ("the adapter", ["evm/engineapi/adapter.go"], ["combined", "overbound"], True, True, False),
-        ("b1 vectors", ["reference/sealregistry/vectors.go"], ["combined"], True, True, False),
-        ("only the over-bound neighbours", ["evm/pos/relayer/tx.go"], ["combined", "overbound"], False, False, False),
-        ("the H6 abort lane", ["scripts/h6/abort-rehearsal-lane.sh"], ["combined", "abort"], False, False, False),
-        ("T6", ["scripts/t6-rehearsal.sh"], ["combined", "overbound"][:1], True, False, False),
-        ("the pin manifest selects everything", ["scripts/ci/lane-pins.json"], ["combined", "overbound", "abort"], True, True, True),
-        ("go.mod selects everything", ["go.mod"], ["combined", "overbound", "abort"], True, True, True),
-        ("the workflow selects everything", [".github/workflows/ci-lane.yml"], ["combined", "overbound", "abort"], True, True, True),
+        ("a root consensus change", ["core/rootchain/consensus/consensus_manager.go"], ["overbound"], True, False, False),
+        ("a unit test file of consensus is still consensus code", ["core/rootchain/consensus/consensus_manager_test.go"], ["overbound"], True, False, False),
+        ("the adapter", ["evm/engineapi/adapter.go"], ["overbound"], True, True, False),
+        ("b1 vectors", ["reference/sealregistry/vectors.go"], [], True, True, False),
+        ("only the over-bound neighbours", ["evm/pos/relayer/tx.go"], ["overbound"], False, False, False),
+        ("T6", ["scripts/t6-rehearsal.sh"], [], True, False, False),
+        ("the pin manifest selects everything", ["scripts/ci/lane-pins.json"], ["overbound"], True, True, True),
+        ("go.mod selects everything", ["go.mod"], ["overbound"], True, True, True),
+        ("the workflow selects everything", [".github/workflows/ci-lane.yml"], ["overbound"], True, True, True),
         ("an ignored workflow runs only the self-tests", [".github/workflows/go-ci.yml"], [], False, False, True),
-        ("a composite action runs the self-tests", [".github/actions/foundry/action.yml"], ["combined"], False, False, True),
+        ("a composite action runs the self-tests", [".github/actions/foundry/action.yml"], [], False, False, True),
         ("an action outside .github runs the self-tests", ["tools/local/action.yaml"], [], False, False, True),
-        ("a script the paired devnet reaches is lane code, however it is named", ["scripts/d1-monitor.py"], ["combined"], False, False, False),
-        ("any-age registry check is a lane input (rev3 B1)", ["scripts/anyage/registry_check.py"], ["combined"], False, False, False),
-        ("the faucet probe the paired devnet runs", ["deploy/testnet/faucet/devnet_probe.py"], ["combined", "overbound", "abort"], True, True, True),
-        ("the faucet probe's EVM key helper", ["deploy/testnet/evm_keys.py"], ["combined", "overbound", "abort"], True, True, True),
-        ("the pinned-image helper used by lane builds", ["deploy/testnet/ci_images.py"], ["combined", "overbound", "abort"], True, True, True),
-        ("the Compose guard every generation script runs", ["deploy/testnet/compose_guard.py"], ["combined", "overbound", "abort"], True, True, True),
-        ("the docker guard every generation script runs", ["deploy/testnet/docker_guard.py"], ["combined", "overbound", "abort"], True, True, True),
+        ("a script the paired devnet reaches is lane code, however it is named", ["scripts/d1-monitor.py"], [], False, False, False),
+        ("the faucet probe the paired devnet runs", ["deploy/testnet/faucet/devnet_probe.py"], ["overbound"], True, True, True),
+        ("the faucet probe's EVM key helper", ["deploy/testnet/evm_keys.py"], ["overbound"], True, True, True),
+        ("the pinned-image helper used by lane builds", ["deploy/testnet/ci_images.py"], ["overbound"], True, True, True),
+        ("the Compose guard every generation script runs", ["deploy/testnet/compose_guard.py"], ["overbound"], True, True, True),
+        ("the docker guard every generation script runs", ["deploy/testnet/docker_guard.py"], ["overbound"], True, True, True),
         ("an unreached deploy file selects nothing", ["deploy/testnet/package.json"], [], False, False, False),
-        ("reth-pin.sh feeds the publisher", ["scripts/lib/reth-pin.sh"], ["combined"], False, False, True),
-        ("an unnamed Go package selects the umbrella lane only", ["core/archive/frontier/service.go"], ["combined"], False, False, False),
-        ("mixed: docs and one code file", ["docs/a.md", "core/trustbase/store/store.go"], ["combined"], False, False, False),
+        ("reth-pin.sh feeds the publisher", ["scripts/lib/reth-pin.sh"], [], False, False, True),
+        ("an unnamed Go package selects no old lane", ["core/archive/frontier/service.go"], [], False, False, False),
+        ("mixed: docs and one code file", ["docs/a.md", "core/trustbase/store/store.go"], [], False, False, False),
         ("empty", [], [], False, False, False),
     ]
     bad = 0
@@ -194,9 +186,9 @@ def selftest():
         ok = (r["lanes"], r["t6"], r["targeted"], r["selftests"]) == (lanes, t6, targeted, selftests)
         print(("  ok    " if ok else "  FAIL  ") + name + ("" if ok else "  got %r" % ((r["lanes"], r["t6"], r["targeted"], r["selftests"]),)))
         bad += 0 if ok else 1
-    # the rules file is well formed, and 'ignore' never swallows a script a lane reaches: found mechanically from the lane entry points (rev3 B1 on #706: scripts/anyage/ and
+    # the rules file is well formed, and 'ignore' never swallows a script a lane reaches: found mechanically from the lane entry points (rev3 B1 on #706: scripts/p85/ and
     # scripts/d1-* were lane inputs)
-    for lane in ("overbound", "abort", "t6", "ureth-targeted"):
+    for lane in ("overbound", "t6", "ureth-targeted"):
         assert lane in rules["lanes"], lane
     root = os.path.abspath(os.path.join(HERE, "..", ".."))
     swallowed = ignore_swallows_lane_inputs(rules, root)

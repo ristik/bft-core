@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# Builds the Go side of the lane from the checkout under test and the aggregator from its pin, runs the lane's chain-free self-tests, and writes compact artifacts:
+# Builds the Go tools, runs the chain-free self-tests and writes compact artifacts:
 #   OUT/ubft                       build/ubft (VCS stamped for HEAD)
-#   OUT/tools/<name>               utb-evidence, evmtx, h3slots, h3-pdr, h4-restore-pin, m2slots, f7-mintproof-*, buildinfo
-#   OUT/aggregator-<sha8>/         the aggregator and its provenance (commit.txt, gomod-pins.txt, sha256.txt, toolchain.txt)
-#   OUT/selftest/                  the lane's and the pin checker's self-test logs, the first stamped with the commit they ran for
+#   OUT/tools/<name>               evmtx, h3slots, h3-pdr, h4-restore-pin, m2slots, f7-mintproof-*, buildinfo
+#   OUT/selftest/                  the pin, product and publisher self-test logs
 #   OUT/commit-under-test.txt, OUT/sha256.txt
 # PRODUCT_DIR=<checkout> (a campaign run, product=pinned): ubft and the Go tools are built from that separate checkout, which must be clean and at exactly the
 # bft-core commit of scripts/ci/lane-pins.json (check-pins.sh git bft-core); the harness (these scripts, the lane scripts, the self-tests) stays this checkout's.
@@ -31,23 +30,11 @@ if [ -z "${PRODUCT_DIR:-}" ] && [ "${LANE_PRODUCT:-checkout}" != checkout ]; the
 scripts/ci/lane-product.sh compat-dir "$pdir" | tee "$out/selftest/product-compat.log"; [ "${PIPESTATUS[0]}" = 0 ] || { echo "build-tools: the product and its ureth disagree on the native precompiles" >&2; exit 1; }
 ( cd "$pdir" && make build >/dev/null )
 cp "$pdir/build/ubft" "$out/ubft"
-for t in utb-evidence evmtx h3slots h3-pdr h4-restore-pin m2slots f7-mintproof-extract f7-mintproof-verify s4-equivocate; do ( cd "$pdir" && go build -trimpath=false -o "$out/tools/$t" "./scripts/$t" ); done
+for t in evmtx h3slots h3-pdr h4-restore-pin m2slots f7-mintproof-extract f7-mintproof-verify s4-equivocate; do ( cd "$pdir" && go build -trimpath=false -o "$out/tools/$t" "./scripts/$t" ); done
 go build -o "$out/tools/buildinfo" ./scripts/ci/buildinfo
-for b in "$out/ubft" "$out/tools/utb-evidence"; do
-  "$out/tools/buildinfo" "$b" | grep -q "vcs.revision=$product" && ! "$out/tools/buildinfo" "$b" | grep -q 'vcs.modified=true' || { echo "build-tools: $b is not stamped for a clean $product" >&2; exit 1; }
-done
+b="$out/ubft"
+"$out/tools/buildinfo" "$b" | grep -q "vcs.revision=$product" && ! "$out/tools/buildinfo" "$b" | grep -q 'vcs.modified=true' || { echo "build-tools: $b is not stamped for a clean $product" >&2; exit 1; }
 
-# the aggregator from its pin (utb_agg_build: clean clone, VCS stamped, provenance directory; refuses a commit off integration/enshrined-evm)
-export AGRE_ROOT=${AGRE_ROOT:-$(cd "$repo/.." && pwd)}
-AGG_COMMIT=$(jq -er '.components["aggregator-go"].commit' scripts/ci/lane-pins.json); export AGG_COMMIT
-scripts/utb-lane.sh --build-aggregator
-cp -R "$AGRE_ROOT/builds/aggregator-${AGG_COMMIT:0:8}" "$out/"
-
-# the self-tests that compile Go test binaries run here; the run job checks their recorded result
-tb=$(mktemp -d); for i in 1 2 3; do "$out/ubft" root-node init --home "$tb/root$i" -g >/dev/null; done
-"$out/ubft" trust-base generate --home "$tb" --epoch 1 --epoch-start 1 --network-id 3 --node-info "$tb/root1/node-info.json" --node-info "$tb/root2/node-info.json" --node-info "$tb/root3/node-info.json" >/dev/null
-{ UBFT="$out/ubft" UTB_ST_TRUSTBASE="$tb/trust-base.json" scripts/utb-lane.sh --selftest; printf 'commit %s\n' "$head"; } 2>&1 | tee "$out/selftest/utb-lane-selftest.log"
-grep -q '^utb lane self-test: 0 failures' "$out/selftest/utb-lane-selftest.log" || { echo "build-tools: the lane self-test failed" >&2; exit 1; }
 scripts/ci/check-pins.sh selftest 2>&1 | tee "$out/selftest/check-pins-selftest.log"
 scripts/ci/check-pins.sh selftest >/dev/null 2>&1 || { echo "build-tools: the pin checker self-test failed" >&2; exit 1; }
 scripts/ci/lane-product.sh selftest 2>&1 | tee "$out/selftest/lane-product-selftest.log"; [ "${PIPESTATUS[0]}" = 0 ] || { echo "build-tools: the product selector self-test failed" >&2; exit 1; }

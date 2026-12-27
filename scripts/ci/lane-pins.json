@@ -1,5 +1,5 @@
 {
-  "comment": "The reviewed input manifest of the CI combined lane (docs/ci-lanes.md). NOT deploy/testnet/pins.json (that is the testnet package's). scripts/ci/check-pins.sh verifies every built or downloaded component against this file and refuses a wrong pin.",
+  "comment": "The reviewed input manifest of the P85, X4 and T6 lanes (docs/ci-lanes.md). NOT deploy/testnet/pins.json (that is the testnet package's). scripts/ci/check-pins.sh verifies every built or downloaded component against this file and refuses a wrong pin.",
   "schema": 1,
   "components": {
     "ureth": {
@@ -35,7 +35,7 @@
       "branch": "integration/enshrined-evm",
       "note": "the frozen PoS release product SHA (deploy/testnet/evidence/release-manifest.md, arch plan section 10): enforced only when a run asks for product=pinned (a campaign run: dispatch input, or run-inputs.json on a ci-lane-run/** branch). Pull request, scheduled and default runs build the checkout under test and do not read this pin. In a pinned run ubft and the Go tools are built from a separate checkout of exactly this commit; the harness (scripts, workflow) stays the checkout's own. Its dependency set is dependencies below, not the components'",
       "dependencies": {
-        "note": "the frozen product's own dependency set (deploy/testnet/evidence/release-manifest.md section 3, 2026-11-10): a product=pinned run builds and checks these commits instead of the components' (scripts/ci/lane-product.sh manifest). The product requires the protocol 6/7 bridge precompile 0x0105 and carries the pre-VT-15 SealRegistry, so it cannot run with the components' ureth (b8a50547, no 0x0105, bft-core#1139); moving the product pin is a release-process step, not a pin batch. The aggregator is paired with the product's root: the checkout's aggregator-go follows live shard configuration changes through the root's shard-aware POST /api/v1/q3/shard-conf (bft-core#1203), which the frozen product's root does not have, so the frozen product keeps the aggregator it was frozen with (and has no kind 6 or 8 change to follow). Components not named here (state-transition-sdk-js, the toolchains) are shared with the checkout product",
+        "note": "the frozen product's own dependency set (deploy/testnet/evidence/release-manifest.md section 3, 2026-11-10): a product=pinned run builds and checks these commits instead of the components' (scripts/ci/lane-product.sh manifest). The product requires the protocol 6/7 bridge precompile 0x0105 and carries the pre-VT-15 SealRegistry, so it cannot run with the components' ureth (b8a50547, no 0x0105, bft-core#1139); moving the product pin is a release-process step, not a pin batch. The aggregator is paired with the product's root: the checkout's aggregator-go follows live shard configuration changes through the root's shard-aware POST /api/v1/q3/shard-conf (bft-core#1203), which the frozen product's root does not have, so the frozen product records the aggregator it was frozen with (and has no kind 6 or 8 change to follow). Components not named here (including the toolchains) are shared with the checkout product",
         "ureth": {
           "commit": "10552af21b31b2118c51d6215cd23cfb80faf33c",
           "nativePrecompiles": {
@@ -53,34 +53,22 @@
         }
       }
     },
-    "aggregator-go": {
-      "repository": "https://github.com/ristik/aggregator-go.git",
-      "commit": "97cf81277401a8331376f4cc0f0fb975d1394abe",
-      "branch": "integration/enshrined-evm"
-    },
     "contracts": {
       "repository": "https://github.com/ristik/unicity-pos-contracts.git",
       "commit": "06167f93ac97c1ce094f4691f14a47a681934f5e",
       "note": "contracts main at contracts#114 (06167f93a, immutable NB2 vault seal spacing, 0 disables) after contracts#112 (f22b522d9, isolated NB2 release artifacts) after contracts#111 (e5d6bb7, published PoP-miss guard and custody runtime headroom), including #107 (ERC20 NB2), #109 (reciprocal xrepo pin), #93 (activation-bound tests), #108 (publication fixture repair) and #105 (9b029516, bft-core#1319; its sources are 85950b44: record kind 9 PoPMissed in the SealRegistry, VR and custody; ElectionPolicy.parkMissed parks a certified incumbent)",
       "branch": "main"
-    },
-    "state-transition-sdk-js": {
-      "repository": "https://github.com/ristik/state-transition-sdk-js.git",
-      "commit": "c5840ef5f59201c52ea6cf7034ee02cb48d54007",
-      "branch": "integration/enshrined-evm",
-      "note": "sdk-js#28 merge c5840ef5 on the integration branch: the reconciled 4.0.0 UTB v2 API (before: 75c5be7f, sdk-js#18)"
     }
   },
   "toolchains": {
     "rust": "1.97.1",
     "go": "1.27.4",
-    "node": "22",
     "foundry": {
       "version": "1.8.1",
       "linuxAsset": "foundry_v1.8.1_linux_amd64.tar.gz",
       "url": "https://github.com/foundry-rs/foundry/releases/download/v1.8.1/foundry_v1.8.1_linux_amd64.tar.gz",
       "sha256": "37b45855232e57624d90113b049ca54f0c92055bb5c1997fcbdc3076c7b89c10",
-      "note": "the version the lane's Mac runs (cast/forge 1.8.1); anyage-lane.sh requires 1.8.x"
+      "note": "the version the lane's Mac runs (cast/forge 1.8.1)"
     }
   },
   "images": {
@@ -92,17 +80,13 @@
   },
   "runner": {
     "label": "ubuntu-24.04",
-    "minFreeDiskGiB": 8,
-    "minFreeDiskNote": "Measured on ubuntu-24.04 standard runners (4 CPU / 16 GB), runs 39391426570 and 39399607786: the lane's disk growth peaks at 3.88 GiB (the cold ureth build 3.79 GiB, the Go build 3.72 GiB, sources 0.97 GiB); memory peaks at 2.36 GiB (run) and 4.62 GiB (ureth build), no swap. The gate is checked by the preflight after the inputs are unpacked: 8 GiB is 2.06 times the measured peak growth, so a run twice as chatty as the measured one still fits, and it is far below the 25 GiB of the Mac default (which also covers building ureth and contracts there). A runner with less than 8 GiB free after unpacking is refused, never waved through.",
     "minFreeDiskGiBUrethTargeted": 24,
     "minFreeDiskUrethTargetedNote": "Measured (run 39433678003, ubuntu-24.04 standard runner): the targeted ureth test build and run grow the disk by 11.15 GiB and use 8.21 GiB of memory (304 tests, 11.3 min sampled). The gate is 24 GiB: 2.15 times the growth, checked by scripts/ci/test-ureth.sh before it builds."
   },
   "lane": {
-    "aggShards": 2,
-    "note": "the aggregator partition runs as two bft-shard aggregators (0x40, 0xc0); the UTB steps verify the aggregator's certificates under every shard's configuration. The protocol 6/7 bridge steps (the any-age L1 token over both shards, the consolidated and the long-history redemptions) and the native-bridge-plugins pin were removed with that bridge (bft-core#1106)",
     "txGossip": true,
     "evmT2Ms": 15000,
-    "evmT2Note": "the EVM shard's T2 in the CI lane (milliseconds; the Mac default stays 5000). After the recovery only 3 of the 4 enrolled validators run, so a round needs all three signatures and its latency is the slowest of three: measured first-UC-to-third-signature up to 14.3 s on a standard runner (bft-core#728, run 39554461091), while T2 = 5 s turned every late round into a permanent livelock. 15 s passed the combined lane with all steps; the margin over the measured tail is small, see #728."
+    "evmT2Note": "the EVM shard's T2 in the CI lane (milliseconds; the Mac default stays 5000). After the recovery only 3 of the 4 enrolled validators run, so a round needs all three signatures and its latency is the slowest of three: measured first-UC-to-third-signature up to 14.3 s on a standard runner (bft-core#728, run 39554461091), while T2 = 5 s turned every late round into a permanent livelock. 15 s passed the earlier recovery run; the margin over the measured tail is small, see #728."
   },
   "t6": {
     "comment": "T6 uses the package BFT merge or the explicit workflow merge. check-pins.sh t6 verifies the script's rebuild and Foundry defaults against this record.",

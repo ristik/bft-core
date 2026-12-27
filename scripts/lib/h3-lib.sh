@@ -401,7 +401,7 @@ h3_restore_validator() {
   [ -z "${EVM_B1_PROFILE:-}" ] || layoutArgs=(--b1-profile "$EVM_B1_PROFILE")   # a fresh-B1 deployment: the profile selects registry layout 3
   local -a utbArgs=()
   if [ "${UTB_LANE:-0}" = 1 ]; then   # a shard node restored by the UTB lane keeps the signed trust-base entry profile (the library is the lane's, not every lane's)
-    source scripts/lib/utb-lib.sh
+    source scripts/lib/vr-lib.sh
     utbArgs=($(utb_shard_flags)) || return 1
   fi
   lane_start "$evidence/pid" "$evidence/debug.log" a build/ubft shard-node restore --home "$evidence" --executor engine-api \
