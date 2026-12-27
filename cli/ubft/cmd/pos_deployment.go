@@ -1,29 +1,18 @@
 package cmd
 
-// The proof-of-stake deployment a root's P85 controls name, and the node wiring that turns the closure duty on (docs/design/h3-evm-assignment.md,
-// "P85 control executor"). The file is the custody deployment's own pinned identity: the network word its manifest exports, the chain id it
-// runs on and the custody address. A root started without it executes no controls and enforces no closure duty.
+// The relayer reads the pinned custody deployment from its manifest.
 
 import (
-	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/unicitynetwork/bft-core/evm/pos/history"
 	"math/big"
 	"os"
 	"strings"
 
-	"github.com/ethereum/go-ethereum/rpc"
-	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
-	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
-	"github.com/unicitynetwork/bft-core/evm/pos/closure"
-	"github.com/unicitynetwork/bft-core/evm/pos/reject"
-	"github.com/unicitynetwork/bft-core/evm/pos/retire"
 	"github.com/unicitynetwork/bft-core/evm/pos/state"
-	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 // posRetirementStateFileName is the root's Retirement request state (under the node home).
@@ -168,90 +157,4 @@ func loadRewardPool(path string) ([20]byte, error) {
 	}
 	copy(pool[:], addr)
 	return pool, nil
-}
-
-// enablePosClosure installs the closure duty on a running manager: the controls of this deployment are executed against the closed
-// epoch's own trust base and the EVM shard's installed assignment, and every block must carry the mandatory closures. It refuses a
-// proof-of-authority deployment (operator-assigned staking ids do not fit custody's uint64 ids, so the digests could never be formed).
-//
-// With an execution-client endpoint (evmRPC) the root also builds the Retirement controls of the identities whose owner requested one
-// (rootchain/posretire): it discovers the requests from custody's log, collects the proofs against the EVM state of each candidate
-// parent and proposes them itself, so the normal exit needs only the owner's on-chain request. retirementState is the file that keeps
-// the discovery cursor and the pending requests across a restart. On a deployment with an election it also runs the RejectResult builder
-// (rootchain/posreject): every root offers the rejection of an abandoned election result once it is due, with nothing persisted.
-func enablePosClosure(ctx context.Context, cm *consensus.ConsensusManager, orchestration *partitions.Orchestration, trustBases posclosure.TrustBases,
-	tb *types.RootTrustBaseV1, shardConfs []*types.PartitionDescriptionRecord, path string, poaGenesis bool, evmRPC, retirementState string) error {
-	if poaGenesis {
-		return fmt.Errorf("%w: a proof-of-authority genesis has no custody; do not combine it with a P85 deployment", ErrPosDeployment)
-	}
-	dep, pins, err := loadPosDeployment(path, uint64(tb.NetworkID))
-	if err != nil {
-		return err
-	}
-	if (dep.Election != [20]byte{}) && evmRPC == "" {
-		// Every root can lead a Freeze, so every root of a chain that judges primary candidates needs the execution client that serves
-		// the proof at the frozen parent.
-		return fmt.Errorf("%w: an election in the deployment needs --pos-evm-rpc", ErrPosDeployment)
-	}
-	conf, err := coupledGenesisShard(shardConfs)
-	if err != nil {
-		return errors.Join(ErrPosDeployment, err)
-	}
-	authority := posclosure.New(posclosure.History{Partition: conf.PartitionID, Shard: conf.ShardID, TrustBases: trustBases, Orchestration: poshistory.OrchestrationHistory{Orchestration: orchestration}})
-	var primary storage.PrimaryAuthority
-	var retirements storage.RetirementProposer
-	var rejections storage.RejectProposer
-	if evmRPC != "" {
-		client, err := rpc.Dial(evmRPC)
-		if err != nil {
-			return errors.Join(ErrPosDeployment, err)
-		}
-		if dep.Election != ([20]byte{}) {
-			cm.SetPrimaryWitnessSource(evmstate.RPCWitnessSource{Client: client, Pins: pins})
-			primary = evmstate.PrimaryProofAuthority{Authority: evmstate.Authority{Pins: pins}}
-			svc, err := posreject.New(posreject.Config{Deployment: dep, Pins: pins, Proofs: posreject.RPCProofs(client),
-				Visible: evmstate.RPCBlockVisibility(client), Submit: cm.SubmitPosControl})
-			if err != nil {
-				return errors.Join(ErrPosDeployment, err)
-			}
-			rejections = svc
-		}
-		if retirements, err = newRetirementService(ctx, client, dep, pins, retirementState); err != nil {
-			return err
-		}
-	}
-	if cm.IsCheckpointFollower() && evmRPC != "" {
-		// The custody duty of a checkpoint-started root is proved, never assumed: the reader answers from the exact EVM block the committed
-		// head certifies and every proof is verified against the head's certified state root.
-		client, err := rpc.Dial(evmRPC)
-		if err != nil {
-			return errors.Join(ErrPosDeployment, err)
-		}
-		cm.SetCustodyProver(evmstate.RPCCustodyProver{Client: client, Pins: pins})
-	}
-	cm.SetPosServices(&storage.PosServices{
-		Primary:     primary,
-		Deployment:  dep,
-		Authority:   authority,
-		Witnesses:   cm,
-		EVM:         evmstate.Authority{Pins: pins},
-		Proposer:    posclosure.Proposer{Source: cm, Authority: authority, Deployment: dep},
-		Retirements: retirements,
-		Rejections:  rejections,
-	})
-	return nil
-}
-
-// newRetirementService starts the Retirement request discovery of a root against its execution client; it runs until ctx ends.
-func newRetirementService(ctx context.Context, client *rpc.Client, dep storage.PosDeployment, pins evmstate.Pins, statePath string) (*posretire.Service, error) {
-	if statePath == "" {
-		return nil, fmt.Errorf("%w: the Retirement builder needs a state file", ErrPosDeployment)
-	}
-	svc, err := posretire.New(posretire.Config{Deployment: dep, Pins: pins, Chain: posretire.RPCChain{Client: client, Custody: dep.Custody},
-		Proofs: posretire.RPCProofs(client), StatePath: statePath})
-	if err != nil {
-		return nil, errors.Join(ErrPosDeployment, err)
-	}
-	go svc.Run(ctx)
-	return svc, nil
 }

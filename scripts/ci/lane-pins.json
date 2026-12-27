@@ -1,5 +1,5 @@
 {
-  "comment": "The reviewed input manifest of the P85, X4 and T6 lanes (docs/ci-lanes.md). NOT deploy/testnet/pins.json (that is the testnet package's). scripts/ci/check-pins.sh verifies every built or downloaded component against this file and refuses a wrong pin.",
+  "comment": "Ureth CI and shared package toolchains. See deploy/testnet/pins.json for the package revisions.",
   "schema": 1,
   "components": {
     "ureth": {
@@ -14,13 +14,13 @@
         "unicity-reth"
       ],
       "features": "default (jemalloc)",
-      "note": "Ureth #166 (95eba8b6f0) waits up to 45 s for the last block writes on a clean stop and leaves without running exit handlers. Before: Ureth #165 (b5178f01ca) writes the companion store once per imported block instead of twice, and #163 stops the node cleanly under load (from upstream reth). Before: Ureth #164 (07ffe818a3) takes the quality vectors with turns passed over, and #162 the block history tree; both are test data only. Before: Ureth #161 (3c7e206853) limits the block size (--unicity.max-block-bytes, which ubft now passes), and #160 keeps the block-hash history; the registry of ungoverned networks is unchanged. Before: Ureth #156 (d5ab7e4dda) enables portable blst for release builds. Ureth #155 (33926ff1b7) fixes the CPU spin after restart on nodes with peer block downloads disabled. It includes the #152 governed election hook and #151 quality reader. Previous: ureth #133 merge 28fdd458db rejects log queries across checkpoint history gaps (RPC error 4444). Previous: ureth #143 merge 0ec4f30ec (tx-gossip test teardown only, with unchanged execution sources and fixtures). Previous: ureth#141 merge c810e615b (test-only: the measured VR hook pins with the 900,000 pre-step allowance and the staged standing fixture, and the contracts #126 fixtures; the execution sources are c05f8082f's). Previous: ureth#139 merge 8758f1cb2 (the hook fixtures of contracts #123/#124, the first-stall and standing-foreign worst cases; test and testdata changes over #137, so the execution sources are c05f8082f's; replace by its merge commit). Previous: ureth unicity/main at the merge of ureth#137 (c05f8082f): the part C VR hook fixtures and gas measurements, after #138 (serde_json 1.0.157), #134 (recovery prunes transaction row zero), #132 (companion store map ceiling), #130 (the production checkpoint command) and #131 (rustix 1.1.6); the execution sources are those of 06434a3e0. Previous: ureth unicity/main at ureth#127 (8cdc106ea), including #125 bridge receipt handling. Previous: ureth unicity/main at ureth#124 (ec2a9062a), including #119 P85 hook fixtures, #120 transaction visibility and #121 dependency cleanup. Previous: ureth unicity/main at the merge of ureth#117 (fadfe3a14, pending RPC simulation). The #116 merge (e876ffdf) provides consistent pending RPC snapshots. The #115 merge (80b43faf) pairs bound execution and recovery surfaces. This also includes ureth#113 (c91535bf, bft-core#1319; it includes #114 5727b53f, the spec activation): record kind 9 PoPMissed in records.rs, the SealRegistry runtime 0x93dae8b0 of contracts 85950b44 and its hook fixtures. Previous: ureth unicity/main at the merge of ureth#112 (dc6763ae, bft-core#1286; tree = caaf5df6): the contracts' #1286 hook fixtures (hook-ack/elect/recovery, vr-hook-pos) as testdata; the binary and crates/unicity/b1 are unchanged. Previous: ureth unicity/main at the merge of ureth#111 (00c059e8, bft-core#1297): the SealRegistry runtime 0x8b3105bf of contracts #99 (the post-term evidence views) and the hook fixtures of contracts 6f73846; 0x0100 unchanged. Previous: bft-core#1294 pairs the checkout with the imported-tip B1 verifier. Previous: ureth#107 (VT-06c) supplies parent-state VR fees and the genesis fee identity fields. Previous pin: ureth unicity/main at the merge of ureth#103 (b8a50547: VT-14 VR batch pins on #102, the VT-02 hook, and #101, VT-15: record kinds 6 to 8 and the SealRegistry pin 0xebbadc64, the runtime this bft-core genesis carries), which includes ureth#97: the protocol 6/7 bridge precompile 0x0105 removed, so engineapi/profile.go no longer requires it (bft-core#1139; a consensus change, a fresh network generation). Before: ureth vt15/lane-pin (7fdc5a32): the lane pin 10552af2 plus the VT-15 commit of ristik/ureth#101, kept off unicity/main while engineapi still required 0x0105. Before: ureth unicity/main at the merge of ureth#94 (10552af2: the snapshots of the resealed corpus) on ureth#93 (870c1d01, the native B1 precompile on the upstream seal rule, 7,200 gas per supplied seal signature, protocol 7, bft-core#920)",
+      "note": "Ureth #166 (95eba8b6f0) waits up to 45 s for the last block writes on a clean stop and leaves without running exit handlers.",
       "nativePrecompiles": {
         "unicity-b1-cert-batch-v2-tip": "0x0000000000000000000000000000000000000100",
         "unicity-b1-membership": "0x0000000000000000000000000000000000000102",
         "unicity-b2-sdk3": "0x0000000000000000000000000000000000000104"
       },
-      "nativePrecompilesNote": "the Unicity native precompiles this ureth registers beside the pinned Cancun set (name: address, as eth_config reports them). scripts/ci/lane-product.sh compat requires the product's engineapi/profile.go unicityNativePrecompiles to be exactly this set, for the checkout and the pinned product (each against its own ureth); build-ureth.sh checks each name is a precompile id of the source it builds. 0x0105 (unicity-bridge-compose-v2) is gone since ureth#97",
+      "nativePrecompilesNote": "The native precompiles registered by the pinned Ureth build.",
       "targetedPackages": [
         "reth-unicity-b1",
         "reth-unicity-execution",
@@ -28,36 +28,6 @@
         "reth-unicity-store"
       ],
       "targetedNote": "Targeted selectors: any-age/batch/layout/provider vectors, system-hook ordering and gas, certified RPC/recovery, persistence. Not cargo test --workspace and no generic Ethereum suites."
-    },
-    "bft-core": {
-      "repository": "https://github.com/ristik/bft-core.git",
-      "commit": "3d4fa198639c1a47d12c09171a1d2ea53d660e45",
-      "branch": "integration/enshrined-evm",
-      "note": "the frozen PoS release product SHA (deploy/testnet/evidence/release-manifest.md, arch plan section 10): enforced only when a run asks for product=pinned (a campaign run: dispatch input, or run-inputs.json on a ci-lane-run/** branch). Pull request, scheduled and default runs build the checkout under test and do not read this pin. In a pinned run ubft and the Go tools are built from a separate checkout of exactly this commit; the harness (scripts, workflow) stays the checkout's own. Its dependency set is dependencies below, not the components'",
-      "dependencies": {
-        "note": "the frozen product's own dependency set (deploy/testnet/evidence/release-manifest.md section 3, 2026-11-10): a product=pinned run builds and checks these commits instead of the components' (scripts/ci/lane-product.sh manifest). The product requires the protocol 6/7 bridge precompile 0x0105 and carries the pre-VT-15 SealRegistry, so it cannot run with the components' ureth (b8a50547, no 0x0105, bft-core#1139); moving the product pin is a release-process step, not a pin batch. The aggregator is paired with the product's root: the checkout's aggregator-go follows live shard configuration changes through the root's shard-aware POST /api/v1/q3/shard-conf (bft-core#1203), which the frozen product's root does not have, so the frozen product records the aggregator it was frozen with (and has no kind 6 or 8 change to follow). Components not named here (including the toolchains) are shared with the checkout product",
-        "ureth": {
-          "commit": "10552af21b31b2118c51d6215cd23cfb80faf33c",
-          "nativePrecompiles": {
-            "unicity-b1-cert-batch-v2": "0x0000000000000000000000000000000000000100",
-            "unicity-b1-membership": "0x0000000000000000000000000000000000000102",
-            "unicity-b2-sdk3": "0x0000000000000000000000000000000000000104",
-            "unicity-bridge-compose-v2": "0x0000000000000000000000000000000000000105"
-          }
-        },
-        "contracts": {
-          "commit": "7b510f6b5a9cf3987ccc5d7dc77d39f33de12330"
-        },
-        "aggregator-go": {
-          "commit": "b3909de4c8c0dc4682fbb6c7ff9732e7c1771207"
-        }
-      }
-    },
-    "contracts": {
-      "repository": "https://github.com/ristik/unicity-pos-contracts.git",
-      "commit": "06167f93ac97c1ce094f4691f14a47a681934f5e",
-      "note": "contracts main at contracts#114 (06167f93a, immutable NB2 vault seal spacing, 0 disables) after contracts#112 (f22b522d9, isolated NB2 release artifacts) after contracts#111 (e5d6bb7, published PoP-miss guard and custody runtime headroom), including #107 (ERC20 NB2), #109 (reciprocal xrepo pin), #93 (activation-bound tests), #108 (publication fixture repair) and #105 (9b029516, bft-core#1319; its sources are 85950b44: record kind 9 PoPMissed in the SealRegistry, VR and custody; ElectionPolicy.parkMissed parks a certified incumbent)",
-      "branch": "main"
     }
   },
   "toolchains": {
@@ -82,21 +52,5 @@
     "label": "ubuntu-24.04",
     "minFreeDiskGiBUrethTargeted": 24,
     "minFreeDiskUrethTargetedNote": "Measured (run 39433678003, ubuntu-24.04 standard runner): the targeted ureth test build and run grow the disk by 11.15 GiB and use 8.21 GiB of memory (304 tests, 11.3 min sampled). The gate is 24 GiB: 2.15 times the growth, checked by scripts/ci/test-ureth.sh before it builds."
-  },
-  "lane": {
-    "txGossip": true,
-    "evmT2Ms": 15000,
-    "evmT2Note": "the EVM shard's T2 in the CI lane (milliseconds; the Mac default stays 5000). After the recovery only 3 of the 4 enrolled validators run, so a round needs all three signatures and its latency is the slowest of three: measured first-UC-to-third-signature up to 14.3 s on a standard runner (bft-core#728, run 39554461091), while T2 = 5 s turned every late round into a permanent livelock. 15 s passed the earlier recovery run; the margin over the measured tail is small, see #728."
-  },
-  "t6": {
-    "comment": "T6 uses the package BFT merge or the explicit workflow merge. check-pins.sh t6 verifies the script's rebuild and Foundry defaults against this record.",
-    "contracts": {
-      "commit": "79d8d1e5bb8913774b72d908178099717d9f76c1"
-    },
-    "foundry": {
-      "version": "1.8.3",
-      "linuxAsset": "foundry_v1.8.3_linux_amd64.tar.gz",
-      "linuxSha256": "7ca48e6ca3cac1bce1403ca67e5bc1dc3bc1fd818199c9957c7165079c228568"
-    }
   }
 }

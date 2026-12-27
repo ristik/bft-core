@@ -120,10 +120,12 @@ class Profile(unittest.TestCase):
         self.assertEqual(('false', 'false', []), select('docs/x.md'))
         self.assertEqual(('false', 'false', []), select('evm/pos/evidence/x.go', DRAFT='true'))
         self.assertEqual(('true', 'false', ['recovery', 'outages', 'penalties']), select(EVENT='schedule'))
-        for profile in ('recovery', 'outages', 'penalties'):
+        for profile in ('recovery', 'outages', 'penalties', 'raise'):
             self.assertEqual(('true', 'false', [profile]), select(EVENT='workflow_dispatch', **{profile.upper() + '_ONLY': 'true'}))
         with self.assertRaises(subprocess.CalledProcessError):
             select(EVENT='workflow_dispatch', OUTAGES_ONLY='true', PENALTIES_ONLY='true')
+        with self.assertRaises(subprocess.CalledProcessError):
+            select(EVENT='workflow_dispatch', RAISE_ONLY='true', RECOVERY_ONLY='true')
         self.assertEqual(('true', 'true', ['governed', 'raise', 'join', 'recovery', 'outages', 'penalties']), select(FULL='true'))
 
 

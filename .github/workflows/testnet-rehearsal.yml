@@ -29,7 +29,11 @@ on:
         type: boolean
         default: false
       recovery_only:
-        description: Run only the governed recovery profile
+        description: Run only recovery and the next ordinary handover
+        type: boolean
+        default: false
+      raise_only:
+        description: Run only the governed stake raise and reward intervals
         type: boolean
         default: false
       penalties_only:
@@ -72,6 +76,7 @@ jobs:
           FULL: ${{ contains(github.event.pull_request.labels.*.name, 'rehearse') || contains(github.event.pull_request.labels.*.name, 'rehearse-head') }}
           OUTAGES_ONLY: ${{ inputs.outages_only }}
           RECOVERY_ONLY: ${{ inputs.recovery_only }}
+          RAISE_ONLY: ${{ inputs.raise_only }}
           PENALTIES_ONLY: ${{ inputs.penalties_only }}
           STAGES: ${{ inputs.stages }}
         run: |
@@ -81,7 +86,7 @@ jobs:
           build=true
           poa=false
           profiles='[]'
-          if [[ "$OUTAGES_ONLY$RECOVERY_ONLY$PENALTIES_ONLY" == *true*true* ]]; then
+          if [[ "$OUTAGES_ONLY$RECOVERY_ONLY$PENALTIES_ONLY$RAISE_ONLY" == *true*true* ]]; then
             echo "Select only one profile" >&2
             exit 1
           elif [[ "$EVENT" == schedule ]]; then
@@ -90,6 +95,8 @@ jobs:
             profiles='["outages"]'
           elif [[ "$RECOVERY_ONLY" == true ]]; then
             profiles='["recovery"]'
+          elif [[ "$RAISE_ONLY" == true ]]; then
+            profiles='["raise"]'
           elif [[ "$PENALTIES_ONLY" == true ]]; then
             profiles='["penalties"]'
           elif [[ "$EVENT" == workflow_dispatch || "$FULL" == true ]]; then
@@ -387,7 +394,7 @@ jobs:
     if: needs.plan.outputs.profiles != '[]'
     # ubuntu-22.04 as the build job: the same runtime as before the split (one profile per runner, after the same image build).
     runs-on: ubuntu-22.04
-    timeout-minutes: ${{ matrix.profile == 'outages' && 44 || (matrix.profile == 'join' || matrix.profile == 'penalties') && 45 || 60 }}
+    timeout-minutes: ${{ matrix.profile == 'outages' && 44 || matrix.profile == 'governed' && 60 || 45 }}
     steps:
       - uses: actions/checkout@v4
         with:

@@ -1,6 +1,8 @@
 """Outages on one disposable governed generation, with the signing authorities left live."""
 from concurrent.futures import ThreadPoolExecutor
 import json
+import re
+from threading import Event, Lock, Thread
 import time
 
 import governed_rehearsal
@@ -46,9 +48,157 @@ def check_blocks(blocks, before, height):
             raise ValueError(f'validator {i} has missing or changed certified block bytes through {height}')
 
 
-def restart(r, services, roots=None, evidence=None):
+def sealer(logs, block_hash):
+    """Only the node that built the payload logs a seal for this exact hash."""
+    pattern = re.compile(r'sealed execution payload.*?blockHash["=: ]+(?:0x)?' + block_hash[2:] + r'\b', re.I)
+    matches = [i for i, log in logs.items() if pattern.search(log)]
+    if len(matches) > 1:
+        raise ValueError(f'multiple sealers for {block_hash}: {matches}')
+    return matches[0] if matches else None
+
+
+def gossip(r):
+    """Send only to the last sealer. Its own next turn is inconclusive, so retry with a fresh nonce."""
+    def leader(block):
+        return r.wait('the block sealer is identifiable', lambda: sealer({
+            i: r.compose('logs', '--no-color', '--tail', '500', f'shard{i}') for i in r.members()
+        }, block), 20, every=1)
+
+    last_nonce = None
+    for _ in range(4):
+        head = r.ureth(1, 'eth_getBlockByNumber', ['latest', False])
+        sender = leader(head['hash'])
+
+        def next_nonce():
+            value = int(r.ureth(sender, 'eth_getTransactionCount', [r.funder_address(), 'latest']), 16)
+            return value if last_nonce is None or value > last_nonce else None
+
+        nonce = next_nonce() if last_nonce is None else r.wait('the next gossip nonce', next_nonce, 60, every=1)
+        last_nonce = nonce
+        price = int(r.ureth(sender, 'eth_gasPrice'), 16)
+        raw = r.raw_tx('0x' + '33' * 20, nonce, price)
+        tx = r.ureth(sender, 'eth_sendRawTransaction', [raw])
+        if not tx:
+            raise ValueError('the single execution client did not accept the transfer')
+        receipt = r.wait('the transfer is mined', lambda: r.ureth(sender, 'eth_getTransactionReceipt', [tx]), 90, every=1)
+        if receipt['status'] != '0x1' or receipt['transactionHash'] != tx:
+            raise ValueError('the gossip transfer failed')
+        block = receipt['blockHash']
+        producer = leader(block)
+        if producer != sender:
+            def certified():
+                final = r.ureth(producer, 'eth_getBlockByNumber', ['finalized', False])
+                if final and int(final['number'], 16) >= int(receipt['blockNumber'], 16):
+                    return r.ureth(producer, 'eth_getBlockByNumber', [receipt['blockNumber'], False])['hash'] == block
+
+            r.wait('the other sealer certified the transfer', certified, 90, every=1)
+            return dict(sender=sender, sealer=producer, transaction=tx, block=block)
+    raise ValueError('only the receiving node included the transfers')
+
+
+def check_finalized(previous, heads, hashes):
+    """Compare every observed finalized height on all peers that have reached it."""
+    if not heads or set(hashes) != set(heads):
+        raise ValueError('missing finalized sample')
+    seen = {}
+    for i, (height, digest) in heads.items():
+        old = previous.get(i)
+        if old and height < old[0]:
+            raise ValueError(f'validator {i} regressed at finalized height {height}')
+        pins = [(height, digest)]
+        if old:
+            pins.append(old)
+        for number, expected in pins:
+            if not expected or hashes[i][str(number)] != expected:
+                raise ValueError(f'validator {i} changed its finalized block at {number}')
+            if seen.setdefault(number, expected) != expected:
+                raise ValueError(f'conflicting finalized blocks at {number}')
+    for i, (height, _) in heads.items():
+        if any(hashes[i][str(n)] != digest for n, digest in seen.items() if n <= height):
+            raise ValueError(f'validator {i} disagrees with a survivor at a finalized height')
+    previous.update(heads)
+
+
+def archive_ready(rows, minimum):
+    """Use each writer's own certified head, including any progress made during the restart."""
+    for row in rows:
+        tip, health, replicas = row['certifiedTip'], row['archive'], row['replicas']
+        if (not tip or tip['height'] < minimum or health['uncoveredBlocks'] or health['frozen']
+                or not replicas or len(replicas) != health['replicasConfigured']
+                or any(replica.get('error') or replica['lastAcknowledgedHeight'] < tip['height']
+                       for replica in replicas)):
+            return False
+    return bool(rows)
+
+
+class Finality:
+    """Sample the live execution clients independently of the blocking Compose commands."""
+    def __init__(self, r, evidence, previous):
+        self.r, self.evidence = r, evidence
+        self.previous = previous
+        self.samples = []
+        self.missed = 0
+        self.stop = Event()
+        self.error = None
+        self.excluded = None
+        self.lock = Lock()
+
+    def exclude(self, member):
+        # Finish any in-flight sample before the stop command can take the client offline.
+        with self.lock:
+            self.excluded = member
+
+    def sample(self):
+        """One comparison of all live clients. False when a client did not answer: that says nothing about finality."""
+        members = [i for i in self.r.members() if i != self.excluded]
+        heads = dict(zip(members, probe(self.r, 'finalized', None, members)))
+        if None in heads.values():
+            return False
+        floor = min(height for height, _ in heads.values())
+        heights = {h for h, _ in heads.values()} | {self.previous[i][0] for i in members if i in self.previous}
+        hashes = dict(zip(members, probe(self.r, 'hashes', sorted(heights), members)))
+        if None in hashes.values():
+            return False
+        check_finalized(self.previous, heads, hashes)
+        self.samples.append(dict(time=time.time(), heads=heads, height=floor, hash=hashes[members[0]][str(floor)]))
+        return True
+
+    def watch(self):
+        try:
+            while not self.stop.wait(2):
+                with self.lock:
+                    self.missed += not self.sample()
+        except Exception as error:
+            self.error = error
+
+    def edge(self):
+        # Every client has to answer before the outage and after it.
+        self.r.wait('every live client serves its finalized block', self.sample, 60, every=1)
+
+    def __enter__(self):
+        self.edge()
+        self.thread = Thread(target=self.watch)
+        self.thread.start()
+        return self
+
+    def __exit__(self, error_type, error, traceback):
+        self.stop.set()
+        self.thread.join()
+        self.evidence.update(finalized=self.samples, finalizedMissed=self.missed)
+        if error_type:
+            return
+        if self.error:
+            raise self.error
+        if self.missed > len(self.samples):
+            raise ValueError(f'only {len(self.samples)} finality samples, {self.missed} without an answer')
+        self.edge()
+
+
+def restart(r, services, roots=None, evidence=None, monitor=None):
     if not services:
         raise ValueError('empty service list')
+    if monitor and 'ureth3' in services:
+        monitor.exclude(3)
     r.compose('stop', *services)
     try:
         if roots:
@@ -65,6 +215,10 @@ def restart(r, services, roots=None, evidence=None):
     finally:
         started = time.monotonic()
         r.compose('start', *services)
+        if monitor and monitor.excluded:
+            r.wait('the restarted execution client serves finalized blocks',
+                   lambda: r.ureth(3, 'eth_getBlockByNumber', ['finalized', False]), 90, every=1)
+            monitor.exclude(None)
     return started
 
 
@@ -103,6 +257,15 @@ elif mode == "tip":
         if block and block["hash"].lower() == uc["blockHash"].lower():
             result = dict(height=int(block["number"], 16), hash=block["hash"],
                           rootRound=uc["rootRound"], rootEpoch=uc["rootEpoch"])
+elif mode == "archive":
+    status = get(config + "/api/v1/operator/status")
+    result = {k: status[k] for k in ("certifiedTip", "archive", "replicas")}
+elif mode == "finalized":
+    block = rpc("eth_getBlockByNumber", ["finalized", False])
+    result = [int(block["number"], 16), block["hash"]]
+elif mode == "hashes":
+    result = {h: block["hash"] if (block := rpc("eth_getBlockByNumber", [hex(h), False])) else None
+              for h in config}
 elif mode == "blocks":
     result = []
     for height in range(1, config + 1):
@@ -116,7 +279,7 @@ print(json.dumps(result))
 """
 
 
-def probe(r, mode, config):
+def probe(r, mode, config, members=None):
     def one(i):
         try:
             return json.loads(r.exec_in(f'pod{i}', 'python3', '-c', PROBE, mode, json.dumps(config), timeout=90))
@@ -127,7 +290,7 @@ def probe(r, mode, config):
             return None
 
     with ThreadPoolExecutor(max_workers=r.n) as pool:
-        return list(pool.map(one, r.members()))
+        return list(pool.map(one, r.members() if members is None else members))
 
 
 def read(address, signature, *args):
@@ -244,15 +407,18 @@ def run(r):
                and q['caughtUp'] else None, 180)
     r.expect(len(set(weights)) > 1 and weights == sorted(s['weight'] for s in q['seats']),
              'the installed weights match the unequal genesis', str(weights))
+    transfer = gossip(r)
+    (r.evidence / 'gossip.json').write_text(json.dumps(transfer, indent=2))
     bonds, rec, home = stage_record(r, plan)
     deployment = json.loads((r.gen / 'network/deployment.json').read_text())
-    root, _ = operator_rpc.common_urls(handoff_ops.load_compose(r.gen))
+    root, shard = operator_rpc.common_urls(handoff_ops.load_compose(r.gen))
     recipient = '0x' + '22' * 20
     members = r.members()
     cases = [('all-shards', [f'shard{i}' for i in members], lambda: probe(r, 'root', root)),
              ('all-roots', [f'root{i}' for i in members], None),
              ('validator-3', ['shard3', 'ureth3'], None)]
     previous = dict(records=[], blocks=[])
+    finalized = {}
     for name, services, roots in cases:
         r.say(f'== {name}')
         before = snapshot(r, deployment, recipient, root, previous, len(previous['blocks']) + 1, bonds)
@@ -263,23 +429,24 @@ def run(r):
         baseline = probe(r, 'tip', root)
         r.expect(all(baseline), 'all validators have verified tips at the stop')
         evidence['atStop'] = baseline
-        started = restart(r, services, roots, evidence)
-        path.write_text(json.dumps(evidence, indent=2))
-        cutoff = max(t['height'] for t in baseline)
+        with Finality(r, evidence, finalized) as monitor:
+            started = restart(r, services, roots, evidence, monitor)
+            path.write_text(json.dumps(evidence, indent=2))
+            cutoff = max(t['height'] for t in baseline)
 
-        def first():
-            tips = probe(r, 'tip', root)
-            return next((t for t in tips if t and t['height'] > cutoff), None)
+            def first():
+                tips = probe(r, 'tip', root)
+                return next((t for t in tips if t and t['height'] > cutoff), None)
 
-        tip = r.wait('a new certified block after restart', first, 240, every=1)
-        elapsed = round(time.monotonic() - started, 3)
-        r.say(f'  {name}: first observed new certified block {tip["height"]} after {elapsed} s')
-        evidence.update(first=tip, seconds=elapsed)
-        path.write_text(json.dumps(evidence, indent=2))
-        receipt = r.funder_send(recipient, 1)
-        paid = int(receipt['blockNumber'], 16)
-        settle = (lambda: settle_rewards(r, rec, home)) if name == 'all-shards' else None
-        after = snapshot(r, deployment, recipient, root, before, max(paid, tip['height']), bonds, settle)
+            tip = r.wait('a new certified block after restart', first, 240, every=1)
+            elapsed = round(time.monotonic() - started, 3)
+            r.say(f'  {name}: first observed new certified block {tip["height"]} after {elapsed} s')
+            evidence.update(first=tip, seconds=elapsed)
+            path.write_text(json.dumps(evidence, indent=2))
+            receipt = r.funder_send(recipient, 1)
+            paid = int(receipt['blockNumber'], 16)
+            settle = (lambda: settle_rewards(r, rec, home)) if name == 'all-shards' else None
+            after = snapshot(r, deployment, recipient, root, before, max(paid, tip['height']), bonds, settle)
         if name == 'all-shards':
             def acknowledged():
                 status = governed_rehearsal.quality(r)
@@ -298,6 +465,12 @@ def run(r):
                  'the books reconcile with genesis funding, bonds and the top-up')
         for key in ('funding', 'balance'):
             r.expect(before['state'][key] == after['state'][key], f'{key} conserved through {name}')
+
+        def covered():
+            rows = probe(r, 'archive', shard)
+            return rows if archive_ready(rows, after['height']) else None
+
+        evidence['archive'] = r.wait('all replicas cover the certified heads', covered, 120, every=1)
         evidence.update(after=after, transaction=receipt['transactionHash'])
         path.write_text(json.dumps(evidence, indent=2))
         previous = after

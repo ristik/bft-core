@@ -542,7 +542,7 @@ func vrCheckPos(p *vrInputPos, tb *types.RootTrustBaseV1) error {
 	return err
 }
 
-// vrDeploymentFile is what script/vr-genesis.sh writes next to the alloc.
+// vrDeploymentFile is what script/vr-pos-genesis.sh writes next to the alloc.
 type vrDeploymentFile struct {
 	QualityProfile        uint8  `json:"qualityProfile,omitempty"`
 	Views                 string `json:"views,omitempty"`
@@ -1057,7 +1057,7 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 	}
 
 	// 2. code: the core and the module are the measured code (and the core the PDR's); the facets are the ones the pinned core embeds;
-	// the composer and the multisig are the reviewed runtimes
+	// the multisig are the reviewed runtimes
 	if v.profileFile.VRHookMeasurement == nil {
 		return fail("the B1 profile carries no VR hook measurement")
 	}
@@ -1479,17 +1479,15 @@ func newVRGenesisPlanCmd() *cobra.Command {
 	var principals []string
 	cmd := &cobra.Command{Use: "plan", Short: "Write the contracts genesis input and the roots' genesis identities of a VR generation",
 		Long: "Identities 1..n are the coupled genesis entities in ascending root node id; each is a member of the genesis committee with its\n" +
-			"trust-base stake as raw weight. StakingID is the VR id as a 32-byte big-endian word. MaxGas and SystemGas come from the B1 profile,\n" +
+			"committed principal and capped voting weight. StakingID is the VR id as a 32-byte big-endian word. MaxGas and SystemGas come from the B1 profile,\n" +
 			"which must already pin both hooks on VR (engine-api b1-profile --vr-hook-measurement). The input goes to unicity-pos-contracts\n" +
-			"script/vr-genesis.sh; the identities are the roots' --genesis-identities.",
+			"script/vr-pos-genesis.sh; the identities are the roots' --genesis-identities.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if cmd.Flags().Changed("pos-report-profile") {
-				if !pos {
-					return fmt.Errorf("%w: --pos-report-profile requires --pos", ErrVRGenesis)
-				}
-				if posIn.ReportProfile == "" {
-					return fmt.Errorf("%w: --pos-report-profile requires testnet or production", ErrVRGenesis)
-				}
+			if !pos {
+				return fmt.Errorf("%w: VR genesis requires --pos and a governed shard configuration", ErrVRGenesis)
+			}
+			if cmd.Flags().Changed("pos-report-profile") && posIn.ReportProfile == "" {
+				return fmt.Errorf("%w: --pos-report-profile requires testnet or production", ErrVRGenesis)
 			}
 			tb, err := readTrustBase(trustBaseFile)
 			if err != nil {
@@ -1517,18 +1515,21 @@ func newVRGenesisPlanCmd() *cobra.Command {
 					return err
 				}
 			}
-			var planPos *vrInputPos
-			if pos {
-				posIn.RootNetwork = uint64(tb.NetworkID)
-				planPos = &posIn
+			profile, err := assignment.QualityProfile(conf)
+			if err != nil {
+				return err
 			}
+			if profile == 0 {
+				return fmt.Errorf("%w: VR genesis requires a governed shard configuration", ErrVRGenesis)
+			}
+			posIn.RootNetwork = uint64(tb.NetworkID)
 			var l vrInputLimits
 			if _, err := fmt.Sscanf(limits, "%d,%d,%d", &l.NMin, &l.NTarget, &l.NMax); err != nil {
 				return fmt.Errorf("%w: --limits must be nMin,nTarget,nMax", ErrVRGenesis)
 			}
 			input, ids, err := vrPlan(vrPlanInput{tb: tb, conf: conf, bindings: bindings, owners: owners, profile: p, network: [32]byte(word),
 				governorSigners: strings.Split(governors, ","), limits: l,
-				fees: vrInputFees{BaseFeeFloor: baseFeeFloor, ChangeDenominator: changeDenominator, FeeCollector: feeCollector}, pos: planPos, principals: principals, authorQualityPin: outQualityConf != ""})
+				fees: vrInputFees{BaseFeeFloor: baseFeeFloor, ChangeDenominator: changeDenominator, FeeCollector: feeCollector}, pos: &posIn, principals: principals, authorQualityPin: outQualityConf != ""})
 			if err != nil {
 				return err
 			}
@@ -1574,7 +1575,7 @@ func newVRGenesisPlanCmd() *cobra.Command {
 	f.StringVar(&feeCollector, "fee-collector", "", "the fee collector (the shard nodes' --engine-fee-collector)")
 	f.Uint64Var(&baseFeeFloor, "base-fee-floor", 1_000_000, "the base-fee floor (ureth --unicity.base-fee-floor)")
 	f.Uint64Var(&changeDenominator, "change-denominator", 8, "the base-fee change denominator (ureth --unicity.base-fee-change-denominator)")
-	f.BoolVar(&pos, "pos", false, "plan the PoS-prototype generation (VT-04): the module is the PosElectionAdapter and the P85 stack is the holder; needs the --pos-* flags")
+	f.BoolVar(&pos, "pos", false, "governed genesis with the PosElectionAdapter and the --pos-* flags (required)")
 	f.StringVar(&posIn.BondUnit, "pos-bond-unit", "", "PoS: base units of one weight unit (decimal); each identity bonds its raw weight times it")
 	f.StringVar(&posIn.Treasury, "pos-treasury", "", "PoS: the P85 treasury address")
 	f.StringVar(&posIn.RootGenesis, "pos-root-genesis", "", "PoS: the root consensus genesis identity G (0x + 64 hex; trust-base utb-manifest)")
@@ -1605,7 +1606,7 @@ func newVRGenesisVerifyCmd() *cobra.Command {
 		Long: "Checks the finished generation against the plan, never a report's description of it:\n" +
 			"  - the finalized EVM genesis by the B1 rules (SealRegistry code and state, chain id, seal_registry_genesis), its gasLimit = MaxGas\n" +
 			"    and its chain configuration;\n" +
-			"  - the code: VR and the module are the measured code (VR the PDR's), the facets the ones VR embeds, the composer and the multisig\n" +
+			"  - the code: VR and the module are the measured code (VR the PDR's), the facets the ones VR embeds, the multisig\n" +
 			"    the reviewed runtimes; the profile's measurement and the fresh one cover the pins;\n" +
 			"  - the storage of VR, the module and the multisig, slot for slot against the state the plan determines;\n" +
 			"  - the roots' genesis identities, the coupled genesis, the PDR pins;\n" +
@@ -1662,6 +1663,9 @@ func newVRGenesisVerifyCmd() *cobra.Command {
 				}
 			}
 			v.devGeneration = devGeneration
+			if v.input.QualityProfile == 0 || v.input.Pos == nil {
+				return fmt.Errorf("%w: VR verification requires governed genesis", ErrVRGenesis)
+			}
 			dep, err := vrVerify(v)
 			if err != nil {
 				return err
@@ -1685,7 +1689,7 @@ func newVRGenesisVerifyCmd() *cobra.Command {
 		}}
 	f := cmd.Flags()
 	f.StringVar(&inputFile, "input", "", "the contracts genesis input vr-genesis plan wrote")
-	f.StringVar(&deploymentFile, "deployment", "", "the deployment.json script/vr-genesis.sh wrote")
+	f.StringVar(&deploymentFile, "deployment", "", "the deployment.json script/vr-pos-genesis.sh wrote")
 	f.StringVar(&genesisFile, "genesis", "", "the finalized EVM genesis (engine-api genesis --out)")
 	f.StringVar(&shardConfFile, "shard-conf", "", "the full EVM shard configuration (engine-api genesis --full-shard-conf)")
 	f.StringVar(&trustBaseFile, "trust-base", "", "the genesis root trust base")

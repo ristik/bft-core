@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
-"""The PR path classifier of the CI lane (docs/ci-lanes.md, 'Pull requests').
+"""The PR path classifier for Ureth CI (docs/ci-lanes.md, 'Pull requests').
 
   classify.py --base BASE --head HEAD [--rules scripts/ci/pr-paths.json]     the changed paths come from `git diff --name-only BASE HEAD`
   classify.py --paths FILE|-                                                  one path per line
   classify.py selftest
 
-Prints one JSON object: {"lanes": ["overbound"], "t6": bool, "targeted": bool, "selftests": bool, "reason": {...}}.
-`lanes` is what the matrix run job takes (overbound); `t6` and `targeted` are the other two jobs; `selftests` is the chain-free self-test job.
-Only the named paths and shared inputs select live jobs. Docs-only changes select nothing.
+Select the pinned Ureth tests and the CI selftests for a pull request.
 """
 import json, os, re, subprocess, sys
 
@@ -44,7 +42,7 @@ def compile_all(rules):
 def classify(paths, rules):
     c = compile_all(rules)
     reason = {}
-    sel = {"overbound": False, "t6": False, "ureth-targeted": False}
+    sel = {"ureth-targeted": False}
     selftests = False
     for p in paths:
         p = p.strip()
@@ -65,8 +63,7 @@ def classify(paths, rules):
             if any(r.match(p) for r in globs):
                 if not sel[lane]:
                     sel[lane] = True; reason[lane] = p
-    lanes = ["overbound"] if sel["overbound"] else []
-    return {"lanes": lanes, "t6": sel["t6"], "targeted": sel["ureth-targeted"], "selftests": selftests, "reason": reason}
+    return {"targeted": sel["ureth-targeted"], "selftests": selftests, "reason": reason}
 
 
 def changed_paths(base, head):
@@ -74,127 +71,42 @@ def changed_paths(base, head):
     return [x for x in out.split("\0") if x]
 
 
-ENTRY_POINTS = [
-    "scripts/p85-lane.sh", "scripts/t6-rehearsal.sh",
-    "scripts/reth-paired-devnet.sh", "helper.sh",
-]
-
-
-def reachable_scripts(root):
-    """Every script the lane entry points can reach, over-approximated: a file is reachable when a reachable file mentions its name (base name of a script, or the
-    name of a Go tool directory under scripts/). Over-approximating is the safe side: it can only make the ignore list shorter."""
-    index = {}
-    scripts_dir = os.path.join(root, "scripts")
-    for dp, dns, fns in os.walk(scripts_dir):
-        for fn in fns:
-            index.setdefault(fn, []).append(os.path.relpath(os.path.join(dp, fn), root))
-        for dn in dns:
-            index.setdefault(dn, []).append(os.path.relpath(os.path.join(dp, dn), root) + "/")
-    for directory in (root, os.path.join(root, "deploy", "local")):
-        for fn in os.listdir(directory):
-            path = os.path.join(directory, fn)
-            if fn.endswith(".sh") and os.path.isfile(path):
-                index.setdefault(fn, []).append(os.path.relpath(path, root))
-    seen, queue = set(), [e for e in ENTRY_POINTS if os.path.exists(os.path.join(root, e))]
-    queue += [os.path.relpath(os.path.join(scripts_dir, "ci", f), root) for f in os.listdir(os.path.join(scripts_dir, "ci")) if f.endswith(".sh")]
-    tok = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.-]*")
-    while queue:
-        item = queue.pop()
-        if item in seen:
-            continue
-        seen.add(item)
-        paths = []
-        if item.endswith("/"):
-            for dp, _, fns in os.walk(os.path.join(root, item)):
-                paths += [os.path.join(dp, f) for f in fns]
-        else:
-            paths = [os.path.join(root, item)]
-        for path in paths:
-            rel = os.path.relpath(path, root)
-            seen.add(rel)
-            try:
-                text = open(path, encoding="utf-8", errors="ignore").read()
-            except OSError:
-                continue
-            for t in set(tok.findall(text)):
-                for target in index.get(t, ()):
-                    if target not in seen:
-                        queue.append(target)
-    return {x for x in seen if not x.endswith("/")}
-
-
-def ignore_swallows_lane_inputs(rules, root):
-    """What the 'ignore' list would let a change skip every lane with although a lane reads it: the reachable scripts, and the repository files (outside docs and briefs,
-    which hold the lanes' outputs and prose) whose paths the reachable scripts mention."""
-    c = compile_all(rules)
-    keep = [r for r in c["all"]] + [r for g in c["lanes"].values() for r in g]
-    info = set(rules.get("informational", []))
-    ignored = lambda p: p not in info and any(r.match(p) for r in c["ignore"]) and not any(r.match(p) for r in keep)
-    reach = {p for p in reachable_scripts(root) if not p.endswith(".md")}
-    found = {p for p in reach if ignored(p)}
-    pathtok = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+")
-    for p in reach:
-        if p in ("scripts/ci/classify.py", "scripts/ci/pr-paths.json") or p.endswith(".pyc"):
-            continue
-        try:
-            text = open(os.path.join(root, p), encoding="utf-8", errors="ignore").read()
-        except OSError:
-            continue
-        for t in set(pathtok.findall(text)):
-            t = t.lstrip("./")
-            if t.startswith(("docs/", "briefs/")) or t.endswith(".md"):
-                continue
-            if os.path.isfile(os.path.join(root, t)) and ignored(t):
-                found.add(t)
-    return sorted(found)
-
-
 def selftest():
     rules = json.load(open(DEFAULT_RULES))
     cases = [
-        # (name, paths, lanes, t6, targeted, selftests)
-        ("docs only", ["docs/ci-lanes.md", "briefs/x.md", "README.md"], [], False, False, False),
-        ("markdown anywhere", ["core/rootchain/README.md"], [], False, False, False),
-        ("faucet and deploy", ["faucet/main.go", "deploy/testnet/pins.json"], [], False, False, False),
-        ("a root consensus change", ["core/rootchain/consensus/consensus_manager.go"], ["overbound"], True, False, False),
-        ("a unit test file of consensus is still consensus code", ["core/rootchain/consensus/consensus_manager_test.go"], ["overbound"], True, False, False),
-        ("the adapter", ["evm/engineapi/adapter.go"], ["overbound"], True, True, False),
-        ("b1 vectors", ["reference/sealregistry/vectors.go"], [], True, True, False),
-        ("only the over-bound neighbours", ["evm/pos/relayer/tx.go"], ["overbound"], False, False, False),
-        ("T6", ["scripts/t6-rehearsal.sh"], [], True, False, False),
-        ("the pin manifest selects everything", ["scripts/ci/lane-pins.json"], ["overbound"], True, True, True),
-        ("go.mod selects everything", ["go.mod"], ["overbound"], True, True, True),
-        ("the workflow selects everything", [".github/workflows/ci-lane.yml"], ["overbound"], True, True, True),
-        ("an ignored workflow runs only the self-tests", [".github/workflows/go-ci.yml"], [], False, False, True),
-        ("a composite action runs the self-tests", [".github/actions/foundry/action.yml"], [], False, False, True),
-        ("an action outside .github runs the self-tests", ["tools/local/action.yaml"], [], False, False, True),
-        ("a script the paired devnet reaches is lane code, however it is named", ["scripts/d1-monitor.py"], [], False, False, False),
-        ("the faucet probe the paired devnet runs", ["deploy/testnet/faucet/devnet_probe.py"], ["overbound"], True, True, True),
-        ("the faucet probe's EVM key helper", ["deploy/testnet/evm_keys.py"], ["overbound"], True, True, True),
-        ("the pinned-image helper used by lane builds", ["deploy/testnet/ci_images.py"], ["overbound"], True, True, True),
-        ("the Compose guard every generation script runs", ["deploy/testnet/compose_guard.py"], ["overbound"], True, True, True),
-        ("the docker guard every generation script runs", ["deploy/testnet/docker_guard.py"], ["overbound"], True, True, True),
-        ("an unreached deploy file selects nothing", ["deploy/testnet/package.json"], [], False, False, False),
-        ("reth-pin.sh feeds the publisher", ["scripts/lib/reth-pin.sh"], [], False, False, True),
-        ("an unnamed Go package selects no old lane", ["core/archive/frontier/service.go"], [], False, False, False),
-        ("mixed: docs and one code file", ["docs/a.md", "core/trustbase/store/store.go"], [], False, False, False),
-        ("empty", [], [], False, False, False),
+        # (name, paths, targeted, selftests)
+        ("docs only", ["docs/ci-lanes.md", "briefs/x.md", "README.md"], False, False),
+        ("markdown anywhere", ["core/rootchain/README.md"], False, False),
+        ("faucet and deploy", ["faucet/main.go", "deploy/testnet/pins.json"], False, False),
+        ("a root consensus change", ["core/rootchain/consensus/consensus_manager.go"], False, False),
+        ("a unit test file of consensus is still consensus code", ["core/rootchain/consensus/consensus_manager_test.go"], False, False),
+        ("the adapter", ["evm/engineapi/adapter.go"], True, False),
+        ("b1 vectors", ["reference/sealregistry/vectors.go"], True, False),
+        ("retired election paths", ["evm/pos/relayer/tx.go"], False, False),
+        ("the pin manifest selects everything", ["scripts/ci/lane-pins.json"], True, True),
+        ("go.mod selects everything", ["go.mod"], True, True),
+        ("the workflow selects everything", [".github/workflows/ci-lane.yml"], True, True),
+        ("an ignored workflow runs only the self-tests", [".github/workflows/go-ci.yml"], False, True),
+        ("a composite action runs the self-tests", [".github/actions/foundry/action.yml"], False, True),
+        ("an action outside .github runs the self-tests", ["tools/local/action.yaml"], False, True),
+        ("the paired monitor does not change the Ureth pin", ["scripts/d1-monitor.py"], False, False),
+        ("the shared faucet probe", ["deploy/testnet/faucet/devnet_probe.py"], True, True),
+        ("the shared EVM key helper", ["deploy/testnet/evm_keys.py"], True, True),
+        ("the pinned-image helper", ["deploy/testnet/ci_images.py"], True, True),
+        ("the Compose guard every generation script runs", ["deploy/testnet/compose_guard.py"], True, True),
+        ("the docker guard every generation script runs", ["deploy/testnet/docker_guard.py"], True, True),
+        ("an unreached deploy file selects nothing", ["deploy/testnet/package.json"], False, False),
+        ("reth-pin.sh selects selftests", ["scripts/lib/reth-pin.sh"], False, True),
+        ("an unnamed Go package selects no Ureth job", ["core/archive/frontier/service.go"], False, False),
+        ("mixed: docs and one code file", ["docs/a.md", "core/trustbase/store/store.go"], False, False),
+        ("empty", [], False, False),
     ]
     bad = 0
-    for name, paths, lanes, t6, targeted, selftests in cases:
+    for name, paths, targeted, selftests in cases:
         r = classify(paths, rules)
-        ok = (r["lanes"], r["t6"], r["targeted"], r["selftests"]) == (lanes, t6, targeted, selftests)
-        print(("  ok    " if ok else "  FAIL  ") + name + ("" if ok else "  got %r" % ((r["lanes"], r["t6"], r["targeted"], r["selftests"]),)))
+        ok = (r["targeted"], r["selftests"]) == (targeted, selftests)
+        print(("  ok    " if ok else "  FAIL  ") + name + ("" if ok else "  got %r" % ((r["targeted"], r["selftests"]),)))
         bad += 0 if ok else 1
-    # the rules file is well formed, and 'ignore' never swallows a script a lane reaches: found mechanically from the lane entry points (rev3 B1 on #706: scripts/p85/ and
-    # scripts/d1-* were lane inputs)
-    for lane in ("overbound", "t6", "ureth-targeted"):
-        assert lane in rules["lanes"], lane
-    root = os.path.abspath(os.path.join(HERE, "..", ".."))
-    swallowed = ignore_swallows_lane_inputs(rules, root)
-    bad += 1 if swallowed else 0
-    print(("  ok    " if not swallowed else "  FAIL  ") + "no script reachable from a lane entry point is ignored" + ("" if not swallowed else ": %s" % swallowed[:8]))
-    cases.append(None)
     print("classify self-test: %d cases, %d failures" % (len(cases), bad))
     return 1 if bad else 0
 
