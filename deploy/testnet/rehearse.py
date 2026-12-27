@@ -659,6 +659,50 @@ class Rehearsal:
         import governed_penalties
         governed_penalties.run(self)
 
+    def governed_foundation(self):
+        import foundation
+        import governed_rehearsal
+        governed_rehearsal.require_profile(self)
+        old, new, rpc = self.foundation
+        if not self.ubft or not old or not new or not re.fullmatch(r'http://127\.0\.0\.1:[0-9]+/?', rpc or ''):
+            raise Failure('governed-foundation needs --ubft, two disposable signer directories and a private RPC adapter')
+        if rpc.rstrip('/') == 'http://127.0.0.1:8545' or old.resolve() == new.resolve():
+            raise Failure('use a private RPC adapter and two different signer sets')
+        addresses = foundation.addresses(old)
+        if sorted(addresses) != sorted(a.lower() for a in self.manifest['pos']['governor_signers']):
+            raise Failure('wrong genesis signer set')
+        env = dict(os.environ, PATH=str(self.ubft.parent) + os.pathsep + os.environ['PATH'])
+        tool = Path(__file__).with_name('foundation.py')
+
+        def governance(home, *args):
+            cmd = [sys.executable, str(tool), '--dir', str(home), '--manifest', str(self.gen / 'manifest.json'),
+                   '--rpc', rpc, *map(str, args)]
+            result = subprocess.run(cmd, text=True, input='y\n', capture_output=True, timeout=6000, env=env)
+            if result.returncode:
+                raise Failure(f'Foundation {args[0]} failed')
+            self.say(result.stdout.strip().splitlines()[-1])
+            return result.stdout
+
+        def queue(*args):
+            output = governance(old, 'change', *args)
+            return int(re.search(r'change (\d+) Queued', output).group(1))
+
+        self.wait('governed genesis acknowledged', lambda: governed_rehearsal.quality(self)['acknowledged'], 300)
+        governance(old, 'show')
+        for address in foundation.addresses(new):
+            self.funder_send(address, 10**18)
+        limits = queue('committee-limits', '--n-min', 4, '--n-target', 5, '--n-max', 6)
+        fees = ['--change-denominator', 8, '--fee-collector', '0x' + '00' * 19 + 'fe']
+        governance(old, 'cancel', queue('fee-params', '--base-fee-floor', 3000000, *fees))
+        fee = queue('fee-params', '--base-fee-floor', 2000000, *fees)
+        removal = queue('force-remove', '--id', 5)
+        governance(old, 'replace-signers', new, '--once')
+        for change in (limits, fee, removal):
+            governance(old, 'finish', change)
+        governance(old, 'replace-signers', new)
+        governance(new, 'change', 'fee-params', '--base-fee-floor', 1000000, *fees)
+        governance(new, 'finish')
+
     def governed_removal(self):
         import governed_rehearsal
         governed_rehearsal.run(self)
@@ -1319,6 +1363,9 @@ def main():
     for name in ('out', 'ubft', 'b1genesis', 'keygen', 'captcha-sitekey', 'captcha-secret-file'):
         p.add_argument('--reset-' + name, help='the reset stage passes this to generate.py as --' + name + ' (--out: the new generation directory)')
     p.add_argument('--ubft', type=Path, help='the pinned ubft binary, for the handoff stages (they write and read files with it)')
+    p.add_argument('--foundation-dir', type=Path)
+    p.add_argument('--foundation-replacement', type=Path)
+    p.add_argument('--foundation-rpc')
     p.add_argument('--restore-pin', type=Path, help='scripts/h4-restore-pin built from the pinned source: the joiner\'s shard node is restored from a survivor\'s archive with it')
     p.add_argument('--vr-target-epoch', type=int, default=2, help='root epoch to observe with vr-wait-epoch or install with vr-pos-advance')
     p.add_argument('--vr-recover-validator', type=int, help='vr-pos-recover: the genesis validator whose authority is lost (default: the last)')
@@ -1333,6 +1380,7 @@ def main():
     except RuntimeError as error:
         p.error(str(error))
     r.ubft = a.ubft.resolve() if a.ubft else None
+    r.foundation = a.foundation_dir, a.foundation_replacement, a.foundation_rpc
     r.restore_pin = a.restore_pin.resolve() if a.restore_pin else None
     r.pods = tuple(int(x) for x in a.pods.split(',') if x)
     r.recover_index = a.vr_recover_validator
@@ -1350,6 +1398,7 @@ def main():
         ('governed-removal', 'governed_removal'),
         ('governed-raise', 'governed_raise'),
         ('governed-penalties', 'governed_penalties'),
+        ('governed-foundation', 'governed_foundation'),
     )
     unknown = set(wanted) - {s for s, _ in ordered}
     if unknown:
