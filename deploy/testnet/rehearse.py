@@ -623,6 +623,14 @@ class Rehearsal:
         import governed_rehearsal
         governed_rehearsal.bridge_rotation(self)
 
+    def bridge_archive(self):
+        import bridge_archive
+        bridge_archive.run(self)
+
+    def bridge_refusal(self):
+        import governed_join
+        governed_join.bridge_refusal(self)
+
     def vr_wait_epoch(self):
         """Observe the automatic handoff without taking over from the VR participants."""
         pos = self.manifest.get('pos') or {}
@@ -1404,6 +1412,8 @@ def main():
     ordered = STAGES + POS_STAGES + VR_STAGES + VR_STANDING_STAGES + VR_EXACTK_STAGES + UTB_STAGES + CHECKPOINT_LIVE_STAGES + (
         ('vr-bridge-rotate', 'vr_bridge_rotate'),
         ('vr-wait-epoch', 'vr_wait_epoch'),
+        ('bridge-refusal', 'bridge_refusal'),
+        ('bridge-archive', 'bridge_archive'),
         ('vr-weighted-roster', 'vr_weighted_roster'),
         ('governed-removal', 'governed_removal'),
         ('governed-raise', 'governed_raise'),

@@ -227,15 +227,35 @@ Severity: critical.
 
 **Escalate when.** Escalate immediately if space cannot be freed in minutes.
 
-## UnicityRootEvidenceJournalNearCap
+## UnicityRootVoteConflict
 
 Severity: warning.
 
-**What it means.** The root evidence journal has used at least 80 percent of its encoded-byte cap for two minutes.
+**What it means.** A root recorded two distinct signed statements for one voting slot. The alert covers a counter increase in the last hour or a newly observed positive counter.
 
-**Confirm.** Compare `unicity_root_evidence_journal_bytes` with `unicity_root_evidence_journal_budget_bytes`. Check the evidence volume's actual free space and the observer's estimate of time left. If `unicity_root_evidence_journal_budget_refusals_total` has increased, coverage is incomplete.
+**Confirm.** Check `unicity_root_evidence_conflicts_total` and the root log for the author, epoch and round. Preserve the journal.
 
-**Fix.** Provision disk for the allocated size, including any actionable prior epochs, then raise `--evidence-journal-budget-bytes` on restart. Preserve the journal and the original signed evidence. An earlier refusal remains visible after raising the cap. [Disk space for long epochs](../validator-handbook.md#disk-space-for-long-epochs)
+**Action.** Scan a consistent copy and review the voting assignment before submitting. Follow [Report conflicting root votes](../validator-handbook.md#report-conflicting-root-votes).
+
+## UnicityRootEvidenceShortSpan
+
+Severity: warning.
+
+**What it means.** The root has reported a single-vote span below 1,500 rounds or disabled recording for two minutes. This includes the initial fill period.
+
+**Confirm.** Check `rootProgress.voteCoverage.disabled`, the root log and `unicity_root_evidence_store_failures_total`. Compare `unicity_root_evidence_oldest_round` with the current round and check `unicity_root_evidence_dropped_rounds_total`. A full single-vote budget normally rolls forward.
+
+**Action.** For disabled recording, preserve the journal, check the volume and restart the root to run recovery. If the span stays short, check disk space and raise `--evidence-journal-budget-bytes` on restart. See [disk sizing](../validator-handbook.md#disk-space-for-long-epochs).
+
+## UnicityRootEvidenceBudgetRefusal
+
+Severity: warning.
+
+**What it means.** The root reported a budget refusal. A full pair reserve prevents new pairs from being saved.
+
+**Confirm.** Compare `unicity_root_evidence_pair_bytes` with the 16 MiB reserve. Check the observer log and the single-vote budget.
+
+**Action.** Preserve the journal and scan a consistent copy. If the reserve is full, retain the original file offline and start a fresh journal on a stopped root. Keep the saved copy for reporting. If one round exceeds the single-vote budget, raise the budget.
 
 ## UnicityRootObservationBacklog
 
