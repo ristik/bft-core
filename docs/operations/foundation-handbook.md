@@ -30,6 +30,8 @@ foundation finish 1
 
 Use the returned ID. Each change directory holds the proposal, approval files, bundle and reviewed digest. Repeat the same command after an interruption. `finish` without an ID walks the saved changes. Use `--once` to check a single step and return. `cancel ID` requires its own approval. For replacement, initialize another directory and fund its signers before running `replace-signers NEWDIR` from the old directory. Repeat it to resume the staged set. Use the new directory for later changes.
 
+For a disposable five-validator rehearsal, use `rehearse.py --stages up,governed-foundation` with the usual generation, evidence and ubft arguments. Pass `--foundation-dir` and `--foundation-replacement` for two fresh test sets and `--foundation-rpc` for the private loopback adapter. Use the first set's addresses at generation. This opt-in stage approves and sends real test transactions and funds the replacement set. Allow at least two hours for the two successive contract delays.
+
 The Foundation owns the Validator Registry governance workflow. The default governor is a three-of-five multisig. Signers independently check the chain ID, multisig, nonce, decoded call and intended effect. Keep signer keys offline. Any funded account can submit a complete approval bundle or execute a matured queue item.
 
 ## Governing a generation
