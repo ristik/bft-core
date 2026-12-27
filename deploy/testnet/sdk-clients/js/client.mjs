@@ -2,6 +2,7 @@
 // It verifies the trust-base entries the SDK supports; it is NOT a bridge verifier. One JSON object on stdout.
 //   node client.mjs --agg-url URL --network-id N --genesis-pin HEX --genesis FILE --store DIR --mode cold|warm|restart [--negatives DIR]
 //   node client.mjs --negatives DIR   (the offline negatives alone)
+import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -29,6 +30,60 @@ const hex = (b) => HexConverter.encode(b);
 const idsOf = async (history) => Object.fromEntries(await Promise.all(history.entries.map(async (e) => [String(e.epoch), hex(await e.entryId())])));
 const readBytes = (p) => new Uint8Array(readFileSync(p));
 
+async function tokens(aggregator, session, input) {
+  const { StateTransitionClient } = await load('StateTransitionClient.js');
+  const { CertificationData } = await load('api/CertificationData.js');
+  const { Token } = await load('transaction/Token.js');
+  const { MintTransaction } = await load('transaction/MintTransaction.js');
+  const { TransferTransaction } = await load('transaction/TransferTransaction.js');
+  const { StateMask } = await load('transaction/StateMask.js');
+  const { SigningService } = await load('crypto/secp256k1/SigningService.js');
+  const { SignaturePredicate } = await load('predicate/builtin/SignaturePredicate.js');
+  const { SignaturePredicateUnlockScript } = await load('predicate/builtin/SignaturePredicateUnlockScript.js');
+  const { PredicateVerifierService } = await load('predicate/verification/PredicateVerifierService.js');
+  const { VerificationContext } = await load('transaction/verification/VerificationContext.js');
+  const { MintJustificationVerifierService } = await load('transaction/verification/MintJustificationVerifierService.js');
+  const { TokenIssuanceVerifierService } = await load('transaction/verification/TokenIssuanceVerifierService.js');
+  const { UnicityCertificateVerifier } = await load('api/bft/verification/UnicityCertificateVerifier.js');
+  const { UnicitySealQuorumSignaturesVerificationRule } = await load('api/bft/verification/rule/UnicitySealQuorumSignaturesVerificationRule.js');
+  const { Secp256k1SignatureVerifier } = await load('crypto/secp256k1/Secp256k1SignatureVerifier.js');
+  const { VerifiedSealCache } = await load('api/bft/verification/VerifiedSealCache.js');
+  const { waitInclusionProof } = await load('util/InclusionProofUtils.js');
+  const { VerificationStatus } = await load('verification/VerificationStatus.js');
+  const client = new StateTransitionClient(aggregator);
+  const predicates = PredicateVerifierService.create();
+  const certificates = new UnicityCertificateVerifier(
+    new UnicitySealQuorumSignaturesVerificationRule(new Secp256k1SignatureVerifier(), new VerifiedSealCache(256)),
+  );
+  const context = new VerificationContext(session.history, predicates, certificates,
+    new MintJustificationVerifierService(), new TokenIssuanceVerifierService(false));
+  async function certify(tx, data) {
+    assert.equal((await client.submitCertificationRequest(data)).status, 'SUCCESS');
+    const proof = await waitInclusionProof(client, session.history, predicates, certificates, tx);
+    return tx.toCertifiedTransaction(session.history, predicates, certificates, proof);
+  }
+  async function receive(bytes) {
+    const token = await Token.fromCBOR(bytes);
+    assert.equal((await token.verify(context)).status, VerificationStatus.OK);
+    return token;
+  }
+  if (input !== 'mint') {
+    await receive(HexConverter.decode(input));
+    return { reverified: true };
+  }
+  const alice = SigningService.generate();
+  const bob = SignaturePredicate.fromSigningService(SigningService.generate());
+  const mint = await MintTransaction.create(session.networkId, SignaturePredicate.fromSigningService(alice));
+  const issued = await Token.mint(await certify(mint, await CertificationData.fromMintTransaction(mint)), context);
+  const transfer = await TransferTransaction.create(issued, bob, StateMask.generate());
+  const unlock = await SignaturePredicateUnlockScript.create(transfer, alice);
+  const sent = await issued.transfer(await certify(transfer, await CertificationData.fromTransaction(transfer, unlock)), context);
+  const received = await receive(sent.toCBOR());
+  assert.deepEqual(SignaturePredicate.fromPredicate(received.latestTransaction.recipient).publicKey, bob.publicKey);
+  const epoch = tx => Number(tx.inclusionProof.unicityCertificate.unicitySeal.epoch);
+  return { token: hex(sent.toCBOR()), mintEpoch: epoch(received.genesis), transferEpoch: epoch(received.transactions[0]) };
+}
+
 async function live(a, out) {
   const genesisBundle = readBytes(a.genesis);
   const store = new FileTrustBaseStore(a.store);
@@ -46,7 +101,8 @@ async function live(a, out) {
   if (hex(await genesis.entryId()) !== a['genesis-pin'].toLowerCase().replace(/^0x/, '')) throw new Error('the shipped genesis is not the pinned EntryID');
   out.heldAtOpen = session.history.entries.length;
   out.diagnostics = diagnostics.map((d) => d.code + (d.reason ? `:${d.reason}` : ''));
-  const { appended, flush } = await session.refresh([new AggregatorClient(a['agg-url'])]);
+  const aggregator = new AggregatorClient(a['agg-url']);
+  const { appended, flush } = await session.refresh([aggregator]);
   out.fetched = appended;
   out.flush = flush.status === 'saved' ? { status: 'saved', wrote: flush.wrote } : { status: 'pending', error: String(flush.error) };
   out.tipEpoch = Number(session.tip.epoch);
@@ -55,6 +111,7 @@ async function live(a, out) {
   const stored = await store.read(session.key, LIMITS.maxBytes);
   const reloaded = await TrustBaseHistory.fromBundle(await TrustBaseBundle.decode(stored.bytes, LIMITS), await genesis.entryId());
   out.persisted = reloaded.entries.length === session.history.entries.length && hex(await reloaded.tip.entryId()) === hex(await session.tip.entryId());
+  if (a.token) Object.assign(out, await tokens(aggregator, session, a.token));
 }
 
 async function negatives(dir) {
