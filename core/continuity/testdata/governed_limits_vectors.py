@@ -10,8 +10,8 @@ import subprocess
 import sys
 import types
 
-MODEL = "d15f8456ec5e105ceabff38d4dd43053078bddf6"
-SHA = "56292869c1e0d02d71355e1e96f9420d140eaea54bfef3e3923ad595afd13e85"
+MODEL = "bae28e8f96aff804281ed1d15957e236e376ebc8"
+SHA = "110d16f2d74a62cdaf198b24314d92bb70b2a95d0c6bac73cd560776c4df5fe5"
 SHARED = "15fb75af17f59215acd8f78d987dfa3ab29195fd"
 HERE = Path(__file__).resolve().parent
 raw = subprocess.check_output(["git", "-C", str(HERE), "show",
@@ -59,13 +59,11 @@ def vectors():
             oi, ni, u = model.shared(old, next_)
             next_ids = {s.identity for s in next_}
             reasons = [0 if s.authority in u else 7 if s.identity in next_ids else 3 for s in old]
-            departure = None
             if mode == model.Mode.ROUTINE and len(oi)-len(u)==len(ni)-len(u)==1:
                 i = next(i for i, s in enumerate(old) if s.authority not in u)
                 if reasons[i] != 7 and old[i].identity in poor:
                     reasons[i] = 4
-                    departure = old[i].identity
-            expected = not model.limits(old, next_, classes, mode, p, service_departure=departure, lost=classes.silent)
+            expected = not model.limits(old, next_, classes, mode, p, lost=classes.silent)
             def distance(n):
                 return max(minimum - n, n - maximum, 0)
             expected &= distance(len(next_)) == 0 or distance(len(next_)) < distance(len(old))

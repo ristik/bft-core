@@ -182,7 +182,7 @@ func CheckGoverned(old, next []Member, decision Decision) error {
 	var d, a, otherPoor int
 	var oo, no, distance, silent, silentNext, priorRisk, risk, lost uint64
 	var mu = v
-	var swap, doubleSignSwap, rebind bool
+	var poorDeparture, doubleSignSwap, rebind bool
 	for i, o := range old {
 		bit := uint16(1) << i
 		if c.Silent&bit != 0 {
@@ -246,6 +246,9 @@ func CheckGoverned(old, next []Member, decision Decision) error {
 		if service && reason == EvidenceExclusion && c.Poor&bit != 0 && decision.DoubleSigned&bit != 0 {
 			doubleSignSwap = true
 		}
+		// The certified service state governs the sole-swap exception.
+		// A new binding retains the identity and cannot use it.
+		poorDeparture = poorDeparture || (!exists && c.Poor&bit != 0)
 		if reason == PoorService {
 			if !service || c.Poor&bit == 0 {
 				return fmt.Errorf("%w: poor service reason", ErrGoverned)
@@ -253,7 +256,6 @@ func CheckGoverned(old, next []Member, decision Decision) error {
 			if c.Silent&bit == 0 {
 				otherPoor++
 			}
-			swap = true
 		}
 		if (service && reason == HigherBid && c.Healthy&bit == 0) || otherPoor > 1 {
 			return fmt.Errorf("%w: departure reason", ErrGoverned)
@@ -302,7 +304,7 @@ func CheckGoverned(old, next []Member, decision Decision) error {
 			return ErrWeightDistance
 		}
 		if service && (d != 0 || a != 0 || distance != 0) && risk > max(mu, nf-mu) {
-			if !(((swap && priorRisk >= f) || doubleSignSwap) && !rebind && d == 1 && a == 1 && risk <= nf && w*nf+v*priorRisk >= w*risk+v*f) {
+			if !(((poorDeparture && priorRisk >= f) || doubleSignSwap) && !rebind && d == 1 && a == 1 && risk <= nf && w*nf+v*priorRisk >= w*risk+v*f) {
 				return fmt.Errorf("%w: uncertainty reserve", ErrGoverned)
 			}
 		}
