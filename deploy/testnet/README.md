@@ -941,7 +941,9 @@ periods after its certified reservation.
 
 The [rehearsal workflow](../../.github/workflows/testnet-rehearsal.yml) runs
 `governed-removal` for a silent validator, `governed-raise` for a stake increase
-and `governed-join` for two successive admissions. The join stage runs the
+and `governed-join` for two successive admissions. `governed-penalties` signs
+conflicting votes with two validators' own keys and follows both penalties to
+the reporter's reward. The join stage runs the
 participant command itself, so its `up` skips the participant services. It
 checks a decisive vote from the first joiner and verifies the signed history
 with `utb-live`. The [bridge workflow](../../.github/workflows/testnet-bridge-pos.yml)
