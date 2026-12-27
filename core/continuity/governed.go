@@ -131,7 +131,7 @@ func governedRoster(c []Member) (map[StakingID]Member, uint64, error) {
 }
 
 // Each stable identity (including a rebind) costs its old votes and
-// contributes its new votes. Descending budgets use each at most once.
+// contributes the smaller of its old and new votes. Descending budgets use each at most once.
 // governedRoster bounds the table to 21846 entries, even for large bonds.
 func preservesGroups(old []Member, next map[StakingID]Member, f, nf uint64) bool {
 	best := make([]uint64, f+1)
@@ -141,7 +141,7 @@ func preservesGroups(old []Member, next map[StakingID]Member, f, nf uint64) bool
 			continue
 		}
 		for budget := f; budget >= o.Weight; budget-- {
-			best[budget] = max(best[budget], best[budget-o.Weight]+n.Weight)
+			best[budget] = max(best[budget], best[budget-o.Weight]+min(o.Weight, n.Weight))
 			if best[budget] > nf {
 				return false
 			}
@@ -180,7 +180,7 @@ func CheckGoverned(old, next []Member, decision Decision) error {
 
 	f, nf := (w-1)/3, (v-1)/3
 	var d, a, otherPoor int
-	var oo, no, distance, silent, silentNext, priorRisk, risk uint64
+	var oo, no, distance, silent, silentNext, priorRisk, risk, lost uint64
 	var mu = v
 	var swap, doubleSignSwap, rebind bool
 	for i, o := range old {
@@ -227,6 +227,13 @@ func CheckGoverned(old, next []Member, decision Decision) error {
 		if reason == Retained || reason > AuthorizedRebinding || exists != (reason == AuthorizedRebinding) {
 			return fmt.Errorf("%w: departure reason does not match authority", ErrGoverned)
 		}
+		// The contract authenticates a second consecutive silent measurement
+		// in Routine and the wait for a replacement on a requested exit.
+		// The certified result exposes reasons, silence and proof only.
+		if reason == VoluntaryExit || (reason == PoorService && c.Silent&bit != 0) ||
+			(reason == EvidenceExclusion && decision.DoubleSigned&bit != 0) {
+			lost += o.Weight
+		}
 		rebind = rebind || exists
 		if decision.Authority == Native && reason > GovernanceRemoval {
 			return fmt.Errorf("%w: native departure", ErrGoverned)
@@ -255,7 +262,7 @@ func CheckGoverned(old, next []Member, decision Decision) error {
 			return fmt.Errorf("%w: repair departures", ErrGoverned)
 		}
 	}
-	if !preservesGroups(old, ni, f, nf) {
+	if !preservesGroups(old, ni, f-min(f, lost), nf) {
 		return fmt.Errorf("%w: surviving group exceeds fault allowance", ErrGoverned)
 	}
 	for i, n := range next {

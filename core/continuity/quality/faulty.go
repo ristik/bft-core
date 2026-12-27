@@ -94,7 +94,8 @@ func scored(evm []turn) int {
 // countedEVM returns the EVM turns that the election counts. Turns passed over
 // are not held against a member that votes until its next trial has failed too:
 // it may have recovered long ago. Without votes they count at once, so that a
-// dead member is replaced as soon as if it had lost them all.
+// silent member can be classified using all its missed turns. The contract
+// separately checks how long the member has been silent before discounting it.
 func (s *State) countedEVM(member, limit int) []turn {
 	evm := s.turns[member].evm
 	if !s.health[member].absent {

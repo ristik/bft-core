@@ -335,7 +335,7 @@ def structural(old: tuple[Seat, ...], new: tuple[Seat, ...], m: Mode,
 
 def limits(old: tuple[Seat, ...], new: tuple[Seat, ...], classes: Classes,
            m: Mode, p: Parameters = Parameters(), *,
-           service_departure: int | None = None, double_signed: frozenset[int] = frozenset(), barred: frozenset[int] = frozenset()) -> tuple[str, ...]:
+           service_departure: int | None = None, double_signed: frozenset[int] = frozenset(), barred: frozenset[int] = frozenset(), lost: frozenset[int] = frozenset()) -> tuple[str, ...]:
     """Primary and authorized exact return to old; use original classes on return."""
     if not old or not new:
         return ("size",)
@@ -379,6 +379,7 @@ def limits(old: tuple[Seat, ...], new: tuple[Seat, ...], classes: Classes,
     # All surviving stable identities, including rebindings. Build the
     # Pareto frontier of (old cost, new value) independently of both clients.
     after = {s.identity: s.weight for s in new}
+    f = max(0, f - weight(old, (lost | (barred & double_signed)) - after.keys()))
     frontier = {0: 0}
     for seat in old:
         value = after.get(seat.identity, 0)
@@ -387,7 +388,7 @@ def limits(old: tuple[Seat, ...], new: tuple[Seat, ...], classes: Classes,
         for cost, gain in list(frontier.items()):
             k = cost + seat.weight
             if k <= f:
-                frontier[k] = max(frontier.get(k, 0), gain + value)
+                frontier[k] = max(frontier.get(k, 0), gain + min(value, seat.weight))
     if max(frontier.values()) > nf:
         errors.append("group")
     return tuple(dict.fromkeys(errors))
@@ -406,7 +407,8 @@ def select(old: tuple[Seat, ...], classes: Classes, offers: tuple[Offer, ...],
            scheduled: tuple[tuple[int, int, int], ...] = (),
            exits: tuple[tuple[int, int], ...] = (),
            double_signed: frozenset[int] = frozenset(),
-           rebindings: tuple[Seat, ...] = (), resume: int = 0) -> Decision:
+           rebindings: tuple[Seat, ...] = (), resume: int = 0,
+           marked_dead: frozenset[int] = frozenset(), waited: frozenset[int] = frozenset()) -> Decision:
     """7.3 ordered trials. scheduled=(position, change ID, identity); exits=(position,id)."""
     if p.voting_cap > 4 * p.bond_unit and not p.fine:
         raise ValueError("unsupported voting stake for paged selection")
@@ -427,6 +429,8 @@ def select(old: tuple[Seat, ...], classes: Classes, offers: tuple[Offer, ...],
     reasons = {}
     scheduled_ids = {i for _, _, i in scheduled}
     exit_ids = {i for _, i in exits}
+    dead = classes.silent if m == Mode.REPAIR else classes.silent & marked_dead
+    lost = (dead | (exit_ids & waited - classes.poor)) - scheduled_ids - barred
 
     slots = {s.identity: i for i, s in enumerate(old)}
     pending = {s.identity for s in rebindings}
@@ -473,7 +477,7 @@ def select(old: tuple[Seat, ...], classes: Classes, offers: tuple[Offer, ...],
             candidate = reweight(trial, p)
         except ValueError:
             return None
-        errors = limits(old, candidate, classes, m, p, service_departure=service, double_signed=barred & double_signed, barred=barred)
+        errors = limits(old, candidate, classes, m, p, service_departure=service, double_signed=barred & double_signed, barred=barred, lost=lost)
         if any(s.identity in (barred | exit_ids) and s.identity in previous and
                s.weight > previous[s.identity].weight for s in candidate):
             return None
@@ -527,7 +531,7 @@ def select(old: tuple[Seat, ...], classes: Classes, offers: tuple[Offer, ...],
         key = (actual, previous[identity].weight, outgoing.allocation or previous[identity].weight,
                identity in double_signed, identity in double_signed & classes.poor,
                identity in classes.poor | classes.unmeasured, identity in classes.silent,
-               identity in barred | exit_ids | pending)
+               identity in barred | exit_ids | pending, identity in lost)
         if key == failed:
             return False
         for additions in [(s,) for s in distinct_bids()] + [()]:

@@ -2,7 +2,7 @@
   "format": "UNICITY_XREPO_FIXTURES/v1",
   "contracts": {
     "repo": "https://github.com/ristik/unicity-pos-contracts",
-    "commit": "edc51f19be6b8ccd86b2e3d69e67e90f559447af"
+    "commit": "a34c9b7b47a76793deeef3a0a4e93440a901069d"
   },
   "fixtures": [
     {"producer": "contracts", "contracts": "test/p85/fixtures/publication.json", "bftCore": ["evm/assignment/testdata/publication.json", "evm/pos/state/testdata/publication.json"],
@@ -37,6 +37,8 @@
      "pair": "registry import calls, companions, rootRecordsHash -> RootRecordsImport.t.sol"},
     {"producer": "bft-core", "contracts": "test/p85/fixtures/continuity-vectors.json", "bftCore": ["core/continuity/testdata/continuity-vectors.json"],
      "pair": "continuity checks -> Continuity.sol port"},
+    {"producer": "contracts", "contracts": "test/p85/fixtures/lost-members.json", "bftCore": ["core/continuity/testdata/lost-members.json"],
+     "pair": "old fault allowance after qualified departures and stake raises -> governed continuity of proposed committees"},
     {"producer": "contracts", "contracts": "test/p85/fixtures/registry-feasibility.json", "bftCore": ["core/continuity/testdata/registry-feasibility.json"],
      "pair": "overdue removal and deferred voluntary exit -> governed continuity of proposed committees"},
     {"producer": "bft-core", "contracts": "test/p85/fixtures/selection-vectors.json", "bftCore": ["core/continuity/testdata/selection-vectors.json"],

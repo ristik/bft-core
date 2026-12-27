@@ -81,6 +81,7 @@ func newQualityGenesisVotesCmd() *cobra.Command {
 
 // reportGenesisRemovals checks the package's 4..16 range. Assume one silent
 // validator, fully healthy survivors, no applicant and unchanged bindings.
+// In Routine the removal trial assumes two consecutive complete measurements.
 // Input order is validator directory order, before root IDs are sorted.
 // A negative trial is diagnostic only and never invalidates genesis.
 func reportGenesisRemovals(out io.Writer, amounts []*big.Int, unit *big.Int, votes []uint64) {
