@@ -14,6 +14,7 @@ with a fresh consensus key, including when it joins later and when it rotates. T
 
 The key hash is keccak256 of the 33-byte compressed key: the root key hash custody and the validator registry store. Stdlib only.
 """
+import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
@@ -123,7 +124,7 @@ def pinned_public_file(path, digests):
     return raw
 
 
-def current_generation_hashes(gen, ubft):
+def current_generation_hashes(gen, ubft, *, export=None, expected_pin=None):
     manifest = json.loads((gen / 'manifest.json').read_bytes())
     if manifest.get('generation') != gen.name:
         raise RetiredKeyError('the live manifest belongs to a different generation')
@@ -140,6 +141,8 @@ def current_generation_hashes(gen, ubft):
         raise RetiredKeyError(f'{net / FILE}: malformed retired public-key fingerprint')
 
     pin = (manifest.get('utb') or {}).get('genesis_id')
+    if expected_pin is not None and pin != expected_pin:
+        raise RetiredKeyError('the generation differs from the authenticated genesis pin')
     if not isinstance(pin, str) or not re.fullmatch(r'0x[0-9a-f]{64}', pin) or utb_protocol.MANIFEST not in digests:
         raise RetiredKeyError('the live manifest lacks pinned UTB and root genesis identities')
     protocol = json.loads(pinned_public_file(net / utb_protocol.MANIFEST, digests))
@@ -147,7 +150,7 @@ def current_generation_hashes(gen, ubft):
     if protocol['derived']['utbGenesisEntryId'] != pin or not re.fullmatch(r'0x[0-9a-f]{64}', genesis):
         raise RetiredKeyError('the UTB manifest identities do not match the live manifest')
     network = protocol['inputs']['networkId']
-    epochs = verified_public_history(gen, ubft, pin, network)
+    epochs = verified_public_history(gen, ubft, pin, network, export=export)
     keys = {key_bytes(key) for epoch in epochs for key in epoch['keys']}
     committee = {key_bytes(key) for key in epochs[-1]['keys']}
     covered_epoch = epochs[-1]['epoch']
@@ -158,7 +161,7 @@ def current_generation_hashes(gen, ubft):
     return retired | {key_hash(key) for key in keys} | named_genesis, network
 
 
-def verified_public_history(gen, ubft, pin, network):
+def verified_public_history(gen, ubft, pin, network, *, export=None):
     # Read the signed pages through this generation's loopback-published gateway.
     # Verify against the live manifest pin instead of trusting an exported JSON list.
     ports = compose_guard.load(gen / 'compose.yaml')['services']['rpc']['ports']
@@ -167,10 +170,13 @@ def verified_public_history(gen, ubft, pin, network):
         raise RetiredKeyError('cannot identify the public generation\'s loopback UTB gateway')
     with tempfile.TemporaryDirectory() as work:
         output = Path(work) / 'public-root-keys.json'
+        if export is not None:
+            output = export / 'history-keys.json'
+        bundle = ['--save-bundle', str(export / 'history.cbor')] if export is not None else []
         try:
             subprocess.run([ubft, '--home', work, 'trust-base', 'utb-verify',
                             '--url', f'http://127.0.0.1:{gateway[1]}', '--forwarded-for', '127.0.0.1',
-                            '--utb-genesis-id', pin, '--keys-out', str(output)],
+                            '--utb-genesis-id', pin, '--keys-out', str(output), *bundle],
                            check=True, stdin=subprocess.DEVNULL, capture_output=True, timeout=90)
         except subprocess.SubprocessError as error:
             raise RetiredKeyError(f'utb-verify failed while reading the signed public history ({type(error).__name__})') from error
@@ -377,3 +383,37 @@ def check_generation(generation, key, what):
     if manifest.is_file():
         retired |= {key_hash(e['key']) for e in json.loads(manifest.read_text()).get('root_signing_keys') or []}
     check_fresh([key], retired, what)
+
+
+def export_history(gen, ubft, pin, out, *, public):
+    """Publish the same verified history that was checked against every installed root."""
+    compose_guard.project_of(gen, public=public, require_root=True)
+    if not public:
+        raise RetiredKeyError('history export requires a public generation and --public')
+    if out.exists() or gen in out.parents:
+        raise RetiredKeyError('choose a fresh output directory outside the generation')
+    with tempfile.TemporaryDirectory(dir=out.parent) as work:
+        staged = Path(work) / 'history'
+        staged.mkdir(mode=0o700)
+        keys, _ = current_generation_hashes(gen, ubft, export=staged, expected_pin=pin)
+        write(staged, keys)
+        staged.rename(out)
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Verify and save the complete signed history before retirement.')
+    parser.add_argument('generation', type=Path)
+    parser.add_argument('--public', action='store_true', help='select a public generation under the generations root')
+    parser.add_argument('--ubft', type=Path, required=True)
+    parser.add_argument('--utb-genesis-id', required=True, help='the independently verified genesis EntryID')
+    parser.add_argument('--out', type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        export_history(args.generation.resolve(), str(args.ubft.resolve()), args.utb_genesis_id,
+                       args.out.resolve(), public=args.public)
+    except (OSError, ValueError, KeyError, compose_guard.Refused, RetiredKeyError) as error:
+        parser.error(str(error))
+
+
+if __name__ == '__main__':
+    main()
