@@ -4,14 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	libp2ppeer "github.com/libp2p/go-libp2p/core/peer"
 	"github.com/unicitynetwork/bft-core/core/archive"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/epoch/shard"
 	"github.com/unicitynetwork/bft-core/core/network"
+	"github.com/unicitynetwork/bft-core/core/trustbase/mirror"
+	"github.com/unicitynetwork/bft-core/core/trustbase/query"
 	"github.com/unicitynetwork/bft-core/core/trustbase/store"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -83,6 +87,42 @@ func (r *rootFreeRole) mirrorPeers() []libp2ppeer.ID {
 		return nil
 	}
 	return r.nonRoot((*m)())
+}
+
+// newShardHistory starts with a round on every process start. Certification responses and role
+// changes can request another round without blocking consensus or starting concurrent fetches.
+func newShardHistory(store *utbstore.Store, host *network.Peer, policy *rootFreeRole, role *shardRole,
+	boot []libp2ppeer.AddrInfo, networkID types.NetworkID, log *slog.Logger) (*utbmirror.Follower, func(uint64, uint64)) {
+	wake := make(chan struct{}, 1)
+	requestSync := func() {
+		select {
+		case wake <- struct{}{}:
+		default:
+		}
+	}
+	role.subscribe(requestSync)
+	f := &utbmirror.Follower{
+		Store: store, Host: host, Mirrors: policy.mirrorPeers, Log: log,
+		RootClient: &gettrustbase.Client{Peer: host}, Network: networkID,
+		Wake: wake, Interval: 30 * time.Second,
+		OnEntry: func(e *types.RootTrustBaseV2) { policy.addRootNodes(e.RootNodes) },
+	}
+	f.Roots = func() []libp2ppeer.ID {
+		if policy.nonActive() {
+			return nil
+		}
+		// Boot addresses can also name shards. Only authenticated root identities can serve as roots.
+		policy.mu.RLock()
+		defer policy.mu.RUnlock()
+		var ids []libp2ppeer.ID
+		for _, addr := range boot {
+			if _, ok := policy.roots[addr.ID]; ok {
+				ids = append(ids, addr.ID)
+			}
+		}
+		return ids
+	}
+	return f, func(_, _ uint64) { requestSync() }
 }
 
 // nonRoot drops every known root identity from a source list: a mirror or follow source is a non-root role by definition, so a root
