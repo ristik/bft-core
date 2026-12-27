@@ -1,5 +1,10 @@
 """Checks for the governed bridge rehearsal."""
+import hashlib
+from pathlib import Path
+import tempfile
 import unittest
+
+import bridge_archive
 
 import governed_join
 
@@ -29,3 +34,35 @@ class ReplacementLimits(unittest.TestCase):
             broken[i] += 1
             with self.assertRaises(ValueError):
                 governed_join.two_replacements(broken)
+
+
+class ArchiveContinuity(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.archive = Path(self.temp.name)
+        request = b'context' + bytes([1]) * 32
+        self.name = 'v2-' + hashlib.sha256(request).hexdigest()
+        self.path = self.archive / 'records' / self.name[3:5] / self.name
+        self.path.parent.mkdir(parents=True)
+        manifest = b'ARCHIVE2' + len(request).to_bytes(4, 'big') + request + b'consensus-receipts-v2'
+        manifest += hashlib.sha256(manifest).digest()
+        self.record = b'ARCHPAK1' + len(manifest).to_bytes(4, 'big') + manifest + b'block, receipts and UC'
+        self.path.write_bytes(self.record)
+
+    def test_digest_covers_the_entire_packed_record_and_names_the_block(self):
+        before = bridge_archive.history(self.archive)
+        self.assertEqual(before, {'0x' + '01' * 32: hashlib.sha256(self.record).hexdigest()})
+        self.path.write_bytes(self.record + b'changed')
+        with self.assertRaises(ValueError):
+            bridge_archive.compare(before, bridge_archive.history(self.archive))
+
+    def test_missing_and_misnamed_records_fail(self):
+        before = bridge_archive.history(self.archive)
+        self.path.rename(self.path.with_name('v2-' + '00' * 32))
+        with self.assertRaises(ValueError):
+            bridge_archive.history(self.archive)
+        with self.assertRaises(ValueError):
+            bridge_archive.compare(before, {})
+        with self.assertRaises(ValueError):
+            bridge_archive.compare({}, before)
