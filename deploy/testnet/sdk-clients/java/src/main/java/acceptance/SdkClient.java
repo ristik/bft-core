@@ -15,9 +15,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
-import okhttp3.ConnectionPool;
 import org.unicitylabs.sdk.StateTransitionClient;
 import org.unicitylabs.sdk.api.CertificationData;
 import org.unicitylabs.sdk.api.CertificationStatus;
@@ -40,7 +38,6 @@ import org.unicitylabs.sdk.api.bft.trustbase.TrustBaseSource;
 import org.unicitylabs.sdk.api.bft.trustbase.TrustBaseStore;
 import org.unicitylabs.sdk.api.bft.trustbase.TrustBaseUpdateOptions;
 import org.unicitylabs.sdk.api.bft.trustbase.file.FileTrustBaseStore;
-import org.unicitylabs.sdk.api.jsonrpc.JsonRpcHttpTransport;
 import org.unicitylabs.sdk.crypto.secp256k1.SigningService;
 import org.unicitylabs.sdk.predicate.builtin.SignaturePredicate;
 import org.unicitylabs.sdk.predicate.builtin.SignaturePredicateUnlockScript;
@@ -214,11 +211,7 @@ public final class SdkClient {
       out.put("reverified", true);
       return;
     }
-    // The package gateway closes each HTTP/1.0 connection. Avoid reusing a socket
-    // between submission and proof polling, without replaying a submission.
-    var http = JsonRpcHttpTransport.defaultHttpClient().newBuilder()
-            .connectionPool(new ConnectionPool(0, 1, TimeUnit.SECONDS)).build();
-    var client = new StateTransitionClient(new JsonRpcAggregatorClient(a.get("agg-url"), null, false, http));
+    var client = new StateTransitionClient(new JsonRpcAggregatorClient(a.get("agg-url")));
     var alice = SigningService.generate();
     var bob = SignaturePredicate.fromSigningService(SigningService.generate());
     var mint = MintTransaction.builder(session.getNetworkId().get(), SignaturePredicate.fromSigningService(alice))

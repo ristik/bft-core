@@ -2334,17 +2334,20 @@ class PublicRPC(unittest.TestCase):
             headers['X-Forwarded-For'] = client
         conn.request('POST',path,data,headers)
         response=conn.getresponse(); status=response.status; result=json.loads(response.read());conn.close()
+        self.assertEqual((response.version, response.getheader('Connection')), (10, 'close'))
         return status,result
     def declared(self, length, path='/'):
         """A request that declares a body of LENGTH and sends a small one: the bound is checked on the declaration, before any read."""
         conn=http.client.HTTPConnection(*self.server.server_address,timeout=3)
         conn.request('POST',path,b'{}',{'Content-Type':'application/json','Content-Length':str(length)})
         response=conn.getresponse(); status=response.status; response.read();conn.close()
+        self.assertEqual(response.getheader('Connection'), 'close')
         return status
     def get(self, path):
         conn=http.client.HTTPConnection(*self.server.server_address,timeout=3)
         conn.request('GET',path)
         response=conn.getresponse(); status=response.status; body=response.read();conn.close()
+        self.assertEqual((response.version, response.getheader('Connection')), (10, 'close'))
         return status,body
     def rpc(self, method):
         return self.send(json.dumps({'jsonrpc':'2.0','id':17,'method':method,'params':[]}))
