@@ -157,6 +157,12 @@ It checks the payer nonce, the ordinary call, the exact recipient balance and
 gas below the wallet quote at the certified payout block. The public result is
 `issuer.json`. Keep the wallet's private journal under the disposable generation.
 
+For longer live trials, `--phase restore` and `--phase peak` take `--transfers` (default 48) and `--splits` (default 0) for the
+token's history, and `--phase peak` takes `--wait-seals` (default 1): the number of segments sealed before recovery starts. The
+summary records the quoted reserve and the fees paid, and each phase's rows give the gaps settled, the time to a certified proof
+and the remaining backlog of each call. A large `--wait-seals` takes long to prepare, since the load is certified and verified
+token by token.
+
 The hosted rehearsal first runs `wallet/deployment.test.ts` offline in the
 pinned image. It exercises two genuine vaults under one trust pin, a false
 configuration, mismatched proofs, offline reopen and recovery from damaged
