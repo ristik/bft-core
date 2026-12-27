@@ -4,11 +4,11 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
-import { redeemCalldata } from '../../../packages/native-bridge-plugin/src/nb2/abi.js';
-import type { EvmReader } from '../../../packages/native-bridge-plugin/src/nb2/rpc.js';
+import { addressWord, decodeRevert, decodeStateReturn, redeemCalldata, SELECTOR } from '../../../packages/native-bridge-plugin/src/nb2/abi.js';
+import { bytesOf, qty, revertDataOf, RpcError, type EvmReader, type ReceiptJson } from '../../../packages/native-bridge-plugin/src/nb2/rpc.js';
 import { HU } from '../../../packages/native-bridge-plugin/src/nb2/crypto.js';
 import { TOPIC } from '../../../packages/native-bridge-plugin/src/nb2/deposit.js';
-import { signTx } from '../../../packages/native-bridge-plugin/src/nb2/evm.js';
+import { signTx, type TxRequest } from '../../../packages/native-bridge-plugin/src/nb2/evm.js';
 import { burnIndex } from '../../../packages/native-bridge-plugin/src/nb2/rules.js';
 import { buildHistory, checkSegmentLog, type Segment } from '../../../packages/native-bridge-plugin/src/nb2/segment.js';
 import { burnPredicate, decodeToken } from '../../../packages/native-bridge-plugin/src/nb2/token.js';
@@ -18,6 +18,7 @@ import { hx, unhex, type GatewayAggregator, type Wallet } from '../../../wallet/
 import type { PayerPolicy } from '../../../wallet/recovery.js';
 import { certifyBatch } from './lineage.js';
 import { packet } from './meter.js';
+import { maxRetries, runLoad, type State } from './seal_load.js';
 
 // Preparing and sealing a large load outlasts the release's trust freshness window in one process.
 function trustKeeper(w: Wallet) {
@@ -65,86 +66,119 @@ export async function prepareLoad(w: Wallet, agg: GatewayAggregator, work: strin
   }
   assert.equal(ids.size, count);
   writeFileSync(join(work, 'load.private.json'), JSON.stringify({ start: String(a), head: hx(startHead),
-    from: String(seal?.receipt.blockNumber ?? w.pins.deploymentBlock), evidence: evidence.map(hx) }), { mode: 0o600, flag: 'wx' });
+    from: String(seal?.receipt.blockNumber ?? w.pins.deploymentBlock), recipient: hx(recipient), ids: [...ids], evidence: evidence.map(hx) }), { mode: 0o600, flag: 'wx' });
+}
+
+// A block-end replay alone can see a later transaction. Require the relay's actual Paid
+// log after the planning snapshot and before the failed offer, even within a shared block.
+async function interference(evm: EvmReader, request: TxRequest, from: Uint8Array, otherEta: string,
+  before: State, receipt: ReceiptJson) {
+  const block = BigInt(receipt.blockNumber);
+  const logs = await evm.logs(request.to, [hx(TOPIC.Paid), otherEta], before.block + 1n, block);
+  assert.equal(logs.length, 1, 'unexplained load transaction refusal');
+  const other = logs[0];
+  const payment = await evm.receipt(other.transactionHash);
+  assert(payment && payment.status === '0x1' && payment.blockHash === hx(other.blockHash));
+  assert(other.blockNumber < block ||
+    (payment.blockHash === receipt.blockHash && BigInt(payment.transactionIndex) < BigInt(receipt.transactionIndex)),
+    'competing payment did not precede the refusal');
+  const [seal] = await evm.logs(request.to, [hx(TOPIC.SegmentSealed)], before.block + 1n, other.blockNumber);
+  assert(!seal || (seal.blockNumber === other.blockNumber && other.logIndex < seal.logIndex),
+    'competing payment was in a later segment');
+  const call = { type: '0x2', from: hx(from), to: hx(request.to), data: hx(request.data),
+    gas: qty(request.gas), value: qty(request.value), maxFeePerGas: qty(request.maxFeePerGas),
+    maxPriorityFeePerGas: qty(request.maxPriorityFeePerGas) };
+  try {
+    await evm.rpc.call('eth_call', [call, qty(block)]);
+  } catch (error) {
+    if (!(error instanceof RpcError)) throw error;
+    const raw = revertDataOf(error);
+    const decoded = raw && decodeRevert(raw);
+    if (decoded && decoded.args.every(arg => typeof arg === 'bigint')) {
+      return { rule: decoded.rule, args: decoded.args as bigint[], payerTx: hx(other.transactionHash) };
+    }
+    throw error;
+  }
+  throw new Error('unexplained load transaction refusal');
 }
 
 export async function sealLoad(w: Wallet, evm: EvmReader, work: string, policy: PayerPolicy, waitSeals: number) {
   const { cfg, domain } = w.bridge;
-  const { start, head, from, evidence } = JSON.parse(readFileSync(join(work, 'load.private.json'), 'utf8'));
+  const { start, head, from, recipient, ids, evidence } = JSON.parse(readFileSync(join(work, 'load.private.json'), 'utf8'));
+  const { eta: otherEta } = JSON.parse(readFileSync(join(work, 'burn.json'), 'utf8'));
   const a = BigInt(start);
   const startHead = unhex(head);
   const seals: Segment[] = [];
-  const blocks: bigint[] = [];
-  const rows = [];
   const spacing = BigInt(w.pins.sealSpacingBlocks ?? 0);
   let nonce = await evm.nonce(w.signer.address);
-  policy.maxNonce = nonce + BigInt(evidence.length) - 1n;
-  let budget = policy.feeBudget;
-  let next = 0;
-  let lastSeal = a ? (await evm.newestSeal(cfg.vault, BigInt(from)))!.blockNumber : undefined;
+  policy.maxNonce = nonce + BigInt(evidence.length + maxRetries) - 1n;
+  // prepareLoad recorded the block of the authenticated seal immediately preceding a.
+  const lastSeal = a ? BigInt(from) : undefined;
   const deadline = Date.now() + (waitSeals > 1 ? 38 : 14) * 60_000;
-  const stopped = () => existsSync(join(work, 'stop'));
   const keepTrust = trustKeeper(w);
-  while (!stopped() && next < evidence.length) {
-    assert(Date.now() < deadline, 'seal load timed out');
-    await keepTrust();
-    const state = await evm.vaultState(cfg.vault);
-    const segment = a + BigInt(seals.length);
-    assert.equal(state.segment, segment);
-    const left = Number(cfg.K - state.population);
-    const count = Math.min(16, left, evidence.length - next);
-    const closes = count === left;
-    const { baseFee, priority } = await evm.fees();
-    const batch = [];
-    for (let i = 0; i < count; ++i) {
-      const token = unhex(evidence[next++]);
+  const requests = new Map<string, TxRequest>();
+  const result = await runLoad({
+    async state() {
+      await keepTrust();
+      const block = await evm.blockNumber();
+      const raw = await evm.rpc.call('eth_call', [{ to: hx(cfg.vault), data: hx(SELECTOR.state) }, qty(block)]);
+      const { segment, population } = decodeStateReturn(bytesOf(raw, 'eth_call'));
+      return { block, segment, population };
+    },
+    async seals(start, end) {
+      const logs = await evm.segmentLogs(cfg.vault, BigInt(from), start, end);
+      return logs.map(log => {
+        const segment = BigInt(hx(log.topics[1]));
+        const before = seals.at(-1)?.after ?? startHead;
+        seals.push(checkSegmentLog(domain, cfg.K, segment, before, log.data));
+        return { segment, block: log.blockNumber, tx: hx(log.transactionHash) };
+      });
+    },
+    async send(index, segment, budget) {
+      const token = unhex(evidence[index]);
       const current = await w.bridge.verifyWithTrust(t => w.bridge.withCurrentSeals(token, t));
       const { eta } = await w.bridge.verifyWithTrust(t => verifyPart(cfg, domain, t, decodeToken(current)));
+      assert.equal(hx(eta), ids[index]);
       const { history, paid } = buildHistory(seals, eta, a, segment, startHead);
       assert.equal(paid, null);
+      const { baseFee, priority } = await evm.fees();
       const tx = await signTx(w.signer, { chainId: cfg.chainId, nonce: nonce++, gas: 12_000_000n,
         maxFeePerGas: 2n * baseFee + priority, maxPriorityFeePerGas: priority, to: cfg.vault, value: 0n,
         data: redeemCalldata(current, eta, a, history) });
       const offer = packet(tx.raw, policy);
-      budget -= offer.maxFee;
-      assert(budget >= 0n, 'load payer fee budget');
-      if (closes && i === count - 1 && lastSeal !== undefined) {
-        while (await evm.blockNumber() + 1n < lastSeal + spacing) {
-          assert(Date.now() < deadline, 'seal spacing wait timed out');
-          await delay(250);
-        }
-      }
+      assert(offer.maxFee <= budget, 'load payer fee budget');
       assert.equal(hx(await evm.sendRaw(tx.raw)), offer.tx);
-      batch.push({ offer, eta });
-    }
-    for (const { offer, eta } of batch) {
+      requests.set(offer.tx, tx.request);
+      return { ...offer, eta: hx(eta) };
+    },
+    async receipt(offer, before) {
       let receipt = await evm.receipt(unhex(offer.tx));
       while (!receipt) {
         assert(Date.now() < deadline, 'load receipt timed out');
         await delay(500);
         receipt = await evm.receipt(unhex(offer.tx));
       }
-      assert.equal(receipt.status, '0x1', 'load transaction');
-      const gasUsed = BigInt(receipt.gasUsed!);
-      assert(gasUsed > 0n && gasUsed <= offer.gasLimit);
-      const block = BigInt(receipt.blockNumber);
+      assert.equal(receipt.transactionHash, offer.tx);
+      const request = requests.get(offer.tx)!;
+      requests.delete(offer.tx);
       const paid = receipt.logs.filter(l => l.topics[0] === hx(TOPIC.Paid));
-      assert.equal(paid.length, 1);
-      assert.equal(paid[0].topics[1], hx(eta));
-      const sealed = receipt.logs.find(l => l.topics[0] === hx(TOPIC.SegmentSealed));
-      if (sealed) {
-        assert.equal(BigInt(sealed.topics[1]), segment);
-        if (lastSeal !== undefined) assert(block - lastSeal >= spacing);
-        lastSeal = block;
-        const before = seals.at(-1)?.after ?? startHead;
-        seals.push(checkSegmentLog(domain, cfg.K, segment, before, unhex(sealed.data)));
-        blocks.push(block);
-        if (blocks.length === waitSeals) writeFileSync(join(work, 'sealed'), String(block), { flag: 'wx' });
+      for (const log of paid) {
+        assert.equal(log.address, hx(cfg.vault));
+        assert.equal(log.topics[2], hx(addressWord(unhex(recipient))));
+        assert.equal(BigInt(log.data), 1n);
       }
-      rows.push({ ...offer, gasUsed, block });
-    }
-    if (closes) assert.equal(BigInt(seals.length), segment + 1n - a);
-  }
-  if (!stopped()) writeFileSync(join(work, 'exhausted'), '', { flag: 'wx' });
-  return { rows, blocks, spacing };
+      const sealed = receipt.logs.filter(l => l.topics[0] === hx(TOPIC.SegmentSealed));
+      assert(sealed.length <= 1);
+      if (sealed.length) assert.equal(sealed[0].address, hx(cfg.vault));
+      const conflict = receipt.status === '0x0' ?
+        await interference(evm, request, w.signer.address, otherEta, before, receipt) : undefined;
+      return { status: receipt.status, gasUsed: BigInt(receipt.gasUsed!), block: BigInt(receipt.blockNumber),
+        paid: paid.map(l => l.topics[1]), sealed: sealed.length ? BigInt(sealed[0].topics[1]) : undefined, conflict };
+    },
+    height: () => evm.blockNumber(),
+    stopped: () => existsSync(join(work, 'stop')),
+    ready: block => writeFileSync(join(work, 'sealed'), String(block), { flag: 'wx' }),
+  }, evidence.length, cfg.K, a, lastSeal, spacing, waitSeals, policy.feeBudget, deadline);
+  if (!existsSync(join(work, 'stop'))) writeFileSync(join(work, 'exhausted'), '', { flag: 'wx' });
+  return result;
 }

@@ -4131,7 +4131,7 @@ class NB2DriverKeys(unittest.TestCase):
                 smoke = checkout / 'smoke.ts'
                 smoke.write_bytes(b'// Native wallet smoke fixture\n')
                 smoke.chmod(0o600)
-                for module in ('lineage.ts', 'meter.ts', 'proof.ts', 'pressure.ts', 'wuct.ts', 'wuct-books.ts'):
+                for module in ('lineage.ts', 'meter.ts', 'proof.ts', 'pressure.ts', 'seal_load.ts', 'wuct.ts', 'wuct-books.ts'):
                     (checkout / module).write_bytes(b'// Private checkout module\n')
                 evidence = Path(tmp) / 'evidence'
                 argv = ['smoke_nb2.py', str(gen), '--evidence', str(evidence)]
