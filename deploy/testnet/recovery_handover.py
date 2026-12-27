@@ -92,9 +92,11 @@ def check_election(r, before, after, result, assessment, evidence):
     governed.check_decision(r, before, after, assessment, evidence, payee_only=True)
 
 
-def check_payees(r, old, new, member, payee):
-    r.expect(member in old and old[member] != payee and new == old | {member: payee},
-             'only the requested payee changed in the acknowledged assignment')
+def check_payees(r, old, new, requested):
+    # Recovery restores K and leaves the first nomination staged for the next election.
+    r.expect(requested.keys() <= old.keys() and all(old[i] != value for i, value in requested.items())
+             and new == old | requested, 'the successor installs exactly the staged payees',
+             f'previous={old}, requested={requested}, installed={new}')
 
 
 def follow_up(run, shard):
@@ -146,7 +148,10 @@ def follow_up(run, shard):
             result[words[0]] = rewards_check.addr_of(words[6])
         return result
 
-    check_payees(r, payees(custody['lastAckedAssignment']), payees(proof['assignment']), run.idents[1], payee)
+    requested = {run.idents[max(run.members)]: run.first_payee, run.idents[1]: payee}
+    old_payees = payees(custody['lastAckedAssignment'])
+    new_payees = payees(proof['assignment'])
+    check_payees(r, old_payees, new_payees, requested)
     nodes = installations(run, roster, proof, 4, shard + 1)
     payments.append(payment(run, 'after-handover', 4, shard + 1))
     bundle = ev / 'utb-history-4.cbor'
@@ -162,5 +167,6 @@ def follow_up(run, shard):
     r.say(f'  signed history through epoch 4: {current}')
     (ev / 'second-handover.json').write_text(json.dumps(dict(
         before=before, after=after, assessment=assessment, evidence=evidence, nodes=nodes,
-        payments=payments, previous=previous, current=current, payee=payee), indent=2))
+        payments=payments, previous=previous, current=current, oldPayees=old_payees,
+        requestedPayees=requested, newPayees=new_payees), indent=2))
     return proof['rootTrust'], shard + 1

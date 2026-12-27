@@ -372,7 +372,7 @@ class ExactK:
         r.expect(self.word(VR_REGISTRY, 'openOutput()') == ZERO, 'no election output is open yet')
         if self.same_members:
             import governed_rehearsal   # it imports this module
-            governed_rehearsal.election_work(r, max(self.members), ev / 'new-payee.log')
+            self.first_payee = governed_rehearsal.election_work(r, max(self.members), ev / 'new-payee.log')
         self.before = self.custody_state()
         self.idents = {i: genesis_identity(self.gen, i)[0] for i in self.members}
         self.positions_before = {i: rec.position(self.idents[i]) for i in self.members}

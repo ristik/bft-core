@@ -88,12 +88,13 @@ class Handover(unittest.TestCase):
         with self.assertRaises(AssertionError):
             check()
 
-    def test_only_the_requested_payee_changed(self):
-        old = {1: 'one', 2: 'two'}
-        handover.check_payees(self.r, old, old | {2: 'new'}, 2, 'new')
-        for wrong in (old, {1: 'new', 2: 'new'}):
+    def test_both_staged_payees_and_no_others_change(self):
+        old = {1: 'one', 2: 'two', 3: 'three'}
+        requested = {1: 'first', 2: 'second'}
+        handover.check_payees(self.r, old, old | requested, requested)
+        for wrong in (old, old | {2: 'second'}, old | requested | {3: 'extra'}):
             with self.assertRaises(AssertionError):
-                handover.check_payees(self.r, old, wrong, 2, 'new')
+                handover.check_payees(self.r, old, wrong, requested)
 
 
 class Rewards(unittest.TestCase):
