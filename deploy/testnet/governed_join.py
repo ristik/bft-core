@@ -108,12 +108,19 @@ def check_excess(r, parent, predecessor, member, votes):
     r.expect(body[entrant + 2:entrant + 4] == [votes, votes] and full == 2 * votes,
              'the second bid was awarded half its backed votes')
 
-    def allowed():
-        return int(call('0xf14627f2' + ''.join(word_hex(w)[2:] for w in [32, *body])), 16)
+    def limits():
+        data = '0xf14627f2' + ''.join(word_hex(w)[2:] for w in [32, *body])
+        return r.inner_reply('http://ureth1:8545', 'eth_call', [{'to': VR_REGISTRY, 'data': data}, at])
 
-    r.expect(allowed() == 1, 'the published candidate passes the registry limits')
+    r.expect(limits().get('result') == word_hex(1), 'the published candidate passes the registry limits')
+    # Twenty votes exceed the quarter cap, so load() rejects the snapshot
+    # before the service margin is tested. Fifteen fits the cap but fails that margin.
     body[entrant + 2:entrant + 4] = [full, full]
-    r.expect(allowed() == 0, 'the registry refuses the full award for the same bidder')
+    error = limits().get('error', {})
+    r.expect(error.get('data') == r.cast_run('sig', 'InvalidSnapshot()'),
+             'the registry rejects the full award as an invalid snapshot', str(error))
+    body[entrant + 2:entrant + 4] = [15, 15]
+    r.expect(limits().get('result') == word_hex(0), 'the registry refuses the fifteen-vote award')
     r.expect(call(assignment) == before, 'the refusal left the assignment unchanged')
 
 
