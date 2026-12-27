@@ -16,6 +16,7 @@ in the validators network, and are compared with the roots' served history.
 
 The clients are built by `build_sdk_clients` (docker build, from the pinned commits); the stage builds an image that is missing.
 """
+import hashlib
 import json
 import os
 import shutil
@@ -45,7 +46,11 @@ class SdkClients:
         return json.loads((CLIENTS / 'pins.json').read_text())
 
     def sdk_image(self, lang):
-        return f'tnops-sdk-{lang}:{self.sdk_pins()[lang]["commit"][:12]}'
+        tag = self.sdk_pins()[lang]['commit'][:12]
+        if lang == 'js':
+            # A cached SDK at the same pin can still contain the earlier acceptance client.
+            tag += '-' + hashlib.sha256((CLIENTS / 'js/client.mjs').read_bytes()).hexdigest()[:12]
+        return f'tnops-sdk-{lang}:{tag}'
 
     def build_sdk_client(self, lang):
         """docker build of one client from the pinned SDK commit; returns the image id."""
