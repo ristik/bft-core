@@ -666,6 +666,10 @@ URL, chain ID, execution genesis hash, UTB genesis EntryID, and the digest
 from `sha256sum "$RELEASE/validator-container/SHA256SUMS"`. Outside operators
 follow the [validator container quick start](../../docs/operations/validator-handbook.md#quick-start-with-the-validator-container).
 
+Start [execution checkpoint publication](../../docs/operations/sync-seed.md#publishing-execution-checkpoints)
+once the generation and release routes are live. The command provisions the
+independent replica and starts scheduled exports and catalog alerts.
+
 Keep the already-verified static release for `tn-public-20261122`. Its manifest
 predates the startup-file digests. Release re-export starts with the next
 generation, whose manifest must pin both files. Release the wallet with its
