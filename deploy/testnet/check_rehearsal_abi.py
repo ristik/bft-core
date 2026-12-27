@@ -16,6 +16,7 @@ ROLES = {
     'custody': ('StakeCustody',),
     'election': ('ElectionPolicy',),
     'rewardPool': ('RewardPool',),
+    'evidence': ('Evidence',),
 }
 
 
@@ -38,6 +39,8 @@ def methods(contracts):
 def target(node):
     if isinstance(node, ast.Subscript):
         return ast.literal_eval(node.slice)
+    if isinstance(node, ast.Attribute):
+        return node.attr
     return {'SEAL_REGISTRY': SEAL_REGISTRY, 'VR_REGISTRY': VR_REGISTRY, 'vr_addr': VR_REGISTRY,
             'pool': 'rewardPool'}.get(node.id, node.id)
 
@@ -50,13 +53,16 @@ def queries(path):
         if not isinstance(call, ast.Call):
             continue
         name = call.func.attr if isinstance(call.func, ast.Attribute) else getattr(call.func, 'id', '')
-        if name in ('view', 'view_text', 'word', 'read', 'call', 'call_at', 'expect_reverts') and len(call.args) >= 2:
+        if name in ('view', 'view_text', 'word', 'read', 'call', 'call_at', 'expect_reverts',
+                    'address', 'reverts') and len(call.args) >= 2:
             if name == 'call' and isinstance(call.func, ast.Attribute):
                 continue  # JSON-RPC, handled below for eth_call
-            index = {'call_at': 1, 'expect_reverts': 3}.get(name, 0)
+            index = {'call_at': 1, 'reverts': 1, 'expect_reverts': 3}.get(name, 0)
             if path.stem == 'pos_sample' and name == 'view':
                 index = 1
             address, signature = call.args[index:index+2]
+            if isinstance(signature, ast.Starred):
+                continue  # the evidence call, compared with the submitter's own transaction
             if isinstance(signature, ast.Name):
                 if signature.id == 'key':  # the pool books
                     for key in POOL_VIEWS:
@@ -84,7 +90,8 @@ def queries(path):
 
 
 def sources():
-    names = 'rehearse', 'pos_sample', 'governed_join', 'governed_rehearsal', 'governed_outages', 'pos_owner', 'recovery_election'
+    names = ('rehearse', 'pos_sample', 'governed_join', 'governed_rehearsal', 'governed_outages', 'governed_penalties',
+             'pos_owner', 'recovery_election')
     return [HERE / (name + '.py') for name in names] + sorted(HERE.glob('vr_*.py'))
 
 
