@@ -340,6 +340,8 @@ in `ubft validator status` or `stake.reason` in JSON. An `exit pending` message
 can say the last election found no feasible change. Keep serving and earning
 rewards until exclusion takes effect.
 
+**Proposed rule.** A routine election can accept your retirement request if a suitable replacement is available and the committee stays within its limits. If you stay, the election records your wait when it has a complete measurement, reports from a majority of voting weight and a valid result. A recorded refusal counts. Once the wait is recorded, a later routine election can release you without a replacement. Exclusions and scheduled removals take priority, and committee limits can still delay your departure. Your bond remains subject to the usual waiting period.
+
 Use `ubft validator exit` to request retirement. Keep the validator available
 through the handoff. Check the successor and wait for the retirement record,
 term anchors and maturity gates before withdrawing with `ubft validator claim`.
