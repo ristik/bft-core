@@ -370,6 +370,9 @@ Add `--check` to verify without writing. Review and remeasure any runtime change
 The script checks the shared corpus, SealRegistry artifacts and all three VR hook fixtures.
 It tracks both issuer calibrations in the governed manifest. When an unchanged host
 gets a new merge commit, it updates their release scopes and recomputes their hashes.
+For a bridge contracts repin, update `bridge/pins.json` first and keep both the
+old and new commits available in the contracts checkout. The script refreshes
+both calibration scopes only when the bridge build inputs are unchanged.
 Use the new SHA-256 values for issuer admission. A host source change requires separate review.
 Build ubft and b1genesis at the BFT source pin before committing the package pins.
 For the five-seat example add `--utb --vr-pos --governed-genesis --quality-profile 1 --validators 5

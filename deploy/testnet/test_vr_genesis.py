@@ -112,16 +112,17 @@ class PinnedFixtureTable(unittest.TestCase):
             write(contracts/'test/vr/fixtures'/name)
         for path in (contracts/'artifacts/seal-registry.json', self.bft/'evm/registry/artifact/quality-seal-registry.json',
                      execution/'quality-seal-registry.json', execution/'quality-hook.json', execution/'pair-binding-vectors.json',
-                     host/'Cargo.lock', contracts/'shared', self.bft/'copy', package/'bridge/pins.json', package/'vr-hook-measurement.json'):
+                     host/'Cargo.lock', contracts/'shared', self.bft/'copy', package/'vr-hook-measurement.json'):
             write(path)
         contract = self.commit(contracts)
+        write(package/'bridge/pins.json', json.dumps({'contracts': contract}))
         ureth = self.commit(host)
         table = {'contracts': {'commit': contract}, 'fixtures': [{'contracts': 'shared', 'bftCore': ['copy']}]}
         write(self.table, json.dumps(table))
         write(self.current, json.dumps(table))
         write(package/'pins.json', json.dumps({'ureth': ureth}))
         for name in repin.CALIBRATIONS:
-            write(package/name, json.dumps({'scope': {'ureth': ureth}}))
+            write(package/name, json.dumps({'scope': {'ureth': ureth, 'contracts': contract}}))
         self.commit(self.bft)
         script = package/'repin_governed.py'
         write(script, Path(repin.__file__).read_text())
@@ -175,6 +176,36 @@ class PinnedFixtureTable(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('ureth Cargo.lock changed', result.stderr)
         self.assertEqual(json.loads((package/'pins.json').read_text())['ureth'], new)
+
+    def test_issuer_repin_requires_unchanged_bridge_sources(self):
+        import repin_governed
+
+        contracts = Path(self.argv[-3])
+        package = self.manifest.parent
+        bridge = package/'bridge/pins.json'
+        source = contracts/'src/nb2/Vault.sol'
+        source.parent.mkdir(parents=True)
+        source.write_text('reviewed bridge')
+        new = self.commit(contracts)
+        bridge.write_text(json.dumps({'contracts': new}))
+        table = json.loads(self.table.read_text())
+        table['contracts']['commit'] = new
+        self.table.write_text(json.dumps(table))
+        self.commit(self.bft)
+        result = subprocess.run(self.argv, text=True, capture_output=True)
+        self.assertIn('requires a new bridge measurement', result.stderr)
+        source.unlink()
+        (contracts/'test/nb2').mkdir(parents=True)
+        (contracts/'test/nb2/Gas.t.sol').write_text('test only')
+        new = self.commit(contracts)
+        bridge.write_text(json.dumps({'contracts': new}))
+        table['contracts']['commit'] = new
+        self.table.write_text(json.dumps(table))
+        self.commit(self.bft)
+        subprocess.run(self.argv, check=True)
+        subprocess.run(self.argv + ['--check'], check=True)
+        for name in repin_governed.CALIBRATIONS:
+            self.assertEqual(json.loads((package/name).read_text())['scope']['contracts'], new)
 
     def test_wrong_contract_in_pinned_table(self):
         table = json.loads(self.table.read_text())
