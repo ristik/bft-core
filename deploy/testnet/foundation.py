@@ -2,6 +2,7 @@
 """One-person Foundation rehearsal for a private testnet. Requires ubft on PATH."""
 
 import argparse
+from decimal import Decimal
 import fcntl
 import json
 import os
@@ -95,8 +96,9 @@ def addresses(directory):
 
 
 def pin(args):
+    deployment_path = getattr(args, 'deployment', None)
     if args.manifest:
-        if args.chain_id or args.registry or args.multisig:
+        if args.chain_id or args.registry or args.multisig or deployment_path:
             raise ValueError('use a manifest or all three explicit pins')
         manifest = read(args.manifest)
         pos = manifest['pos']
@@ -106,13 +108,14 @@ def pin(args):
         if not path.exists():
             path = args.manifest.parent / 'network' / 'deployment.json'
         deployment = read(path)
+        deployment_path = path
         if deployment['registry'].lower() != pos['registry'].lower():
             raise ValueError('registry mismatch in release')
         args.chain_id, args.registry, args.multisig = manifest['chain_id'], pos['registry'], deployment['governor']
     if not args.chain_id or not all(ADDRESS.fullmatch(a or '') for a in (args.registry, args.multisig)):
         raise ValueError('supply --manifest or --chain-id, --registry and --multisig')
     return ['--rpc', args.rpc, '--registry', args.registry, '--expect-chain-id', str(args.chain_id),
-            '--expect-multisig', args.multisig]
+            '--expect-multisig', args.multisig] + (['--deployment', deployment_path] if deployment_path else [])
 
 
 def live(args, *extra):
@@ -146,6 +149,15 @@ def show(state):
     if int(state['block'], 16) < cfg['FeesEffectiveBlock']:
         print('in force now', cfg['FeesPrevious'])
     print('governance delays', cfg['DelayRounds'], 'progress units and', cfg['DelaySeconds'], 'UC seconds')
+    if reward := state.get('reward'):
+        rate, pool, p = reward['Rate'], reward['Available'], reward['Pending']
+        print('GovernanceParams', reward['Policy'], 'policy', reward['ID'], 'reward', uct(rate),
+              'UCT per 1,000 progress, pool', uct(pool), 'UCT, lasts', pool * 1000 // rate if rate else 'indefinitely',
+              'progress units at this rate')
+        if p['State']:
+            print('reward-' + str(p['Nonce']), ('Queued', 'Scheduled')[p['State'] - 1], uct(rate), '->',
+                  uct(p['Rate']), 'UCT per 1,000 progress, remaining progress and seconds',
+                  *remaining(state, p['Progress'], p['Time']))
     for activation in state['activations']:
         print('rule', bytes(activation['RuleId']).hex(), 'epoch', activation['RootEpoch'],
               'not before UC time', activation['NotBeforeUcTime'], 'state', activation['State'])
@@ -232,6 +244,25 @@ def verify_effect(state, plan, change):
     return True
 
 
+def uct(value):
+    return f'{value // 10**18}.{value % 10**18:018d}'.rstrip('0').rstrip('.')
+
+
+def lookup(args, path):
+    proposal = path / 'proposal.json'
+    if not path.name.startswith('reward-'):
+        state = live(args, '--change', path.name, '--proposal', proposal)
+        return state, state['changes'][0]
+    state = live(args, '--proposal', proposal)
+    reward = state['reward']
+    if path.name != 'reward-' + str(read(proposal)['reward']['Nonce']):
+        raise ValueError('reward proposal nonce differs from directory')
+    p = reward['Pending']
+    return state, dict(State=state['rewardStatus'], MatchesProposal=True, Description='reward rate ' + uct(reward['Rate']),
+                       ActiveRootEpoch=state['config']['KnownRootEpoch'], NotBeforeProgress=p['Progress'],
+                       NotBeforeTime=p['Time'])
+
+
 def finish(args, path):
     plan = read(path / 'plan.json')
     p = read(path / 'proposal.json')
@@ -239,15 +270,15 @@ def finish(args, path):
     if not (path / 'approved').exists():
         raise ValueError('this proposal has not been approved')
     while True:
-        state = live(args, '--change', path.name, '--proposal', path / 'proposal.json')
-        change = state['changes'][0]
+        state, change = lookup(args, path)
         if not change['MatchesProposal']:
             raise ValueError('change does not match the reviewed proposal')
         if change['State'] == 'Queued':
             if wait_delay(state, change['NotBeforeProgress'], change['NotBeforeTime']):
-                run('execute', *args.pins, '--change', path.name, '--sender-key', sender(args, state, approval=False))
+                target = ['--reward', path / 'proposal.json'] if p.get('reward') else ['--change', path.name]
+                run('execute', *args.pins, *target, '--sender-key', sender(args, state, approval=False))
         elif change['State'] == 'Active':
-            if verify_effect(state, plan, change):
+            if p.get('reward') or verify_effect(state, plan, change):
                 if not (path / 'verified').exists():
                     write(path / 'verified', 'Active\n')
                 print('verified', path.name, change['Description'], 'at root epoch', change['ActiveRootEpoch'])
@@ -266,7 +297,11 @@ def finish(args, path):
 
 def change(args, state):
     kind = args.kind
-    if kind == 'committee-limits':
+    if kind == 'reward-rate':
+        if not state.get('reward'):
+            raise ValueError('reward-rate requires --manifest or --deployment')
+        values, flags, old = [args.rate], ['--rate', args.rate], uct(state['reward']['Rate'])
+    elif kind == 'committee-limits':
         values = [args.n_min, args.n_target, args.n_max]
         flags = ['--n-min', values[0], '--n-target', values[1], '--n-max', values[2]]
         old = [state['config'][k] for k in ('NMin', 'NTarget', 'NMax')]
@@ -302,14 +337,18 @@ def work(args, state, root):
         path = root / ('signers-' + str(state['nonce']))
         print('signers', signer_set(state), '->', next_set)
     elif cancel:
-        state = live(args, '--change', args.id)
-        item = state['changes'][0]
+        if args.id.startswith('reward-'):
+            state, item = lookup(args, root / args.id)
+        else:
+            state = live(args, '--change', args.id)
+            item = state['changes'][0]
         if item['State'] == 'Cancelled':
             print('already cancelled', args.id)
             return
         if item['State'] not in ('Queued', 'Scheduled'):
             raise ValueError('only queued or scheduled changes can be cancelled')
-        command = ['propose', 'cancel', '--change', args.id]
+        command = (['propose', 'cancel-reward', '--nonce', args.id[7:]] if args.id.startswith('reward-')
+                   else ['propose', 'cancel', '--change', args.id])
         path = root / str(args.id) / 'cancel'
         plan = dict(kind='cancel', values=[args.id])
         print(item['Description'], item['State'], '-> Cancelled')
@@ -321,7 +360,7 @@ def work(args, state, root):
         return
     if not rotation and not cancel:
         for folder in root.iterdir():
-            if folder.name.isdecimal() and (folder / 'plan.json').exists():
+            if change_id(folder.name) and (folder / 'plan.json').exists():
                 if read(folder / 'plan.json') == plan and (folder / 'approved').exists():
                     existing = read(folder / 'proposal.json')
                     verify_proposal(args, existing)
@@ -343,8 +382,8 @@ def work(args, state, root):
         write(path / 'preview.txt', preview)
     p = read(proposal)
     verify_proposal(args, p)
-    if not rotation and not cancel and not path.name.isdecimal():
-        target = root / str(p['predictedChangeId'])
+    if not rotation and not cancel and not change_id(path.name):
+        target = root / ('reward-' + str(p['reward']['Nonce']) if p.get('reward') else str(p['predictedChangeId']))
         if target.exists():
             raise ValueError('change directory already exists')
         path.rename(target)
@@ -387,16 +426,19 @@ def work(args, state, root):
                 return
             time.sleep(15)
     elif cancel:
-        if live(args, '--change', args.id)['changes'][0]['State'] != 'Cancelled':
+        if lookup(args, path.parent)[1]['State'] != 'Cancelled':
             raise ValueError('cancellation not confirmed')
         print('cancelled', args.id)
     else:
-        state = live(args, '--change', path.name, '--proposal', path / 'proposal.json')
-        item = state['changes'][0]
+        state, item = lookup(args, path)
         if not item['MatchesProposal']:
             raise ValueError('queued change differs from the proposal')
         print('change', path.name, item['State'])
         wait_delay(state, item['NotBeforeProgress'], item['NotBeforeTime'])
+
+
+def change_id(text):
+    return re.fullmatch(r'(?:reward-)?[1-9][0-9]*', text)
 
 
 def main():
@@ -405,6 +447,7 @@ def main():
     parser.add_argument('--dir', dest='directory', type=Path)
     parser.add_argument('--rpc')
     parser.add_argument('--manifest', type=Path)
+    parser.add_argument('--deployment', type=Path)
     parser.add_argument('--chain-id', type=int)
     parser.add_argument('--registry')
     parser.add_argument('--multisig')
@@ -418,12 +461,12 @@ def main():
         if name != 'finish':
             cmd.add_argument('--dry-run', action='store_true')
         if name in ('finish', 'cancel'):
-            cmd.add_argument('id', type=int, nargs='?' if name == 'finish' else None)
+            cmd.add_argument('id', nargs='?' if name == 'finish' else None)
         if name == 'replace-signers':
             cmd.add_argument('new', type=Path)
         if name == 'change':
             kinds = cmd.add_subparsers(dest='kind', required=True)
-            for kind, fields in [('committee-limits', ('n-min', 'n-target', 'n-max')),
+            for kind, fields in [('reward-rate', ('rate',)), ('committee-limits', ('n-min', 'n-target', 'n-max')),
                                  ('fee-params', ('base-fee-floor', 'change-denominator', 'fee-collector')),
                                  ('force-remove', ('id',)),
                                  ('schedule-activation', ('rule', 'release-digest', 'root-epoch'))]:
@@ -431,7 +474,7 @@ def main():
                 entry.add_argument('--dry-run', action='store_true', default=argparse.SUPPRESS)
                 for field in fields:
                     entry.add_argument('--' + field, required=True,
-                        type=str if field in ('fee-collector', 'rule', 'release-digest') else int)
+                        type=str if field in ('fee-collector', 'rule', 'release-digest', 'rate') else int)
                 if kind == 'schedule-activation':
                     entry.add_argument('--not-before-in', default='2h')
     args = parser.parse_args()
@@ -439,6 +482,11 @@ def main():
         return init(args.directory)
     if not args.rpc:
         parser.error('--rpc is required')
+    if args.command in ('finish', 'cancel') and args.id is not None and not change_id(args.id):
+        parser.error('expected a change number or reward-N')
+    if args.command == 'change' and args.kind == 'reward-rate':
+        if not re.fullmatch(r'[0-9]+(\.[0-9]{1,18})?', args.rate) or Decimal(args.rate) > 10:
+            parser.error('expected 0 to 10 UCT per 1,000 progress, at most 18 decimal places')
     args.pins = pin(args)
     state = live(args)
     if args.command == 'show':
@@ -452,9 +500,9 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.command == 'finish':
             paths = [root / str(args.id)] if args.id is not None else [
-                p for p in root.iterdir() if p.name.isdecimal() and (p / 'approved').exists()
+                p for p in root.iterdir() if change_id(p.name) and (p / 'approved').exists()
                 and not (p / 'verified').exists()]
-            for path in sorted(paths, key=lambda p: int(p.name)):
+            for path in sorted(paths, key=lambda p: int(p.name.removeprefix('reward-'))):
                 finish(args, path)
         else:
             work(args, live(args), root)

@@ -129,6 +129,37 @@ class Foundation(unittest.TestCase):
                 foundation.work(args, state, self.root)
             prompt.assert_not_called()
 
+    def test_reward_bound_before_rpc(self):
+        argv = ['foundation.py', '--rpc', 'http://127.0.0.1:1234', 'change', 'reward-rate',
+                '--rate', '10.000000000000000001']
+        with patch('sys.argv', argv), patch.object(foundation, 'run') as run, \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            foundation.main()
+        run.assert_not_called()
+
+    def test_reward_finish_waits_for_election(self):
+        path = self.root / 'reward-2'
+        path.mkdir()
+        args = SimpleNamespace(once=True, chain_id=3, registry=self.addresses[0], multisig=self.addresses[1], pins=[])
+        proposal = dict(chainId=3, registry=args.registry, multisig=args.multisig, reward=dict(Nonce=2))
+        foundation.write(path / 'proposal.json', json.dumps(proposal))
+        foundation.write(path / 'plan.json', '{}')
+        foundation.write(path / 'approved', 'approved')
+        state = dict(reward=dict(Rate=10**18, Pending=dict(Progress=8, Time=9)), config=dict(KnownRootEpoch=3))
+        with patch.object(foundation, 'live', return_value=state), patch.object(foundation, 'run') as run, \
+                patch.object(foundation, 'sender', return_value=self.home/'signer-1.key'), \
+                patch.object(foundation, 'wait_delay', side_effect=[False, True]), contextlib.redirect_stdout(io.StringIO()):
+            for status in ('Queued', 'Queued', 'Scheduled'):
+                state['rewardStatus'] = status
+                foundation.finish(args, path)
+                self.assertFalse((path / 'verified').exists())
+            run.assert_called_once_with('execute', '--reward', path/'proposal.json', '--sender-key',
+                                        self.home/'signer-1.key')
+            state['rewardStatus'] = 'Active'
+            state['reward']['Rate'] = 2 * 10**18
+            foundation.finish(args, path)
+            self.assertEqual((path / 'verified').read_text(), 'Active\n')
+
     def test_rate_limit_and_diagnostic_privacy(self):
         error = subprocess.CompletedProcess([], 1, 'private diagnostic', 'HTTP 429 private diagnostic')
         success = subprocess.CompletedProcess([], 0, 'ok', '')

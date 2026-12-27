@@ -65,23 +65,34 @@ func listGovernanceJSON(cmd *cobra.Command, gc *govChain, only uint64, proposal 
 	}
 	var kind uint8
 	var payload []byte
-	if proposal != "" {
-		var p govProposal
-		if err := readJSON(proposal, &p); err != nil {
-			return err
-		}
-		cp, err := p.check()
+	var reward *rewardState
+	var rewardStatus string
+	if gc.deployment != "" {
+		reward, err = gc.rewards(ctx)
 		if err != nil {
 			return err
 		}
-		if err := gc.checkProposalDomain(cp); err != nil {
+	}
+	if proposal != "" {
+		cp, err := gc.readProposal(proposal)
+		if err != nil {
 			return err
 		}
-		call, err := vrclient.DecodeCall(cp.data)
-		if err != nil || call.Method != "queue" {
-			return fmt.Errorf("%w: expected a queue proposal", ErrGovernance)
+		if cp.p.Reward != nil {
+			if reward == nil {
+				return fmt.Errorf("reward proposal requires --deployment")
+			}
+			rewardStatus, err = reward.check(cp, false)
+			if err != nil {
+				return err
+			}
+		} else {
+			call, err := vrclient.DecodeCall(cp.data)
+			if err != nil || call.Method != "queue" {
+				return fmt.Errorf("%w: expected a queue proposal", ErrGovernance)
+			}
+			kind, payload = call.Args[0].Value.(uint8), call.Args[1].Value.([]byte)
 		}
-		kind, payload = call.Args[0].Value.(uint8), call.Args[1].Value.([]byte)
 	}
 	changes := []governanceChange{}
 	wanted := []uint64{only}
@@ -110,6 +121,18 @@ func listGovernanceJSON(cmd *cobra.Command, gc *govChain, only uint64, proposal 
 		"chainId": gc.chainID.Uint64(), "registry": vr.Registry, "block": vr.Block,
 		"config": gc.cfg, "clock": clock, "nonce": nonce, "signers": signers,
 		"nextSigners": next, "signerProgress": progress, "signerTime": ucTime,
-		"committee": ids, "activations": activations, "changes": changes,
+		"committee": ids, "activations": activations, "changes": changes, "reward": reward, "rewardStatus": rewardStatus,
 	})
+}
+
+func (gc *govChain) readProposal(path string) (*checkedProposal, error) {
+	var p govProposal
+	if err := readJSON(path, &p); err != nil {
+		return nil, err
+	}
+	cp, err := p.check()
+	if err != nil {
+		return nil, err
+	}
+	return cp, gc.checkProposalDomain(cp)
 }
