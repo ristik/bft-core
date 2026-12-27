@@ -140,7 +140,7 @@ jobs:
       - name: Test the bridge checks before starting the generation
         run: |
           python3 -m unittest discover -s deploy/testnet -p test_bridge_rest.py -v
-          node --experimental-strip-types --test deploy/testnet/bridge/nb2/wuct-books.test.ts
+          node --experimental-strip-types --test deploy/testnet/bridge/nb2/wuct-books.test.ts deploy/testnet/bridge/nb2/seal_load.test.ts
       - name: Share the verified node bundle and the bridge tools with both runners
         run: |
           mkdir -p "$RUNNER_TEMP/bridge-build"
