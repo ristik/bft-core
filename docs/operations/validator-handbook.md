@@ -159,10 +159,9 @@ curl -sS --max-time 5 -H 'Content-Type: application/json' \
   http://127.0.0.1:29352/api/v1/checkpoint-duty
 ```
 
-On the governed rehearsal, this returned 503 until the first handoff. Keep the
-authority running and report the epoch and response to the network operator.
-The same volume became ready after the handoff. A healthy election with no
-change can leave the root epoch unchanged.
+A pending validator that has caught up gets 200, also before the network's first
+handoff. If it stays at 503 while the tip advances, keep the authority running and
+report the epoch and response to the network operator.
 
 Check `member`, `seat` and `rootEpoch` against the activated committee. Watch `certifiedTip` advance and look for `lastSignedUC` as evidence of a verified certificate signed by this node. Registration alone does not grant voting rights.
 
