@@ -24,8 +24,18 @@ def write(path, data):
 
 
 def run(*args):
-    result = subprocess.run(['ubft', 'governance', *map(str, args)], capture_output=True,
-                            text=True, timeout=180, stdin=subprocess.DEVNULL)
+    # Rate limiting can interrupt a burst of pinned reads. Only retry
+    # operations that cannot send a transaction or replace an existing file.
+    retryable = args[0] in ('list', 'sign', 'aggregate', 'propose') or args[:2] in (
+        ('signers', 'propose'), ('signers', 'approve'))
+    for attempt in range(4):
+        result = subprocess.run(['ubft', 'governance', *map(str, args)], capture_output=True,
+                                text=True, timeout=180, stdin=subprocess.DEVNULL)
+        if not result.returncode or not retryable or '429' not in result.stderr or attempt == 3:
+            break
+        if '--out' in args and Path(args[args.index('--out') + 1]).exists():
+            break
+        time.sleep(2 ** attempt)
     if result.returncode:
         # Never forward a key command's diagnostics.
         if args[0] == 'init-signer':

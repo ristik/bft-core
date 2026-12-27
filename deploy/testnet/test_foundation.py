@@ -2,7 +2,7 @@
 import contextlib
 import io
 import json
-import os
+import subprocess
 from pathlib import Path
 import tempfile
 import unittest
@@ -51,6 +51,18 @@ class Foundation(unittest.TestCase):
         state = dict(clock=dict(Progress=40, UcTime=80))
         self.assertEqual(foundation.remaining(state, 40, 81), (0, 1))
         self.assertEqual(foundation.remaining(state, 41, 80), (1, 0))
+
+    def test_rate_limit_and_diagnostic_privacy(self):
+        error = subprocess.CompletedProcess([], 1, 'private diagnostic', 'HTTP 429 private diagnostic')
+        success = subprocess.CompletedProcess([], 0, 'ok', '')
+        with patch.object(foundation.subprocess, 'run', side_effect=[error, success, error]) as call, \
+                patch.object(foundation.time, 'sleep'):
+            self.assertEqual(foundation.run('list'), 'ok')
+            with self.assertRaises(ValueError) as failure:
+                foundation.run('execute', '--sender-key', self.home / 'signer-1.key')
+            self.assertNotIn('private diagnostic', str(failure.exception))
+            self.assertEqual(call.call_count, 3)
+            self.assertNotIn('private diagnostic', str(call.call_args_list))
 
     def test_approval_restarts(self):
         args = type('Args', (), dict(chain_id=3, registry=self.addresses[0], directory=self.home,
