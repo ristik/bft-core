@@ -3427,7 +3427,8 @@ class NB2Release(unittest.TestCase):
             self.assertFalse(m.b1_admission.valid_bounds({**bounds, 'settlementRetries': True}, False))
             wuct_bounds = {**bounds, 'assetClass': 'erc20-exact', 'advanceBatch': 3}
             self.assertTrue(m.b1_admission.valid_bounds(wuct_bounds, True))
-            for change in ({'ordinaryAttempts': 2}, {'advanceBatch': 4}, {'maxRunCalls': 605}):
+            self.assertTrue(m.b1_admission.valid_bounds({**wuct_bounds, 'advanceBatch': 64}, True))
+            for change in ({'ordinaryAttempts': 2}, {'advanceBatch': 2}, {'advanceBatch': 65}, {'maxRunCalls': 605}):
                 self.assertFalse(m.b1_admission.valid_bounds({**wuct_bounds, **change}, True))
             for bad_release in ({**provisional, 'realValueAuthorized': True}, {**provisional, 'fundingQualified': 0}):
                 with self.assertRaisesRegex(SystemExit, 'funding-disabled v2'):

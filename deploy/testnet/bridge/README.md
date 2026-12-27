@@ -124,10 +124,16 @@ SHA-256 and a distinct output path. The current generation can publish this
 profile if its finalized factory, execution and receipt pins match. This profile
 allows one ordinary return for a mint and burn with no sealed gaps and at most
 56,000 evidence bytes. The recovery schedule still covers 256 future seals.
-Keep both
-profile files available with their digests. A wallet opened under the original
-profile can finish its saved returns with a wallet release that supports both
-planners. Open a separate wallet against the new profile to use its batch quotes.
+For wider histories, use `issuer-calibration-wide-v1.json` in the same command,
+with its own reviewed SHA-256 and a distinct output path. Use a wallet that
+supports planner `46c9f924cf0b133ae230dbcccfd5380e7152ddb4` before selecting
+this profile. It adds eight- and nine-operation Runs with full map openings,
+Advances through 64 segments and settlement tails through 63. It retains the
+ordinary return and all earlier Run quotes. The smoke driver uses the previous
+batch profile until the package pins a compatible wallet.
+
+Keep the earlier profiles available with their digests for saved returns.
+Open a separate wallet against the new profile to use its quotes.
 
 Use `scripts/nb2-t7/check-qualification.py --admission-release ... --admission-identity ... --admission-block-profile ...`
 to attach the envelope to a matching campaign generation. Supply the original

@@ -281,6 +281,9 @@ def disposable_recovery():
                 'operations': operations, 'pages': pages, 'gaps': gaps, 'receiptBytes': 65536,
                 'openingBytes': opening}, 'execution': execution}
     ranges = [range_of('run', n, 32, 0, 131072) for n in range(1, 17)]
+    # Dense maps have two full openings per transfer. Keep the T7 execution
+    # allowance and the same wire cap, including for a wide child at eight.
+    ranges += [range_of('run', 8, 17, 0, 131856), range_of('run', 16, 16, 0, 263712)]
     ranges += [range_of('advanceGaps', 0, 0, n, 0) for n in range(1, 129)]
     ranges += [range_of('redeemRecovered', 0, 0, n, 0) for n in range(129)]
     ordinary = [{'maxEvidenceBytes': 65536, 'maxOperations': 16, 'maxGaps': '128', 'execution': execution}]

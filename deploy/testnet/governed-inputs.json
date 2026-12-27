@@ -18,6 +18,7 @@
     "deploy/testnet/bridge/nb2/execution-tip.json": "5e7173550263d3a08fcdf2b0e9b8a7d5d8ad75ffc38aace7dbc6ca00736731d6",
     "deploy/testnet/bridge/nb2/issuer-calibration-batches-v1.json": "5ee3dfa38e21d9b812e904e8181e555814b13f9b5323db6fe214d048bd086eba",
     "deploy/testnet/bridge/nb2/issuer-calibration-v1.json": "40b65d885d56dab23a8520d2d0b8a3ebd0b04ae8f106599e300e40691efc6c05",
+    "deploy/testnet/bridge/nb2/issuer-calibration-wide-v1.json": "3d453574429cefab7744216fb66eb7b53017f498aacd1c50d3291c4ddf176da8",
     "deploy/testnet/bridge/nb2/primitive-vectors-tip.json": "6306522791a97bc8e586bdbf65023b86cbc6883b75fe283d51634c790dbcaea5",
     "deploy/testnet/bridge/nb2/registry-layout-tip.json": "fcc314a2ddcc80b352c79ef9f1bd0ff1e5a89977acee5d2b6096df8c33f57f94",
     "deploy/testnet/bridge/nb2/rsmt-member-v1-tip.json": "f00025519904603cb671c28efa0c2ffa64541029e1816c06c41bd3be7dd5ba1f",
