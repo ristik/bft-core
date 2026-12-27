@@ -40,6 +40,23 @@ class OutageEvidence(unittest.TestCase):
             with self.assertRaises(ValueError):
                 stage.check_blocks(blocks, before, 3)
 
+    def test_the_record_trigger_raises_a_light_seat_and_accounts_for_the_value(self):
+        r = Mock()
+        r.members.return_value = [1, 2]
+        plan = dict(pos=dict(bondUnit='10'), identities=[dict(rootNodeID='a', principal='200'),
+                                                         dict(rootNodeID='b', principal='100')])
+        with patch.object(stage.vr_recover, 'genesis_identity', side_effect=[(1, None, 'a', None),
+                                                                            (2, None, 'b', None)]), \
+                patch.object(stage.vr_recover, 'Recovery') as recovery, \
+                patch.object(stage.vr_recover, 'authority_dir'):
+            rec = recovery.return_value
+            rec.cli.return_value.stdout = 'sent: 0x1234'
+            rec.status.return_value = {'stake': {'live': '110'}}
+            self.assertEqual(stage.stage_record(r, plan), 310)
+            self.assertEqual(rec.cli.call_args.args[0], 2)
+            self.assertEqual(rec.cli.call_args.args[-4:], ('--amount', '10', '--expected-principal', '100'))
+            self.assertTrue(r.wait.call_args.args[1]())
+
     def test_outage_keeps_roots_live_for_full_window_and_restarts_on_error(self):
         r = Mock(n=5)
         roots = Mock(side_effect=[[(10, 4)] * 5, [(19, 5)] * 5, [(20, 6)] * 5, [(21, 8)] * 5])

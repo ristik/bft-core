@@ -7,6 +7,7 @@ import governed_rehearsal
 import handoff_ops
 import operator_rpc
 import vr_genesis
+import vr_recover
 from vr_contracts import SEAL_REGISTRY, VR_REGISTRY
 
 from vr_exactk import decode_record, word_hex, words
@@ -167,7 +168,7 @@ def books(r, block, deployment, recipient):
     return {key: int(value, 16) for key, value in rows[0].items()}
 
 
-def snapshot(r, deployment, recipient, root, before, minimum, new_records=False):
+def snapshot(r, deployment, recipient, root, before, minimum, bonds, new_records=False):
     def converged():
         rounds = probe(r, 'root', root)
         tips = probe(r, 'tip', root)
@@ -181,6 +182,8 @@ def snapshot(r, deployment, recipient, root, before, minimum, new_records=False)
         count = state['count']
         r.say(f'  height {height}, root targets {[row[2] for row in rounds]}, count {count}, '
               f'VR/custody/pool {state["registry"]}/{state["custody"]}/{state["pool"]}')
+        if state['balance'] != bonds:
+            return
         if new_records and count <= len(before['records']):
             return
         if any(row[2] != count for row in rounds) or any(
@@ -204,6 +207,24 @@ def snapshot(r, deployment, recipient, root, before, minimum, new_records=False)
     return dict(rounds=rounds, tips=tips, height=height, records=records, blocks=blocks[0], state=state)
 
 
+def stage_record(r, plan):
+    """An unchanged routine election can produce no record. Raise a light seat by one vote unit."""
+    stakes = {row['rootNodeID']: int(row['principal']) for row in plan['identities']}
+    roots = {i: vr_recover.genesis_identity(r.gen, i)[2] for i in r.members()}
+    member = min(roots, key=lambda i: stakes[roots[i]])
+    old = stakes[roots[member]]
+    unit = int(plan['pos']['bondUnit'])
+    rec = vr_recover.Recovery(r, member)
+    home = rec.home(member, 'outage-operator')
+    auth = vr_recover.authority_dir(r.gen, rec.compose, member)
+    sent = rec.cli(member, home, 'validator', 'top-up', '--amount', str(unit),
+                   '--expected-principal', str(old), mounts=[(auth, '/home/authority:ro')])
+    r.expect('sent: 0x' in sent.stdout, f'validator {member} submitted a one-unit top-up')
+    r.wait('the top-up is live before the outage',
+           lambda: rec.status(member, home, auth, sample='0s')['stake']['live'] == str(old + unit), 120)
+    return sum(stakes.values()) + unit
+
+
 def run(r):
     governed_rehearsal.require_profile(r, governed_rehearsal.RAISE_CADENCE)
     plan = vr_genesis.genesis_plan(r.gen)
@@ -212,6 +233,7 @@ def run(r):
                and q['caughtUp'] else None, 180)
     r.expect(len(set(weights)) > 1 and weights == sorted(s['weight'] for s in q['seats']),
              'the installed weights match the unequal genesis', str(weights))
+    bonds = stage_record(r, plan)
     deployment = json.loads((r.gen / 'network/deployment.json').read_text())
     root, _ = operator_rpc.common_urls(handoff_ops.load_compose(r.gen))
     recipient = '0x' + '22' * 20
@@ -222,7 +244,8 @@ def run(r):
     previous = dict(records=[], blocks=[])
     for name, services, roots in cases:
         r.say(f'== {name}')
-        before = snapshot(r, deployment, recipient, root, previous, len(previous['blocks']) + 1)
+        before = snapshot(r, deployment, recipient, root, previous, len(previous['blocks']) + 1, bonds)
+        r.expect(before['state']['balance'] == bonds, 'custody holds the genesis bonds and the top-up')
         path = r.evidence / f'outage-{name}.json'
         evidence = dict(weights=weights, services=services, before=before)
         path.write_text(json.dumps(evidence, indent=2))
@@ -244,15 +267,24 @@ def run(r):
         path.write_text(json.dumps(evidence, indent=2))
         receipt = r.funder_send(recipient, 1)
         paid = int(receipt['blockNumber'], 16)
-        after = snapshot(r, deployment, recipient, root, before, max(paid, tip['height']),
+        after = snapshot(r, deployment, recipient, root, before, max(paid, tip['height']), bonds,
                          new_records=name == 'all-shards')
+        if name == 'all-shards':
+            def acknowledged():
+                status = governed_rehearsal.quality(r)
+                if status['rootEpoch'] > q['rootEpoch'] and status['acknowledged'] and status['caughtUp']:
+                    return status
+
+            successor = r.wait('the election generated an acknowledged successor after the outage',
+                               acknowledged, 120)
+            evidence['successorEpoch'] = successor['rootEpoch']
         checks = probe(r, 'calls', {'receipt': ('eth_getTransactionReceipt', [receipt['transactionHash']])})
         r.expect(paid > cutoff and all(row['receipt'] == receipt for row in checks)
                  and after['state']['recipient'] == before['state']['recipient'] + 1,
                  'all validators certified the new paid transfer', receipt['transactionHash'])
         r.expect(after['state']['funding'] == int(plan['pos']['rewardFunding'])
-                 and after['state']['balance'] == sum(int(i['principal']) for i in plan['identities']),
-                 'the books reconcile with the genesis funding and bonds')
+                 and after['state']['balance'] == bonds,
+                 'the books reconcile with genesis funding, bonds and the top-up')
         for key in ('funding', 'balance'):
             r.expect(before['state'][key] == after['state'][key], f'{key} conserved through {name}')
         evidence.update(after=after, transaction=receipt['transactionHash'])
