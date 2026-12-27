@@ -105,6 +105,16 @@ func TestStatusShowsCountedMembers(t *testing.T) {
 	require.NotContains(t, text(), "counted members")
 }
 
+func TestStatusShowsElectionMarks(t *testing.T) {
+	offer := &vrclient.QualityOfferStatus{ID: 2, Generation: 1, ExitPending: true, ExitWaited: true, SilentMarked: true}
+	r := &validatorStatusReport{Quality: &vrclient.QualityOverview{IdentityOffer: offer}}
+	var out strings.Builder
+	r.text(&out)
+	require.Contains(t, out.String(), "marked dead at this member’s last complete election measurement")
+	require.Contains(t, out.String(), "exit wait complete. Eligible without a replacement in Routine")
+	require.Contains(t, out.String(), "Scheduled removals and exclusions take priority")
+}
+
 var pauseElectionAddress = ethcommon.HexToAddress("0xe1ec")
 
 // pausedFixture is a governed registry; set makes attempt its latest election, which paused. The endpoint serves no logs.

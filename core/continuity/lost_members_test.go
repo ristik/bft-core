@@ -9,7 +9,8 @@ import (
 )
 
 // Rows are shared with test/p85/fixtures/lost-members.json. Departures
-// come from the end of the roster, and only the first member raises.
+// come from the end of the roster, and only the first member raises. Service is 0 for healthy,
+// 1 for silent and 2 for poor without silence.
 func TestLostMembers(t *testing.T) {
 	data, err := os.ReadFile("testdata/lost-members.json")
 	require.NoError(t, err)
@@ -17,7 +18,7 @@ func TestLostMembers(t *testing.T) {
 	require.NoError(t, json.Unmarshal(data, &cases))
 	require.NotEmpty(t, cases.Rows)
 	for i, row := range cases.Rows {
-		n, large, mode, reason, count, proof, silent, raise, expected := row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7], row[8]
+		n, large, mode, reason, count, proof, service, raise, expected := row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7], row[8]
 		old := make([]Member, n)
 		d := Decision{Authority: ServicePoS, Mode: Mode(mode), Reasons: make([]Departure, n)}
 		for j := range old {
@@ -32,10 +33,10 @@ func TestLostMembers(t *testing.T) {
 				if proof != 0 {
 					d.DoubleSigned |= bit
 				}
-				if silent != 0 {
+				if service == 1 {
 					d.Classes.Silent |= bit
 				}
-				if silent != 0 || reason == int(PoorService) || proof != 0 {
+				if service != 0 || reason == int(PoorService) || proof != 0 {
 					d.Classes.Poor |= bit
 					d.Classes.PoorEVM |= bit
 					continue
@@ -53,6 +54,28 @@ func TestLostMembers(t *testing.T) {
 		err := CheckGoverned(old, next, d)
 		require.Equal(t, expected == 1, err == nil, "row %d %v: %v", i, row, err)
 	}
+}
+
+func TestKeyChangeKeepsAllowance(t *testing.T) {
+	weights := []uint64{14, 13, 10, 17, 11, 10, 10}
+	old := make([]Member, len(weights))
+	for i, w := range weights {
+		old[i].ID[31] = byte(i + 1)
+		old[i].Weight = w
+	}
+	next := append([]Member(nil), old...)
+	next[0].RootNodeID = "new"
+	next[0].Weight = 10
+	d := Decision{
+		Authority: ServicePoS, Mode: Routine,
+		Classes: Classes{Healthy: 126, Poor: 1, PoorEVM: 1, Silent: 1},
+		Reasons: []Departure{AuthorizedRebinding, 0, 0, 0, 0, 0, 0},
+	}
+	// The surviving 13 and 11 fit the old allowance of 24.
+	// Their sum exceeds the new allowance of 23.
+	require.ErrorContains(t, CheckGoverned(old, next, d), "surviving group")
+	next[0].Weight = 15
+	require.NoError(t, CheckGoverned(old, next, d))
 }
 
 func FuzzLostMemberGroups(f *testing.F) {

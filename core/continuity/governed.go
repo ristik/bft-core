@@ -230,8 +230,8 @@ func CheckGoverned(old, next []Member, decision Decision) error {
 		// The contract authenticates a second consecutive silent measurement
 		// in Routine and the wait for a replacement on a requested exit.
 		// The certified result exposes reasons, silence and proof only.
-		if reason == VoluntaryExit || (reason == PoorService && c.Silent&bit != 0) ||
-			(reason == EvidenceExclusion && decision.DoubleSigned&bit != 0) {
+		if !exists && (reason == VoluntaryExit || c.Silent&bit != 0 ||
+			(reason == EvidenceExclusion && decision.DoubleSigned&bit != 0)) {
 			lost += o.Weight
 		}
 		rebind = rebind || exists
@@ -255,7 +255,7 @@ func CheckGoverned(old, next []Member, decision Decision) error {
 			}
 			swap = true
 		}
-		if (reason == VoluntaryExit && c.Poor&bit != 0) || (service && reason == HigherBid && c.Healthy&bit == 0) || otherPoor > 1 {
+		if (service && reason == HigherBid && c.Healthy&bit == 0) || otherPoor > 1 {
 			return fmt.Errorf("%w: departure reason", ErrGoverned)
 		}
 		if decision.Mode == EmergencyRepair && (c.Silent&bit == 0 || reason > PoorService) {

@@ -10,8 +10,8 @@ import subprocess
 import sys
 import types
 
-MODEL = "1b003bee6e4cebcae285c5eb6b03753ef87c50c9"
-SHA = "1904d9a2aeb0960f0f721473ea42af20e54d36bd6056d9e80a403ebad73fd026"
+MODEL = "d15f8456ec5e105ceabff38d4dd43053078bddf6"
+SHA = "56292869c1e0d02d71355e1e96f9420d140eaea54bfef3e3923ad595afd13e85"
 SHARED = "15fb75af17f59215acd8f78d987dfa3ab29195fd"
 HERE = Path(__file__).resolve().parent
 raw = subprocess.check_output(["git", "-C", str(HERE), "show",
@@ -29,7 +29,7 @@ def vectors():
         for trial in range(24):
             maximum = 16 if trial % 4 else max(4, size - 1)
             minimum = 4 if trial % 4 else min(maximum, size + 1)
-            p = dataclasses.replace(model.Parameters(), minimum=minimum, maximum=maximum)
+            p = dataclasses.replace(model.Parameters(max_voting_stake=2**64-1), minimum=minimum, maximum=maximum)
             scale = (1, 1000, 1000000000)[trial % 3]
             units = tuple((1 + rng.randrange(1, 21)) * scale for _ in range(size))
             if trial % 3 == 0:
@@ -65,7 +65,10 @@ def vectors():
                 if reasons[i] != 7 and old[i].identity in poor:
                     reasons[i] = 4
                     departure = old[i].identity
-            expected = not model.limits(old, next_, classes, mode, p, service_departure=departure)
+            expected = not model.limits(old, next_, classes, mode, p, service_departure=departure, lost=classes.silent)
+            def distance(n):
+                return max(minimum - n, n - maximum, 0)
+            expected &= distance(len(next_)) == 0 or distance(len(next_)) < distance(len(old))
             def seats(roster):
                 raw, vote = model.effective(tuple(s.principal for s in roster), p)
                 return [[s.identity, s.binding, str(s.principal), str(raw[i]), str(vote[i])] for i, s in enumerate(roster)]
@@ -87,7 +90,7 @@ def vectors():
             poor = silent
             healthy = frozenset(s.identity for s in old) - poor
             classes = model.Classes(healthy, poor, silent, frozenset(), {i:1 for i in poor})
-            expected = not model.limits(old, nxt, classes, mode)
+            expected = not model.limits(old, nxt, classes, mode, lost=silent)
             assert expected
             def mask(ids):
                 return sum(1 << i for i,s in enumerate(old) if s.identity in ids)

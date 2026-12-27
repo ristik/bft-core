@@ -430,7 +430,8 @@ def select(old: tuple[Seat, ...], classes: Classes, offers: tuple[Offer, ...],
     scheduled_ids = {i for _, _, i in scheduled}
     exit_ids = {i for _, i in exits}
     dead = classes.silent if m == Mode.REPAIR else classes.silent & marked_dead
-    lost = (dead | (exit_ids & waited - classes.poor)) - scheduled_ids - barred
+    mature = (exit_ids & waited) - scheduled_ids - barred if m == Mode.ROUTINE else set()
+    lost = dead | mature
 
     slots = {s.identity: i for i, s in enumerate(old)}
     pending = {s.identity for s in rebindings}
@@ -551,18 +552,18 @@ def select(old: tuple[Seat, ...], classes: Classes, offers: tuple[Offer, ...],
     if m == Mode.ROUTINE:
         for _, _, i in sorted(scheduled):
             depart(i, "governance")
-    for i in sorted(classes.silent - required, key=lambda i: (-previous[i].weight, i)):
+    for i in sorted(classes.silent - required - mature, key=lambda i: (-previous[i].weight, i)):
         depart(i, "service")
     if m == Mode.ROUTINE:
         accepted = 0
-        for i in sorted(classes.poor - classes.silent - required,
+        for i in sorted(classes.poor - classes.silent - required - mature,
                         key=lambda i: (-classes.poor_duties[i], i)):
             if accepted >= p.non_silent_removals:
                 break
             if depart(i, "service"):
                 accepted += 1
         for _, i in sorted(exits):
-            if i not in classes.poor | required:
+            if i not in required and (i not in classes.poor or i in mature):
                 depart(i, "exit")
         for seat in sorted(rebindings, key=lambda x: x.identity):
             i = seat.identity
