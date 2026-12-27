@@ -152,6 +152,7 @@ jobs:
           name: bridge-build
           path: ${{ runner.temp }}/bridge-build
           compression-level: 0
+          retention-days: 1
 
   preflight:
     needs: build
