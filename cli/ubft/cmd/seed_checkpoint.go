@@ -171,7 +171,7 @@ func (p checkpointFetchPolicy) checkPinConfirmation(entry *types.RootTrustBaseV2
 
 func seedPublishCmd() *cobra.Command {
 	var pf seedPinFlags
-	var trustBase, bundleURL, bundleFile, archiveDir, ethRPC, chain, datadir, ureth, out, configID string
+	var trustBase, bundleURL, bundleFile, archiveDir, activationDir, ethRPC, chain, datadir, ureth, out, configID string
 	var lag uint64
 	var keep int
 	var maxBytes int64
@@ -202,7 +202,7 @@ func seedPublishCmd() *cobra.Command {
 			ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
 			once := func(ctx context.Context) error {
-				in := seed.ExportInput{GenesisID: pins.GenesisID, ArchiveDir: archiveDir, Now: time.Now()}
+				in := seed.ExportInput{GenesisID: pins.GenesisID, ArchiveDir: archiveDir, ActivationDir: activationDir, Now: time.Now()}
 				if bundleFile != "" {
 					in.UTBBundle, err = seed.ReadFileBounded(bundleFile, seed.MaxUTBBytes)
 				} else {
@@ -258,6 +258,7 @@ func seedPublishCmd() *cobra.Command {
 	f.StringVar(&bundleURL, "bundle-url", "", "root's read-only UTB bundle listener")
 	f.StringVar(&bundleFile, "utb-bundle", "", "locally maintained signed UTB bundle file in place of --bundle-url")
 	f.StringVar(&archiveDir, "archive", "", "full-history shard replica's archive directory")
+	f.StringVar(&activationDir, "activation-dir", "", "directory of Q3 journal exports named activation-N.cbor (default: read bundles from the shard archive)")
 	f.StringVar(&ethRPC, "eth-rpc", "", "replica execution client's RPC URL")
 	f.StringVar(&chain, "chain", "", "replica execution chain configuration")
 	f.StringVar(&datadir, "datadir", "", "replica execution datadir")

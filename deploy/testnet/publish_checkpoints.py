@@ -40,6 +40,7 @@ def main(argv=None):
     parser.add_argument('--release', type=Path, required=True, help='served release directory')
     parser.add_argument('--release-sha256', required=True, help='independently obtained SHA-256 of SHA256SUMS')
     parser.add_argument('--archive', required=True, help='full-history shard archive of the replica')
+    parser.add_argument('--activation-dir', help='Q3 journal exports named activation-N.cbor')
     parser.add_argument('--eth-rpc', required=True, help='execution RPC of the same replica')
     parser.add_argument('--datadir', required=True, help='execution datadir of the same replica')
     history = parser.add_mutually_exclusive_group(required=True)
@@ -66,6 +67,8 @@ def main(argv=None):
             '--ureth', args.ureth, '--out', str(release / 'checkpoints'),
             '--max-checkpoint-bytes', str(args.max_checkpoint_bytes),
         ]
+        if args.activation_dir:
+            command.extend(['--activation-dir', args.activation_dir])
         if args.watch:
             command.append('--watch')
         os.execvp(command[0], command)

@@ -164,6 +164,9 @@ func buildPublishEvidence(ctx context.Context, in ExportInput, opt CheckpointOpt
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
+			if in.ActivationDir != "" {
+				return archivedActivation(in.ActivationDir)(epoch)
+			}
 			raw, err := store.GetBundle(archive.BundleRequest{Context: tip.Request.Context, Epoch: epoch})
 			if err != nil {
 				return nil, fmt.Errorf("reading activation bundle for epoch %d from the replica archive: %w", epoch, err)

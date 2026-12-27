@@ -34,6 +34,8 @@ type ExportInput struct {
 	// every block from 1 to its newest certified one; that of a node that started from a certified base does not, and is also marked as such
 	// (archive.PartialHistory).
 	ArchiveDir string
+	// ActivationDir supplies Q3 journal exports when the shard archive holds only execution records.
+	ActivationDir string
 	// StatusJSON, when set, is the shard node's /api/v1/operator/status answer: its frontier pins go into the manifest.
 	StatusJSON []byte
 	// Ureth, when set, is asked about the archive tip's block (its number and hash): it returns the execution client's reference, or refuses when

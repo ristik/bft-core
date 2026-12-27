@@ -186,9 +186,12 @@ For a testnet release, use the opt-in launcher from the source checkout. Give th
 python3 deploy/testnet/publish_checkpoints.py \
   --release "$WEB_ROOT/release" --release-sha256 "$VERIFIED_RELEASE_SHA256" \
   --ubft "$UBFT" --ureth "$URETH" --archive "$REPLICA_ARCHIVE" \
+  --activation-dir "$Q3_EXPORTS" \
   --eth-rpc http://localhost:8545 --datadir "$REPLICA_EXECUTION" \
   --utb-bundle "$SIGNED_UTB_HISTORY" --max-checkpoint-bytes "$EXPORT_BUDGET"
 ```
+
+For Q3, export each activated epoch N starting at 2 from the root journal. Run `ubft q3 proof-envelope --root-rpc "$ROOT_RPC" --epoch "$N" --out "$Q3_EXPORTS/activation-$N.cbor.tmp"` over a private connection and rename the completed file to `activation-$N.cbor` in the same directory. Keep this directory outside the web root. The publisher verifies the exports against the signed history and serves older bundles under `checkpoints/activations/` once per catalog. Each v3 snapshot includes only its own epoch's activation. Omit `--activation-dir` when the shard archive already contains the bundles.
 
 Refresh the signed history file atomically as its tip advances, or select `--bundle-url` for an existing read-only UTB bundle listener. The launcher checks the generation's pins against the release checksum and passes them to `ubft seed publish`. The publisher chooses the newest complete certified shard block at or below the replica's finalized height minus the persistence margin. The generated testnet nginx routes serve a fresh catalog at `/release/checkpoints/index.json` and keep publisher work files private. The release checksum manifest covers the immutable bootstrap artifacts. Root-boundary archives under `/release/checkpoints/root/` have their own publication procedure.
 
