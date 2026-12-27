@@ -66,3 +66,14 @@ class ArchiveContinuity(unittest.TestCase):
             bridge_archive.compare(before, {})
         with self.assertRaises(ValueError):
             bridge_archive.compare({}, before)
+
+
+class Workflow(unittest.TestCase):
+    def test_the_disposable_job_has_all_three_checks(self):
+        workflow = (Path(__file__).resolve().parents[2] / '.github/workflows/testnet-bridge-pos.yml').read_text()
+        self.assertIn("matrix.profile == 'rest' && 44", workflow)
+        self.assertIn('--wuct-instances 1', workflow)
+        self.assertIn('--phase wuct', workflow)
+        self.assertIn('vr-wait-epoch,bridge-refusal 2', workflow)
+        self.assertIn('vr-wait-epoch,bridge-archive 3', workflow)
+        self.assertIn('--restore-pin /tmp/tn-h4pin', workflow)
