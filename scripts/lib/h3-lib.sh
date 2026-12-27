@@ -1,4 +1,4 @@
-# Sourced by scripts/h3-assignment-steps.sh (the H3 acceptance lane) and by the T6 rehearsal's coupled-rotation step: the H3 lane helpers.
+# Helpers for scripts/h3-assignment-steps.sh.
 # Definitions and defaults only: sourcing starts nothing. They need the paired-devnet context (rpc, pyget, evm_validator_id, m2_* helpers) and the
 # variables the caller sets (H3_DIR, H3_ROOTS, H3_ONLINE, H3_REGISTRY, h3_slot_*, M2_NEXT_NONCE, M2_CHAIN_ID; optionally H3_ARCHIVES, H3_RESTORE_RESTART).
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/portable.sh"
@@ -74,10 +74,10 @@ h3_advance_authorities() { # root epoch, shard epoch, ids...
   local rootEpoch=$1 shardEpoch=$2 pdr; shift 2
   pdr=$(h3_pdr_file "$shardEpoch") || return 1
   local retained=() joiners=() i
-  for i in "$@"; do if [ "$i" -gt "${VR_INCUMBENTS:-4}" ] || [[ " ${H3_RESTORE_RESTART:-} " == *" $i "* ]]; then joiners+=("$i"); else retained+=("$i"); fi; done
+  for i in "$@"; do if [ "$i" -gt 4 ] || [[ " ${H3_RESTORE_RESTART:-} " == *" $i "* ]]; then joiners+=("$i"); else retained+=("$i"); fi; done
   if [ "${#retained[@]}" -gt 0 ]; then
     # The archive-replica catch-up wait (m2_advance_authorities) is the rule for every lane, and this helper serves the lanes that hold validators down on
-    # purpose (the H3 lane; the T6 coupled rotation, where the retired validator is stopped and the joiner has not started): their replicas cannot
+    # purpose: their replicas cannot
     # acknowledge, so it skips unless the caller asks for the wait. A lane that keeps every validator online asks with M2_ADVANCE_NO_REPLICA_WAIT=0 (Q3).
     M2_ADVANCE_TOLERATE_STOPPED=1 M2_ADVANCE_NO_REPLICA_WAIT=${M2_ADVANCE_NO_REPLICA_WAIT:-1} \
       m2_advance_authorities "$rootEpoch" "trust-base-epoch${rootEpoch}.json" "$pdr" "${retained[*]}" || return 1
@@ -239,10 +239,10 @@ h3_retry_handoff() { # old epoch, attempt function (builds the assignment and pr
 
 # Restart every root of the quorum with the install epoch; each fetches and verifies the bundle, derives and installs the configuration.
 #
-# H3_RESTART_TOGETHER=1 (the P85 / any-age / UTB lanes, scripts/p85-lane.sh): stop every root first, archive every root's state, then start them in one tight loop. The rolling
+# H3_RESTART_TOGETHER=1: stop every root first, archive every root's state, then start them in one tight loop. The rolling
 # restart below leaves the roots already restarted to form the quorum and execute the install epoch's first block (the EVM shard-configuration switch) while the last root
 # is still stopped and archiving; on a slow host that root, the joiner's, started rounds after the switch, recovered by state and never logged the switch, so
-# p85_epoch_switches (every running root must have logged one) failed (ci-lane run 39396698292 and 39433678003). Together, no root can run the switch without the others.
+# Together, no root can run the switch without the others.
 h3_restart_roots() {
   lane_with_root_watch_paused h3_restart_roots_into_epoch "$@"
 }
@@ -395,15 +395,10 @@ h3_restore_validator() {
   bootnodes=$(evm_bootnodes_for_peers "$rootBoot" "$i" $H3_ONLINE) || return 1
   # exactly two replicas: each is two array elements (the flag and the node id)
   for p in $H3_ONLINE; do [ "$p" = "$i" ] || [ "${#peers[@]}" -ge 4 ] || peers+=(--archive-replica "$(evm_validator_id "$p")"); done
-  local -a signingArgs=()   # a local-signing lane (the VR lane) has no authority: the node signs with its own key
+  local -a signingArgs=()
   if [ "${SIGNING:-local}" = authority ]; then signingArgs=(--signing-authority-socket "test-nodes/auth$i/client.sock" --signing-authority-credential "test-nodes/auth$i/client.cred"); fi
   local -a layoutArgs=(--registry-layout "$(registry_layout)")
   [ -z "${EVM_B1_PROFILE:-}" ] || layoutArgs=(--b1-profile "$EVM_B1_PROFILE")   # a fresh-B1 deployment: the profile selects registry layout 3
-  local -a utbArgs=()
-  if [ "${UTB_LANE:-0}" = 1 ]; then   # a shard node restored by the UTB lane keeps the signed trust-base entry profile (the library is the lane's, not every lane's)
-    source scripts/lib/vr-lib.sh
-    utbArgs=($(utb_shard_flags)) || return 1
-  fi
   lane_start "$evidence/pid" "$evidence/debug.log" a build/ubft shard-node restore --home "$evidence" --executor engine-api \
     --address "/ip4/127.0.0.1/tcp/$((evmValidatorPortStart + i - 1))" --bootnodes "$bootnodes" \
     --trust-base "$H3_RESTORE_TRUST_BASE" --full-shard-conf "$EVM_FULL_SHARD_CONF" "${layoutArgs[@]}" \
@@ -415,7 +410,6 @@ h3_restore_validator() {
     ${signingArgs[@]+"${signingArgs[@]}"} \
     "${peers[@]}" --tip-uc "$evidence/tip.uc.cbor" --tip-tr "$evidence/tip.tr.cbor" --trust-body-id "$bodyID" \
     $([ "${Q3_B1:-0}" != 1 ] || echo --q3-lane --rpc-server-address "$(evm_validator_rpc_addr "$i")") \
-    ${utbArgs[@]+"${utbArgs[@]}"} \
     --log-format text --log-level "${H3_RESTORE_LOG_LEVEL:-info}"
 }
 

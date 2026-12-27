@@ -29,7 +29,7 @@ if [ -z "$lit" ]; then pass "no raw historical port literal in the lane scripts"
 
 # 3. a lookup of processes by name alone is never used by the lane libraries and steps (use owned_pids: command AND cwd)
 w1=pg; w2=rep; w3=pi; w4=dof
-bare=$(cd "$repo" && grep -nE "(^|[^_a-z])${w1}${w2} -f|${w3}${w4}|ps -e|ps aux" helper.sh scripts/lib/{h3,q3,vr,h3-q3,q3-flow,m2-handoff,utb,agg,p85}-lib.sh scripts/*steps.sh scripts/vr-*.sh 2>/dev/null \
+bare=$(cd "$repo" && grep -nE "(^|[^_a-z])${w1}${w2} -f|${w3}${w4}|ps -e|ps aux" helper.sh scripts/lib/{h3,q3,h3-q3,q3-flow,m2-handoff}-lib.sh scripts/*steps.sh 2>/dev/null \
   | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#|^helper.sh:7[0-9][0-9]:|^scripts/lib/q3-lib.sh:2[67][0-9]:' || true)
 if [ -z "$bare" ]; then pass "no bare name-pattern process lookup in the lane libraries and steps"; else fail "bare process lookups (use owned_pids):"; echo "$bare" >&2; fi
 

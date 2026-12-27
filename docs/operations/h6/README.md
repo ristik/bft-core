@@ -25,7 +25,7 @@ Procedures the lanes follow: [H3 runbook](../h3-evm-assignment-runbook.md) (coup
 - Disposable keys and funds only. A lane PASS is developer evidence; H6 closes on the independent operator's record, not on a PASS.
 - Run a lane from its own fresh checkout: lanes delete and recreate `test-nodes/`. Never run one against another network's live homes.
 - One devnet at a time on a host: the fixture ports are fixed. On a shared host take the repository lock
-  (`scripts/h6/devnet-lock.sh`) and never remove a live lock or use a machine-wide `pkill`; set `H3_LANE_LOCKED=1` (or `T6_LOCKED=1`)
+  (`scripts/h6/devnet-lock.sh`) and never remove a live lock or use a machine-wide `pkill`; set `H3_LANE_LOCKED=1`
   only when you hold it or the host is yours, since those flags skip the lane's own lock lookup rather than acquire one.
 - A signing authority's key exists only in memory. Never restart an authority to "repair" anything; a lost authority key is not
   recoverable and ends that validator's signing permission.

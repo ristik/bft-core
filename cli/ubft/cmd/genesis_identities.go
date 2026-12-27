@@ -124,7 +124,7 @@ func seedGenesisIdentities(orchestration *partitions.Orchestration, tb *types.Ro
 		if epochtrust.CouplingRequired(conf) && len(conf.Validators) > 1 {
 			ids, _, err = orchestration.AcknowledgedIdentities(conf.PartitionID, conf.ShardID, 0)
 			if err != nil {
-				return fmt.Errorf("EVM partition %d needs genesis staking IDs from --genesis-identities or --pos-genesis-identities: %w", conf.PartitionID, err)
+				return fmt.Errorf("EVM partition %d needs genesis staking IDs from --genesis-identities: %w", conf.PartitionID, err)
 			}
 		}
 		if err := storage.ValidateEVMStakingIDs(conf, ids); err != nil {

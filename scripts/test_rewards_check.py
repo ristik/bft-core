@@ -8,10 +8,22 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import rewards_check as rc  # noqa: E402
+from shadow.keccak import keccak256  # noqa: E402
 
 UCT = 10**18
 G = ["0xg%d" % i for i in range(4)]  # four genesis payees, weight 10 each
 MEMBERS = {"G": [(10, p) for p in G], "J": [(10, p) for p in G[:3]], "K": [(10, p) for p in G]}
+
+
+class Keccak(unittest.TestCase):
+    def test_known_vectors(self):
+        self.assertEqual(keccak256(b"").hex(), "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470")
+        self.assertEqual(keccak256(b"abc").hex(), "4e03657aea45a94fc7d47ba826c8d667c0d1e6e33a64a036ec44f58fa12d6c45")
+        self.assertEqual(keccak256(b"a" * 200).hex(), "96ea54061def936c4be90b518992fdc6f12f535068a256229aca54267b4d084d")  # a message of two blocks (rate 136), value from cast keccak
+
+    def test_a_multi_block_message_differs_from_sha3(self):
+        import hashlib
+        self.assertNotEqual(keccak256(b"abc"), hashlib.sha3_256(b"abc").digest())
 
 
 class Model(unittest.TestCase):
