@@ -942,15 +942,8 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 	if err != nil {
 		return fmt.Errorf("creating peer: %w", err)
 	}
-	var utbFollower *utbmirror.Follower
 	if utbEntries != nil {
-		// this node mirrors the finalized trust-base entries it holds; a root-free follower extends its own chain from the mirrors
 		peer.RegisterProtocolHandler(utbmirror.Protocol, utbmirror.NewServer(utbEntries).Handler)
-		if len(followSources) != 0 {
-			utbFollower = &utbmirror.Follower{Store: utbEntries, Host: peer, Mirrors: follower.mirrorPeers, Log: flags.observe.Logger(),
-				// an authenticated successor's committee is a root committee from the moment it authenticates, before its Q3 activation
-				OnEntry: func(e *types.RootTrustBaseV2) { follower.addRootNodes(e.RootNodes) }}
-		}
 	}
 	follower.setRevoke(func() { peer.RevokeDenied() })
 	if follower.enabled {
@@ -1279,6 +1272,11 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		warm.roots(ctx, committee) // the active epoch's committee once active; none (all unprotected) otherwise
 	})
 	follower.setMirrors(q3MirrorPeers(activePeers, followSourceIDs(followSources)))
+	var utbFollower *utbmirror.Follower
+	var onTrustBaseGap func(uint64, uint64)
+	if utbEntries != nil {
+		utbFollower, onTrustBaseGap = newShardHistory(utbEntries, peer, follower, role, bootNodes, shardConf.NetworkID, operatorLog)
+	}
 	var headFollower *archivewiring.HeadFollower
 	// Every shard-membership consumer (block dissemination, the archive and journal servers, the journal suffix and evidence providers)
 	// follows this set: the genesis validators until a verified assignment step is installed, then the active assignment's.
@@ -1346,6 +1344,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			RootBlockRate:             rootBlockRate,
 			StartupHandshakeInterval:  flags.StartupHandshakeInterval,
 			UTBStore:                  utbEntries,
+			OnTrustBaseGap:            onTrustBaseGap,
 			QualityVerifier:           qualityVerifier,
 			QualityLookup: func(ctx context.Context, uc *types.UnicityCertificate, tr *certification.TechnicalRecord) ([]byte, error) {
 				if qualityLookup == nil {
@@ -2298,6 +2297,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			}
 			if utbEntries != nil {
 				status.UTBEpoch = utbEntries.Tip().Epoch
+				status.UTBSourceUnavailable = utbFollower.SourceUnavailable()
 			}
 			return status, statusErr
 		}

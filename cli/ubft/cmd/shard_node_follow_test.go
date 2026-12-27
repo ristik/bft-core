@@ -1,12 +1,21 @@
 package cmd
 
 import (
+	"context"
 	"crypto/rand"
 	"testing"
+	"time"
 
 	"github.com/libp2p/go-libp2p/core/crypto"
 	libp2ppeer "github.com/libp2p/go-libp2p/core/peer"
+	"github.com/libp2p/go-libp2p/core/peerstore"
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/shardnode"
+	"github.com/unicitynetwork/bft-core/core/trustbase/mirror"
+	"github.com/unicitynetwork/bft-core/core/trustbase/query"
+	"github.com/unicitynetwork/bft-core/core/trustbase/store"
+	testpeer "github.com/unicitynetwork/bft-core/internal/testutils/peer"
+	"github.com/unicitynetwork/bft-core/internal/testutils/utbchain"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -82,4 +91,80 @@ func TestCheckpointRestartHoldsTheShardRoleUntilAdmissionForItsRecoveredEpoch(t 
 	require.True(t, role.active())
 	role.assignmentInstalled(false)
 	require.False(t, role.active(), "normal membership revocation still applies")
+}
+
+// The current entry can arrive before either missing predecessor. The existing shardnode gap
+// test exercises that response. Here the background worker has to fetch both and the current entry.
+func TestShardHistoryRepairsGapAcrossRoles(t *testing.T) {
+	chain := utbchain.New(t, 4)
+	for _, mode := range []string{"member", "follow-source", "restore", "promotion"} {
+		t.Run(mode, func(t *testing.T) {
+			client := testpeer.CreatePeer(t, testpeer.CreatePeerConfiguration(t))
+			source := testpeer.CreatePeer(t, testpeer.CreatePeerConfiguration(t))
+			client.Network().Peerstore().AddAddrs(source.ID(), source.MultiAddresses(), peerstore.PermanentAddrTTL)
+			// The root and the shard have separate peer identities even when paired.
+			mirror := testpeer.CreatePeer(t, testpeer.CreatePeerConfiguration(t))
+			client.Network().Peerstore().AddAddrs(mirror.ID(), mirror.MultiAddresses(), peerstore.PermanentAddrTTL)
+			committee := &types.RootTrustBaseV1{RootNodes: []*types.NodeInfo{{NodeID: source.ID().String()}}}
+			role := newShardRole(1, mode == "member", nil)
+			policy := newRootFreeRole(mode == "follow-source" || mode == "promotion", []*types.RootTrustBaseV1{committee})
+			policy.setRole(role.active)
+			boot := []libp2ppeer.AddrInfo{{ID: source.ID()}, {ID: mirror.ID()}}
+			var validators []*types.NodeInfo
+			var follow []libp2ppeer.ID
+			if mode == "restore" {
+				validators = []*types.NodeInfo{{NodeID: mirror.ID().String()}}
+			}
+			if mode == "follow-source" {
+				follow = []libp2ppeer.ID{mirror.ID(), source.ID()}
+			}
+			peers, err := shardnode.NewActivePeers(client.ID(), validators)
+			require.NoError(t, err)
+			policy.setMirrors(q3MirrorPeers(peers, follow))
+			store := chain.Store(t, 1)
+			_, err = store.Append(chain.Entries[2])
+			require.ErrorIs(t, err, utbstore.ErrGap)
+			f, onGap := newShardHistory(store, client, policy, role, boot, chain.Genesis.NetworkID, nil)
+			rootStore := chain.Store(t, 4)
+			if mode == "member" {
+				rootStore = chain.Store(t, 1)
+			}
+			server, err := gettrustbase.NewServer(rootStore, gettrustbase.Config{})
+			require.NoError(t, err)
+			server.Register(source)
+			if mode == "restore" || mode == "follow-source" {
+				mirror.RegisterProtocolHandler(utbmirror.Protocol, utbmirror.NewServer(chain.Store(t, 4)).Handler)
+				require.Equal(t, []libp2ppeer.ID{mirror.ID()}, f.Mirrors())
+				if mode == "follow-source" {
+					require.Empty(t, f.Roots())
+				}
+			}
+			f.Interval = time.Hour // the next round requires a wakeup
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan error, 1)
+			go func() { done <- f.Run(ctx) }()
+			defer func() {
+				cancel()
+				require.NoError(t, <-done)
+			}()
+			if mode == "promotion" {
+				require.Eventually(t, f.SourceUnavailable, 5*time.Second, 10*time.Millisecond)
+				require.Empty(t, f.Roots())
+				role.activationCompleted(4, true)
+			}
+			if mode == "member" {
+				for _, raw := range chain.Entries {
+					_, err := rootStore.Append(raw)
+					require.NoError(t, err)
+				}
+				onGap(1, 4)
+			}
+			if mode == "member" || mode == "promotion" {
+				require.Equal(t, []libp2ppeer.ID{source.ID()}, f.Roots())
+			}
+			require.Eventually(t, func() bool { return store.Tip().Epoch == 4 }, 5*time.Second, 10*time.Millisecond)
+			require.Equal(t, chain.Store(t, 4).Tip(), store.Tip())
+			require.Eventually(t, func() bool { return !f.SourceUnavailable() }, time.Second, 10*time.Millisecond)
+		})
+	}
 }

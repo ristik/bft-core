@@ -6,10 +6,15 @@ on:
             'deploy/testnet/bridge/Dockerfile.tools',
             'deploy/testnet/bridge/pins.json', 'deploy/testnet/sdk-clients/**', 'scripts/dnb-tool/**', '.github/workflows/testnet-bridge-pos.yml',
             'deploy/testnet/bridge/ci_generation.py', 'deploy/testnet/utb_protocol.py', 'deploy/testnet/bridge_receipts.py',
-            'deploy/testnet/rehearse.py', 'deploy/testnet/governed_rehearsal.py', 'deploy/testnet/vr_recover.py',
+            'deploy/testnet/rehearse.py', 'deploy/testnet/governed_rehearsal.py', 'deploy/testnet/governed_join.py', 'deploy/testnet/vr_recover.py',
+            'deploy/testnet/bridge_archive.py', 'deploy/testnet/bridge/history/**', 'deploy/testnet/vr_late_joiner.py', 'deploy/testnet/test_bridge_rest.py',
             'deploy/testnet/pins.json', 'deploy/testnet/generate.py', 'scripts/lib/utb-repair-check.py']
   workflow_dispatch:
     inputs:
+      rest_only:
+        description: Run only WUCT, two-seat refusal and archive continuity
+        type: boolean
+        default: false
       cadence_seconds:
         description: 'election cadence in UC seconds (generate.py --pos-cadence-seconds): room for the bridge deploy and the epoch-1 lock/mint before the election'
         required: false
@@ -26,12 +31,11 @@ concurrency:
   group: testnet-bridge-pos-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  preflight:
+  build:
+    outputs:
+      contracts: ${{ steps.pins.outputs.vr_contracts }}
     runs-on: ubuntu-22.04
     timeout-minutes: 240
-    env:
-      CADENCE_SECONDS: ${{ inputs.cadence_seconds || '600' }}
-      CADENCE_ROUNDS: ${{ inputs.cadence_rounds || '300' }}
     steps:
       - uses: actions/checkout@v4
       - name: Free disk (the ureth release build is large)
@@ -87,12 +91,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: ristik/unicity-pos-contracts
-          ref: ${{ steps.pins.outputs.vr_contracts }}
-          path: pinned-contracts
-          submodules: recursive   # the PoS profile's genesis is built from a clean checkout at the package pin (generate.py refuses any other)
-      - uses: actions/checkout@v4
-        with:
-          repository: ristik/unicity-pos-contracts
           ref: ${{ steps.pins.outputs.bridge_contracts }}
           path: pinned-bridge-contracts
           submodules: recursive   # the bridge tools image's contracts, at bridge/pins.json
@@ -136,6 +134,64 @@ jobs:
         with:
           path: ${{ runner.temp }}/rehearsal-build-cache
           key: ${{ steps.key.outputs.key }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.24.0'
+      - name: Test the bridge checks before starting the generation
+        run: |
+          python3 -m unittest discover -s deploy/testnet -p test_bridge_rest.py -v
+          node --experimental-strip-types --test deploy/testnet/bridge/nb2/wuct-books.test.ts
+      - name: Share the verified node bundle and the bridge tools with both runners
+        run: |
+          mkdir -p "$RUNNER_TEMP/bridge-build"
+          cp "$RUNNER_TEMP/rehearsal-build-cache/bundle.tar.zst" "$RUNNER_TEMP/bridge-build/"
+          cp deploy/testnet/artifacts/bridge-images.json "$RUNNER_TEMP/bridge-build/"
+          docker save "$(jq -er .images.bridge deploy/testnet/artifacts/bridge-images.json)" | zstd -q -T0 -3 -o "$RUNNER_TEMP/bridge-build/bridge.tar.zst"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bridge-build
+          path: ${{ runner.temp }}/bridge-build
+          compression-level: 0
+
+  preflight:
+    needs: build
+    name: ${{ matrix.profile == 'rest' && 'Governed bridge checks' || 'Bridge preflight' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: ${{ fromJSON(inputs.rest_only && '["rest"]' || '["preflight","rest"]') }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: ${{ matrix.profile == 'rest' && 44 || 240 }}
+    env:
+      CADENCE_SECONDS: ${{ matrix.profile == 'rest' && '300' || inputs.cadence_seconds || '600' }}
+      CADENCE_ROUNDS: ${{ matrix.profile == 'rest' && '150' || inputs.cadence_rounds || '300' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk for the images and generation
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ristik/unicity-pos-contracts
+          ref: ${{ needs.build.outputs.contracts }}
+          path: pinned-contracts
+          submodules: recursive   # the PoS profile's genesis is built from a clean checkout at the package pin (generate.py refuses any other)
+      - uses: ./.github/actions/foundry
+      - uses: actions/download-artifact@v4
+        with:
+          name: bridge-build
+          path: ${{ runner.temp }}/bridge-build
+      - name: Verify and load the build
+        run: |
+          bundle="$RUNNER_TEMP/bridge-build"
+          python3 scripts/ci/rehearsal-bundle.py unpack "$bundle/bundle.tar.zst" \
+            ubft=pinned-bft/build/ubft keygen=/tmp/tn-keygen b1genesis=/tmp/tn-b1genesis h4pin=/tmp/tn-h4pin
+          zstd -q -d -c "$bundle/bridge.tar.zst" | docker load
+          cp "$bundle/bridge-images.json" deploy/testnet/artifacts/
+          python3 -c "import sys; sys.path.insert(0, 'deploy/testnet/bridge'); import deploy_bridge; print(deploy_bridge.image())"
       - name: The Go reference verifier and wallet-evidence tool (nb2ref), from this checkout
         run: go build -o /tmp/nb2-evidence ./scripts/nb2-evidence
       - name: Generate a --vr-pos --utb generation (the cadence declared for the epoch-1 bridge steps)
@@ -156,37 +212,53 @@ jobs:
           mkdir -p "$RUNNER_TEMP/evidence"
           echo "{\"cadenceSeconds\": $CADENCE_SECONDS, \"cadenceRounds\": $CADENCE_ROUNDS, \"utbAggregator\": \"integration\"}" > "$RUNNER_TEMP/evidence/generation-recipe.json"
           sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/1-package" --ubft pinned-bft/build/ubft --stages up,identity,first-tx,pos-smoke
+      - name: Wrap, bridge, return and partially unwrap WUCT in epoch 1
+        if: matrix.profile == 'rest' && steps.generation.outputs.generated == 'true'
+        run: |
+          sudo -E env "PATH=$PATH" python3 deploy/testnet/bridge/nb2/deploy_nb2.py /srv/tn-bridge-pos --nb2-evidence /tmp/nb2-evidence --wuct-instances 1
+          sudo -E env "PATH=$PATH" python3 deploy/testnet/bridge/nb2/smoke_nb2.py /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/wuct" --phase wuct
+      - name: Check two replacements against the first handoff and restore across the second
+        if: matrix.profile == 'rest' && steps.generation.outputs.generated == 'true'
+        run: |
+          go build -o "$RUNNER_TEMP/bridge-history" ./deploy/testnet/bridge/history
+          rehearse() {
+            sudo -E env "PATH=$PATH" "BRIDGE_HISTORY_TOOL=$RUNNER_TEMP/bridge-history" python3 deploy/testnet/rehearse.py --generation /srv/tn-bridge-pos \
+              --evidence "$RUNNER_TEMP/evidence/$1" --ubft pinned-bft/build/ubft --restore-pin /tmp/tn-h4pin \
+              --stages "$2" --vr-target-epoch "$3"
+          }
+          rehearse refusal vr-bridge-rotate,vr-wait-epoch,bridge-refusal 2
+          rehearse restore vr-bridge-rotate,vr-wait-epoch,bridge-archive 3
       - name: 2. Deploy NB2 v1.1 and mint in epoch 1
-        if: steps.generation.outputs.generated == 'true'
+        if: matrix.profile == 'preflight' && steps.generation.outputs.generated == 'true'
         run: |
           sudo -E env "PATH=$PATH" python3 deploy/testnet/bridge/nb2/deploy_nb2.py /srv/tn-bridge-pos --nb2-evidence /tmp/nb2-evidence
           sudo -E env "PATH=$PATH" python3 deploy/testnet/bridge/nb2/smoke_nb2.py /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/2-nb2-epoch1" --phase mint
           sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/2-minted" --stages vr-wait-epoch --vr-target-epoch 1
       - name: 3. Change the first validator's payee and wait for every root to certify at epoch 2
-        if: steps.generation.outputs.generated == 'true'
+        if: matrix.profile == 'preflight' && steps.generation.outputs.generated == 'true'
         run: sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/3-handoff" --ubft pinned-bft/build/ubft --stages vr-bridge-rotate,vr-wait-epoch --vr-target-epoch 2
       - name: 4. Transfer, split and return across the epoch change
-        if: steps.generation.outputs.generated == 'true'
+        if: matrix.profile == 'preflight' && steps.generation.outputs.generated == 'true'
         run: |
           sudo -E env "PATH=$PATH" python3 deploy/testnet/bridge/nb2/smoke_nb2.py /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/4-nb2-return" --phase return
           sudo cp -R /srv/tn-bridge-pos/bridge/nb2/public "$RUNNER_TEMP/evidence/4-nb2-return/"
       - name: Mint, transfer and verify a token with each SDK at epoch 2
-        if: steps.generation.outputs.generated == 'true'
+        if: matrix.profile == 'preflight' && steps.generation.outputs.generated == 'true'
         run: sudo -E env "PATH=$PATH" python3 deploy/testnet/bridge/nb2/rehearse_nb2.py --generation /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/4-sdk-tokens" --nb2-evidence /tmp/nb2-evidence --ubft pinned-bft/build/ubft --stages pos-sdk-tokens
       - name: 5. Change the second validator's payee for the handoff from epoch 2 to 3
-        if: steps.generation.outputs.generated == 'true'
+        if: matrix.profile == 'preflight' && steps.generation.outputs.generated == 'true'
         run: sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/5-handoff-2" --ubft pinned-bft/build/ubft --stages vr-bridge-rotate,vr-wait-epoch --vr-target-epoch 3
       - name: 6. The pods restarted at epoch 3 (each entity's execution client, root and shard node)
-        if: steps.generation.outputs.generated == 'true'
+        if: matrix.profile == 'preflight' && steps.generation.outputs.generated == 'true'
         run: sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/6-restart-2" --ubft pinned-bft/build/ubft --stages pod-restart,vr-wait-epoch --vr-target-epoch 3
       - name: 7. The public SDK clients (JS, Rust, Java main; cold, warm, restart; typed negatives with controls)
-        if: steps.generation.outputs.generated == 'true'
+        if: matrix.profile == 'preflight' && steps.generation.outputs.generated == 'true'
         run: sudo -E env "PATH=$PATH" python3 deploy/testnet/bridge/nb2/rehearse_nb2.py --generation /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/7-sdk-clients" --nb2-evidence /tmp/nb2-evidence --ubft pinned-bft/build/ubft --stages pos-sdk-clients
       - name: 8. The roots' signed history (utb-live)
-        if: steps.generation.outputs.generated == 'true'
+        if: matrix.profile == 'preflight' && steps.generation.outputs.generated == 'true'
         run: sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/8-utb-live" --ubft pinned-bft/build/ubft --stages utb-live,utb-repair
       - name: 9. Return an issuer ERC20 and recover long histories under seal load
-        if: steps.generation.outputs.generated == 'true'
+        if: matrix.profile == 'preflight' && steps.generation.outputs.generated == 'true'
         shell: bash
         run: |
           smoke() {
@@ -216,7 +288,9 @@ jobs:
           sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/evidence"
           docker stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.PIDs}}' > "$RUNNER_TEMP/evidence/docker-stats.txt" || true
           df -h / > "$RUNNER_TEMP/evidence/df.txt" || true
-          sudo bash -c "cd /srv/tn-bridge-pos && docker compose -f compose.yaml ps -a > '$RUNNER_TEMP/evidence/compose-ps.txt' && docker compose -f compose.yaml logs --no-color --timestamps --tail 600 > '$RUNNER_TEMP/evidence/compose-logs.txt'" || true
+          files=(-f compose.yaml)
+          if sudo test -f /srv/tn-bridge-pos/compose.joiner.json; then files+=(-f compose.joiner.json); fi
+          sudo bash -c "cd /srv/tn-bridge-pos && docker compose ${files[*]} ps -a > '$RUNNER_TEMP/evidence/compose-ps.txt' && docker compose ${files[*]} logs --no-color --timestamps --tail 600 > '$RUNNER_TEMP/evidence/compose-logs.txt'" || true
           sudo PYTHONDONTWRITEBYTECODE=1 python3 deploy/testnet/redact_evidence.py /srv/tn-bridge-pos "$RUNNER_TEMP/evidence/compose-logs.txt" || sudo bash -c "echo '[log withheld: redaction did not finish]' > '$RUNNER_TEMP/evidence/compose-logs.txt'"
           sudo cp /srv/tn-bridge-pos/manifest.json "$RUNNER_TEMP/evidence/manifest.json" || true
           sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/evidence" || true
@@ -224,5 +298,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always() && steps.generation.outputs.generated != 'false'
         with:
-          name: testnet-bridge-pos-evidence
+          name: ${{ matrix.profile == 'rest' && 'testnet-bridge-rest-evidence' || 'testnet-bridge-pos-evidence' }}
           path: ${{ runner.temp }}/evidence

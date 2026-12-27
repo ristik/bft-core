@@ -17,6 +17,7 @@ import {
   burn, GatewayAggregator, mint, planDeposit, planReturn, redeem, resumePayout, sendDeposit, split, transfer, readRetrying, retry, Wallet,
 } from '../../../wallet/core.js';
 import type { PayerPolicy } from '../../../wallet/recovery.js';
+import { wuct } from './wuct.js';
 import { Meter } from './meter.js';
 import { prepare, recordPayment, relay } from './proof.js';
 import { sealLoad } from './pressure.js';
@@ -44,7 +45,7 @@ if (phase === 'key') {
   if (!existsSync(key)) writeFileSync(key, randomBytes(32), { mode: 0o600, flag: 'wx' });
   console.log(hex(new LocalKeySigner(readFileSync(key)).address));
 } else {
-  assert(['mint', 'return', 'issuer', 'prepare', 'checkpoint', 'relay', 'pressure'].includes(phase), 'wallet smoke phase');
+  assert(['mint', 'return', 'issuer', 'wuct', 'prepare', 'checkpoint', 'relay', 'pressure'].includes(phase), 'wallet smoke phase');
   const result = await walk(phase);
   console.log(JSON.stringify(result, (_, value) => typeof value === 'bigint' ? String(value) : value));
 }
@@ -62,6 +63,7 @@ async function walk(stage: string) {
   const aggregator = rpc.replace(/\/$/, '') + '/aggregator';
   const gatewayAgg = new GatewayAggregator(aggregator);
   const secret = readFileSync(key);
+  if (stage === 'wuct') return wuct(work, pub, rpc, reader, gatewayAgg, secret, deployment, releaseSha256);
   if (stage === 'issuer') return issuerReturn(reader, gatewayAgg, aggregator, secret);
   if (scenario) return live(stage, reader, gatewayAgg, aggregator, secret, operator);
   const releasePin = { releaseSha256 };
