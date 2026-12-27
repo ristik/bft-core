@@ -663,6 +663,12 @@ class Rehearsal:
         import vr_standing_rehearsal
         vr_standing_rehearsal.run(self)
 
+    def governed_recovery(self):
+        import vr_exactk
+        self.expect(self.manifest.get('vr_recovery_after') == 0 and self.checkpoint_evidence,
+                    'only the operator requests recovery and the evidence helper is available')
+        vr_exactk.GovernedRecovery(self, self.checkpoint_evidence).run()
+
     def vr_exactk_recover(self):
         """Exact-K recovery of a committed, unacknowledged assignment (vr_exactk.py; vrdev build, manual)."""
         import vr_exactk
@@ -958,6 +964,61 @@ class Rehearsal:
         (self.evh() / 'utb-live-steps.json').write_text(json.dumps({'rootsEpoch': epoch, 'tipEpoch': tip, 'tipEntryId': tip_id, 'genesisId': pin, 'aggregator': utb.get('aggregator', 'integration'),
                                                                      'checked': ['verifies offline from the pinned genesis', 'contiguous, one entry per epoch', 'replay answers the same history', 'wrong-snapshot control', 'tampered-byte control']}, indent=1) + '\n')
 
+    def utb_repair(self):
+        """Only the disposable bridge job may take the aggregator's history offline."""
+        import governed_rehearsal
+        governed_rehearsal.require_bridge(self)
+        utb = self.manifest['utb']
+        self.expect(utb.get('aggregator_store') == 'aggregator-utb',
+                    'the bridge fixture uses the integration aggregator with a dedicated history store')
+        db = self.gen / 'aggregator-utb/utb-entries.db'
+        self.expect(db.is_file() and not db.is_symlink() and not db.parent.is_symlink(),
+                    'the history is a local database in the generated mount')
+        pin = utb['genesis_id']
+        tip, entry, original = self.utb_history('before-restart', pin)
+        self.expect(tip == 3, 'both handovers are present before restarting the aggregator')
+        checker = Path(__file__).resolve().parents[2] / 'scripts/lib/utb-repair-check.py'
+
+        def reloaded(label, held):
+            def ready():
+                lines = []
+                for line in self.compose('logs', '--no-color', 'aggregator').splitlines():
+                    if 'trust-base' in line and '{' in line:
+                        lines.append(json.loads(line[line.index('{'):]))
+                loaded = [row for row in lines if row.get('msg') == 'Signed trust-base history loaded']
+                if not loaded or (held < tip and not any(row.get('msg') == 'trust-base catch-up finished' for row in lines)):
+                    return None
+                status, body = self.utb_page(f'from=1&maxEntries=64&snapshotEnd={tip}&snapshotEntryId={entry}')
+                return lines[lines.index(loaded[-1]):] if status == 200 and body else None
+
+            logs = self.wait('the aggregator serves the original snapshot after restart', ready, 180)
+            self.expect(logs[0]['tipEpoch'] == held, f'{label} opened at the expected epoch', str(held))
+            _, _, restored = self.utb_history(label, pin, (tip, entry))
+            self.expect(restored.read_bytes() == original.read_bytes(), f'{label} serves identical history bytes')
+            path = self.evh() / f'{label}.jsonl'
+            path.write_text(''.join(json.dumps(row) + '\n' for row in logs))
+            return path
+
+        self.compose('restart', 'aggregator')
+        reloaded('retained', tip)
+        for attempt in range(1, 5):
+            label = f'empty-{attempt}'
+            saved = db.with_name(label + '.db')
+            self.expect(not saved.exists(), 'a fresh history fault')
+            self.compose('stop', 'aggregator')
+            db.rename(saved)
+            self.compose('start', 'aggregator')
+            log = reloaded(label, self.utb_genesis_epoch())
+            verdict = subprocess.run([sys.executable, '-I', checker, log, log.with_suffix('.txt')],
+                                     capture_output=True, text=True, timeout=30)
+            if verdict.returncode == 0:
+                self.say('  ' + log.with_suffix('.txt').read_text().splitlines()[0])
+                return
+            # Only a response winning the race with a root page warrants another empty start.
+            self.expect('no successful catch-up raised the tip' in verdict.stderr
+                        and 'trust-base entries appended from certification response' in log.read_text()
+                        and attempt < 4, 'the roots repaired the missing history', verdict.stderr.strip())
+
     def observe(self):
         """The observation sampler (observe.py) as a smoke: four samples five seconds apart (two block intervals on a paced package) on the running generation. It must exit 0 (no alert), write four samples
         with a certified head from every root, and see the certified round move between the first and the last sample. The faucet guard is not sampled: its /healthz
@@ -1230,9 +1291,9 @@ POS_STAGES = (('pos-smoke', 'pos_smoke'), ('pos-observe', 'pos_observe'), ('pos-
 
 VR_STANDING_STAGES = (('vr-silent-successor', 'vr_silent_successor'),)
 # Manual and opt-in: needs a vrdev ubft (the handoff hold marker) and the checkpoint evidence helper, on its own fresh standing generation; see docs/ci-lanes.md.
-VR_EXACTK_STAGES = (('vr-exactk-recover', 'vr_exactk_recover'), ('vr-exactk-member', 'vr_exactk_member'),
+VR_EXACTK_STAGES = (('governed-recovery', 'governed_recovery'), ('vr-exactk-recover', 'vr_exactk_recover'), ('vr-exactk-member', 'vr_exactk_member'),
                     ('vr-exactk-auto', 'vr_exactk_auto'), ('vr-ack-progress', 'vr_ack_progress'))
-UTB_STAGES = (('utb-live', 'utb_live'),)
+UTB_STAGES = (('utb-live', 'utb_live'), ('utb-repair', 'utb_repair'))
 # Manual and opt-in: the checkpoint live gate's stages, in this order on one fresh private VR/UTB generation whose package is built for that
 # generation's checkpoint-voting allowlist (checkpoint_live_gate.py, scripts/checkpoint-live-gate.sh). Every other package build permits none.
 # cp-returning takes the boundary the chain has just entered, so its first jump is a minute's rounds inside one epoch; cp-returning-crossing
@@ -1275,7 +1336,7 @@ def main():
     r.reset_args = {k[len('reset_'):]: v for k, v in vars(a).items() if k.startswith('reset_')}
     wanted = a.stages.split(',')
     # These stages either drive publication themselves or exercise the standing-consent hook alone.
-    r.manual_vr_publication = bool(set(wanted) & {name for name, _ in VR_STAGES + VR_STANDING_STAGES})
+    r.manual_vr_publication = 'governed-recovery' in wanted or bool(set(wanted) & {name for name, _ in VR_STAGES + VR_STANDING_STAGES})
     ordered = STAGES + POS_STAGES + VR_STAGES + VR_STANDING_STAGES + VR_EXACTK_STAGES + UTB_STAGES + CHECKPOINT_LIVE_STAGES + (
         ('vr-bridge-rotate', 'vr_bridge_rotate'),
         ('vr-wait-epoch', 'vr_wait_epoch'),
