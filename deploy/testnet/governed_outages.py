@@ -70,7 +70,7 @@ def restart(r, services, roots=None, evidence=None):
 # Each pod shares the loopback namespace of its root, shard and execution client.
 # Keep full RLP inside that namespace and compare a digest for every certified block.
 PROBE = """
-import hashlib, json, sys, urllib.request
+import hashlib, json, subprocess, sys, urllib.request
 
 def rpc(method, params):
     request = json.dumps(dict(jsonrpc="2.0", id=1, method=method, params=params)).encode()
@@ -90,13 +90,17 @@ if mode == "root":
     target = next(line.split()[1] for line in metrics if line.startswith("unicity_root_records_projected "))
     result = [int(info["roundNumber"]), int(shard["roundNumber"]), int(target)]
 elif mode == "tip":
-    status = get(config + "/api/v1/operator/status")
-    tip = status.get("certifiedTip")
+    # Verify the UC in the canonical child's seal companion against this pod's root.
+    # A journal tip alone may only identify a receipt-complete archive entry.
+    uc = json.loads(subprocess.check_output([
+        "ubft", "validator", "last-signed-uc", "--execution", "http://127.0.0.1:8545",
+        "--root-rpc", config], timeout=15))
     result = None
-    if status.get("certifiedTipVerified") and tip:
-        block = rpc("eth_getBlockByNumber", [hex(tip["height"]), False])
-        if block and block["hash"].lower() == tip["hash"].lower():
-            result = tip
+    if uc:
+        block = rpc("eth_getBlockByHash", [uc["blockHash"], False])
+        if block and block["hash"].lower() == uc["blockHash"].lower():
+            result = dict(height=int(block["number"], 16), hash=block["hash"],
+                          rootRound=uc["rootRound"], rootEpoch=uc["rootEpoch"])
 elif mode == "blocks":
     result = []
     for height in range(1, config + 1):
@@ -114,9 +118,10 @@ def probe(r, mode, config):
     def one(i):
         try:
             return json.loads(r.exec_in(f'pod{i}', 'python3', '-c', PROBE, mode, json.dumps(config), timeout=90))
-        except Exception:
+        except Exception as error:
             if mode != 'tip':
                 raise
+            r.say(f'  validator {i} tip unavailable: {error}')
             return None
 
     with ThreadPoolExecutor(max_workers=r.n) as pool:
@@ -161,11 +166,12 @@ def books(r, block, deployment, recipient):
     return {key: int(value, 16) for key, value in rows[0].items()}
 
 
-def snapshot(r, deployment, recipient, root, shard, before, minimum, new_records=False):
+def snapshot(r, deployment, recipient, root, before, minimum, new_records=False):
     def converged():
         rounds = probe(r, 'root', root)
-        tips = probe(r, 'tip', shard)
+        tips = probe(r, 'tip', root)
         if not all(tips):
+            r.say(f'  verified heads: {[t["height"] if t else None for t in tips]}')
             return
         height = min(t['height'] for t in tips)
         if height < minimum:
@@ -206,7 +212,7 @@ def run(r):
     r.expect(len(set(weights)) > 1 and weights == sorted(s['weight'] for s in q['seats']),
              'the installed weights match the unequal genesis', str(weights))
     deployment = json.loads((r.gen / 'network/deployment.json').read_text())
-    root, shard = operator_rpc.common_urls(handoff_ops.load_compose(r.gen))
+    root, _ = operator_rpc.common_urls(handoff_ops.load_compose(r.gen))
     recipient = '0x' + '22' * 20
     members = r.members()
     cases = [('all-shards', [f'shard{i}' for i in members], lambda: probe(r, 'root', root)),
@@ -215,11 +221,11 @@ def run(r):
     previous = dict(records=[], blocks=[])
     for name, services, roots in cases:
         r.say(f'== {name}')
-        before = snapshot(r, deployment, recipient, root, shard, previous, len(previous['blocks']) + 1)
+        before = snapshot(r, deployment, recipient, root, previous, len(previous['blocks']) + 1)
         path = r.evidence / f'outage-{name}.json'
         evidence = dict(weights=weights, services=services, before=before)
         path.write_text(json.dumps(evidence, indent=2))
-        baseline = probe(r, 'tip', shard)
+        baseline = probe(r, 'tip', root)
         r.expect(all(baseline), 'all validators have verified tips at the stop')
         evidence['atStop'] = baseline
         started = restart(r, services, roots, evidence)
@@ -227,7 +233,7 @@ def run(r):
         cutoff = max(t['height'] for t in baseline)
 
         def first():
-            tips = probe(r, 'tip', shard)
+            tips = probe(r, 'tip', root)
             return next((t for t in tips if t and t['height'] > cutoff), None)
 
         tip = r.wait('a new certified block after restart', first, 240, every=1)
@@ -237,7 +243,7 @@ def run(r):
         path.write_text(json.dumps(evidence, indent=2))
         receipt = r.funder_send(recipient, 1)
         paid = int(receipt['blockNumber'], 16)
-        after = snapshot(r, deployment, recipient, root, shard, before, max(paid, tip['height']),
+        after = snapshot(r, deployment, recipient, root, before, max(paid, tip['height']),
                          new_records=name == 'all-shards')
         checks = probe(r, 'calls', {'receipt': ('eth_getTransactionReceipt', [receipt['transactionHash']])})
         r.expect(paid > cutoff and all(row['receipt'] == receipt for row in checks)

@@ -64,11 +64,15 @@ class PodProbe(unittest.TestCase):
             return json.loads(out.getvalue())
 
     def test_only_a_verified_tip_served_by_its_own_execution_client_counts(self):
-        tip = dict(height=10, hash='0x12')
-        status = dict(certifiedTip=tip, certifiedTipVerified=True)
-        self.assertIsNone(self.run_probe('tip', 'http://localhost', [{**status, 'certifiedTipVerified': False}]))
-        self.assertIsNone(self.run_probe('tip', 'http://localhost', [status, {'result': {'hash': '0x34'}}]))
-        self.assertEqual(self.run_probe('tip', 'http://localhost', [status, {'result': {'hash': '0x12'}}]), tip)
+        uc = dict(blockHash='0x12', rootRound=30, rootEpoch=1)
+        with patch('subprocess.check_output', return_value=b'null'):
+            self.assertIsNone(self.run_probe('tip', 'http://localhost', []))
+        with patch('subprocess.check_output', return_value=json.dumps(uc).encode()) as verify:
+            self.assertIsNone(self.run_probe('tip', 'http://localhost', [{'result': {'hash': '0x34'}}]))
+            block = {'hash': '0x12', 'number': '0xa'}
+            self.assertEqual(self.run_probe('tip', 'http://localhost', [{'result': block}]),
+                             dict(height=10, hash='0x12', rootRound=30, rootEpoch=1))
+            self.assertIn('last-signed-uc', verify.call_args.args[0])
 
     def test_block_bytes_are_checked_even_when_the_height_is_unchanged(self):
         first = self.run_probe('blocks', 1, [{'result': '0x1234'}])
