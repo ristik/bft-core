@@ -84,7 +84,7 @@ def queries(path):
 
 
 def sources():
-    names = 'rehearse', 'pos_sample', 'governed_join', 'governed_rehearsal', 'pos_owner', 'recovery_election'
+    names = 'rehearse', 'pos_sample', 'governed_join', 'governed_rehearsal', 'governed_outages', 'pos_owner', 'recovery_election'
     return [HERE / (name + '.py') for name in names] + sorted(HERE.glob('vr_*.py'))
 
 

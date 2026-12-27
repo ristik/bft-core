@@ -707,6 +707,10 @@ class Rehearsal:
         import vr_standing_rehearsal
         vr_standing_rehearsal.run(self)
 
+    def governed_outages(self):
+        import governed_outages
+        governed_outages.run(self)
+
     def governed_recovery(self):
         import vr_exactk
         self.expect(self.manifest.get('vr_recovery_after') == 0 and self.checkpoint_evidence,
@@ -1393,12 +1397,14 @@ def main():
         ('vr-weighted-roster', 'vr_weighted_roster'),
         ('governed-removal', 'governed_removal'),
         ('governed-raise', 'governed_raise'),
+        ('governed-outages', 'governed_outages'),
         ('governed-foundation', 'governed_foundation'),
     )
     unknown = set(wanted) - {s for s, _ in ordered}
     if unknown:
         p.error(f'unknown stages {sorted(unknown)}')
-    for stage, clocks in (('governed-removal', 'CADENCE'), ('governed-raise', 'RAISE_CADENCE')):
+    for stage, clocks in (('governed-removal', 'CADENCE'), ('governed-raise', 'RAISE_CADENCE'),
+                          ('governed-outages', 'RAISE_CADENCE')):
         if stage in wanted:
             import governed_rehearsal
             try:

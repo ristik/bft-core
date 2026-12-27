@@ -1351,8 +1351,12 @@ class GovernedRaise(unittest.TestCase):
         import rehearse
         workflow = (generate.REPO / '.github/workflows/testnet-rehearsal.yml').read_text()
         self.assertTrue(callable(rehearse.Rehearsal.governed_raise))
-        self.assertIn('profiles=\'["governed","raise","join","recovery"]\'', workflow)
+        self.assertIn('profiles=\'["governed","raise","join","recovery","outages"]\'', workflow)
         self.assertIn('--stages up,governed-recovery', workflow)
+        outages = workflow.split("if: matrix.profile == 'outages'", 1)[1].split('- name:', 1)[0]
+        self.assertIn('rehearse.py --generation /srv/tn-rehearsal-pos --evidence', outages)
+        self.assertIn('--stages up,governed-outages', outages)
+        self.assertTrue(callable(rehearse.Rehearsal.governed_outages))
         self.assertIn('--vr-recovery-after 0', workflow)
         self.assertIn('-tags vrdev,h6hooks', workflow)
         self.assertIn('--stages up,governed-raise\n', workflow)
