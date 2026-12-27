@@ -2,11 +2,13 @@
 
 Owner supplies five Foundation addresses and decides when to go live. Operators do the rest. Use Bash with `set -euo pipefail` from the package checkout. Keep the old network live. Stop on any failure.
 
-**1. Prepare.** Follow [build checks](README.md#build-artifacts-on-linux) and [governed genesis](../../docs/operations/testnet/OPERATOR.md#5a-governed-proof-of-stake). Use clean pinned sources, free ports and subnets, fresh public `GEN`, private `PRE` and `KEYS`. Keep Go, Forge and Cast on the host PATH. Check the compiler and test the same PATH under sudo before the pre-pass. Set `OLD` and the authenticated `OLD_PIN`. Verify [prior history and retired keys](README.md#retired-root-keys-1297) into a fresh `PRIOR` directory. Record the printed chain ID as `CHAIN`.
+**1. Prepare.** Follow [build checks](README.md#build-artifacts-on-linux) and [governed genesis](../../docs/operations/testnet/OPERATOR.md#5a-governed-proof-of-stake). Set `umask 022` **before checkout**. Use clean pinned sources, free ports and subnets, fresh public `GEN`, private `PRE` and `KEYS`. Keep Go, Forge and Cast on the host PATH. Check the compiler and test the same PATH under sudo before the pre-pass. Set `OLD` and the authenticated `OLD_PIN`. Verify [prior history and retired keys](README.md#retired-root-keys-1297) into a fresh `PRIOR` directory. Record the printed chain ID as `CHAIN`.
 
 ```bash
 umask 022
 sudo env PATH="$PATH" bash -c 'command -v go forge cast'
+test -r deploy/testnet/faucet/relay.py
+test -r deploy/testnet/faucet/gateway.py
 go build -o build/tn-keygen ./deploy/testnet/keygen
 go build -C "$BFT" -o build/b1genesis ./scripts/b1genesis
 make -C "$BFT" build
@@ -23,6 +25,9 @@ PIN=$(sudo jq -er .utb_genesis_id "$PRE/utb-pin.json")
 ```bash
 python3 deploy/testnet/build-images.py --bft-source "$BFT" --ureth-source "$URETH" --aggregator-go-source "$AGG" --checkpoint-voting-generation "$PIN"
 python3 deploy/testnet/check_release_cpu.py "$BFT" "$URETH"
+IMAGES=deploy/testnet/artifacts/images.json
+docker run --rm --network none --user 10001:10001 --entrypoint python3 "$(jq -er .images.guard "$IMAGES")" -c 'from pathlib import Path; [Path(f).read_bytes() for f in ("/app/faucet/relay.py","/app/faucet/gateway.py","/app/faucet/index.html")]'
+docker run --rm --network none --user 10001:10001 --entrypoint /bin/sh "$(jq -er .images.signer "$IMAGES")" -c 'test -r /app/backend-entrypoint.sh'
 sudo -E env PATH="$PATH" python3 deploy/testnet/generate.py "${ARGS[@]}" --out "$GEN" --public-project-name --chain-id "$CHAIN" --checkpoint-voting-generation "$PIN"
 sudo python3 deploy/testnet/start_generation.py "$GEN" --public
 ```
