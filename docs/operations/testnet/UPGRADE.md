@@ -199,9 +199,23 @@ PAYEE=$(jq -er .payee status.json)
 docker exec unicity-node cast call "$POOL" 'credits(address)(uint256)' "$PAYEE" --block finalized --rpc-url http://127.0.0.1:18552
 ```
 
+A settlement can take several transactions. If the pool has only settled earlier seats, repeat the credit check after the first interval that includes your seat closes. Anyone can settle a due interval. To do so with your operator account, verify the deployment and use the operator's own node. This spends gas. The key stays in the volume.
+
+```bash
+fetch_checked "$RELEASE" deployment.json release.sums
+jq -e --arg pool "$POOL" --arg chain "$CHAIN_ID" '
+  select(.rewardPool == $pool and (.chainId|tostring) == $chain) |
+  {networkWord,chainId:(.chainId|tostring),custody,custodyCodeHash,registry,registryCodeHash,
+   election,electionCodeHash,rewardPool,rewardPoolCodeHash} | select(all(.[];.!=null))
+' deployment.json > reward.json
+docker cp reward.json unicity-node:/tmp/reward.json
+docker exec unicity-node ubft pos-relayer tx reward settle --eth-rpc http://127.0.0.1:18552 \
+  --pos-deployment /tmp/reward.json --sender-key /data/operator/key --max-steps 10
+```
+
 For a planned node restart, keep the authority running and use the same volume. Check membership and a fresh signed certificate after the restart.
 
 ```bash
-docker restart --time 60 unicity-node
+docker restart --timeout 60 unicity-node
 timeout 30s docker exec unicity-node ubft-validator status
 ```
