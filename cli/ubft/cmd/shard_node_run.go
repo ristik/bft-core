@@ -1323,6 +1323,11 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		qualityVerifier = qualityHistory.verify
 		journalCtx.Observation.QualityVerifier = qualityVerifier
 		verifierContext.QualityVerifier = qualityVerifier
+		if verifierContext.B1 != nil {
+			if records, ok := verifierContext.B1.Records.(*recordsfeed.Source); ok {
+				preferPairedRoot(records, qualityHistory.genesisIDs, peer.ID())
+			}
+		}
 	}
 	node, err := shardnode.New(
 		peer,
@@ -3262,6 +3267,19 @@ func recordsPrefetch(vc *engineapi.VerifierContext) func(context.Context, []shar
 			}
 		}
 		return source.Prefetch(ctx, keys)
+	}
+}
+
+// A governed shard's verified genesis binding identifies its paired root.
+// Use it only as a transport preference within the current role's sources.
+func preferPairedRoot(records *recordsfeed.Source, ids []assignment.Identity, self libp2ppeer.ID) {
+	for _, id := range ids {
+		if id.EVMNodeID == self.String() {
+			if root, err := libp2ppeer.Decode(id.RootNodeID); err == nil {
+				records.PreferRoot(root)
+			}
+			return
+		}
 	}
 }
 

@@ -128,7 +128,8 @@ func VerifyCut(cut Cut, origin observation.RootOriginV2) (rootrecords.State, roo
 
 // Source is the verified view of the root's record log of one pair: a rootinput.RecordsSource.
 type Source struct {
-	remotes []Remote
+	remotes   []Remote
+	preferred string // routing hint only, among the peers allowed by the current role
 
 	mu      sync.Mutex
 	history sourcebudget.History[string]

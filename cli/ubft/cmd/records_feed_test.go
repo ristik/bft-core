@@ -8,6 +8,7 @@ import (
 	libp2ppeer "github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
 	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
+	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/core/rootrecords/feed"
@@ -89,4 +90,27 @@ func TestRecordsFeedSpreadsFirstRequestsByIdentity(t *testing.T) {
 		first[d.dialled[0]] = true
 	}
 	require.Greater(t, len(first), 1)
+}
+
+func TestPairedRootIsOnlyAPreference(t *testing.T) {
+	paired := randPeer(t)
+	other := libp2ppeer.ID("other")
+	host := &dialRecorder{}
+	cfg := &b1paired.Config{}
+	active := true
+	role := newRootFreeRole(true, nil)
+	role.setRole(func() bool { return active })
+	role.setMirrors(func() []libp2ppeer.ID { return []libp2ppeer.ID{"mirror"} })
+	require.NoError(t, attachRecordsFeed(cfg, host, []libp2ppeer.AddrInfo{{ID: other}, {ID: paired}}, role, nil, nil))
+	self := libp2ppeer.ID("self")
+	preferPairedRoot(cfg.Records.(*recordsfeed.Source), []assignment.Identity{
+		{EVMNodeID: self.String(), RootNodeID: paired.String()},
+	}, self)
+	_, err := cfg.Records.Cursor(t.Context(), observation.RootOriginV2{RootRound: 3, UnicityTreeRoot: make([]byte, 32)})
+	require.Error(t, err)
+	require.Equal(t, []libp2ppeer.ID{paired, other, "mirror"}, host.dialled)
+	active, host.dialled = false, nil
+	_, err = cfg.Records.Cursor(t.Context(), observation.RootOriginV2{RootRound: 3, UnicityTreeRoot: make([]byte, 32)})
+	require.Error(t, err)
+	require.Equal(t, []libp2ppeer.ID{"mirror"}, host.dialled)
 }
