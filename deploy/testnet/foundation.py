@@ -184,7 +184,7 @@ def approve(args, path, state, rotation):
         run('execute', *args.pins, '--bundle', bundle, '--sender-key', payer)
 
 
-def wait_delay(args, state, progress, seconds):
+def wait_delay(state, progress, seconds):
     left = remaining(state, progress, seconds)
     print('executable at progress', progress, 'and UC time', seconds, 'remaining', *left, flush=True)
     return not any(left)
@@ -221,7 +221,7 @@ def finish(args, path):
         if not change['MatchesProposal']:
             raise ValueError('change does not match the reviewed proposal')
         if change['State'] == 'Queued':
-            if wait_delay(args, state, change['NotBeforeProgress'], change['NotBeforeTime']):
+            if wait_delay(state, change['NotBeforeProgress'], change['NotBeforeTime']):
                 run('execute', *args.pins, '--change', path.name, '--sender-key', sender(args, state))
         elif change['State'] == 'Active':
             if verify_effect(state, plan, change):
@@ -322,7 +322,15 @@ def work(args, state, root):
         raise ValueError('saved plan differs from this request')
     if not (path / 'approved').exists():
         if not (path / 'preview.txt').exists():
-            raise ValueError('interrupted before preview. Review the saved proposal with ubft governance.')
+            # A crash can leave a complete proposal but no preview. Recreate
+            # the preview only if the builder produces the exact same call.
+            import tempfile
+            with tempfile.TemporaryDirectory(dir=path) as temp:
+                check = Path(temp) / 'proposal.json'
+                preview = run(*command, *args.pins, '--out', check)
+                if read(check) != p:
+                    raise ValueError('the original proposal cannot be reproduced')
+                write(path / 'preview.txt', preview)
         print((path / 'preview.txt').read_text())
         if input('Approve and submit? [y/N] ').strip().lower() != 'y':
             return
@@ -341,7 +349,7 @@ def work(args, state, root):
                 return
             if sorted(a.lower() for a in state['nextSigners'] or []) != next_set:
                 raise ValueError('staged signer mismatch')
-            if wait_delay(args, state, state['signerProgress'], state['signerTime']):
+            if wait_delay(state, state['signerProgress'], state['signerTime']):
                 run('signers', 'apply', *args.pins, '--proposal', path / 'proposal.json',
                     '--sender-key', sender(args, state), '--data-dir', path)
             if args.once:
@@ -357,7 +365,7 @@ def work(args, state, root):
         if not item['MatchesProposal']:
             raise ValueError('queued change differs from the proposal')
         print('change', path.name, item['State'])
-        wait_delay(args, state, item['NotBeforeProgress'], item['NotBeforeTime'])
+        wait_delay(state, item['NotBeforeProgress'], item['NotBeforeTime'])
 
 
 def main():
