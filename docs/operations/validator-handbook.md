@@ -18,7 +18,7 @@ The minimum supported CPU for a portable release is **x86-64-v2** (for example, 
 
 ### Verify the release and image
 
-Start in an empty directory. The [release inventory](https://pos.staging.unicity.network/release/SHA256SUMS) and [validator inventory](https://pos.staging.unicity.network/release/validator-container/SHA256SUMS) have different digests. The [validator manifest](https://pos.staging.unicity.network/release/validator-container/manifest.json) binds the image and handoff binary to the release. Confirm the pinned digest against the operator's [image announcement](https://pos.staging.unicity.network/release/validator-container/announcement.json) and verify the inventory before running the loader.
+Start in an empty directory. The [release inventory](https://pos.staging.unicity.network/release/SHA256SUMS) and [validator inventory](https://pos.staging.unicity.network/release/validator-container/SHA256SUMS) have different digests. The [validator manifest](https://pos.staging.unicity.network/release/validator-container/manifest.json) binds the image and handoff binary to the release. Confirm the pinned digest against the operator's [image announcement](https://pos.staging.unicity.network/release/validator-container/announcement.json) and verify the inventory before running the loader. For a private rehearsal, substitute the pins from the operator's authenticated export. If the operator supplied them separately, omit the two commands that fetch and check `announcement.json`.
 
 ```bash
 set -euo pipefail
@@ -99,7 +99,9 @@ docker run -d --name unicity-node --restart=no --network host \
 docker logs --tail 50 unicity-node
 ```
 
-Before joining, check the host, including the [disk speed](#disk-speed):
+Wait for the node to finish checkpoint catch-up before checking the host,
+including the [disk speed](#disk-speed). The first check can run before the
+shard listener starts. Repeat it once the node is ready.
 
 ```bash
 docker exec unicity-node handoff-ubft validator doctor
@@ -149,11 +151,26 @@ timeout 45m docker exec unicity-node ubft-validator join --yes
 timeout 30s docker exec unicity-node ubft-validator status
 ```
 
+If the certified tip advances in root epoch 1 but the node keeps waiting for
+the admitted shard, check the shard's duty endpoint on the validator host.
+
+```bash
+curl -sS --max-time 5 -H 'Content-Type: application/json' \
+  http://127.0.0.1:29352/api/v1/checkpoint-duty
+```
+
+On the governed rehearsal, this returned 503 until the first handoff. Keep the
+authority running and report the epoch and response to the network operator.
+The same volume became ready after the handoff. A healthy election with no
+change can leave the root epoch unchanged.
+
 Check `member`, `seat` and `rootEpoch` against the activated committee. Watch `certifiedTip` advance and look for `lastSignedUC` as evidence of a verified certificate signed by this node. Registration alone does not grant voting rights.
 
 ### Retire and stop
 
-Request retirement once with `docker exec unicity-node ubft-validator exit --yes`. Keep both containers running through acknowledged exclusion, closure, import of the holder retirement record and [maturity](#check-pos-retirement-and-maturity). Follow progress with `docker exec unicity-node ubft-validator status`.
+Request retirement once with `docker exec unicity-node ubft-validator exit --yes`. Keep both containers running through acknowledged exclusion, closure, import of the holder retirement record and [maturity](#check-pos-retirement-and-maturity). Follow progress with `docker exec unicity-node ubft-validator status`. If an election finds no feasible change, the retiring validator may need a replacement. Keep serving and check for a later acknowledged result.
+
+After exclusion the checkpoint node can report `followOnly: true` without a seat or stake field. Check the installed committee and custody from the public RPC. Preview the next step with `docker exec unicity-node ubft validator claim --dry-run`. A claim attempt can anchor closed terms and then stop at a maturity gate. Keep the receipts and repeat the preview before retrying. Short election intervals leave the retirement holds in force.
 
 When the bond is eligible, run `docker exec unicity-node ubft-validator exit --claim --yes`. The command records output in `/data/exit-logs/` and checks whether the successor committee has taken over. If the withdrawal succeeds but the check is still pending, repeat only `docker exec unicity-node ubft-validator exit --check-stop`. Stop the containers only after it confirms that all duties have ended. Keep the private volume for your keys and records.
 
@@ -960,8 +977,18 @@ if a local view cannot establish whether the chain is still advancing.
   root certification, shard acknowledgement and the custody gates before
   claiming. A result already reserved keeps the members and bindings it froze.
 - **Key change or loss.** On the PoS adapter, `ubft validator rotate` stages
-  a live authority's replacement EVM binding and matching delegation. If the
-  authority has died, use [Authority loss](#authority-loss) and its
+  a live authority's replacement EVM binding and matching delegation. For a
+  planned EVM key change, keep the incumbent authority available while staging
+  the offer. Use a fresh shard home, transport key and authority. Pass the new
+  authority's operator socket, credential and node info with
+  `--new-evm-authority-socket`, `--new-evm-authority-credential` and
+  `--new-evm-node-info`. Supply `--new-evm-transport-keys` for standing
+  consent and `--pin-pos-policy` for the fresh authority. Keep the root key
+  and signing store. Fence the old signer before switching shard homes.
+  Start the new shard as a follower and let it catch up. After activation
+  verify the new key in the installed shard configuration, [enroll the
+  authority](#enroll-the-authority) and verify a new signed certificate.
+  If the authority has died, use [Authority loss](#authority-loss) and its
   `validator recover` path on a supported deployment with an intact root
   key and operator wallet. Fence the old instance, retain its volume and
   marker, and use the fresh authority and shard home specified there. New keys
