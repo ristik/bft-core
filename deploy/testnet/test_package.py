@@ -1282,6 +1282,60 @@ class GovernedGenesisWeights(unittest.TestCase):
         self.assertEqual([10, 10, 10, 10], list(vr_genesis.genesis_weights(self.plan(2, 1, 1, 1)).values()))
 
 
+class HistoryRepair(unittest.TestCase):
+    def test_a_catch_up_from_an_earlier_start_is_not_taken_for_this_one(self):
+        import rehearse
+
+        def line(msg, **extra):
+            return 'aggregator-1 | ' + json.dumps(dict(msg=msg, **extra)) + '\n'
+
+        loaded, done = 'Signed trust-base history loaded', 'trust-base catch-up finished'
+        appended = line('trust-base entries appended from certification response')
+        kept = line(loaded, tipEpoch=3, start=0)
+        first = kept + line(loaded, tipEpoch=1, start=1) + appended + line(done, start=1)
+        second = first + line(loaded, tipEpoch=1, start=2)
+        # The second empty start is polled once before its own catch-up has finished.
+        logs = iter([kept, first, second, second + line(done, start=2)])
+        with tempfile.TemporaryDirectory() as tmp:
+            r = unittest.mock.MagicMock(gen=Path(tmp), manifest={'utb': {'aggregator_store': 'aggregator-utb', 'genesis_id': '0x01'}})
+            (r.gen / 'aggregator-utb').mkdir()
+            db = r.gen / 'aggregator-utb/utb-entries.db'
+            db.write_bytes(b'x')
+            history = r.gen / 'history'
+            history.write_bytes(b'same')
+            r.evh.return_value = r.gen
+            r.utb_genesis_epoch.return_value = 1
+            r.utb_history.return_value = (3, '0x02', history)
+            r.utb_page.return_value = (200, b'body')
+            polls = []
+
+            def compose(*args):
+                if args[0] == 'start':
+                    db.write_bytes(b'x')
+                return next(logs) if args[0] == 'logs' else ''
+
+            def wait(_, ready, *args):
+                while (got := ready()) is None:
+                    polls.append('again')
+                return got
+
+            def expect(ok, what, detail=''):
+                self.assertTrue(ok, f'{what}: {detail}')
+
+            def check(argv, **_):
+                rows = [json.loads(row) for row in Path(argv[3]).read_text().splitlines()]
+                self.assertEqual(sum(row['msg'] == loaded for row in rows), 1)
+                self.assertEqual(rows[-1]['msg'], done)
+                Path(argv[4]).write_text('repaired\n')
+                again = rows[0]['start'] == 1
+                return Mock(returncode=int(again), stderr='no successful catch-up raised the tip' if again else '')
+
+            r.compose, r.wait, r.expect = compose, wait, expect
+            with patch('governed_rehearsal.require_bridge'), patch.object(rehearse.subprocess, 'run', check):
+                rehearse.Rehearsal.utb_repair(r)
+        self.assertEqual(polls, ['again'])
+
+
 class RehearsalCalls(unittest.TestCase):
     def test_every_scanned_call_names_a_known_contract(self):
         # The workflow compares the signatures after building the contracts. A local helper it mistakes for a call fails here first.

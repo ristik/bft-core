@@ -1029,11 +1029,13 @@ class Rehearsal:
                 for line in self.compose('logs', '--no-color', 'aggregator').splitlines():
                     if 'trust-base' in line and '{' in line:
                         lines.append(json.loads(line[line.index('{'):]))
-                loaded = [row for row in lines if row.get('msg') == 'Signed trust-base history loaded']
-                if not loaded or (held < tip and not any(row.get('msg') == 'trust-base catch-up finished' for row in lines)):
+                # The container keeps the log of its earlier starts. Only lines after the latest start count.
+                starts = [i for i, row in enumerate(lines) if row.get('msg') == 'Signed trust-base history loaded']
+                lines = lines[starts[-1]:] if starts else []
+                if not lines or (held < tip and not any(row.get('msg') == 'trust-base catch-up finished' for row in lines)):
                     return None
                 status, body = self.utb_page(f'from=1&maxEntries=64&snapshotEnd={tip}&snapshotEntryId={entry}')
-                return lines[lines.index(loaded[-1]):] if status == 200 and body else None
+                return lines if status == 200 and body else None
 
             logs = self.wait('the aggregator serves the original snapshot after restart', ready, 180)
             self.expect(logs[0]['tipEpoch'] == held, f'{label} opened at the expected epoch', str(held))
