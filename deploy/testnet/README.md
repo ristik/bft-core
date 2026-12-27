@@ -512,8 +512,9 @@ certified minimum even at the 10-second build target. The fast rehearsal jobs us
 `--block-interval-ms 0` and default to a 1-second certified minimum with a
 supporting pinned `ubft`. Shard signers wait from their
 first local verification of the execution parent, with a 100 ppm fast-clock
-margin. A T2 repeat keeps the prior observation while the signing role is
-the same. Shard T2 must cover the longer of the signing wait and the remaining
+margin. A repeat of the same execution parent keeps the prior observation
+across a T2 timeout or a handover. A new process starts its own wait.
+Shard T2 must cover the longer of the signing wait and the remaining
 build pacing, plus two nominal root block intervals and one second for UC
 delivery, execution and request collection. This is a healthy-path budget.
 Late delivery or slow execution can still cause a repeat.

@@ -76,7 +76,7 @@ type Round struct {
 	// pacer is the best-effort block interval (pacing.go, bft-core#1167): it only delays this node's
 	// build or extends its wait, and is never part of what a block must satisfy. Guarded by mu.
 	pacer blockPacer
-	// certificationInterval times this role's authorization before the common signature.
+	// certificationInterval times the certified parent before the common signature.
 	certificationInterval *certificationInterval
 
 	mu      sync.Mutex
@@ -734,7 +734,7 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 	}
 	var certificationDeadline time.Time
 	if r.certificationInterval != nil {
-		certificationDeadline = r.certificationInterval.hold(certificationParent, r.leaseToken, time.Now())
+		certificationDeadline = r.certificationInterval.hold(certificationParent, time.Now())
 	}
 	if r.activation != nil {
 		var end func()
