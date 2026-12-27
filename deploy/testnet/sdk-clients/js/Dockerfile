@@ -1,4 +1,4 @@
-# The public JS SDK's trust-base acceptance client: the SDK fork at the pinned commit (pins.json), built from source, and client.mjs.
+# The public JS SDK's trust-base acceptance client: the upstream SDK at the pinned commit (pins.json), built from source, and client.mjs.
 # docker build --build-arg SDK_REPO=... --build-arg SDK_COMMIT=... -f js/Dockerfile js
 FROM node:22.23.4-bookworm-slim@sha256:de170b39439eb0e5a3444ad7d60b015614a381e10fecae2e30ec9e735122f38d
 ARG SDK_REPO

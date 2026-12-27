@@ -2334,17 +2334,20 @@ class PublicRPC(unittest.TestCase):
             headers['X-Forwarded-For'] = client
         conn.request('POST',path,data,headers)
         response=conn.getresponse(); status=response.status; result=json.loads(response.read());conn.close()
+        self.assertEqual((response.version, response.getheader('Connection')), (10, 'close'))
         return status,result
     def declared(self, length, path='/'):
         """A request that declares a body of LENGTH and sends a small one: the bound is checked on the declaration, before any read."""
         conn=http.client.HTTPConnection(*self.server.server_address,timeout=3)
         conn.request('POST',path,b'{}',{'Content-Type':'application/json','Content-Length':str(length)})
         response=conn.getresponse(); status=response.status; response.read();conn.close()
+        self.assertEqual(response.getheader('Connection'), 'close')
         return status
     def get(self, path):
         conn=http.client.HTTPConnection(*self.server.server_address,timeout=3)
         conn.request('GET',path)
         response=conn.getresponse(); status=response.status; body=response.read();conn.close()
+        self.assertEqual((response.version, response.getheader('Connection')), (10, 'close'))
         return status,body
     def rpc(self, method):
         return self.send(json.dumps({'jsonrpc':'2.0','id':17,'method':method,'params':[]}))
@@ -4570,6 +4573,20 @@ class Joiner(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'not all in the bootnode lists'): joiner.joiner_services(four,5,'r4','e4')
 
 class Observe(unittest.TestCase):
+    def test_checkpoint_catalog_age_and_missing_index(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            watch = observe.Watch()
+            missing = observe.catalog_health(directory, 100, 60)
+            self.assertIn('checkpoint catalog unavailable', watch.step(self.sample([1], checkpoint_catalog=missing), 0)[0])
+            index = directory / 'index.json'
+            index.write_text('{}')
+            os.utime(index, (100, 100))
+            fresh = observe.catalog_health(directory, 160, 60)
+            self.assertEqual(watch.step(self.sample([2], checkpoint_catalog=fresh), 1), [])
+            stale = observe.catalog_health(directory, 161, 60)
+            self.assertIn('checkpoint catalog stale: 61 s', watch.step(self.sample([3], checkpoint_catalog=stale), 2)[0])
+
     def sample(self,rounds,**kw):
         base={'roots':{str(i+1):{'epoch':1,'round':r} for i,r in enumerate(rounds)},'services':{'root1':{'state':'running','health':None,'restarts':0}},
               'disk_percent':40.0,'gateway':{'healthz':200,'block':self.block},'faucet':{'healthz':200,'body':'{}'}}
@@ -4848,14 +4865,15 @@ class CheckpointPublication(unittest.TestCase):
             release = Path(tmp)
             digest, protocol = self.stage(release)
             with patch.object(publish_checkpoints.os, 'execvp') as launch:
-                publish_checkpoints.main(self.args(release, digest) + ['--utb-bundle', 'signed history', '--watch'])
+                publish_checkpoints.main(self.args(release, digest) + [
+                    '--utb-bundle', 'signed history', '--activation-rpc', 'http://127.0.0.1:8002', '--watch'])
             launch.assert_called_once_with('nice', [
                 'nice', '-n', '10', 'ubft', 'seed', 'publish',
                 '--utb-genesis-id', self.genesis, '--utb-protocol-config-id', protocol, '--utb-bundle', 'signed history',
                 '--trust-base', str(release / 'trust-base.json'), '--full-shard-conf', str(release / 'full-shard-conf.json'),
                 '--chain', str(release / 'genesis.json'), '--archive', 'full archive', '--eth-rpc', 'http://localhost:8545',
                 '--datadir', 'execution', '--ureth', 'unicity-reth', '--out', str(release / 'checkpoints'),
-                '--max-checkpoint-bytes', '4096', '--watch',
+                '--max-checkpoint-bytes', '4096', '--activation-rpc', 'http://127.0.0.1:8002', '--watch',
             ])
 
     def test_revision3_defaults_to_one_attempt_with_a_read_only_history_url(self):

@@ -351,7 +351,15 @@ class Server(http.server.HTTPServer):
         self.requests += 1
         return self.rpc_limit.allowed(ip)
 
-class Handler(http.server.BaseHTTPRequestHandler):
+class ClosingHandler(http.server.BaseHTTPRequestHandler):
+    def end_headers(self):
+        # HTTP/1.0 closes the socket after each response. Tell clients that
+        # pool connections even when the response has a Content-Length.
+        self.send_header('Connection', 'close')
+        super().end_headers()
+
+
+class Handler(ClosingHandler):
     methods, large_methods = PUBLIC, LARGE_METHODS
     execution_guard = False
 
@@ -515,7 +523,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except Exception:
             self.reply(503, {'error': 'unhealthy'})
 
-class Metrics(http.server.BaseHTTPRequestHandler):
+class Metrics(ClosingHandler):
     def do_GET(self):
         g = self.server.gateway
         payload = ('tn_rpc_requests_total %d\ntn_rpc_upstream_errors_total %d\ntn_agg_requests_total %d\ntn_agg_upstream_errors_total %d\n' %

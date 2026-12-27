@@ -149,7 +149,13 @@ def same_payout(reported, configured):
     return isinstance(reported, str) and bool(PAYOUT.fullmatch(reported)) and Decimal(reported) == Decimal(configured)
 
 
-class Handler(http.server.BaseHTTPRequestHandler):
+class ClosingHandler(http.server.BaseHTTPRequestHandler):
+    def end_headers(self):
+        self.send_header('Connection', 'close')
+        super().end_headers()
+
+
+class Handler(ClosingHandler):
     def reply(self, code, data):
         body = json.dumps(data).encode()
         self.send_response(code)

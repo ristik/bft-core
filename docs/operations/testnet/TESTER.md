@@ -121,10 +121,10 @@ A `progress` that stops rising, or `recordCursor` staying below `recordCount` fo
 
 ## 7. Integrate with the wallet or NB2
 
-To verify proofs on the next public testnet, use the unreleased State Transition SDK 4.0.0 API from the [JavaScript, Rust or Java commits we test](../../../deploy/testnet/sdk-clients/pins.json).
-SDK 3.0.1 can send requests and decode proofs, but it cannot verify them on this network.
-It counts signatures and rejects a quorum threshold above the number of validators, while the network weights votes by stake.
-It also cannot follow changes to the root committee across epochs because it cannot verify the signed history of trust bases.
+To verify proofs on the next public testnet, use the State Transition SDK 4.0.0 API from the [upstream JavaScript, Rust or Java commits we test](../../../deploy/testnet/sdk-clients/pins.json).
+For JavaScript, npm publishes the same build as the prerelease `@unicitylabs/state-transition-sdk@4.0.0-rc.4152485`.
+SDK 3.0.1 can send requests and decode proofs, but it cannot verify them on this network because it counts signatures while the network weights votes by stake.
+It also cannot verify the signed history of root committee changes across epochs.
 
 The [reference wallet pinned by the package](../../../deploy/testnet/bridge/pins.json)
 verifies the vault, recovery and ERC20 factory against the certified genesis

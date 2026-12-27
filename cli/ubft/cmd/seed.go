@@ -431,7 +431,7 @@ func seedRestorePinCmd() *cobra.Command {
 					return err
 				}
 				rp = verified.Pin
-				v, genesis, raws = verified.Verified, opt.Genesis, verified.ActivationBundles()
+				v, genesis = verified.Verified, opt.Genesis
 			} else {
 				v, err = seed.VerifyDir(dir, pins)
 				if err != nil {
@@ -460,7 +460,13 @@ func seedRestorePinCmd() *cobra.Command {
 			ucPath, trPath := outPrefix+".uc.cbor", outPrefix+".tr.cbor"
 			staged := map[string][]byte{ucPath: rp.UC, trPath: rp.TR}
 			if af.evidence != "" { // checked before any file is written
-				if staged[outPrefix+".admission.json"], err = af.admission(cmd.Context(), rp, v.UC, genesis, raws, pins.ShardConf); err != nil {
+				read := func(epoch uint64) ([]byte, error) {
+					return raws[epoch-2], nil
+				}
+				if verified != nil {
+					read = verified.Activation
+				}
+				if staged[outPrefix+".admission.json"], err = af.admission(cmd.Context(), rp, v.UC, genesis, read, pins.ShardConf); err != nil {
 					return err
 				}
 			}
@@ -519,8 +525,8 @@ func seedRestorePinCmd() *cobra.Command {
 	cmd.Flags().StringVar(&outPrefix, "out", "", "prefix of the staged files: <out>.uc.cbor and <out>.tr.cbor, and <out>.admission.json with --base-evidence (created exclusively)")
 	cmd.Flags().BoolVar(&noUTB, "no-utb", false, "the deployment is not a UTB one")
 	cmd.Flags().StringVar(&configID, "utb-protocol-config-id", "", utbProtocolPinUsage)
-	cmd.Flags().BoolVar(&checkpoint, "checkpoint", false, "verify the format 2 pin and activation bundles from the checkpoint seed")
-	cmd.Flags().BoolVar(&asJSON, "json", false, "print the verified format 2 pin as JSON")
+	cmd.Flags().BoolVar(&checkpoint, "checkpoint", false, "verify the format 3 pin and the accompanying activation archive")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "print the verified format 3 pin as JSON")
 	_ = cmd.MarkFlagRequired("trust-base")
 	_ = cmd.MarkFlagRequired("out")
 	return cmd

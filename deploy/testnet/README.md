@@ -370,6 +370,9 @@ Add `--check` to verify without writing. Review and remeasure any runtime change
 The script checks the shared corpus, SealRegistry artifacts and all three VR hook fixtures.
 It tracks both issuer calibrations in the governed manifest. When an unchanged host
 gets a new merge commit, it updates their release scopes and recomputes their hashes.
+For a bridge contracts repin, update `bridge/pins.json` first and keep both the
+old and new commits available in the contracts checkout. The script refreshes
+both calibration scopes only when the bridge build inputs are unchanged.
 Use the new SHA-256 values for issuer admission. A host source change requires separate review.
 Build ubft and b1genesis at the BFT source pin before committing the package pins.
 For the five-seat example add `--utb --vr-pos --governed-genesis --quality-profile 1 --validators 5
@@ -955,8 +958,10 @@ a signed certificate, `governed-removal` stops validator 5's participant, root,
 shard and execution client while keeping its signing authority alive. The test
 waits for 600 progress rounds and 1,200 certified seconds. It checks the silent
 member's poor-service departure, the acknowledged four-seat repair and continued
-root and EVM certification. See `testnet-rehearsal-governed-evidence` for the
-assessment, service lifetimes and certificates.
+root and EVM certification. With a build supporting `--activation-rpc`, it then
+publishes an execution checkpoint in epoch 2 using the surviving root's journal.
+See `testnet-rehearsal-governed-evidence` for the assessment, service lifetimes,
+certificates and checkpoint manifest.
 
 The same labels also run **governed stake raise**, on a runner of its own from
 the same images: five equal governed voters, stages `up,governed-raise`, with

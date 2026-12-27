@@ -10,23 +10,17 @@ import (
 
 	gethtypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/rlp"
-	"github.com/unicitynetwork/bft-go-base/types"
 
 	"github.com/unicitynetwork/bft-core/core/archive"
-	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 )
 
 const (
-	CheckpointFormat   = "unicity.seed.v2"
+	CheckpointFormat   = "unicity.seed.v3"
 	CheckpointEvidence = "checkpoint-evidence.cbor"
 	CheckpointState    = "state"
 
-	maxActivationBytes = 4 << 20 // the restore command's per-bundle limit
-	// Week-scale epochs and activation bundles of tens of KiB fit many years
-	// of history in these bounds on evidence loaded before authentication.
-	maxCheckpointUTBBytes        = 8 << 20
-	maxActivationsTotal          = 32 << 20
+	MaxActivationBytes           = 4 << 20 // the restore command's per-bundle limit
 	maxCheckpointFileBytes       = 128 << 20
 	maxCheckpointBytes     int64 = 64 << 30
 	maxCheckpointFiles           = 8192
@@ -43,7 +37,7 @@ func activationName(epoch uint64) string {
 }
 
 // decodeCheckpointManifest validates all paths and limits before a caller stages anything.
-// The listing is ordered: v1 evidence, header, activation bundles in order, then state files
+// The listing is ordered: v1 evidence, header, the checkpoint epoch's activation, then state files
 // sorted by name. State filenames are opaque, but must be safe flat filename components.
 func decodeCheckpointManifest(raw []byte, limit int64) (*Manifest, error) {
 	m, err := decodeManifest(raw)
@@ -51,9 +45,9 @@ func decodeCheckpointManifest(raw []byte, limit int64) (*Manifest, error) {
 		return nil, err
 	}
 	if m.Format != CheckpointFormat || m.ExecutionCheckpoint == nil || m.ExecutionCheckpoint.Height < 2 {
-		return nil, refuse("expected a format 2 manifest with an execution checkpoint at height 2 or later")
+		return nil, refuse("expected a format 3 manifest with an execution checkpoint at height 2 or later")
 	}
-	if m.Checkpoint.RootEpoch == 0 || m.Checkpoint.RootEpoch > maxCheckpointFiles || len(m.Files) > maxCheckpointFiles {
+	if m.Checkpoint.RootEpoch == 0 || len(m.Archive.BundleEpochs) != 0 || len(m.Files) > maxCheckpointFiles {
 		return nil, refuse("checkpoint epoch or file count exceeds the manifest limits")
 	}
 	if limit <= 0 || limit > maxCheckpointBytes {
@@ -63,7 +57,7 @@ func decodeCheckpointManifest(raw []byte, limit int64) (*Manifest, error) {
 	if len(m.Files) <= evidenceCount {
 		return nil, refuse("missing checkpoint evidence or execution state files")
 	}
-	var total, activationBytes int64
+	var total int64
 	var previousStateName string
 	var stateManifest bool
 	for i, f := range m.Files {
@@ -75,20 +69,17 @@ func decodeCheckpointManifest(raw []byte, limit int64) (*Manifest, error) {
 				return nil, refuse("manifest file %d is %q, want %q", i, f.Name, want)
 			}
 			max = fileLimits[want]
-			if want == UTBFile {
-				max = maxCheckpointUTBBytes
-			}
 		case i == len(PayloadFiles):
 			if f.Name != CheckpointEvidence {
 				return nil, refuse("missing %s", CheckpointEvidence)
 			}
 			max = archive.MaxBaseEvidenceBytes
 		case i < evidenceCount:
-			want := activationName(uint64(i-len(PayloadFiles)) + 1)
+			want := activationName(m.Checkpoint.RootEpoch)
 			if f.Name != want {
 				return nil, refuse("manifest file %d is %q, want %q", i, f.Name, want)
 			}
-			max = maxActivationBytes
+			max = MaxActivationBytes
 		default:
 			if _, ok := checkpointStateFile(f.Name); !ok || f.Name <= previousStateName {
 				return nil, refuse("invalid, duplicate or out of order state file %q", f.Name)
@@ -104,12 +95,6 @@ func decodeCheckpointManifest(raw []byte, limit int64) (*Manifest, error) {
 		if total > limit {
 			return nil, refuse("checkpoint exceeds the %d byte limit", limit)
 		}
-		if i > len(PayloadFiles) && i < evidenceCount {
-			activationBytes += f.Size
-			if activationBytes > maxActivationsTotal {
-				return nil, refuse("activation bundles exceed the %d byte limit", maxActivationsTotal)
-			}
-		}
 	}
 	if !stateManifest {
 		return nil, refuse("missing %s/%s", CheckpointState, ManifestName)
@@ -118,7 +103,10 @@ func decodeCheckpointManifest(raw []byte, limit int64) (*Manifest, error) {
 }
 
 func (m *Manifest) evidenceCount() int {
-	return len(PayloadFiles) + int(m.Checkpoint.RootEpoch) // header plus one bundle per epoch starting at 2
+	if m.Checkpoint.RootEpoch > 1 {
+		return len(PayloadFiles) + 2
+	}
+	return len(PayloadFiles) + 1
 }
 
 func checkpointStateFile(path string) (string, bool) {
@@ -136,8 +124,8 @@ func checkpointStateFile(path string) (string, bool) {
 
 // verifyCheckpointEvidence checks the evidence of a checkpoint under the deployment's protocol tuple: the pinned one, or with the zero tuple the
 // default a root without a pin takes (HistoryProtocol). The evidence never selects it.
-func verifyCheckpointEvidence(raw []byte, m *Manifest, files map[string][]byte, pins Pins, genesis *types.RootTrustBaseV1, protocol q3format.ProtocolConfig) (*Verified, *RestorePin, error) {
-	v, err := verifyEvidence(raw, m, m.Files[:m.evidenceCount()], files, pins)
+func verifyCheckpointEvidence(raw []byte, m *Manifest, files map[string][]byte, opt CheckpointOptions) (*Verified, *RestorePin, error) {
+	v, err := verifyEvidence(raw, m, m.Files[:m.evidenceCount()], files, opt.Pins)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -160,19 +148,29 @@ func verifyCheckpointEvidence(raw []byte, m *Manifest, files map[string][]byte, 
 			v.TR.QualityPair = bytes.Clone(raw)
 		}
 	}
-	pin, err := ResolveRestorePin(v, genesis, protocol, checkpointActivations(v), pins.ShardConf)
+	pin, err := resolveRestorePin(v, opt.Genesis, opt.Protocol, checkpointSource(v, opt.history), opt.Pins.ShardConf, opt)
 	if err != nil {
 		return nil, nil, err
 	}
 	return v, pin, nil
 }
 
-func checkpointActivations(v *Verified) [][]byte {
-	var bundles [][]byte
-	for epoch := uint64(2); epoch <= v.UC.GetRootEpoch(); epoch++ {
-		bundles = append(bundles, v.Files[activationName(epoch)])
+type activationSource func(epoch uint64) ([]byte, error)
+
+func checkpointSource(v *Verified, history activationSource) activationSource {
+	return func(epoch uint64) ([]byte, error) {
+		if epoch == v.UC.GetRootEpoch() {
+			raw := v.Files[activationName(epoch)]
+			if len(raw) == 0 {
+				return nil, refuse("missing checkpoint activation for epoch %d", epoch)
+			}
+			return raw, nil
+		}
+		if epoch < 2 || epoch > v.UC.GetRootEpoch() || history == nil {
+			return nil, refuse("missing activation for epoch %d", epoch)
+		}
+		return history(epoch)
 	}
-	return bundles
 }
 
 // copyCheckpointFile streams an opaque file and checks the length and digest. Callers must
