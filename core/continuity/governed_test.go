@@ -27,7 +27,7 @@ func TestGovernedDifferential(t *testing.T) {
 		}
 	}
 	require.NoError(t, json.Unmarshal(data, &corpus))
-	require.Equal(t, "d15f8456ec5e105ceabff38d4dd43053078bddf6", corpus.Model)
+	require.Equal(t, "bae28e8f96aff804281ed1d15957e236e376ebc8", corpus.Model)
 	require.Equal(t, "15fb75af17f59215acd8f78d987dfa3ab29195fd", corpus.Shared)
 	require.Len(t, corpus.Cases, 13*26+6)
 	decode := func(rows [][]json.RawMessage) []Member {
@@ -177,6 +177,33 @@ func TestRegistryFeasibility(t *testing.T) {
 		err := CheckGoverned(old, old, d)
 		require.Equal(t, row.Reserved, row.Boundary && err == nil, "%+v: %v", row, err)
 	}
+}
+
+func TestSingleSwapUsesServiceState(t *testing.T) {
+	old := make([]Member, 7)
+	for i := range old {
+		old[i].ID[31] = byte(i + 1)
+		old[i].Weight = 10
+	}
+	old[0].Weight = 15
+	next := append([]Member(nil), old[1:]...)
+	next = append(next, Member{Weight: 10})
+	next[6].ID[31] = 8
+	d := Decision{Authority: ServicePoS, Mode: Routine, Reasons: make([]Departure, 7)}
+	for _, reason := range []Departure{PoorService, VoluntaryExit, GovernanceRemoval} {
+		d.Reasons[0] = reason
+		d.Classes = Classes{Healthy: 124, Poor: 3, PoorEVM: 3}
+		require.NoError(t, CheckGoverned(old, next, d))
+		d.Classes.Silent = 1
+		require.NoError(t, CheckGoverned(old, next, d))
+		d.Classes = Classes{Healthy: 124, Unmeasured: 1, Poor: 2, PoorEVM: 2}
+		require.Error(t, CheckGoverned(old, next, d))
+	}
+	d.Classes = Classes{Healthy: 124, Poor: 3, PoorEVM: 3}
+	d.Reasons[0] = AuthorizedRebinding
+	rebound := append([]Member(nil), old...)
+	rebound[0].RootNodeID = "new"
+	require.Error(t, CheckGoverned(old, rebound, d))
 }
 
 func TestPhasedEvidenceDepartureUsesCertifiedPoorSwapOnly(t *testing.T) {
