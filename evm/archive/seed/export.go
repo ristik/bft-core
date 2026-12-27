@@ -36,6 +36,8 @@ type ExportInput struct {
 	ArchiveDir string
 	// ActivationDir supplies Q3 journal exports when the shard archive holds only execution records.
 	ActivationDir string
+	// FetchActivation supplies a missing Q3 bundle. Publication verifies it before caching it.
+	FetchActivation func(context.Context, uint64) ([]byte, error)
 	// StatusJSON, when set, is the shard node's /api/v1/operator/status answer: its frontier pins go into the manifest.
 	StatusJSON []byte
 	// Ureth, when set, is asked about the archive tip's block (its number and hash): it returns the execution client's reference, or refuses when

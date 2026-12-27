@@ -123,7 +123,7 @@ const activationArchive = "activations"
 
 func archivedActivation(dir string) activationSource {
 	return func(epoch uint64) ([]byte, error) {
-		return ReadFileBounded(filepath.Join(dir, activationName(epoch)), maxActivationBytes)
+		return ReadFileBounded(filepath.Join(dir, activationName(epoch)), MaxActivationBytes)
 	}
 }
 
@@ -318,7 +318,7 @@ func fetchCheckpointStage(ctx context.Context, c *http.Client, source, out, stag
 		remote := opt
 		dir := out + ".activations"
 		remote.history = archiveFallback(dir, func(epoch uint64) ([]byte, error) {
-			return get(ctx, c, source+"/"+activationArchive, activationName(epoch), maxActivationBytes)
+			return get(ctx, c, source+"/"+activationArchive, activationName(epoch), MaxActivationBytes)
 		})
 		remote.storeHistory = storeHistory(dir, 0o700, 0o600)
 		v, err = newestCheckpoint(ctx, c, source, remote)

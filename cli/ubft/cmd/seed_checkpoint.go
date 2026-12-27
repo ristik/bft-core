@@ -172,6 +172,7 @@ func (p checkpointFetchPolicy) checkPinConfirmation(entry *types.RootTrustBaseV2
 func seedPublishCmd() *cobra.Command {
 	var pf seedPinFlags
 	var trustBase, bundleURL, bundleFile, archiveDir, activationDir, ethRPC, chain, datadir, ureth, out, configID string
+	var activationRPC string
 	var lag uint64
 	var keep int
 	var maxBytes int64
@@ -199,10 +200,22 @@ func seedPublishCmd() *cobra.Command {
 			if timeout <= 0 || interval <= 0 {
 				return errors.New("--timeout and --interval must be positive")
 			}
+			var fetchActivation func(context.Context, uint64) ([]byte, error)
+			if activationRPC != "" {
+				if err := validatePairedActivationOrigin(activationRPC); err != nil {
+					return err
+				}
+				client := pairedActivationHTTP(15 * time.Second)
+				defer client.CloseIdleConnections()
+				fetchActivation = func(ctx context.Context, epoch uint64) ([]byte, error) {
+					return fetchPairedActivationBundle(ctx, client, activationRPC, epoch, seed.MaxActivationBytes)
+				}
+			}
 			ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
 			once := func(ctx context.Context) error {
-				in := seed.ExportInput{GenesisID: pins.GenesisID, ArchiveDir: archiveDir, ActivationDir: activationDir, Now: time.Now()}
+				in := seed.ExportInput{GenesisID: pins.GenesisID, ArchiveDir: archiveDir, ActivationDir: activationDir,
+					FetchActivation: fetchActivation, Now: time.Now()}
 				if bundleFile != "" {
 					in.UTBBundle, err = seed.ReadFileBounded(bundleFile, seed.MaxUTBBytes)
 				} else {
@@ -259,6 +272,8 @@ func seedPublishCmd() *cobra.Command {
 	f.StringVar(&bundleFile, "utb-bundle", "", "locally maintained signed UTB bundle file in place of --bundle-url")
 	f.StringVar(&archiveDir, "archive", "", "full-history shard replica's archive directory")
 	f.StringVar(&activationDir, "activation-dir", "", "directory of Q3 journal exports named activation-N.cbor (default: read bundles from the shard archive)")
+	f.StringVar(&activationRPC, "activation-rpc", "", "loopback root operator RPC for missing Q3 activation bundles, e.g. http://127.0.0.1:8002")
+	cmd.MarkFlagsMutuallyExclusive("activation-dir", "activation-rpc")
 	f.StringVar(&ethRPC, "eth-rpc", "", "replica execution client's RPC URL")
 	f.StringVar(&chain, "chain", "", "replica execution chain configuration")
 	f.StringVar(&datadir, "datadir", "", "replica execution datadir")

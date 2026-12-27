@@ -244,6 +244,55 @@ func TestCheckpointUsesSharedArchiveAndVerifiesOlderActivations(t *testing.T) {
 	require.NoDirExists(t, dir+"-bad")
 }
 
+func TestPublisherRetriesMissingActivationAndReusesVerifiedArchive(t *testing.T) {
+	first := newRevisionFourChain(t)
+	c := newActivatedChain(t, q3fixture.Options{After: first.f})
+	opt := NewPublisher(c.optionsWithProtocol())
+	in, export, exports := c.replica(t)
+	catalog := t.TempDir()
+	index := filepath.Join(catalog, checkpointIndexName)
+	initial, initialExport, _ := first.replica(t)
+	_, err := PublishCheckpoint(t.Context(), initial, opt, 2, catalog, 1, initialExport)
+	require.NoError(t, err)
+	last, err := os.ReadFile(index)
+	require.NoError(t, err)
+	var requests []uint64
+	in.FetchActivation = func(_ context.Context, epoch uint64) ([]byte, error) {
+		requests = append(requests, epoch)
+		return nil, os.ErrNotExist
+	}
+	_, err = PublishCheckpoint(t.Context(), in, opt, 2, catalog, 1, export)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.Equal(t, []uint64{3}, requests)
+	require.Zero(t, *exports)
+	for _, epoch := range requests {
+		require.NoFileExists(t, filepath.Join(catalog, activationArchive, activationName(epoch)))
+	}
+	got, err := os.ReadFile(index)
+	require.NoError(t, err)
+	require.Equal(t, last, got)
+	in.FetchActivation = func(_ context.Context, epoch uint64) ([]byte, error) {
+		require.EqualValues(t, 3, epoch)
+		return first.activation, nil
+	}
+	_, err = PublishCheckpoint(t.Context(), in, opt, 2, catalog, 1, export)
+	require.Error(t, err)
+	require.NoFileExists(t, filepath.Join(catalog, activationArchive, activationName(3)))
+	in.FetchActivation = func(_ context.Context, epoch uint64) ([]byte, error) {
+		require.EqualValues(t, 3, epoch)
+		return c.activation, nil
+	}
+	_, err = PublishCheckpoint(t.Context(), in, opt, 2, catalog, 1, export)
+	require.NoError(t, err)
+	in.FetchActivation = func(_ context.Context, epoch uint64) ([]byte, error) {
+		t.Fatalf("unexpected fetch for archived epoch %d", epoch)
+		return nil, nil
+	}
+	_, err = PublishCheckpoint(t.Context(), in, opt, 2, catalog, 1, export)
+	require.NoError(t, err)
+	require.Zero(t, *exports, "both fixtures have the same execution height")
+}
+
 func (c *activatedChain) optionsWithProtocol() CheckpointOptions {
 	opt := c.options()
 	opt.Protocol = c.f.Protocol()

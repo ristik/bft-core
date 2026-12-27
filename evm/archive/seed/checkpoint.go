@@ -20,7 +20,7 @@ const (
 	CheckpointEvidence = "checkpoint-evidence.cbor"
 	CheckpointState    = "state"
 
-	maxActivationBytes           = 4 << 20 // the restore command's per-bundle limit
+	MaxActivationBytes           = 4 << 20 // the restore command's per-bundle limit
 	maxCheckpointFileBytes       = 128 << 20
 	maxCheckpointBytes     int64 = 64 << 30
 	maxCheckpointFiles           = 8192
@@ -79,7 +79,7 @@ func decodeCheckpointManifest(raw []byte, limit int64) (*Manifest, error) {
 			if f.Name != want {
 				return nil, refuse("manifest file %d is %q, want %q", i, f.Name, want)
 			}
-			max = maxActivationBytes
+			max = MaxActivationBytes
 		default:
 			if _, ok := checkpointStateFile(f.Name); !ok || f.Name <= previousStateName {
 				return nil, refuse("invalid, duplicate or out of order state file %q", f.Name)

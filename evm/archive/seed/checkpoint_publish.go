@@ -38,6 +38,9 @@ func NewPublisher(opt CheckpointOptions) CheckpointOptions {
 func PublishCheckpoint(ctx context.Context, in ExportInput, opt CheckpointOptions, maxHeight uint64, out string, keep int,
 	export func(ctx context.Context, height uint64, path string, lock *os.File) error,
 ) (*VerifiedCheckpoint, error) {
+	if in.ActivationDir != "" && in.FetchActivation != nil {
+		return nil, refuse("give only one activation source")
+	}
 	if keep < 1 || keep > maxCheckpointVersions {
 		return nil, refuse("keep must be within 1..%d", maxCheckpointVersions)
 	}
@@ -164,6 +167,13 @@ func buildPublishEvidence(ctx context.Context, in ExportInput, opt CheckpointOpt
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
+			if in.FetchActivation != nil {
+				raw, err := in.FetchActivation(ctx, epoch)
+				if err != nil {
+					return nil, fmt.Errorf("fetching Q3 activation for epoch %d: %w", epoch, err)
+				}
+				return raw, nil
+			}
 			if in.ActivationDir != "" {
 				return archivedActivation(in.ActivationDir)(epoch)
 			}
@@ -171,18 +181,18 @@ func buildPublishEvidence(ctx context.Context, in ExportInput, opt CheckpointOpt
 			if err != nil {
 				return nil, fmt.Errorf("reading activation bundle for epoch %d from the replica archive: %w", epoch, err)
 			}
-			if len(raw) > maxActivationBytes {
+			if len(raw) > MaxActivationBytes {
 				return nil, refuse("activation bundle exceeds the format limit at epoch %d", epoch)
 			}
 			return raw, nil
 		}
-		current, err := read(m.Checkpoint.RootEpoch)
+		opt.history = archiveFallback(historyDir, read)
+		opt.storeHistory = storeHistory(historyDir, 0o755, 0o644)
+		current, err := opt.history(m.Checkpoint.RootEpoch)
 		if err != nil {
 			return nil, err
 		}
 		appendEvidence(activationName(m.Checkpoint.RootEpoch), current)
-		opt.history = archiveFallback(historyDir, read)
-		opt.storeHistory = storeHistory(historyDir, 0o755, 0o644)
 	}
 	raw, err := m.Encode()
 	if err != nil {
@@ -191,6 +201,12 @@ func buildPublishEvidence(ctx context.Context, in ExportInput, opt CheckpointOpt
 	v, pin, err := verifyCheckpointEvidence(raw, m, files, opt)
 	if err != nil {
 		return nil, err
+	}
+	if m.Checkpoint.RootEpoch > 1 {
+		epoch := m.Checkpoint.RootEpoch
+		if err := opt.storeHistory(epoch, files[activationName(epoch)]); err != nil {
+			return nil, fmt.Errorf("saving verified activation for epoch %d: %w", epoch, err)
+		}
 	}
 	return &VerifiedCheckpoint{Verified: v, Pin: pin, activation: checkpointSource(v, opt.history)}, nil
 }

@@ -4862,14 +4862,15 @@ class CheckpointPublication(unittest.TestCase):
             release = Path(tmp)
             digest, protocol = self.stage(release)
             with patch.object(publish_checkpoints.os, 'execvp') as launch:
-                publish_checkpoints.main(self.args(release, digest) + ['--utb-bundle', 'signed history', '--watch'])
+                publish_checkpoints.main(self.args(release, digest) + [
+                    '--utb-bundle', 'signed history', '--activation-rpc', 'http://127.0.0.1:8002', '--watch'])
             launch.assert_called_once_with('nice', [
                 'nice', '-n', '10', 'ubft', 'seed', 'publish',
                 '--utb-genesis-id', self.genesis, '--utb-protocol-config-id', protocol, '--utb-bundle', 'signed history',
                 '--trust-base', str(release / 'trust-base.json'), '--full-shard-conf', str(release / 'full-shard-conf.json'),
                 '--chain', str(release / 'genesis.json'), '--archive', 'full archive', '--eth-rpc', 'http://localhost:8545',
                 '--datadir', 'execution', '--ureth', 'unicity-reth', '--out', str(release / 'checkpoints'),
-                '--max-checkpoint-bytes', '4096', '--watch',
+                '--max-checkpoint-bytes', '4096', '--activation-rpc', 'http://127.0.0.1:8002', '--watch',
             ])
 
     def test_revision3_defaults_to_one_attempt_with_a_read_only_history_url(self):
