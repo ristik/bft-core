@@ -4834,6 +4834,49 @@ class PosSample(unittest.TestCase):
 class CheckpointPublication(unittest.TestCase):
     genesis = '0x' + 'ab' * 32
 
+    def test_replica_uses_only_its_own_namespace_and_state(self):
+        import publish_checkpoints as publisher
+        with tempfile.TemporaryDirectory() as tmp:
+            release = Path(tmp) / 'release'
+            release.mkdir()
+            (release / 'shard-peers.txt').write_text('/ip4/192.0.2.1/tcp/9000/p2p/one\n/ip4/192.0.2.2/tcp/9000/p2p/two\n')
+            (release / 'ureth-flags.txt').write_text('--engine.persistence-threshold=64')
+            (release / 'fee-collector.txt').write_text('0x00000000000000000000000000000000000000fe')
+            (release / 'full-shard-conf.json').write_text('{}')
+            manifest = dict(validators=2, artifacts={'images': {'node': 'sha256:' + 'a'*64}}, evm_block={'interval_ms': 1000})
+            state = Path(tmp) / 'snapshot-replica'
+            services = publisher.snapshot_services(manifest, release, state, self.genesis, 'protocol', 1024, 30)
+            self.assertEqual(tuple(services), publisher.SNAPSHOT_SERVICES)
+            for name, service in services.items():
+                self.assertEqual(service['restart'], 'unless-stopped')
+                self.assertNotIn('ports', service)
+                self.assertNotIn('validator1', str(service))
+                if name != 'snapshot-pod':
+                    self.assertEqual(service['network_mode'], 'service:snapshot-pod')
+            shard = services['snapshot-shard']['entrypoint']
+            self.assertIn('--archive-prune', shard)
+            self.assertIn('--snapshot-source', shard)
+            self.assertIn('--follow-source', shard)
+            self.assertNotIn('--signing-authority-socket', shard)
+            publish = services['snapshot-publisher']
+            self.assertIn(f'{state}/execution:/execution', publish['volumes'])
+            self.assertIn(f'{release}/checkpoints:/catalog', publish['volumes'])
+            self.assertIn('--watch', publish['entrypoint'])
+            for flag in ('--activation-rpc', '--bundle-url'):
+                self.assertEqual(publish['entrypoint'][publish['entrypoint'].index(flag)+1], publisher.SOURCE)
+            self.assertEqual(services['snapshot-observer']['volumes'][-1], f'{release}/checkpoints:/catalog:ro')
+
+    def test_catalog_only_alerts_without_a_running_generation(self):
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()) as output:
+            directory = Path(tmp)
+            self.assertEqual(observe.observe_catalog(directory, 60, 1, 1), 1)
+            (directory / 'index.json').touch()
+            self.assertEqual(observe.observe_catalog(directory, 60, 1, 1), 0)
+            os.utime(directory / 'index.json', (0, 0))
+            self.assertEqual(observe.observe_catalog(directory, 60, 1, 1), 1)
+            self.assertIn('ALERT checkpoint catalog unavailable', output.getvalue())
+            self.assertIn('ALERT checkpoint catalog stale', output.getvalue())
+
     def stage(self, release, revision5=True, bad_protocol=False):
         utb = {'genesis_id': self.genesis}
         files = {'utb-genesis.id': self.genesis + '\n', 'trust-base.json': '{}',
