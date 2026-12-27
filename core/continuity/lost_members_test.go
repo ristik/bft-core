@@ -79,7 +79,7 @@ func FuzzLostMemberGroups(f *testing.F) {
 			after += member.Weight
 		}
 		budget, limit := (total-1)/3, (after-1)/3
-		allowed := preservesGroups(old, next, budget-charge, limit)
+		allowed := preservesGroups(old, next, budget-min(budget, charge), limit)
 		expected := true
 		for subset := 0; subset < 1<<(n-1); subset++ {
 			cost, value := charge, uint64(0)
