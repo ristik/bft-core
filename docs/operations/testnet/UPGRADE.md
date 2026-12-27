@@ -116,7 +116,9 @@ From now on:
    docker exec unicity-node handoff-ubft validator doctor
    ```
 
-   In the status, `generation.genesisHash` must equal `$GENESIS_HASH`.
+   In the status, `generation.genesisHash` must equal `$GENESIS_HASH`. The readiness listener can answer before the status RPC is available. If status reports a refused connection, wait for the local listeners and run status again. Keep the authority running. Check the node log if the error persists.
+
+   The doctor can warn that ports are in use when this node owns them. Check the listeners and confirm host clock synchronization if the container cannot read it. If the disk check fails, stop before funding. Address the storage problem and repeat the check. A slow catch-up alone is no reason to restart a node that is making progress.
 
    If the node keeps waiting, check [checkpoint admission](../validator-handbook.md#join-and-check-activation).
 
