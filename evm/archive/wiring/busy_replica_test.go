@@ -60,7 +60,12 @@ func TestABusyReplicaNamesItsRefusal(t *testing.T) {
 
 	close(release)
 	require.NoError(t, <-putDone)
-	got, err := Fetch(context.Background(), reader, replica.ID(), q0, limits)
+	// The replica answers the put just before it frees the slot, so the first fetches may still find it busy.
+	var got *archive.Record
+	require.Eventually(t, func() bool {
+		got, err = Fetch(context.Background(), reader, replica.ID(), q0, limits)
+		return !errors.Is(err, ErrPendingLimit)
+	}, 5*time.Second, 5*time.Millisecond)
 	require.NoError(t, err, "with the slot free the same fetch is served")
 	require.Equal(t, rec0.Header, got.Header)
 }
