@@ -75,8 +75,8 @@ The peer `GetRootEvidence` service (collectors read journal files), backfill fro
 
 ## S4: the focused live slashing exercise (#57)
 
-One lane run proves the service path with real effects (`S4_LANE=1`; in CI a `ci-lane-run/**` push whose `scripts/ci/run-inputs.json` says `"s4": true`;
-locally `S4_LANE=1 scripts/p85-lane.sh`, or `scripts/utb-lane.sh` for the combined lane). Code: `scripts/lib/s4-lib.sh` (steps), `scripts/s4-equivocate`
+One lane run proves the service path with real effects (`S4_LANE=1`; in CI a `ci-lane-run/**` push with `"lane": "x4-exit"` and `"s4": true` in `scripts/ci/run-inputs.json`;
+locally `S4_LANE=1 scripts/p85-lane.sh`). Code: `scripts/lib/s4-lib.sh` (steps), `scripts/s4-equivocate`
 (harness signer and vote sender), `scripts/s4/s4_assert.py` (the named PASS lines and the independent policy arithmetic; `python3 -m unittest test_s4_assert`).
 
 1. Every root runs `--evidence-journal test-nodes/rootN/evidence.db`.

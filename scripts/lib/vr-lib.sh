@@ -66,7 +66,7 @@ PY
 }
 
 # VR_UTB=1 (the default, reth-paired-devnet.sh): plan emits the UTB genesis entry and its pin where the roots, shard nodes and aggregator read them
-# (test-nodes/utb-genesis.cbor, utb-genesis.id: the files scripts/lib/utb-lib.sh uses), and verify checks them against the epoch-1 trust base.
+# (test-nodes/utb-genesis.cbor, utb-genesis.id: the files used by the paired VR launcher), and verify checks them against the epoch-1 trust base.
 vr_utb_args() { [ "${VR_UTB:-0}" != 1 ] || echo --utb-genesis test-nodes/utb-genesis.cbor --utb-genesis-id test-nodes/utb-genesis.id; }
 
 vr_profile_args() { echo --vr-hook-measurement "$VR_MEASUREMENT"; }
@@ -198,4 +198,84 @@ vr_readback() { # <ureth rpc>: VR's views at the latest block read back what the
   health=$(cast call --rpc-url "$rpc" "$vr" 'health()(uint8)')
   [ "$health" = 0 ] || vr_die "VR's health is $health" || return 1
   echo "vr: committee $ids, module $module, lastAcked GENESIS_RESULT, health $health (block $(cast block-number --rpc-url "$rpc"))"
+}
+
+# The signed trust-base inputs of the paired VR generation.
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lane-slot.sh"
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/portable.sh"
+UBFT=${UBFT:-build/ubft}
+UTB_DIR=${UTB_DIR:-test-nodes/utb}
+
+# The genesis artifacts of the deployment, generated once, in dependency order, from the epoch-1 trust base the lane already wrote (test-nodes/trust-base.json):
+# the canonical genesis entry, its EntryID (the pin) and the manifest every later check recomputes. UTB_COMPONENTS is a space-separated list of name=value
+# pins recorded in the manifest (ureth commit, contracts commit, the aggregator binary digest...).
+utb_prepare_genesis() {
+  local tb=${1:-test-nodes/trust-base.json} comp=() c out id
+  for c in ${UTB_COMPONENTS:-}; do comp+=(--component "$c"); done
+  mkdir -p "$UTB_DIR"
+  out=$("$UBFT" trust-base utb-manifest --trust-base "$tb" --out-dir "$UTB_DIR" ${comp[@]+"${comp[@]}"}) || { echo "utb_prepare_genesis: the manifest could not be generated: $out" >&2; return 1; }
+  id=$(sed -n 's/^utb genesis id *//p' <<<"$out")
+  case "$id" in 0x????????????????????????????????????????????????????????????????) ;; *) echo "utb_prepare_genesis: no genesis EntryID in the tool's output: $out" >&2; return 1 ;; esac
+  cp "$UTB_DIR/utb-genesis.cbor" test-nodes/utb-genesis.cbor
+  printf '%s\n' "$id" >test-nodes/utb-genesis.id
+  "$UBFT" trust-base utb-manifest --check "$UTB_DIR/utb-manifest.json" >/dev/null || { echo "utb_prepare_genesis: the generated manifest does not check out" >&2; return 1; }
+}
+
+# The flags a root or a shard node of the lane starts with. The pin is read from the file the generation wrote, never from a value copied into a script.
+utb_pin() { tr -d '[:space:]' <test-nodes/utb-genesis.id; }
+utb_root_flags() { # node (unused: every root has the same profile)
+  [ -s test-nodes/utb-genesis.cbor ] && [ -s test-nodes/utb-genesis.id ] || { echo "utb_root_flags: no UTB genesis (utb_prepare_genesis first)" >&2; return 1; }
+  mkdir -p "test-nodes/utb-ucresp/root${1:-0}"
+  local bundle=
+  # VT-11: a seed run gives each root its isolated read-only bundle listener (38600 + the lane's port offset + node - 1), never the operator RPC
+  if [ "${VR_SEED:-0}" = 1 ] || [ "${VR_SEED2:-0}" = 1 ]; then bundle=" --utb-bundle-address 127.0.0.1:$(lane_port "$((38600 + ${1:-1} - 1))")"; fi
+  local protocol; protocol=$(utb_protocol_pin) || return 1
+  echo "--utb-genesis test-nodes/utb-genesis.cbor --utb-genesis-id $(utb_pin) --utb-protocol-config-id $protocol --utb-capture-ucresp test-nodes/utb-ucresp/root${1:-0}$bundle"
+}
+# a shard node takes the profile flags only (it sends no certification response, so it captures nothing)
+utb_shard_flags() {
+  local protocol; protocol=$(utb_protocol_pin) || return 1
+  echo "--utb-genesis test-nodes/utb-genesis.cbor --utb-genesis-id $(utb_pin) --utb-protocol-config-id $protocol"
+}
+
+# The environment of the aggregator (ristik/aggregator-go integration/enshrined-evm at the pinned AGG_COMMIT): UTB mode is enabled by UTB_GENESIS_ID; the
+# genesis entry file is the fresh chain's history (UTB_BUNDLE_FILE would be a complete tagged history instead); UTB_ENTRIES_DB is its own append-only store. In UTB mode
+# the binary uses neither the V1 trust-base files nor root REST for trust bases.
+utb_agg_env() { # K (1-based)
+  local k=${1:-1}
+  [ -s test-nodes/utb-genesis.cbor ] && [ -s test-nodes/utb-genesis.id ] || { echo "utb_agg_env: no UTB genesis (utb_prepare_genesis first)" >&2; return 1; }
+  # BFT_RPC_ADDRESS stays the live root's operator RPC that start_agg sets (scripts/lib/agg-lib.sh): in UTB mode the aggregator takes its trust bases from the signed history, never from
+  # root REST, but it reads the successor shard configuration of a validator-registry kind 6 or 8 change from the root's guarded POST /api/v1/q3/shard-conf there (its checkpoint is per
+  # aggregator, in its own directory). JSON logs: the evidence reads the log lines by their exact messages (the markers of the aggregator's UTB history code: internal/bft/utb.go).
+  # one assignment per line: the launcher reads them into an array (a read loop), so a path with spaces is never split
+  printf '%s\n' "UTB_GENESIS_FILE=$PWD/test-nodes/utb-genesis.cbor" "UTB_GENESIS_ID=$(utb_pin)" "UTB_ENTRIES_DB=$PWD/test-nodes/utb-agg$k.db" LOG_LEVEL=debug LOG_FORMAT=json LOG_ENABLE_JSON=true
+}
+# The aggregator binary's provenance directory: the aggregator-<sha8> directory whose sha256.txt records the binary's digest, which holds commit.txt (40 hex) and
+# gomod-pins.txt, and whose commit is the one the binary itself reports as its VCS revision (lane_buildinfo). Prints the directory.
+utb_agg_provenance() { # BIN [BUILDS_DIR]
+  local bin=$1 builds=${2:-${AGRE_ROOT:-..}/builds} sum d commit rev
+  sum=$(shasum -a 256 "$bin" 2>/dev/null | cut -d' ' -f1)
+  [ -n "$sum" ] || { echo "utb_agg_provenance: cannot read $bin" >&2; return 1; }
+  for d in "$builds"/aggregator-*/; do
+    [ -s "${d}sha256.txt" ] && grep -q "^$sum " "${d}sha256.txt" || continue
+    for f in commit.txt gomod-pins.txt; do [ -s "${d}$f" ] || { echo "utb_agg_provenance: ${d}$f is missing or empty" >&2; return 1; }; done
+    commit=$(tr -d '[:space:]' <"${d}commit.txt")
+    [[ $commit =~ ^[0-9a-f]{40}$ ]] || { echo "utb_agg_provenance: ${d}commit.txt is not a 40-hex commit" >&2; return 1; }
+    rev=$(lane_buildinfo "$bin" 2>/dev/null | sed -n 's/^[[:space:]]*build[[:space:]]*vcs.revision=//p')
+    [ "$rev" = "$commit" ] || { echo "utb_agg_provenance: the binary reports revision '${rev:-none}', its provenance says $commit" >&2; return 1; }
+    lane_buildinfo "$bin" 2>/dev/null | grep -q 'vcs.modified=true' && { echo "utb_agg_provenance: the binary was built from a modified tree" >&2; return 1; }
+    echo "${d%/}"; return 0
+  done
+  echo "utb_agg_provenance: no aggregator-* provenance under $builds records the binary digest $sum" >&2
+  return 1
+}
+
+utb_lane_components() {
+  local d out=()
+  [ -z "${M2_URETH_COMMIT:-}" ] || out+=("ureth=$M2_URETH_COMMIT")
+  if [ -n "${AGG_BIN:-}" ] && d=$(utb_agg_provenance "$AGG_BIN" 2>/dev/null); then
+    out+=("aggregator-commit=$(tr -d '[:space:]' <"$d/commit.txt")" "aggregator-binary=sha256:$(shasum -a 256 "$AGG_BIN" | cut -d' ' -f1)")
+  fi
+  [ -z "${P85_CONTRACTS:-}" ] || ! git -C "$P85_CONTRACTS" rev-parse HEAD >/dev/null 2>&1 || out+=("contracts=$(git -C "$P85_CONTRACTS" rev-parse HEAD)")
+  printf '%s ' "${out[@]+"${out[@]}"}"
 }

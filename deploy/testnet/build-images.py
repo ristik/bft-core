@@ -89,7 +89,7 @@ def main():
             # binary: a build that ignores the flag would otherwise ship an empty allowlist unnoticed.
             require_reported_allowlist(reported_allowlist(str(path)), a.checkpoint_voting_generation, 'ubft')
         elif name == 'aggregator-go':
-            # cgo for secp256k1; no rocksdb tag: the package runs the memory SMT backend, its state in MongoDB (as scripts/lib/utb-lib.sh builds it)
+            # cgo for secp256k1; no rocksdb tag: the package runs the memory SMT backend, its state in MongoDB
             path = src / 'build/aggregator'
             subprocess.run(['go', 'build', '-trimpath', '-o', str(path), './cmd/aggregator'], cwd=src, check=True, env=env)
         else:

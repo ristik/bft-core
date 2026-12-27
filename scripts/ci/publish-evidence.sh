@@ -13,7 +13,7 @@ set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); repo=$(cd "$here/../.." && pwd)
 source "$repo/scripts/lib/portable.sh"
 . "$repo/scripts/lib/reth-pin.sh"   # rethEvidenceValidate / rethEvidenceSecretValues (definitions only)
-ev= out= status=0 nodes= minlogs=0 kind=combined s4=0 x4o=0 x4a=0 x4r=0 x4g=0 x4f=0 x4h=0; extra=()
+ev= out= status=0 nodes= minlogs=0 kind=overbound s4=0 x4o=0 x4a=0 x4r=0 x4g=0 x4f=0 x4h=0; extra=()
 while [ $# -gt 0 ]; do case "$1" in
   --evidence) ev=$2; shift 2 ;; --out) out=$2; shift 2 ;; --status) status=$2; shift 2 ;; --nodes) nodes=$2; shift 2 ;;
   --min-node-logs) minlogs=$2; shift 2 ;; --kind) kind=$2; shift 2 ;; --s4) s4=$2; shift 2 ;; --x4o) x4o=$2; shift 2 ;; --x4a) x4a=$2; shift 2 ;; --x4r) x4r=$2; shift 2 ;; --x4g) x4g=$2; shift 2 ;; --x4f) x4f=$2; shift 2 ;; --x4h) x4h=$2; shift 2 ;; --extra) extra+=("$2"); shift 2 ;; *) echo "publish-evidence: unknown argument $1" >&2; exit 2 ;; esac; done
@@ -45,16 +45,10 @@ while read -r f; do [ -n "$f" ] || continue; collect_values "$pub/$f"; rm -f "$p
 # diagnostics with it, and a secret in a log must not ride along unscanned
 ci=$stage/$name-ci; mkdir -p "$ci"
 for p in ${extra[@]+"${extra[@]}"}; do [ -e "$p" ] && cp -R "$p" "$ci/"; done
-# 2. completeness: the sentinels the lane prints at its end, the exit status, the evidence checker on the self-contained pack
+# 2. completeness: the sentinels the lane prints at its end, the exit status, the required evidence for the selected lane
 complete=yes; why=()
 [ "$status" -eq 0 ] || { complete=no; why+=("lane exit status $status"); }
 case "$kind" in
-  combined)
-    grep -q 'P85 recovery lane complete' "$ev/lane.log" 2>/dev/null || grep -q 'UTB lane: all steps PASSED' "$ev/lane.log" 2>/dev/null || { complete=no; why+=("no completion sentinel in lane.log"); }
-    if [ "$complete" = yes ]; then
-      if [ -d "$pub/p85/run/utb" ]; then "$repo/scripts/utb-lane.sh" --check-evidence "$pub/p85/run/utb" >"$pub/ci-check-evidence.txt" 2>&1 || { complete=no; why+=("utb-lane.sh --check-evidence refused the published pack"); }
-      else complete=no; why+=("no p85/run/utb pack"); fi
-    fi ;;
   overbound)
     grep -q 'P85 recovery lane: all steps PASSED' "$ev/lane.log" 2>/dev/null || { complete=no; why+=("no completion sentinel in lane.log"); }
     grep -q 'election_refused' "$ev/lane.log" 2>/dev/null || { complete=no; why+=("the over-bound refusal step did not run"); } ;;
@@ -85,9 +79,6 @@ case "$kind" in
     [ "$(jq -r .status "$adapter/report.json" 2>/dev/null)" = PASS ] || { complete=no; why+=("the shadow adapter's report.json is missing or its status is not PASS"); }
     [ "$(jq -r '.manifest.campaign.intervalSeconds // 0' "$adapter/report.json" 2>/dev/null)" -ge 5400 ] 2>/dev/null || { complete=no; why+=("the report does not declare a 90-minute campaign interval"); }
     ( cd "$adapter" 2>/dev/null && p_sha256 -c SHA256SUMS >/dev/null ) || { complete=no; why+=("the adapter pack's SHA256SUMS do not verify"); } ;;
-  abort)
-    grep -q 'H6 Abort rehearsal: Abort before H committed' "$ev/lane.log" 2>/dev/null || { complete=no; why+=("no Abort-before-H completion line in lane.log"); }
-    [ -s "$pub/q3/h6-before-h/abort.status" ] && [ -s "$pub/q3/h6-after-h/abort.status" ] || { complete=no; why+=("the Abort evidence files are missing"); } ;;
   t6)
     grep -q 'PASS: T6 placeholder harness run complete' "$ev/t6-rehearsal.log" 2>/dev/null || { complete=no; why+=("no completion sentinel in t6-rehearsal.log"); }
     head -1 "$ev/run-summary.md" 2>/dev/null | grep -q '^T6 harness rehearsal: PASS' || { complete=no; why+=("run-summary.md does not say PASS"); }

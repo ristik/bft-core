@@ -928,8 +928,8 @@ class TheCallersUseIt(unittest.TestCase):
         self.assertLess(stop.index('claim_open "$MON" vt12-monitoring act'), stop.index('stop_pidfile'),
                         'the claim is validated before an exporter is signalled')
         self.assertIn('claim_retire "$MON"', monitor)
-        # a launcher mints one id and passes it to both halves
-        self.assertIn('CLAIM_ID=$(scripts/lane-slot.sh claim-id)', self.source('scripts/ci/run-lane.sh'))
+        # The remaining CI lanes have no Mongo lifecycle to own.
+        self.assertNotIn('mongo-up.sh', self.source('scripts/ci/run-lane.sh'))
 
     def test_the_live_gate_driver_and_stage_share_the_owner(self):
         driver = self.source('scripts/checkpoint-live-gate.sh')

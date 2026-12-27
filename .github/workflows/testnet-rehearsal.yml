@@ -37,7 +37,7 @@ permissions:
 env:
   REHEARSE_HEAD: ${{ github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'rehearse-head') || !contains(github.event.pull_request.labels.*.name, 'rehearse')) && github.event.pull_request.head.sha || '' }}
 concurrency:
-  # A newer push supersedes the PR run in progress (the whole run: the image build and every profile). A run that does not rehearse (an unrelated
+  # A newer push supersedes the PR run in progress. A run that does not rehearse (an unrelated
   # label) takes a group of its own, so it never cancels a rehearsal. Dispatch runs (refs/heads/...) never share a group with a PR and are never cancelled.
   group: testnet-rehearsal-${{ github.ref }}${{ !(github.event_name != 'pull_request' || ((contains(github.event.pull_request.labels.*.name, 'rehearse') || contains(github.event.pull_request.labels.*.name, 'rehearse-head')) && (github.event.action != 'labeled' || github.event.label.name == 'rehearse' || github.event.label.name == 'rehearse-head'))) && format('-idle-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -47,13 +47,15 @@ jobs:
     timeout-minutes: 5
     if: github.event.action != 'labeled' || github.event.label.name == 'rehearse' || github.event.label.name == 'rehearse-head'
     outputs:
+      revision: ${{ steps.select.outputs.revision }}
       profiles: ${{ steps.select.outputs.profiles }}
       poa: ${{ steps.select.outputs.poa }}
       build: ${{ steps.select.outputs.build }}
     steps:
       - uses: actions/checkout@v4
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'schedule'
         with:
+          ref: ${{ github.event_name == 'schedule' && 'integration/enshrined-evm' || github.sha }}
           fetch-depth: 2
       - id: select
         env:
@@ -62,6 +64,9 @@ jobs:
           RECOVERY_ONLY: ${{ inputs.recovery_only }}
           STAGES: ${{ inputs.stages }}
         run: |
+          revision="$GITHUB_SHA"
+          if [[ "$EVENT" == schedule ]]; then revision=$(git rev-parse HEAD); fi
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
           build=true
           poa=false
           profiles='[]'
@@ -99,6 +104,8 @@ jobs:
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.revision }}
       - name: Free disk (the ureth release build is large)
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
@@ -260,6 +267,8 @@ jobs:
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.revision }}
       - name: Free disk (the loaded images and the generations)
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
@@ -280,7 +289,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.27.4'
-          cache: false   # nothing is built here; generate.py reads the tools' build info with go version -m
+          cache: false   # generate.py checks tool build info. Recovery also builds its private root binary.
       - uses: ./.github/actions/foundry   # Foundry v1.8.1 (digest-pinned archive): cast, offline signing of the rehearsal's transactions
       - uses: actions/download-artifact@v4
         with:
@@ -341,6 +350,8 @@ jobs:
     timeout-minutes: ${{ matrix.profile == 'join' && 45 || 60 }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.revision }}
       - name: Free disk (the loaded images and the generations)
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
@@ -361,7 +372,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.27.4'
-          cache: false   # nothing is built here; generate.py reads the tools' build info with go version -m
+          cache: false   # generate.py checks tool build info. Recovery also builds its private root binary.
       - uses: actions/checkout@v4
         with:
           repository: ristik/unicity-pos-contracts
@@ -385,7 +396,7 @@ jobs:
           echo rehearsal-not-a-real-secret > /tmp/captcha-secret
       - name: Governed PoS genesis with the test election clocks
         env:
-          # Join and raise use the bridge profile's shorter clocks. Genesis defaults to one bond per validator.
+          # Join, recovery and raise use the bridge profile's shorter clocks. Genesis defaults to one bond per validator.
           VALIDATORS: ${{ (matrix.profile == 'join' || matrix.profile == 'recovery') && '4' || '5' }}
           ROUNDS: ${{ matrix.profile == 'governed' && '600' || '300' }}
           SECONDS_UC: ${{ matrix.profile == 'governed' && '1200' || '600' }}

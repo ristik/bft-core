@@ -41,9 +41,9 @@ selftest() {
   }
   t "nothing relevant passes with every job skipped" 0 PLAN_RESULT=success
   t "a draft note still passes" 0 PLAN_RESULT=success PLAN_NOTE=draft
-  t "selected and successful passes" 0 PLAN_RESULT=success 'PLAN_LANES=["combined"]' PLAN_NEED_URETH=true PLAN_NEED_LANE_BUILDS=true R_BUILD_URETH=success R_BUILD_TOOLS=success R_BUILD_SOURCES=success R_RUN_LANE=success
-  t "a selected lane that failed fails" 1 PLAN_RESULT=success 'PLAN_LANES=["combined"]' PLAN_NEED_URETH=true PLAN_NEED_LANE_BUILDS=true R_BUILD_URETH=success R_BUILD_TOOLS=success R_BUILD_SOURCES=success R_RUN_LANE=failure
-  t "a selected lane skipped because a build failed fails" 1 PLAN_RESULT=success 'PLAN_LANES=["combined"]' PLAN_NEED_URETH=true PLAN_NEED_LANE_BUILDS=true R_BUILD_URETH=failure R_BUILD_TOOLS=success R_BUILD_SOURCES=success R_RUN_LANE=skipped
+  t "selected and successful passes" 0 PLAN_RESULT=success 'PLAN_LANES=["overbound"]' PLAN_NEED_URETH=true PLAN_NEED_LANE_BUILDS=true R_BUILD_URETH=success R_BUILD_TOOLS=success R_BUILD_SOURCES=success R_RUN_LANE=success
+  t "a selected lane that failed fails" 1 PLAN_RESULT=success 'PLAN_LANES=["overbound"]' PLAN_NEED_URETH=true PLAN_NEED_LANE_BUILDS=true R_BUILD_URETH=success R_BUILD_TOOLS=success R_BUILD_SOURCES=success R_RUN_LANE=failure
+  t "a selected lane skipped because a build failed fails" 1 PLAN_RESULT=success 'PLAN_LANES=["overbound"]' PLAN_NEED_URETH=true PLAN_NEED_LANE_BUILDS=true R_BUILD_URETH=failure R_BUILD_TOOLS=success R_BUILD_SOURCES=success R_RUN_LANE=skipped
   t "a cancelled selected job fails" 1 PLAN_RESULT=success PLAN_T6=true PLAN_NEED_URETH=true R_BUILD_URETH=success R_RUN_T6=cancelled
   t "a selected job that never ran fails" 1 PLAN_RESULT=success PLAN_TARGETED=true
   t "a failed plan fails" 1 PLAN_RESULT=failure

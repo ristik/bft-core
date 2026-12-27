@@ -803,17 +803,6 @@ p85_run_lane() {
   read -r h3_slot_shard h3_slot_root h3_slot_conf h3_slot_cursor < <(H3_SLOT_LAYOUT=3 lane_go_run h3slots)
   echo "=== P85 recovery lane: PoS genesis (K = 4 entities) -> primary J = K + joiner -> J stalls -> derived recovery to K ==="
   echo "NOTE: every validator signs through its own signing authority, including the P85 EVM possession proofs (SignElectionPoP) and the delegation possession (SignDelegationPossession)."
-  if [ "${ANYAGE_LANE:-0}" = 1 ]; then
-    # the any-age final lane: the same P85 steps with the registry checkpoints between them (the protocol 6/7
-    # bridge checkpoints L1a/L1b/L1c, the consolidated and the long-history redemptions were removed with that bridge, bft-core#1106)
-    source scripts/lib/agg-lib.sh; source scripts/lib/anyage-lib.sh
-    P85_STEPS="p85_baseline anyage_step_setup p85_joiner_nodes p85_joiner_onboard p85_election_reserved p85_proofs p85_handoff p85_install_activation anyage_step_frozen p85_j_stalls p85_recovery p85_resolved anyage_step_l2 p85_restarts p85_epoch_switches"
-    if [ "${UTB_LANE:-0}" = 1 ]; then
-      # the combined UTB lane (scripts/utb-lane.sh, design 11.4): the same steps with the signed trust-base entry checkpoints between them
-      source scripts/lib/utb-lib.sh
-      P85_STEPS="p85_baseline anyage_step_setup utb_step_u1 p85_joiner_nodes p85_joiner_onboard p85_election_reserved p85_proofs utb_step_s1 p85_handoff utb_step_s2 p85_install_activation utb_step_u2 anyage_step_frozen utb_step_u3a p85_j_stalls p85_recovery p85_resolved utb_step_u3b anyage_step_l2 utb_step_u4 utb_step_u4b utb_step_u5 p85_restarts p85_epoch_switches utb_step_final"
-    fi
-  fi
   # ureth with transaction gossip (ristik/ureth#34): a transaction submitted to one validator only is included by the validator whose turn comes first, before the submitter's own
   if [ "${GOSSIP_LANE:-0}" = 1 ]; then
     source scripts/lib/gossip-lib.sh
@@ -822,7 +811,7 @@ p85_run_lane() {
   if [ "${REWARD_LANE:-0}" = 1 ]; then
     # T8: the funded reward pool is settled and claimed across the lane's real acknowledged history (scripts/lib/rewards-lib.sh), before the lane's last step
     source scripts/lib/rewards-lib.sh
-    case " $P85_STEPS " in *" utb_step_final "*) P85_STEPS="${P85_STEPS/ utb_step_final/ rw_step_settle utb_step_final}" ;; *) P85_STEPS="$P85_STEPS rw_step_settle" ;; esac
+    P85_STEPS="$P85_STEPS rw_step_settle"
   fi
   if [ "${S4_LANE:-0}" = 1 ]; then
     # S4 (#57, scripts/lib/s4-lib.sh): the offence is delivered while epoch 2 is live, collected and submitted after the recovery has evicted the joiner
@@ -832,7 +821,6 @@ p85_run_lane() {
     # the reporter's claim runs late, where the execution chain is healthy (before the reward step, else before the lane's last step, else at the end)
     case " $P85_STEPS " in
       *" rw_step_settle "*) P85_STEPS=${P85_STEPS/ rw_step_settle/ s4_claim rw_step_settle} ;;
-      *" utb_step_final "*) P85_STEPS=${P85_STEPS/ utb_step_final/ s4_claim utb_step_final} ;;
       *) P85_STEPS="$P85_STEPS s4_claim" ;;
     esac
   fi
@@ -891,14 +879,12 @@ p85_run_lane() {
   done
   p85_stop_opstatus
   echo "P85 recovery lane: all steps PASSED"
-  if [ "${ANYAGE_LANE:-0}" = 1 ]; then echo "any-age final lane: all steps PASSED"; fi
-  if [ "${UTB_LANE:-0}" = 1 ]; then echo "UTB lane: all steps PASSED"; fi
   q3_teardown
 }
 # Sourcing this file only defines the steps. The lane runs when the runner (scripts/p85-lane.sh, under the devnet lock) asks for it, and only while
 # the lock is that runner's: a shell that sources the file to read or test the functions must not start, restart or tear down any node.
 p85_lane_may_run() {
   [ "${P85_LANE_LOCKED:-0}" = 1 ] && [ "${P85_LANE_DEFINE_ONLY:-0}" != 1 ] || return 1
-  case "$(cat "${DEVNET_LOCK_DIR:-$PWD/../.devnet-lock}/owner" 2>/dev/null)" in p85-recovery) ;; anyage) [ "${ANYAGE_LANE:-0}" = 1 ] ;; utb) [ "${UTB_LANE:-0}" = 1 ] && [ "${ANYAGE_LANE:-0}" = 1 ] ;; *) return 1 ;; esac
+  [ "$(cat "${DEVNET_LOCK_DIR:-$PWD/../.devnet-lock}/owner" 2>/dev/null)" = p85-recovery ]
 }
 if p85_lane_may_run; then p85_run_lane; fi
