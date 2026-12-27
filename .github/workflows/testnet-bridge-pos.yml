@@ -101,6 +101,33 @@ jobs:
           repository: ristik/native-bridge-plugins
           ref: ${{ steps.pins.outputs.nbp }}
           path: pinned-nbp
+      - name: Reopen the NB2 wallet after killing its driver container
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          image=$(python3 -c "import json; print(json.load(open('deploy/testnet/bridge/pins.json'))['node'])")
+          lane=tests/live/nb2lane
+          work=$(mktemp -d)
+          name=nb2-restart-${{ github.run_id }}-${{ github.run_attempt }}
+          guard=(python3 deploy/testnet/docker_guard.py --owner nb2-driver --timeout 15)
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD/pinned-nbp:/plugin" -w /plugin "$image" \
+            npm ci --no-audit --no-fund
+          driver=(docker run --rm --read-only --network none --tmpfs /tmp -e NB2_WORK=/work
+            --user "$(id -u):$(id -g)" --label bft-core.owner=nb2-driver -v "$work:/work"
+            -v "$PWD/pinned-nbp:/plugin:ro" -v "$PWD/deploy/testnet/bridge/nb2:/plugin/$lane:ro" -w /plugin)
+          "${driver[@]}" "$image" node --import tsx --test "$lane/boundary_shape.test.ts"
+          "${driver[@]}" --name "$name" -d "$image" node --import tsx "$lane/driver_restart.ts" hold
+          trap '"${guard[@]}" rm container "$name"' EXIT
+          timeout 30 bash -c 'until test -s "$1/out/gamma-check.json"; do sleep 0.2; done' _ "$work"
+          lock="$work/wallets/main/lock"
+          test -f "$lock"
+          rc=0
+          flock -n -E 75 "$lock" true || rc=$?
+          test "$rc" = 75
+          "${guard[@]}" kill container "$name"
+          mv "$work/out/gamma-check.json" "$work/first.json"
+          "${driver[@]}" "$image" node --import tsx "$lane/driver_restart.ts"
+          cmp "$work/first.json" "$work/out/gamma-check.json"
       - name: Load the restored node images' build (verified against pins.json and images.json; refused on any mismatch, never rebuilt over)
         if: ${{ steps.cache.outputs.cache-hit == 'true' }}
         run: |

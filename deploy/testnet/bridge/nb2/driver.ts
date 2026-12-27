@@ -47,15 +47,14 @@ import {
   revertDataOf, signTx, verdictAbi, verifyPart, type ReturnRecord,
 } from '../../../packages/native-bridge-plugin/src/nb2/index.js';
 import { headOf, transferRequest, freshMask } from '../../../packages/native-bridge-plugin/src/nb2/tokenops.js';
-import { signaturePredicate, encodeProof, type Token } from '../../../packages/native-bridge-plugin/src/nb2/token.js';
+import { signaturePredicate, lineageOf, type Token } from '../../../packages/native-bridge-plugin/src/nb2/token.js';
 import { HE, HU } from '../../../packages/native-bridge-plugin/src/nb2/crypto.js';
 import { decodeReceiptBacking } from '../../../packages/native-bridge-plugin/src/nb2/deposit.js';
 import { u256 } from '../../../packages/native-bridge-plugin/src/nb2/cbor.js';
 import { BoundaryNotFound, findBoundary, ownShape, refusalOf, type Probe, type Verdict } from './boundary_search.js';
 import { marginals } from './boundary_shape.js';
-import { history, template } from './envelope_shape.js';
+import { history, template, withBurn } from './envelope_shape.js';
 import { readLedger, type Answer } from './ledger_check.js';
-import { LANE_OPEN } from './lane_open.js';
 import { chainTransfers } from './lineage.js';
 import {
   GatewayAggregator, Wallet as ReferenceWallet, burn as walletBurn, mint as walletMint, pinsOf, planDeposit, redeem as walletRedeem, retry as walletRetry,
@@ -108,8 +107,7 @@ function laneKey(name: string): Uint8Array {
 
 /**
  * A lane wallet: the reference wallet's directory, journal, keys and steps in WORK/wallets/NAME, with the lane's connection (lane.json) and the
- * gateway RPC counted for the duplicate-broadcast check. Opened as LANE_OPEN says: without the installation check unless asked (gamma-check
- * runs it), and without the wallet lock (a killed container's lock would block every later command on the wallet).
+ * gateway RPC counted for the duplicate-broadcast check. The wallet holds its exclusive lock until the driver exits. The kernel releases it even on SIGKILL.
  */
 class Wallet extends ReferenceWallet {
   public readonly name: string;
@@ -118,7 +116,7 @@ class Wallet extends ReferenceWallet {
     this.name = name;
   }
   public override open(opts: OpenOptions = {}): Promise<this> {
-    return super.open({ ...LANE_OPEN, wrapRpc: (r) => new CountingRpc(r), ...opts });
+    return super.open({ wrapRpc: (r) => new CountingRpc(r), ...opts });
   }
 }
 
@@ -229,19 +227,15 @@ function envelope(file: string): void {
   const tp = template(Uint8Array.from(readFileSync(new URL('./envelope_template.cbor', import.meta.url))));
   const rLen = encodeReturnData({ d: new Uint8Array(32), asset: ASSET_UCT, recipient: new Uint8Array(20), amount: (1n << 255n), minIndex: (1n << 47n) }).length;
   const model = new MeasuredGasModel();
-  // a part's lineage, its evidence bytes (burned: the template's burn pair; before the burn: the pair at its bound), the bound with P proofs
-  const shapeOf = (lineage: Token[], pending: boolean) => {
-    const part = encodeToken(lineage[lineage.length - 1]).length + 2;
-    return { evidenceBytes: part + (pending ? burnPairBound(rLen) : 1 + tp.pair.raw.length + encodeProof(tp.pair.proof).length), lineage, pending };
+  // The pending bound includes a maximum-sized burn. For a completed return, price the encoded flat lineage with its actual burn pair.
+  const evidenceBytes = (part: Token, pending: boolean) =>
+    pending ? encodeToken(part).length + burnPairBound(rLen) : encodeToken(withBurn(tp, part)).length;
+  const gasOf = (part: Token, P: bigint, pending: boolean): bigint | null => {
+    const lineage = lineageOf(pending ? part : withBurn(tp, part));
+    return model.redeemGasLimit({ evidenceBytes: evidenceBytes(part, pending), lineage, pendingTransactions: pending ? 1 : 0, proofs: P, K });
   };
-  const gasOf = (lineage: Token[], P: bigint, pending: boolean): bigint | null => {
-    const s = shapeOf(lineage, pending);
-    let l = s.lineage;
-    if (!pending) l = [...l.slice(0, -1), { ...l[l.length - 1], transfers: [tp.pair.tx], proofs: [tp.pair.proof], transfersRaw: [tp.pair.raw] }];
-    return model.redeemGasLimit({ evidenceBytes: s.evidenceBytes, lineage: l, pendingTransactions: pending ? 1 : 0, proofs: P, K });
-  };
-  const fits = (lineage: Token[], P: bigint, pending: boolean): boolean => {
-    const lT = BigInt(shapeOf(lineage, pending).evidenceBytes);
+  const fits = (part: Token, P: bigint, pending: boolean): boolean => {
+    const lT = BigInt(evidenceBytes(part, pending));
     const mp = maxProofs(pins.maxEncodedTxBytes, lT, BigInt(otherBytes(Number(lT))), K);
     return mp.baseFits && P <= mp.pMax;
   };
@@ -251,8 +245,8 @@ function envelope(file: string): void {
     const g = gasOf(l, reserve, true);
     return g !== null && g <= pins.userGasLimit && fits(l, reserve, true);
   };
-  const proofsBeside = (l: Token[]): { byBytes: bigint; byGas: bigint } => {
-    const lT = BigInt(shapeOf(l, false).evidenceBytes);
+  const proofsBeside = (l: Token): { byBytes: bigint; byGas: bigint } => {
+    const lT = BigInt(evidenceBytes(l, false));
     const byBytes = maxProofs(pins.maxEncodedTxBytes, lT, BigInt(otherBytes(Number(lT))), K).pMax;
     let lo = 0n;
     let hi = byBytes + 1n;
@@ -276,7 +270,7 @@ function envelope(file: string): void {
     const l = history(tp, lo, levels, ENVELOPE_CERTIFICATES);
     const p = proofsBeside(l);
     shapes.push({ splitLevels: levels, maxTransfersPreBurn: lo, binds: fits(history(tp, lo + 1, levels, ENVELOPE_CERTIFICATES), reserve, true) ? 'gas' : 'bytes',
-      evidenceBytes: shapeOf(l, false).evidenceBytes, preflightGas: gasOf(l, reserve, true), proofsByBytes: p.byBytes, proofsByGas: p.byGas, binding: p.byGas < p.byBytes ? 'gas' : 'bytes' });
+      evidenceBytes: evidenceBytes(l, false), preflightGas: gasOf(l, reserve, true), proofsByBytes: p.byBytes, proofsByGas: p.byGas, binding: p.byGas < p.byBytes ? 'gas' : 'bytes' });
   }
   // the reference part (one transfer, two split levels): the return delay its proofs support at stated rates
   const ref = history(tp, 1, 2, 1);
@@ -287,7 +281,7 @@ function envelope(file: string): void {
   const bare = history(tp, 0, 0, 1);
   const env = {
     model: `native-bridge-plugins MeasuredGasModel (${model.name}) on parts built from envelope_template.cbor`,
-    assumptions: 'a template estimate, not a capacity and not an admission rule. Every part is built from the lane\'s two-transfer template: '
+    assumptions: 'a template estimate, not a capacity and not an admission rule. Every part is built from the pinned simulator\'s two-transfer template: '
       + `its mint, its transfer and its ${tp.pair.proof.uc.length}-byte UC in every place, the template's ${tp.pair.proof.siblings.length} RSMT siblings a proof and its `
       + `one-log deposit receipt, ${ENVELOPE_CERTIFICATES} certificates (the template UC with one hash byte varied), the template's few owner keys repeated `
       + '(so no key cache misses beyond them), a distinct state ID a step, and the whole history above the splits. Longer paths (a grown aggregator '
@@ -297,7 +291,7 @@ function envelope(file: string): void {
     preBurnBurnBound: { bytes: burnPairBound(rLen), gas: (gasOf(bare, 0n, true) ?? 0n) - (gasOf(bare, 0n, false) ?? 0n) },
     largestToken: shapes,
     referencePart: {
-      transfers: 1, splitLevels: 2, evidenceBytes: shapeOf(ref, false).evidenceBytes, proofsByBytes: rp.byBytes, proofsByGas: rp.byGas, binding: rp.byGas < rp.byBytes ? 'gas' : 'bytes',
+      transfers: 1, splitLevels: 2, evidenceBytes: evidenceBytes(ref, false), proofsByBytes: rp.byBytes, proofsByGas: rp.byGas, binding: rp.byGas < rp.byBytes ? 'gas' : 'bytes',
       interveningPayments: payments, returnDelaySeconds: { at1PerSecond: delay(1), at10PerSecond: delay(10), at100PerSecond: delay(100) },
     },
   };
@@ -694,7 +688,7 @@ async function rotate(w: Wallet, n: number, mode: string | undefined): Promise<v
 async function predict(w: Wallet, token: Uint8Array): Promise<{
   ok: boolean; gas: bigint | null; need: bigint; bytes: number; detail: string; over?: 'bytes' | 'gas' | 'unbounded'; pMax: bigint; baseFits: boolean;
 }> {
-  const { capacityPreflight, burnIndex, lineageOf } = await import('../../../packages/native-bridge-plugin/src/nb2/index.js');
+  const { capacityPreflight, burnIndex } = await import('../../../packages/native-bridge-plugin/src/nb2/index.js');
   const sr = await w.bridge.newestSealReceipt();
   const { a } = burnIndex(cfg, w.bridge.domain, sr?.receipt ?? null);
   const st = await w.bridge.evm.vaultState(cfg.vault);
@@ -730,11 +724,8 @@ async function predict(w: Wallet, token: Uint8Array): Promise<{
  * recorded and never gating; the terms are the evidence of where the gas goes.
  */
 async function shapeOf(w: Wallet, token: Uint8Array, lT: number, need: bigint): Promise<{ up: bigint | null; down: bigint | null; detail?: Record<string, number | string> }> {
-  const { lineageOf } = await import('../../../packages/native-bridge-plugin/src/nb2/index.js');
-  const t = decodeToken(token);
-  const lineage = lineageOf(t);
-  const part = lineage[lineage.length - 1];
-  const shape = (p: Token) => ({ evidenceBytes: lT + encodeToken(p).length - token.length, lineage: [...lineage.slice(0, -1), p], pendingTransactions: 1, proofs: need, K: cfg.K });
+  const part = decodeToken(token);
+  const shape = (p: Token) => ({ evidenceBytes: lT + encodeToken(p).length - token.length, lineage: lineageOf(p), pendingTransactions: 1, proofs: need, K: cfg.K });
   const { up, down } = marginals(part, (p) => w.bridge.gas.redeemGasLimit(shape(p)));
   const f = redeemFeatures(shape(part));
   const terms = redeemGasTerms(shape(part));
