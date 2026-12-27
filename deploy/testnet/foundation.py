@@ -30,7 +30,13 @@ def run(*args):
         # Never forward a key command's diagnostics.
         if args[0] == 'init-signer':
             raise ValueError('ubft could not create the signer')
-        raise ValueError('ubft refused the operation. Check the chain, proposal and saved files.')
+        # Report only fixed diagnostic categories. Child output can contain private material.
+        output = result.stdout + result.stderr
+        reason = next((name for name in ('TooManyPending', 'NotInCommittee', 'TooManyForceRemoves',
+                      'DelayNotElapsed', 'NotCancellable', 'StaleNonce', 'propose again',
+                      'insufficient funds', 'nonce too low', '429', 'timed out', 'timeout')
+                       if name.lower() in output.lower()), 'check the chain, proposal and saved files')
+        raise ValueError(f'ubft governance {args[0]} refused: {reason}')
     return result.stdout
 
 
