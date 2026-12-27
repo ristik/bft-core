@@ -1,4 +1,4 @@
-# Aggregator-go shard(s) for a paired devnet (scripts/reth-paired-devnet.sh, the any-age final lane, ANYAGE_LANE=1). The protocol 6/7 bridge
+# Aggregator-go shard(s) for a paired devnet (scripts/reth-paired-devnet.sh, the VR aggregator, VR_AGG=1). The protocol 6/7 bridge
 # deploy (bridge_deploy_vault, bridge_write_config) was removed with that bridge (bft-core#1106). Definitions only: sourcing this file starts nothing, reads nothing and takes no port.
 #
 # The caller defines (before calling a function): info, rpc, root_alive, boot_node (helper.sh), stop_pidfile (helper.sh), and the variables
@@ -47,7 +47,7 @@ start_agg() { # K (1-based): one aggregator-go shard
   local boot
   boot=$(boot_node test-nodes/root1 "$rootPortStart")
   mkdir -p "$d/logs"
-  # the UTB lane's patched aggregator takes its genesis history by environment (UTB_AGG_ENV_FN, scripts/lib/utb-lib.sh); no other lane sets it
+  # the paired VR aggregator takes its genesis history by environment (UTB_AGG_ENV_FN, scripts/lib/vr-lib.sh); no other lane sets it
   local -a utbEnv=()
   if [ -n "${UTB_AGG_ENV_FN:-}" ]; then
     # the callback's status is checked BEFORE its output is split: an incomplete UTB environment is refused, never run without the UTB settings

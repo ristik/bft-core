@@ -1,6 +1,42 @@
 # Foundation handbook
 
+## Governed network settings
+
+| Setting | Who can change it |
+|---|---|
+| Committee minimum, target and maximum | Foundation via `committee-limits`, at a boundary within the deployment caps |
+| Base fee floor, change denominator, collector | Foundation via `fee-params`, effective at the reported EVM block |
+| Rule schedule and forced removal | Foundation via `schedule-activation` and `force-remove`, subject to release support and continuity |
+| Foundation signers | Foundation via `signers`, with three approvals and both delays. The threshold is fixed at three of five. |
+| Election module, governor, partitions, aggregator validators | Registry supports these changes. Prepare the payload separately for `propose raw`. |
+| Reward rate and economic protection policy | Foundation via GovernanceParams. The reward-rate builder copies every protection field. The new snapshot takes effect at an eligible election. |
+| Reward pool | Genesis allocation, then anyone may fund the pool. Funding cannot reopen a settled interval. |
+| Voting stake cap, minimum bond, bond unit, election cadence, quality profile and service thresholds | Fixed for this deployment |
+| Bridge calibration, emitter table, execution and gas profile, governance delays | Fixed at genesis or by the deployed contracts |
+
+## One-person testnet rehearsal
+
+Run `python3 deploy/testnet/foundation.py init "$HOME/foundation-testnet"` with the matching `ubft` on PATH. Give the generator only `signers.txt`. Back up the entire private directory to encrypted offline storage and keep the backup separate from the machine.
+
+Use the authenticated release manifest and its accompanying deployment file. Alternatively supply all three pins with `--chain-id`, `--registry` and `--multisig`. The testnet script needs Python 3 and ubft.
+
+```bash
+foundation() { python3 deploy/testnet/foundation.py --dir "$HOME/foundation-testnet" --rpc "$RPC_URL" --manifest "$RELEASE/manifest.json" "$@"; }
+foundation show
+foundation change committee-limits --n-min 4 --n-target 5 --n-max 6 --dry-run
+foundation change committee-limits --n-min 4 --n-target 5 --n-max 6
+foundation finish 1
+foundation change reward-rate --rate 2.5
+foundation finish reward-1
+```
+
+Use the returned ID. Each change directory holds the proposal, approval files, bundle and reviewed digest. Repeat the same command after an interruption. `finish` without an ID walks the saved changes. Use `--once` to check a single step and return. `cancel ID` requires its own approval. For replacement, initialize another directory and fund its signers before running `replace-signers NEWDIR` from the old directory. Repeat it to resume the staged set. Use the new directory for later changes.
+
+For a disposable five-validator rehearsal, use `rehearse.py --stages up,governed-foundation` with the usual generation, evidence and ubft arguments. Pass `--foundation-dir` and `--foundation-replacement` for two fresh test sets and `--foundation-rpc` for the private loopback adapter. Use the first set's addresses at generation. This opt-in stage approves and sends real test transactions and funds the replacement set. Allow at least two hours for the two successive contract delays.
+
 The Foundation owns the Validator Registry governance workflow. The default governor is a three-of-five multisig. Signers independently check the chain ID, multisig, nonce, decoded call and intended effect. Keep signer keys offline. Any funded account can submit a complete approval bundle or execute a matured queue item.
+
+For reward changes use the release manifest or add `--deployment RELEASE/network/deployment.json` to the explicit pins. The rate is in UCT per 1,000 progress, from 0 to 10. Use the returned `reward-N` for finish or cancel. Signing requires an online check against the deployment. Finish waits for both clocks, executes and verifies the rate after the next eligible election. Show estimates pool lifetime at the current rate assuming full distribution and no top-ups.
 
 ## Governing a generation
 

@@ -39,31 +39,23 @@ file; an entry store that cannot be persisted; a **legacy database** (rootchain/
 starts from a fresh deployment); and the reverse, an entry store on disk while the flags are off (a node would continue a UTB chain as a plain one). Mismatched pins are
 refused by the genesis comparison; incompatible binaries by the lane preflight (a binary without `--utb-genesis-id` is not started).
 
-## The lane (scripts/utb-lane.sh)
+## Rehearsals and historical packs
 
-`UTB_LANE=1` on top of `ANYAGE_LANE=1`: `reth-paired-devnet.sh` generates the genesis and manifest once from `test-nodes/trust-base.json`; `helper.sh` gives every root and validator
-the flags (from the generated pin file, never a copied value); `m2_start_root` keeps them on a restarted root (`UTB_ROOT_FLAGS_FN`); `agg-lib.sh` passes the patched aggregator its
-UTB variables (`UTB_AGG_ENV_FN`: `UTB_GENESIS_FILE`, `UTB_GENESIS_ID`, `UTB_ENTRIES_DB`; dev4's binary `briefs/builds/aggregator-utb-4d69e49b`, history at `GET /api/v1/trustbases`). `--plan`, `--preflight` (pins, merged PRs, binaries, the aggregator patch provenance,
-manifest, prep record), `--selftest` (generation, flags, and the evidence checker with each broken property refused by its own check), `--prep`, `--check-evidence DIR`.
-The required evidence list is `utb_evidence_required` (design §11.4: manifest and patch digests, initial and final bundles, raw entries, a UCResp sample, independent verifier
-output with predecessor epoch/EntryID/weights/threshold, catch-up and restart logs, the original proof digest recorded unchanged by the historical verification, the bridge receipt,
-the client reload of the final bundle).
+The governed recovery checks the primary and recovery entries against the pinned genesis. The bridge rehearsal checks history after both retained and empty starts, then compares the served bytes. The SDK clients verify the earlier token across the handover. The JS client also retries a new proof with a stale history.
 
-**The aggregator** is dev4's local build (`briefs/builds/aggregator-utb-4d69e49b`: aggregator-go `63cdca1` + one reviewed patch, not pushed anywhere). It was built on a local merge of the
-PR5 and PR6 heads; once they are merged it is re-pinned to the merged bft-core commit and rebuilt, and the provenance (and the manifest's `aggregator-*` components) change with it. The
-preflight finds the provenance by the binary digest, requires the patch digest to be recorded, and prints the bft-core base.
+For an existing combined-lane pack, run `bash scripts/utb-evidence/check-pack.sh DIR` with `UBFT` and `UTB_VERIFIER` set to the verifier tools. The paired VR launcher still derives the genesis and flags in `scripts/lib/vr-lib.sh`.
 
 **Shards of the profile.** A shard started with `--utb-genesis` builds its Q3 histories with the UTB genesis, enables the profile on its V2 history store (activation proofs, follower replay and
 archive bundle admission verify by the old epoch's UTB envelope) and keeps its own entry store; a plain shard still refuses a version 3 certificate.
 
-**Entries of the lane.** The P85 flow has no acknowledged J: epoch 2 is the K->J handoff (activated, never acknowledged), epoch 3 the derived recovery to K, and the acknowledgement block installs both
-(span 2). So the design's three-entry sequence (acknowledged J, stalled L, recovery) is not what runs; the lane evidences: piggyback delivery of epoch 2 to the aggregator (and the root's real
+**Entries of the historical lane.** The P85 flow has no acknowledged J: epoch 2 is the K->J handoff (activated, never acknowledged), epoch 3 the derived recovery to K, and the acknowledgement block installs both
+(span 2). So the design's three-entry sequence (acknowledged J, stalled L, recovery) is not what runs; the historical pack recorded: piggyback delivery of epoch 2 to the aggregator (and the root's real
 message, captured by the hidden `--utb-capture-ucresp`), the aggregator's restart from its retained store, the controlled fault (down with its history store removed, Mongo kept) and its peer repair
 of 2..3 from a genesis-committee root with root HTTP unavailable to it (rev3's scenario A: the repair runs from the handshake path; the fresh-Mongo scenario B cannot produce a gap with only two
 entries, because the handshake reply attaches both and they follow the genesis), the stale reference client meeting the unknown epoch 3 and fetching [2 3] in one request, a token certified after the
 recovery, the original token verified unchanged under its historical committee, the bridge receipt, and the exported history reloaded exactly.
 
-**Verifier.** Set `UTB_VERIFIER` to the path of a built `utb-evidence` executable. The paired lane validates a configured path before setup, and the combined lane requires the verifier for its evidence checks. `UTB_EVIDENCE` is a deprecated alias used when `UTB_VERIFIER` is unset or empty.
+**Verifier.** Set `UTB_VERIFIER` to the path of a built `utb-evidence` executable. The paired VR launcher validates a configured path before setup. The historical pack checker uses the same verifier. `UTB_EVIDENCE` is a deprecated alias used when `UTB_VERIFIER` is unset or empty.
 
 **Evidence.** `utb_check_evidence` verifies the bytes with the tools (scripts/utb-evidence: fetch, verify, extract, client, ucresp, uc-verify): the manifest checks out inside the pack (relative paths), the
 final bundle verifies from the pinned genesis, each verifier output and entry file is exactly the history's record for its epoch, the initial bundle is a shorter prefix, the UCResp sample is a version 2

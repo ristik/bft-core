@@ -50,9 +50,10 @@ const (
 // govProposal is one call the multisig is asked to approve. The digest is derived, never trusted: every reader recomputes it from the other
 // fields, and a signer reads what the call does from Data, not from Description.
 type govProposal struct {
-	Format   string `json:"format"`
-	ChainID  uint64 `json:"chainId"`
-	Multisig string `json:"multisig"`
+	Reward   *rewardReference `json:"reward,omitempty"`
+	Format   string           `json:"format"`
+	ChainID  uint64           `json:"chainId"`
+	Multisig string           `json:"multisig"`
 	// Registry is the deployment's ValidatorRegistry. The signer confirms it independently of the call's target.
 	Registry    string `json:"registry"`
 	Target      string `json:"target"`
@@ -99,7 +100,14 @@ func (p govProposal) check() (*checkedProposal, error) {
 		return nil, fmt.Errorf("%w: proposal data: %v", ErrGovernance, vrclient.Clean(err.Error()))
 	}
 	c := &checkedProposal{p: p, multisig: common.HexToAddress(p.Multisig), registry: common.HexToAddress(p.Registry), target: common.HexToAddress(p.Target), data: data}
-	if c.isSignerSet() {
+	if p.Reward != nil {
+		if c.target == c.registry || c.target == c.multisig || c.isBurn() || p.Reward.Rate == nil || p.Reward.ID == 0 {
+			return nil, fmt.Errorf("invalid reward proposal")
+		}
+		if _, _, err := c.rewardCall(); err != nil {
+			return nil, err
+		}
+	} else if c.isSignerSet() {
 		if _, err := vrclient.DecodeSignerSetChange(data); err != nil {
 			return nil, fmt.Errorf("%w: invalid multisig self-call: %w", ErrGovernance, err)
 		}
@@ -129,6 +137,10 @@ func (c *checkedProposal) isSignerSet() bool { return c.target == c.multisig && 
 
 // what reads the canonical supported call and any warning the signer should review.
 func (c *checkedProposal) what() (text, warning string, err error) {
+	if c.p.Reward != nil {
+		text, err = c.rewardPreview()
+		return text, "", err
+	}
 	if c.isBurn() {
 		return "NONCE BURN: an empty call to an address with no code. It does nothing except consume nonce " + fmt.Sprint(c.p.Nonce) +
 			", which makes every other approval at this nonce unusable", "", nil
@@ -257,21 +269,29 @@ func readSignerKey(path string) (*ecdsa.PrivateKey, error) {
 // ---- chain ---------------------------------------------------------------------------------------------------------------------------
 
 type govFlags struct {
-	RPC      string
-	Registry string
+	Deployment string
+	RPC        string
+	Registry   string
+	ChainID    uint64
+	Multisig   string
 }
 
 func (f *govFlags) add(cmd *cobra.Command) {
+	cmd.Flags().StringVar(&f.Deployment, "deployment", "", "release deployment.json (required for reward governance)")
 	cmd.Flags().StringVar(&f.RPC, "rpc", "", "public JSON-RPC endpoint")
 	cmd.Flags().StringVar(&f.Registry, "registry", "", "ValidatorRegistry address (default 0xff..03)")
+	cmd.Flags().Uint64Var(&f.ChainID, "expect-chain-id", 0, "require this chain ID at the endpoint")
+	cmd.Flags().StringVar(&f.Multisig, "expect-multisig", "", "require this FoundationMultisig as the registry governor")
 }
 
 type govChain struct {
-	rpc     *rpc.Client
-	vr      *vrclient.Client
-	chainID *big.Int
-	cfg     vrclient.ConfigView
-	module  vrclient.ModuleView
+	deployment string
+	reward     *rewardState
+	rpc        *rpc.Client
+	vr         *vrclient.Client
+	chainID    *big.Int
+	cfg        vrclient.ConfigView
+	module     vrclient.ModuleView
 }
 
 func (f *govFlags) dial(ctx context.Context) (*govChain, error) {
@@ -296,17 +316,24 @@ func (f *govFlags) dial(ctx context.Context) (*govChain, error) {
 		return fail(fmt.Errorf("eth_chainId at %s: %w", f.RPC, err))
 	}
 	gc.chainID = id.ToInt()
+	if f.ChainID != 0 && (!gc.chainID.IsUint64() || gc.chainID.Uint64() != f.ChainID) {
+		return fail(fmt.Errorf("expected chain %d, endpoint serves %s", f.ChainID, gc.chainID))
+	}
 	// one head for every read of the command
 	pinned, _, err := vrclient.New(c, reg).Pin(ctx)
 	if err != nil {
 		return fail(err)
 	}
 	gc.vr = pinned
+	gc.deployment = f.Deployment
 	if gc.cfg, err = gc.vr.Config(ctx); err != nil {
 		return fail(fmt.Errorf("reading VR at %s: %w", reg.Hex(), err))
 	}
 	if gc.cfg.Governor == (common.Address{}) {
 		return fail(fmt.Errorf("VR at %s has no governor", reg.Hex()))
+	}
+	if f.Multisig != "" && (!common.IsHexAddress(f.Multisig) || gc.cfg.Governor != common.HexToAddress(f.Multisig)) {
+		return fail(fmt.Errorf("expected multisig %s, registry governor is %s", f.Multisig, gc.cfg.Governor.Hex()))
 	}
 	if gc.module, err = gc.vr.ActiveModule(ctx); err != nil {
 		return fail(fmt.Errorf("reading VR's active module: %w", err))
@@ -443,12 +470,21 @@ func propose(cmd *cobra.Command, f *proposeFlags, gc *govChain, target common.Ad
 	}
 	p := govProposal{Format: proposalFormat, ChainID: gc.chainID.Uint64(), Multisig: gov.Hex(), Registry: gc.vr.Registry.Hex(), Target: target.Hex(), Data: hexutil.Encode(data),
 		Nonce: nonce, Digest: hexutil.Encode(digest[:]), Description: f.Description}
+	if gc.reward != nil {
+		p.Reward = &rewardReference{gc.reward.ID, gc.reward.Rate, gc.reward.Next}
+	}
 	cp, err := p.check()
 	if err != nil {
 		return err
 	}
 	// Simulate the inner call as the governor so its own refusal is visible.
 	actor := "VR"
+	if p.Reward != nil {
+		actor = "GovernanceParams"
+		if _, err := gc.reward.check(cp, true); err != nil {
+			return err
+		}
+	}
 	if cp.isSignerSet() {
 		actor = "the FoundationMultisig"
 	}
@@ -493,6 +529,7 @@ pre-judges the payload with the frozen schema checks, simulates the call as the 
 writes the proposal file. The preview shows the decoded call; signers sign what it does, not the note.`,
 	}
 	cmd.AddCommand(govBurnNonceCmd(), govModuleActionCmd("admit", "Admit an applied validator (PoA ModuleAction Admit)", vrclient.ActionAdmit),
+		govRewardCmd(false), govRewardCmd(true),
 		govModuleActionCmd("confirm-exit", "Confirm a validator's requested exit (PoA ModuleAction ConfirmExit)", vrclient.ActionConfirmExit),
 		govModuleActionCmd("remove", "Remove a validator in any state but None and Exited (PoA ModuleAction Remove)", vrclient.ActionRemove),
 		govForceRemoveCmd(), govCommitteeLimitsCmd(), govFeeParamsCmd(), govScheduleActivationCmd(), govCancelCmd(), govRawCmd())
@@ -908,8 +945,8 @@ current. The signature is an approval file for ` + "`ubft governance aggregate`"
 			if wantChain != 0 && wantChain != cp.p.ChainID {
 				return fmt.Errorf("%w: the proposal is for chain %d, you expected chain %d", ErrGovernance, cp.p.ChainID, wantChain)
 			}
-			if err := cp.preview(cmd.ErrOrStderr()); err != nil {
-				return err
+			if cp.p.Reward != nil && f.RPC == "" {
+				return fmt.Errorf("reward signing requires --rpc and --deployment")
 			}
 			key, err := readSignerKey(keyFile)
 			if err != nil {
@@ -921,6 +958,9 @@ current. The signature is an approval file for ` + "`ubft governance aggregate`"
 				if err := checkSignerOnline(cmd.Context(), &f, cp, signer); err != nil {
 					return err
 				}
+			}
+			if err := cp.preview(cmd.ErrOrStderr()); err != nil {
+				return err
 			}
 			if dryRun {
 				fmt.Fprintln(cmd.ErrOrStderr(), "dry run: no approval written")
@@ -983,6 +1023,15 @@ func checkSignerOnline(ctx context.Context, f *govFlags, cp *checkedProposal, si
 func (gc *govChain) checkProposalCurrent(ctx context.Context, cp *checkedProposal) error {
 	if err := gc.checkProposalDomain(cp); err != nil {
 		return err
+	}
+	if cp.p.Reward != nil {
+		s, err := gc.rewards(ctx)
+		if err != nil {
+			return err
+		}
+		if _, err := s.check(cp, true); err != nil {
+			return err
+		}
 	}
 	nonce, err := gc.vr.MultisigNonce(ctx, cp.multisig)
 	if err != nil {
@@ -1111,6 +1160,7 @@ func (gc *govChain) checkSigners(ctx context.Context, gov common.Address, as []v
 type executeFlags struct {
 	govFlags
 	Bundle    string
+	Reward    string
 	Change    uint64
 	SenderKey string
 	Force     bool
@@ -1131,8 +1181,10 @@ The preview decodes the call, checks the approvals against the multisig's signer
 VR refusal is named) and the transaction itself. After a ModuleAction executes, the PoA module may still have refused it by its guard
 (VR then shows the change Active): the receipt is read for ActionRefused and the command fails if it finds one.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if (f.Bundle == "") == (f.Change == 0) {
-				return fmt.Errorf("%w: pass exactly one of --bundle and --change", ErrGovernance)
+			onlyReward := f.Reward != "" && f.Bundle == "" && f.Change == 0
+			onlyVR := f.Reward == "" && (f.Bundle != "") != (f.Change != 0)
+			if !onlyReward && !onlyVR {
+				return fmt.Errorf("%w: pass exactly one of --bundle, --change and --reward", ErrGovernance)
 			}
 			if f.SenderKey == "" {
 				return fmt.Errorf("%w: --sender-key (the account that pays for the transaction) is required", ErrGovernance)
@@ -1150,11 +1202,15 @@ VR refusal is named) and the transaction itself. After a ModuleAction executes, 
 			if f.Bundle != "" {
 				return executeBundle(cmd, f, gc, s)
 			}
+			if f.Reward != "" {
+				return executeReward(cmd, f, gc, s)
+			}
 			return executeChange(cmd, f, gc, s)
 		}}
 	f.govFlags.add(cmd)
 	cmd.Flags().StringVar(&f.Bundle, "bundle", "", "the aggregated bundle (`ubft governance aggregate`)")
 	cmd.Flags().Uint64Var(&f.Change, "change", 0, "the queued change to execute")
+	cmd.Flags().StringVar(&f.Reward, "reward", "", "reviewed reward proposal file to execute after both delays")
 	cmd.Flags().StringVar(&f.SenderKey, "sender-key", "", "key file of the account that sends and pays (0x-hex)")
 	cmd.Flags().BoolVar(&f.Force, "force", false, "execute a ModuleAction although the module would refuse it or it targets another module")
 	cmd.Flags().BoolVar(&f.DryRun, "dry-run", false, "build, decode and simulate the transaction, send nothing")
@@ -1202,6 +1258,10 @@ func executeBundle(cmd *cobra.Command, f *executeFlags, gc *govChain, s vrclient
 		return err
 	}
 	after := func(_ int, r *vrclient.Receipt) ([]step, error) {
+		if cp.p.Reward != nil {
+			fmt.Fprintln(w, "  GovernanceParams call accepted. Check the pending policy with list --json --deployment.")
+			return nil, nil
+		}
 		if id, kind, ok := vrclient.ChangeQueuedID(r, gc.vr.Registry); ok {
 			ch, err := gc.vr.Change(ctx, id)
 			if err == nil {
@@ -1298,6 +1358,8 @@ func executeChange(cmd *cobra.Command, f *executeFlags, gc *govChain, s vrclient
 func govListCmd() *cobra.Command {
 	var f govFlags
 	var only uint64
+	var machine bool
+	var proposal string
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "Show the multisig, the clock and the queued changes with their delays, state and expiry",
@@ -1310,10 +1372,18 @@ Rejected or Cancelled is no longer listed; --change N shows any change by its id
 				return err
 			}
 			defer gc.close()
+			if machine {
+				return listGovernanceJSON(cmd, gc, only, proposal)
+			}
+			if proposal != "" {
+				return fmt.Errorf("%w: --proposal requires --json", ErrGovernance)
+			}
 			return listChanges(cmd, gc, only)
 		}}
 	f.add(cmd)
 	cmd.Flags().Uint64Var(&only, "change", 0, "show this change only (in any state)")
+	cmd.Flags().BoolVar(&machine, "json", false, "show the pinned head, configuration and governance state as JSON")
+	cmd.Flags().StringVar(&proposal, "proposal", "", "with --json, check which changes match this queue proposal")
 	return cmd
 }
 

@@ -245,7 +245,7 @@ def run(argv=None):
         return main(argv)
     except HandoffTimeout as error:
         print('STOP: ' + str(error), file=sys.stderr)
-        return 4  # h6_plan asks the paired devnet to dump root stacks at teardown
+        return 4  # the operator distinguishes a timeout from a refusal
     except (OSError, ValueError, KeyError, Stop) as error:
         print('STOP: ' + str(error), file=sys.stderr)
         return 1

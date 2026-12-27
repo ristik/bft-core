@@ -171,7 +171,7 @@ type utbManifestJSON struct {
 }
 
 func check(t *testing.T, ubft, tool, pack string) (string, error) {
-	cmd := exec.Command("bash", "-c", "source scripts/lib/utb-lib.sh; utb_check_evidence \"$1\"", "bash", pack)
+	cmd := exec.Command("bash", "-c", "source scripts/utb-evidence/check-pack.sh; utb_check_evidence \"$1\"", "bash", pack)
 	cmd.Dir = repoRoot(t)
 	cmd.Env = append(os.Environ(), "UBFT="+ubft, "UTB_VERIFIER="+tool)
 	out, err := cmd.CombinedOutput()
@@ -299,7 +299,7 @@ func TestEvidencePackIsCheckedByTheToolsAndEveryBadByteIsRefused(t *testing.T) {
 }
 
 func requiredFiles(t *testing.T, root string) []string {
-	cmd := exec.Command("bash", "-c", "source scripts/lib/utb-lib.sh; utb_evidence_required")
+	cmd := exec.Command("bash", "-c", "source scripts/utb-evidence/check-pack.sh; utb_evidence_required")
 	cmd.Dir = root
 	b, err := cmd.Output()
 	require.NoError(t, err)

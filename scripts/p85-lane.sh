@@ -12,7 +12,6 @@ source "$SCRIPT_DIR/lib/portable.sh"
 AGRE_ROOT=$(lane_agre_root)
 LOCK_SCRIPT=$(lane_lock_script)
 EVIDENCE_DIR=${P85_EVIDENCE_DIR:-$AGRE_ROOT/briefs/devnet-runs/${P85_EVIDENCE_PREFIX:-p85}-$(date -u +%Y%m%dT%H%M%SZ)}
-# The any-age final lane (scripts/anyage-lane.sh) is this runner with ANYAGE_LANE=1: its own lock owner and evidence prefix, nothing else differs here.
 LOCK_OWNER=${P85_LOCK_OWNER:-p85-recovery}
 pass() { printf 'PASS: %s\n' "$1"; }
 fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }
@@ -63,10 +62,6 @@ echo "$RUN_MODE" | tee "$EVIDENCE_DIR/run-mode.txt"
 [ -z "${PROVENANCE:-}" ] || cp -R "$PROVENANCE" "$EVIDENCE_DIR/ureth-provenance"
 host_evidence before "$(host_evidence_file "$EVIDENCE_DIR" before)"
 echo "bft-core head=${LANE_PRODUCT_COMMIT:-$(git rev-parse HEAD)}${LANE_PRODUCT_COMMIT:+ harness=$(git rev-parse HEAD)} ureth=$M2_URETH_COMMIT ubft sha256=$(shasum -a 256 build/ubft | cut -d' ' -f1)" | tee "$EVIDENCE_DIR/heads.txt"
-if [ "${ANYAGE_LANE:-0}" = 1 ]; then
-  echo "contracts head=$(git -C "$P85_CONTRACTS" rev-parse HEAD) aggregator sha256=$(shasum -a 256 "${AGG_BIN:?set AGG_BIN}" | cut -d' ' -f1)" | tee -a "$EVIDENCE_DIR/heads.txt"
-fi
-
 # A signal to the lane stops the scenario child and waits for its own teardown (an orphaned child keeps restarting nodes in this checkout).
 DEVNET_PIDFILE=
 stop_devnet() {
@@ -88,12 +83,13 @@ export Q3_B1=1 H3_SLOT_LAYOUT=3 EVM_OPERATOR_STATUS_RPC=1 P85_LANE=1 H3_RESTART_
 # P85_SHADOW=1 (X4 #58): the same genesis and devnet with the records hook and NO authoritative election; scripts/x4-shadow-steps.sh runs the shadow adapter
 # against it with a scripted eligibility scenario instead of the recovery steps
 export P85_SHADOW=${P85_SHADOW:-0}
-[ "$P85_SHADOW" != 1 ] || [ "${ANYAGE_LANE:-0}${UTB_LANE:-0}${REWARD_LANE:-0}" = 000 ] || fail "P85_SHADOW=1 does not combine with the any-age, UTB or reward lanes"
+[ "${ANYAGE_LANE:-0}${UTB_LANE:-0}" = 00 ] || fail "the P85 runner no longer accepts standalone any-age or UTB stages"
+[ "$P85_SHADOW" != 1 ] || [ "${REWARD_LANE:-0}" = 0 ] || fail "P85_SHADOW=1 does not combine with the reward lane"
 # X4_REWARDS=1 (X4 step B3): the shadow chain (records hook, no election) with a SMALL reward allocation, so the pool runs dry; the reward steps of scripts/x4pos run on it
 export X4_REWARDS=${X4_REWARDS:-0}
 [ "$X4_REWARDS" != 1 ] || [ "$P85_SHADOW" = 1 ] || fail "X4_REWARDS=1 needs P85_SHADOW=1"
 [ "$X4_REWARDS" != 1 ] || export P85_REWARD_FUNDING=${P85_REWARD_FUNDING:-2000000000000000000}
-export ANYAGE_LANE=${ANYAGE_LANE:-0} UTB_LANE=${UTB_LANE:-0} EVIDENCE_LANE_LOG="$EVIDENCE_DIR/lane.log"
+export EVIDENCE_LANE_LOG="$EVIDENCE_DIR/lane.log"
 # the roots judge an assignment's committee continuity by the budget committed in the installed EVM configuration; it must be the one the election
 # was priced under (the contracts' genesis parameter): adding a unit-weight joiner to four unit-weight members is D = 2/5, over the 1/4 default
 export P85_DIST_NUM=${P85_DIST_NUM:-1} P85_DIST_DEN=${P85_DIST_DEN:-2}
@@ -119,7 +115,6 @@ for f in test-nodes/evm*/debug.log test-nodes/reth*/reth.log; do [ -f "$f" ] && 
 # the history, not only the tail (bft-core#876: a stalled node's log tail is all repetition and the cause is hours earlier): every distinct line shape of each validator's node log from the
 # START, at most 5 of each (time, block hashes and goroutine ids ignored), 6000 lines in all
 for f in test-nodes/evm*/debug.log; do [ -f "$f" ] && awk '{k=$0; sub(/^time=[^ ]* /,"",k); gsub(/[0-9a-f]{16,}/,"H",k); sub(/go_id=[0-9]+/,"",k); if (++n[substr(k,1,150)]<=5) print}' "$f" | head -n 6000 >"$EVIDENCE_DIR/exec-logs/$(basename "$(dirname "$f")")-history.log" 2>/dev/null || true; done   # head closes the pipe after 6000 lines: awk's SIGPIPE (141) under pipefail + set -e ended the whole lane runner with status 141 (campaign run 7)
-if [ "$ANYAGE_LANE" = 1 ]; then mkdir -p "$EVIDENCE_DIR/aggregator"; for d in test-nodes/agg test-nodes/agg[0-9]; do [ -d "$d" ] && { mkdir -p "$EVIDENCE_DIR/aggregator/$(basename "$d")"; cp "$d"/stdout.log "$d"/logs/*.log "$EVIDENCE_DIR/aggregator/$(basename "$d")/" 2>/dev/null || true; }; done; fi
 # what the lane's helpers read, kept so a failure can be replayed offline (go run ./scripts/h3-pdr, the weight checks, the trust-base tools): the roots'
 # databases and public node info, the trust bases, the lane's flow directories; not the execution clients' data, the authorities' credentials or keys
 rsync -a --exclude 'reth*/' --exclude 'evm*/' --exclude 'auth*/' --exclude '*.log' --exclude 'keys.json' --exclude '*.sock' --exclude '*.cred' \
@@ -128,11 +123,6 @@ host_evidence after "$(host_evidence_file "$EVIDENCE_DIR" after)"
 (cd "$EVIDENCE_DIR" && find . -type f ! -name SHA256SUMS ! -name '.devnet-pid' | LC_ALL=C sort | xargs shasum -a 256 >SHA256SUMS) || true
 if [ "$status" -ne 0 ] || grep -q '^ *FAIL:' "$EVIDENCE_DIR/lane.log"; then
   fail "P85 recovery lane failed (exit $status); see $EVIDENCE_DIR/lane.log"
-fi
-if [ -n "${ANYAGE_PREP_ONLY:-}" ]; then
-  grep -q '^anyage prep only:' "$EVIDENCE_DIR/lane.log" || fail "the prep-only run did not reach its end"
-  pass "any-age prep-only run complete (nothing was started); inputs in $EVIDENCE_DIR/state"
-  exit 0
 fi
 if [ "$P85_SHADOW" = 1 ]; then
   if [ "$X4_REWARDS" = 1 ]; then
@@ -145,6 +135,4 @@ if [ "$P85_SHADOW" = 1 ]; then
   exit 0
 fi
 grep -q 'P85 recovery lane: all steps PASSED' "$EVIDENCE_DIR/lane.log" || fail "lane ended without completing its steps"
-[ "$ANYAGE_LANE" != 1 ] || grep -q 'any-age final lane: all steps PASSED' "$EVIDENCE_DIR/lane.log" || fail "the any-age checkpoints did not complete"
-[ "${UTB_LANE:-0}" != 1 ] || grep -q 'UTB lane: all steps PASSED' "$EVIDENCE_DIR/lane.log" || fail "the UTB checkpoints did not complete"
 pass "P85 recovery lane complete; evidence in $EVIDENCE_DIR"
