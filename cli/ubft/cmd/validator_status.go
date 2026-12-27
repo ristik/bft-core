@@ -719,7 +719,7 @@ func (r *validatorStatusReport) text(w io.Writer) {
 				fmt.Fprintln(w, "    marked dead at the last complete election measurement")
 			}
 			if o.ExitWaited {
-				fmt.Fprintln(w, "    leaves at the next election at the latest, even without a replacement, subject to committee limits")
+				fmt.Fprintln(w, "    exit wait complete. Eligible without a replacement in Routine, subject to committee limits and priority removals")
 			}
 		}
 		if a := q.LastAssessment; a != nil {
