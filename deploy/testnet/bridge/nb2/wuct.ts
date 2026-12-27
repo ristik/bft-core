@@ -18,7 +18,7 @@ const quantity = (n: bigint) => '0x' + n.toString(16);
 const word = (n: bigint) => n.toString(16).padStart(64, '0');
 
 export async function wuct(work: string, pub: string, rpc: string, reader: EvmReader, aggregator: GatewayAggregator,
-                           secret: Uint8Array, native: Wallet['release']) {
+                           secret: Uint8Array, native: Wallet['release'], releaseSha256: string) {
   const graph = JSON.parse(readFileSync(join(pub, 'erc20-deployment.json'), 'utf8'));
   assert.equal(graph.fundingQualified, false);
   assert.equal(native.status, 'testnet-provisional');
@@ -28,7 +28,7 @@ export async function wuct(work: string, pub: string, rpc: string, reader: EvmRe
   const [token] = Object.keys(graph.assets);
   const asset = graph.assets[token];
   const vault = unhex(asset.vault);
-  const pins = pinsOf(native);
+  const pins = pinsOf(native, undefined, releaseSha256, releaseSha256);
   assert.equal(pins.b1Admission, undefined);
   pins.gamma = unhex(asset.gamma);
   pins.vaultRuntimeCodeHash = unhex(asset.vaultRuntimeHash);
@@ -43,7 +43,7 @@ export async function wuct(work: string, pub: string, rpc: string, reader: EvmRe
   const trustPin = join(pub, 'trust-base.genesis.entryid');
   const trust = await TrustInput.fromBundle(readFileSync(trustBundle), unhex(readFileSync(trustPin, 'utf8').trim()));
   const wallet = new Wallet(join(work, 'wuct'), secret, {
-    release: join(pub, 'nb2-release.json'), trustBundle, trustPin, rpc,
+    release: join(pub, 'nb2-release.json'), releaseSha256, trustBundle, trustPin, rpc,
   });
   const signer = wallet.signer;
   // The SDK's local fixture path authenticates the factory activation and vault

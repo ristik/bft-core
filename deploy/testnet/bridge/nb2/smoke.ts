@@ -63,7 +63,7 @@ async function walk(stage: string) {
   const aggregator = rpc.replace(/\/$/, '') + '/aggregator';
   const gatewayAgg = new GatewayAggregator(aggregator);
   const secret = readFileSync(key);
-  if (stage === 'wuct') return wuct(work, pub, rpc, reader, gatewayAgg, secret, deployment);
+  if (stage === 'wuct') return wuct(work, pub, rpc, reader, gatewayAgg, secret, deployment, releaseSha256);
   if (stage === 'issuer') return issuerReturn(reader, gatewayAgg, aggregator, secret);
   if (scenario) return live(stage, reader, gatewayAgg, aggregator, secret, operator);
   const releasePin = { releaseSha256 };
