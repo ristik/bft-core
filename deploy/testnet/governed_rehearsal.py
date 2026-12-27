@@ -581,6 +581,6 @@ def replay_rewards(rec, receipt, funding):
                            initial_funding=funding, min_paid=1, require_exhaustion=funding == 0,
                            require_refill=funding == 0)
     logs = r.ureth(1, 'eth_getLogs', [{'address': args.pool, 'fromBlock': '0x0', 'toBlock': block}])
-    state = rewards_check.replay_check(args, Chain(), logs)
+    state = rewards_check.replay_check(args, Chain(), logs, compact=True)
     (r.evh() / 'reward-replay.json').write_text(json.dumps(dict(block=block, state=state), indent=2))
     r.say(f"  reward events, balances and credits agree with replay: {state['stats']}")

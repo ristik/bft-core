@@ -113,6 +113,7 @@ def replay(events, segments, members_of, start, snapshots, genesis_funding):
             budget = min(nominal, available)
             members = members_of(owner)
             tw = sum(w for w, _ in members)
+            need(tw > 0, f"assignment {owner} has no voting weight")
             shares = [(payee, budget * w // tw) for w, payee in members] if budget else []
             distributed = sum(s for _, s in shares)
             if ev["budget"] != budget or ev["distributed"] != distributed:
@@ -248,7 +249,7 @@ def fetch_events(a, c, logs=None):
     return events
 
 
-def replay_check(a, chain=None, logs=None):
+def replay_check(a, chain=None, logs=None, *, compact=False):
     block = a.block
     if block is None:
         block = int(subprocess.run([a.cast, "block-number", "--rpc-url", a.rpc], text=True, capture_output=True, check=True).stdout.strip())
@@ -261,6 +262,12 @@ def replay_check(a, chain=None, logs=None):
     need(segments[0][0] == a.genesis_assignment.lower(), "segment 0 is not the genesis assignment")
 
     def members_of(assignment):
+        if compact:
+            count = c.raw(a.custody, "assignmentSeatCount(bytes32)", assignment)[0]
+            need(count > 0, f"no seats for assignment {assignment}")
+            seats = [c.raw(a.custody, "assignmentSeat(bytes32,uint256)", assignment, i) for i in range(count)]
+            # AssignmentSeat begins with the seven-word binding ending in payee, then weight.
+            return [(seat[7], addr_of(seat[6])) for seat in seats]
         ids = c.raw(a.custody, "assignmentExposures(bytes32)", assignment)
         return [(c.raw(a.custody, "exposures(bytes32)", "0x" + format(ids[2 + k], "064x"))[3],
                  addr_of(c.raw(a.custody, "exposures(bytes32)", "0x" + format(ids[2 + k], "064x"))[7])) for k in range(ids[1])]
@@ -312,9 +319,10 @@ def main():
     r.add_argument("--min-paid", type=int)
     r.add_argument("--require-exhaustion", action="store_true")
     r.add_argument("--require-refill", action="store_true")
+    r.add_argument("--compact", action="store_true", help="read governed custody assignment seats")
     a = p.parse_args()
     try:
-        replay_check(a) if a.cmd == "replay" else check(a)
+        replay_check(a, compact=a.compact) if a.cmd == "replay" else check(a)
     except AssertionError as e:
         sys.exit(f"REWARDS-{a.cmd.upper()} FAILED: {e}")
 
