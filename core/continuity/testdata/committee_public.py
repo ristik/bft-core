@@ -56,14 +56,13 @@ def transitions(old):
                     g = (v-1)//3
                     if new*3 >= v or (a and new+y > g):
                         continue
-                    # Maximize over all groups at old cost <= F, including
-                    # those without the offender. 1->2, 2->2, 1->1, 2->1.
-                    # Spend intact pairs first to avoid stranding an odd unit.
-                    take = min(promote, f)
-                    same = min((f-take)//2, (0 if clipped else h) + int(y==2))
-                    units = min(u + int(y and x==1), f-take-2*same)
-                    cut = min((f-take-2*same-units)//2, clipped + int(x==2 and y==1))
-                    best = 2*take + units + 2*same + cut
+                    # A proven departure spends its old votes. Promotions
+                    # contribute only the incumbent's original unit.
+                    budget = f - x*drop
+                    same = min(budget//2, (0 if clipped else h) + int(y==2))
+                    units = min(u + promote + int(y and x==1), budget-2*same)
+                    cut = min((budget-2*same-units)//2, clipped + int(x==2 and y==1))
+                    best = units + 2*same + cut
                     if best > g:
                         continue
                     t = (leaving*v + new*w + u*abs(w-v) + h*abs((1 if clipped else 2)*w-2*v)
@@ -139,8 +138,8 @@ def promotion():
     assert old[-1].weight == 1 and old[-1].principal == 2
     new = ref.reweight(tuple(replace(s, allocation=None) for s in old if s.identity!=3)
                        +(ref.Seat(10),),p)
-    assert "group" in ref.limits(old,new,healthy(old),ref.Mode.ROUTINE,p)
-    assert ref.select(old,healthy(old),(),p).seats[-1].weight == 1
+    assert "group" not in ref.limits(old,new,healthy(old),ref.Mode.ROUTINE,p)
+    assert ref.select(old,healthy(old),(),p).seats[-1].weight == 2
     nine = ref.reweight(old+(ref.Seat(10),ref.Seat(11)), p)
     assert ref.select(nine,healthy(nine),(),p).seats[6].weight == 2
     assert ref.share_distance(old,new) == Fraction(13,28)

@@ -246,7 +246,7 @@ func TestGovernedSurvivingGroups(t *testing.T) {
 		next := append([]Member(nil), old...)
 		next[0].Weight = 2
 		d := Decision{Authority: ServicePoS, Mode: Routine, Reasons: make([]Departure, n), Classes: Classes{Healthy: uint16((1 << n) - 1)}}
-		if n >= 7 && n%3 == 0 {
+		if n >= 7 {
 			require.NoError(t, CheckGoverned(old, next, d), "permitted promotion n=%d", n)
 		} else {
 			require.Error(t, CheckGoverned(old, next, d), "n=%d", n)
@@ -254,7 +254,7 @@ func TestGovernedSurvivingGroups(t *testing.T) {
 		if n == 7 {
 			next[0].RootNodeID = "other"
 			d.Reasons[0] = AuthorizedRebinding
-			require.ErrorContains(t, CheckGoverned(old, next, d), "surviving group")
+			require.ErrorContains(t, CheckGoverned(old, next, d), "uncertainty reserve")
 		}
 	}
 }

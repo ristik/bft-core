@@ -132,3 +132,25 @@ func TestGovernedQualityStatusReadsPinnedOverview(t *testing.T) {
 	_, err = client.QualityOverview(context.Background(), 1)
 	require.Error(t, err)
 }
+
+func TestQualityOfferElectionMarks(t *testing.T) {
+	sig := vrword.Keccak([]byte("qualityOffer(uint64)"))
+	key := hexutil.Encode(append(sig[:4:4], vrword.Encode(vrword.U64(7))...))
+	rpc := qualityStatusRPC{}
+	client := &Client{RPC: rpc, Block: "0x17"}
+	words := make([]vrword.Word, 18)
+	words[0], words[1], words[2], words[10] = vrword.U64(1), vrword.U64(7), vrword.U64(2), vrword.U64(1)
+	rpc[key] = vrword.Encode(words[:17]...)
+	legacy, err := client.QualityOffer(t.Context(), 7)
+	require.NoError(t, err)
+	require.False(t, legacy.SilentMarked || legacy.ExitWaited)
+	words[17] = vrword.U64(3)
+	rpc[key] = vrword.Encode(words...)
+	got, err := client.QualityOffer(t.Context(), 7)
+	require.NoError(t, err)
+	require.True(t, got.SilentMarked && got.ExitWaited)
+	words[10] = vrword.U64(0)
+	rpc[key] = vrword.Encode(words...)
+	_, err = client.QualityOffer(t.Context(), 7)
+	require.Error(t, err)
+}

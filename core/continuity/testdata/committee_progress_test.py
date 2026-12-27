@@ -49,7 +49,7 @@ def native(old, bars):
         if s.identity not in bars or len(trial) == 4:
             continue
         new = ref.reweight(tuple(t for t in trial if t.identity != s.identity), P)
-        if ref.limits(old, new, classes(old,EMPTY,EMPTY), ref.Mode.ROUTINE, P, barred=bars):
+        if ref.limits(old, new, classes(old,EMPTY,EMPTY), ref.Mode.ROUTINE, P, barred=bars, double_signed=bars):
             continue
         if any(t.weight > o.weight
                for t in new for o in old if t.identity == o.identity):
@@ -59,7 +59,7 @@ def native(old, bars):
 
 
 @lru_cache(None)
-def service(old, bars, silent, poor, exits, funded):
+def service(old, bars, silent, poor, exits, funded, measured):
     applicants = ()
     if funded:
         # Offer exact replacement lots, then unit bids, within 20 places.
@@ -69,15 +69,17 @@ def service(old, bars, silent, poor, exits, funded):
         applicants = tuple(ref.Offer(ref.Seat(old[-1].identity+i, b))
                            for i, b in enumerate(bids, 1))
     return ref.select(old, classes(old, silent, poor), applicants, P, bars,
-                      exits=tuple((1, i) for i in sorted(exits)), double_signed=bars).seats
+                      exits=tuple((1, i) for i in sorted(exits)), double_signed=bars,
+                      marked_dead=silent if measured else EMPTY,
+                      waited=exits if measured else EMPTY).seats
 
 
 def invariant(old, new, proven):
     retained = {s.identity: s.weight for s in new}
-    budget = ref.fault(old)
+    budget = max(0, ref.fault(old) - ref.weight(old, proven - retained.keys()))
     worst = [0] * (budget + 1)
     for s in old:
-        votes = retained.get(s.identity, 0)
+        votes = min(s.weight, retained.get(s.identity, 0))
         for i in range(budget, s.weight - 1, -1):
             worst[i] = max(worst[i], worst[i - s.weight] + votes)
     assert worst[-1] <= ref.fault(new), (old, new, proven)
@@ -98,8 +100,9 @@ def trace(old, targets, kind, health, overdue, funded):
     retry = False
     last = (0, 0)
     seen = set()
+    measured = False
     for _ in range(24):
-        state = (old, health, overdue, funded, retry)
+        state = (old, health, overdue, funded, retry, measured)
         if state in seen:
             return False
         seen.add(state)
@@ -116,17 +119,25 @@ def trace(old, targets, kind, health, overdue, funded):
             retry = funded = True
             continue
         retry = False
+        lost = bars
         if nxt:
             health = 'stalled' if health == 'healthy' else health
             overdue = False
         else:
             health = 'healthy'
-            nxt = service(old, bars, silent, poor, exits, funded)
+            mode = ref.mode(old, classes(old, silent, poor))
+            if measured or mode == ref.Mode.REPAIR:
+                lost |= silent
+            if measured:
+                lost |= exits
+            nxt = service(old, bars, silent, poor, exits, funded, measured)
+            if mode != ref.Mode.HOLD:
+                measured = True
             if nxt != old:
                 overdue = False
         # No commitment is lost on an unsuccessful trial.
         assert 4 <= len(nxt) <= 16
-        invariant(old, nxt, bars)
+        invariant(old, nxt, lost)
         # A deferred debit cannot change principal, the claim or the reward.
         before = {s.identity for s in old}
         after = {s.identity for s in nxt}
@@ -159,7 +170,7 @@ class Progress(unittest.TestCase):
     def test_fine_raises_and_guard(self):
         uct = 10**18
         p = ref.Parameters(bond_unit=10*uct, min_bond=100*uct, max_voting_stake=200*uct)
-        for n, expected in ((5, [11]*4 + [10]*12), (16, [20]*16)):
+        for n, expected in ((5, [20]*5 + [10]*11), (16, [20]*16)):
             old = tuple(ref.Seat(i, (200 if i <= n else 100)*uct, 10, allocation=10 if i <= n else None)
                         for i in range(1, 17))
             c = classes(old, EMPTY, EMPTY)
@@ -174,14 +185,11 @@ class Progress(unittest.TestCase):
         bids = tuple(ref.Offer(ref.Seat(i, amount*uct))
                      for i, amount in enumerate((210, 200, 190, 150), 17))
         scheduled = tuple((i, i, i+4) for i in range(1, 5))
-        done = 0
-        for page in range(2):
-            d = ref.select(old, c, bids, p, barred, scheduled, resume=done)
-            self.assertEqual(bool(d.resume), page == 0)
-            done = d.resume
-            invariant(old, d.seats, EMPTY)
+        d = ref.select(old, c, bids, p, barred, scheduled)
+        self.assertFalse(d.resume)
+        invariant(old, d.seats, EMPTY)
 
-    def test_silent_light_seat_after_two_failed_heavy_departures(self):
+    def test_two_silent_heavy_departures_in_one_page(self):
         old = tuple(ref.Seat(i, 2, 2) if i <= 6 else ref.Seat(i) for i in range(1, 12))
         silent = frozenset((1, 2, 7))
         barred = frozenset((3,))
@@ -192,13 +200,9 @@ class Progress(unittest.TestCase):
                               double_signed=barred, resume=done)
 
         first = page(classes(old, silent, silent), 0)
-        self.assertEqual(first.resume, 3 << 112)
-        self.assertFalse(first.departures)
-        ordinary = page(classes(old, EMPTY, EMPTY), first.resume)
-        self.assertEqual(ordinary.resume >> 112, 3)
-        second = page(classes(old, silent, silent), ordinary.resume)
-        self.assertEqual(second.departures, ((7, "service"),))
-        self.assertEqual(second.resume >> 112, 0)
+        self.assertFalse(first.resume)
+        self.assertEqual(first.departures, ((1, "service"), (2, "service")))
+        invariant(old, first.seats, silent)
 
     def test_budget_preserves_departures_and_repricing_cannot_restart_a_page(self):
         for cap, heavy in ((2, 3), (4, 0)):

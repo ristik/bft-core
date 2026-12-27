@@ -715,6 +715,12 @@ func (r *validatorStatusReport) text(w io.Writer) {
 		if o := q.IdentityOffer; o != nil {
 			fmt.Fprintf(w, "  offer %d generation %d: eligible %v, removals %d, eligible progress %s, UC time %s, defer next %v, exit pending %v\n",
 				o.ID, o.Generation, o.Eligible, o.Removals, o.EligibleProgress, o.EligibleTime, o.DeferNext, o.ExitPending)
+			if o.SilentMarked {
+				fmt.Fprintln(w, "    marked dead at the last complete election measurement")
+			}
+			if o.ExitWaited {
+				fmt.Fprintln(w, "    leaves at the next election at the latest, even without a replacement, subject to committee limits")
+			}
 		}
 		if a := q.LastAssessment; a != nil {
 			label := "current"
