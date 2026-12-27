@@ -491,7 +491,7 @@ jobs:
           for i in range(1, 7):
               root = doc['services'][f'root{i}']
               root['entrypoint'] += ['--evidence-journal', '/state/evidence.db']
-              if i in (2, 3):   # the two offenders' logs name the receiver of each genuine vote
+              if i in (2, 3):   # the two offenders' logs name each round they signed
                   root['entrypoint'] += ['--log-level', 'TRACE']
               root['volumes'].append(f'{sys.argv[1]}:/usr/local/bin/ubft:ro')
           path.write_text(json.dumps(doc))

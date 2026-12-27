@@ -19,14 +19,16 @@ def committee(weights):
 
 
 class Votes(unittest.TestCase):
-    def test_the_round_has_one_genuine_receiver_and_belongs_to_the_epoch(self):
-        def line(leader, number):
-            return f'root2-1 | msg="sending vote to next leader {leader}, round {number}"\n'
-        log = ''.join(line(f'16Uiu{n % 5}', n) for n in range(100, 111))
-        self.assertEqual((107, '16Uiu2'), stage.vote_target(log, 90))
-        self.assertEqual((106, '16Uiu1'), stage.vote_target(log + line('16UiuX', 107), 90))   # sent again after a recovery
-        self.assertIsNone(stage.vote_target(log, 105))
-        self.assertIsNone(stage.vote_target('', 1))
+    def test_the_round_is_one_the_offender_signed_nothing_for(self):
+        def log(rounds):
+            return ''.join(f'root2-1 | "message":"sending vote to next leader 16UiuX, round {n}","x":1\n' for n in rounds)
+        gap = log([*range(90, 100), *range(104, 112)])
+        self.assertEqual(103, stage.missed_round(gap, 80))
+        self.assertEqual(102, stage.missed_round(gap + '"sending block 103 vote after recovery to next leader 16UiuX"', 80))
+        self.assertIsNone(stage.missed_round(gap, 101))                                  # too close to the member's entry
+        self.assertIsNone(stage.missed_round(log([*range(90, 100), 101]), 80))   # not finished yet
+        self.assertIsNone(stage.missed_round(log(range(90, 100)), 80))
+        self.assertIsNone(stage.missed_round('', 1))
 
     def test_a_statement_becomes_the_contract_tuple(self):
         plain = dict(committing=False, parent=6, exec='11' * 32, timestamp=9, signature='aa')

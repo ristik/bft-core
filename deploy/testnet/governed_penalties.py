@@ -3,7 +3,7 @@
 Six genesis validators with 200, 100, 100, 200, 200 and 100 UCT. Every quorum holds without validator2 or validator3, and the network can
 release both, one per election.
 
-1. validator2 requests its exit, then signs two statements for one round. Each statement reaches another root, so only both journals together
+1. validator2 requests its exit, then signs two statements for one round its root was down for. Each statement reaches another root, so only both journals together
    show the conflict. A reporter submits them. Its process is killed after the admission and a new one continues.
 2. The next election releases validator2. Its exit waits for the open case, then the case is settled and the reporter is paid.
 3. In epoch 2 the handover of the next result is held (the vrdev marker of the root build) while validator3 signs two statements. The result
@@ -19,6 +19,7 @@ import threading
 import time
 from types import SimpleNamespace
 
+import docker_guard
 import governed_rehearsal
 import handoff_ops
 import pos_owner
@@ -40,7 +41,7 @@ MEMBERS = 'frozenMembers(bytes32)((uint64,uint64,uint64,uint64,bytes32)[])'
 VOTE = '(uint64,bytes32,uint64,bool,bytes32,uint64,uint64,uint64,bytes,bytes)'
 SUBMIT = f'submitSeatEvidence((bytes32,uint8,bytes,uint64,uint64),{VOTE},{VOTE},bytes32,uint256,bytes32)'
 ACCEPTED = 'EvidenceAccepted(bytes32,bytes32,bytes32,address,uint256)'
-SENT = re.compile(r'sending vote to next leader (\w+), round (\d+)')
+SENT = re.compile(r'sending (?:vote to next leader \w+, round (\d+)|block (\d+) vote after recovery)')
 LOT = ('id', 'generation', 'initial', 'remaining', 'penalized', 'category', 'capBps', 'refCount')
 
 
@@ -54,14 +55,12 @@ def require_profile(r):
         raise ValueError(f'governed penalties need genesis stakes {UNITS}, got {stakes}')
 
 
-def vote_target(log, first_round, behind=3):
-    """A finished round of this root's own votes, and the root its genuine vote went to (never one of the two receivers)."""
-    sent = {}
-    for leader, number in SENT.findall(log):
-        sent.setdefault(int(number), set()).add(leader)
-    newest = max(sent, default=0)
-    rounds = [n for n, leaders in sent.items() if first_round + behind <= n <= newest - behind and len(leaders) == 1]
-    return (max(rounds), *sent[max(rounds)]) if rounds else None
+def missed_round(log, first_round, behind=3):
+    """The latest finished round this root signed nothing for. The retained certificate of any other round may carry its genuine signature, and a
+    root holding that certificate sees the conflict with one statement alone."""
+    signed = {int(a or b) for a, b in SENT.findall(log)}
+    newest = max(signed, default=0)
+    return max((n for n in range(max(min(signed, default=0), first_round + behind), newest - behind) if n not in signed), default=None)
 
 
 def vote_args(statement):
@@ -202,7 +201,7 @@ class Penalties:
                '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--tmpfs', '/tmp', '-e', 'HOME=/tmp', '-v', f'{self.work}:/home']
         for source, target in mounts:
             out += ['-v', f'{source}:{target}:ro']
-        return out + (['--name', name] if name else []) + ['--entrypoint', entry, self.rec.image, *map(str, args)]
+        return out + (['--name', name, *docker_guard.label_args(self.r.gen.name)] if name else []) + ['--entrypoint', entry, self.rec.image, *map(str, args)]
 
     def harness(self, member, *args):
         done = subprocess.run(self.command(member, '/harness', args[0], '--keys', '/keys.json', *args[1:], mounts=[
@@ -263,10 +262,13 @@ class Penalties:
         ordinal, = [n for n, row in enumerate(rows) if row[3] == keyhash]
         row = rows[ordinal]
         r.expect(row[0] == seat['ident'], f'validator{member} holds seat {ordinal}')
-        number, leader = r.wait(f'root{member} voted in recent rounds', lambda: vote_target(
-            self.rec.dc('logs', '--no-color', '--since', '60s', f'root{member}').stdout, state[5]), 180)
-        roots = {i: s['root'] for i, s in self.seats.items() if i not in OFFENDERS and s['root'] != leader}
-        receivers = list(roots)[:2]
+        since = time.time() - 5
+        r.compose('stop', f'root{member}')
+        r.compose('start', f'root{member}')
+        number = r.wait(f'root{member} votes again after rounds without it', lambda: missed_round(
+            self.rec.dc('logs', '--no-color', '--since', str(int(since)), f'root{member}').stdout, state[5]), 240)
+        roots = {i: s['root'] for i, s in self.seats.items() if i not in OFFENDERS}
+        receivers = list(roots)[-2:]
         made = self.make(member, epoch, number, name)
         for half, receiver in zip('ab', receivers):
             self.harness(member, 'send', '--vote', f'/home/{name}/{half}.vote', '--to', f'/dns4/root{receiver}/tcp/8000/p2p/{roots[receiver]}')
@@ -319,7 +321,11 @@ class Penalties:
         try:
             log = r.wait('the evidence is admitted', accepted, 240, every=0.2)
         finally:
-            killed = first.poll() is None and subprocess.run(['docker', 'kill', container], capture_output=True, timeout=60).returncode == 0
+            try:
+                docker_guard.kill(container, owner=r.gen.name)
+                killed = True
+            except (docker_guard.Refused, docker_guard.DockerError):   # it ended by itself
+                killed = False
             r.keep_redacted(self.ev / f'{off.name}-submit.log', first.communicate(timeout=60)[0])
         r.say(f"  the first submitter was {'killed' if killed else 'already done'} after its transaction was mined")
         off.case = log['topics'][1]
