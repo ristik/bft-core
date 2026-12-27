@@ -61,6 +61,8 @@ type QualityOfferStatus struct {
 	Generation       uint64 `json:"generation"`
 	Eligible         bool   `json:"eligible"`
 	ExitPending      bool   `json:"exitPending"`
+	SilentMarked     bool   `json:"silentMarked,omitempty"`
+	ExitWaited       bool   `json:"exitWaited,omitempty"`
 	Removals         uint64 `json:"removals"`
 	EligibleProgress string `json:"eligibleProgress"`
 	EligibleTime     string `json:"eligibleTime"`
@@ -147,7 +149,7 @@ func (c *Client) QualityOffer(ctx context.Context, id uint64) (*QualityOfferStat
 	if err != nil {
 		return nil, fmt.Errorf("qualityOffer: %w", err)
 	}
-	if len(raw) != 17*32 {
+	if len(raw) != 17*32 && len(raw) != 18*32 {
 		return nil, fmt.Errorf("qualityOffer: invalid length")
 	}
 	r := qualityWordReader{raw: raw}
@@ -161,6 +163,14 @@ func (c *Client) QualityOffer(ctx context.Context, id uint64) (*QualityOfferStat
 	o := &QualityOfferStatus{ID: r.uint(1, 64), Generation: r.uint(2, 64), Eligible: r.boolean(9),
 		ExitPending: r.boolean(10), Removals: r.uint(13, 64), EligibleProgress: r.decimal(14),
 		EligibleTime: r.decimal(15), DeferNext: r.boolean(16), Applied: r.uint(8, 64) != 0, Principal: r.decimal(3)}
+	if len(raw) == 18*32 {
+		marks := r.uint(17, 8)
+		if marks > 3 || marks&2 != 0 && !o.ExitPending {
+			return nil, fmt.Errorf("qualityOffer: invalid election marks")
+		}
+		o.SilentMarked = marks&1 != 0
+		o.ExitWaited = marks&2 != 0
+	}
 	if r.err != nil || o.ID != id {
 		return nil, fmt.Errorf("qualityOffer: invalid identity or fields")
 	}
