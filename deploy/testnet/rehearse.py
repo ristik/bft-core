@@ -670,7 +670,7 @@ class Rehearsal:
         env = dict(os.environ, PATH=str(self.ubft.parent) + os.pathsep + os.environ['PATH'])
         tool = Path(__file__).with_name('foundation.py')
 
-        def call(home, *args):
+        def governance(home, *args):
             cmd = [sys.executable, str(tool), '--dir', str(home), '--manifest', str(self.gen / 'manifest.json'),
                    '--rpc', rpc, *map(str, args)]
             result = subprocess.run(cmd, text=True, input='y\n', capture_output=True, timeout=6000, env=env)
@@ -680,24 +680,24 @@ class Rehearsal:
             return result.stdout
 
         def queue(*args):
-            output = call(old, 'change', *args)
+            output = governance(old, 'change', *args)
             return int(re.search(r'change (\d+) Queued', output).group(1))
 
         self.wait('governed genesis acknowledged', lambda: governed_rehearsal.quality(self)['acknowledged'], 300)
-        call(old, 'show')
+        governance(old, 'show')
         for address in foundation.addresses(new):
             self.funder_send(address, 10**18)
         limits = queue('committee-limits', '--n-min', 4, '--n-target', 5, '--n-max', 6)
         fees = ['--change-denominator', 8, '--fee-collector', '0x' + '00' * 19 + 'fe']
-        call(old, 'cancel', queue('fee-params', '--base-fee-floor', 3000000, *fees))
+        governance(old, 'cancel', queue('fee-params', '--base-fee-floor', 3000000, *fees))
         fee = queue('fee-params', '--base-fee-floor', 2000000, *fees)
         removal = queue('force-remove', '--id', 5)
-        call(old, 'replace-signers', new, '--once')
+        governance(old, 'replace-signers', new, '--once')
         for change in (limits, fee, removal):
-            call(old, 'finish', change)
-        call(old, 'replace-signers', new)
-        call(new, 'change', 'fee-params', '--base-fee-floor', 1000000, *fees)
-        call(new, 'finish')
+            governance(old, 'finish', change)
+        governance(old, 'replace-signers', new)
+        governance(new, 'change', 'fee-params', '--base-fee-floor', 1000000, *fees)
+        governance(new, 'finish')
 
     def governed_removal(self):
         import governed_rehearsal
