@@ -226,11 +226,27 @@ timeout 30s docker exec unicity-node ubft-validator status
 Read [retirement and maturity](../validator-handbook.md#check-pos-retirement-and-maturity) before requesting retirement. Keep the node and authority running through exclusion. An unchanged election can leave your retirement pending. When a replacement is needed, the new operator uses a fresh identity and volume.
 
 ```bash
+docker exec unicity-node ubft-validator status > before-exit.json
+ID=$(jq -er .id before-exit.json)
+PAYEE=$(jq -er .payee before-exit.json)
+RPC_URL=$RPC
+CUSTODY=$(jq -er .pos.custody manifest.json)
+ELECTION=$(jq -er .pos.election manifest.json)
 docker exec unicity-node ubft-validator exit --yes
 docker exec unicity-node ubft-validator status
 ```
 
-Record your identity number before exclusion. The follower's status can omit it. In the handbook's checks use the chain RPC from the release as `RPC_URL`, and the verified manifest's `pos.custody` and `pos.election` addresses. Wait for the holder retirement record and both maturity floors. Check the preview and the receipts.
+Use the saved `ID` and `PAYEE` in the handbook checks. The follower's status can omit the identity. The downloaded `validator.json` describes the image. Keep the saved values when the handbook reads them from a local validator file.
+
+Wait for zero live exposures and the holder retirement record. The preview can show just the number of lots. After the handbook reads `GENERATION_WORD`, look up the lot IDs on your node.
+
+```bash
+docker exec unicity-node cast call "$CUSTODY" 'generationLots(uint64,uint64)(uint256[])' \
+  "$ID" "$((0x$GENERATION_WORD))" --block finalized --rpc-url http://127.0.0.1:18552
+docker exec unicity-node ubft-validator status | jq '{progress,ucTime}'
+```
+
+Check the floors for each lot. Progress must exceed its floor. Certified time must reach or exceed its floor. Check the preview and the receipts.
 
 ```bash
 docker exec unicity-node ubft validator claim --dry-run
