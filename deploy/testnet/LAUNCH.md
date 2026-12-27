@@ -63,18 +63,20 @@ DIGEST=$(sha256sum "$RELEASE/SHA256SUMS" | cut -d' ' -f1)
 BUNDLE="$RELEASE/validator-container"
 BUNDLE_DIGEST=$(sha256sum "$BUNDLE/SHA256SUMS" | cut -d' ' -f1)
 jq --arg sha "$BUNDLE_DIGEST" '{bundleSha256:$sha,imageId,handoffUbftRevision,sourceReleaseSha256,chainId,genesisHash,utbGenesisId}' "$BUNDLE/manifest.json" | sudo tee "$BUNDLE/announcement.json" >/dev/null
+(cd "$RELEASE" && sha256sum -c SHA256SUMS && cd validator-container && sha256sum -c SHA256SUMS)
 npm --prefix "$DEMO/wallet" ci
 npm --prefix "$DEMO/wallet" run build:release -- "$RELEASE" "$DIGEST"
 sudo cp -R "$DEMO/wallet/dist" "$WEB/demo"
 ```
 
-**5. Preview.** Set `RESOLVE` to the preview mapping. After 72 finalized blocks check the [catalog](../../docs/operations/sync-seed.md#publishing-execution-checkpoints) and [restore a checkpoint](../../docs/operations/validator-handbook.md#start-a-candidate-from-a-checkpoint). Test the faucet, gateway and demo in both browsers.
+**5. Preview.** Include the staged zones in the preview HTTP block and the routes in its TLS server block. Set `RESOLVE` to `hostname:port:address` for that listener. Start the isolated preview before verifying the served release. The first checkpoint needs 72 finalized blocks. Check the [catalog](../../docs/operations/sync-seed.md#publishing-execution-checkpoints) and [restore a checkpoint](../../docs/operations/validator-handbook.md#start-a-candidate-from-a-checkpoint). Test the faucet, gateway and demo in Firefox and Chromium. Connect, fund, burn, save the return backup, reload, redeem and reload again. Check that the paid result persists and Redeem is disabled.
 
 ```bash
 sudo nginx -t
+# Start or reload the isolated preview here.
 python3 deploy/testnet/public_routes.py verify-release "$RELEASE" "$ORIGIN/release" --resolve "$RESOLVE"
 sudo python3 deploy/testnet/publish_checkpoints.py --generation "$GEN" --public --release "$RELEASE" --release-sha256 "$DIGEST" --max-checkpoint-bytes "$BUDGET"
-curl -fsS --resolve "$RESOLVE" "$ORIGIN/release/checkpoints/index.json" | jq -e '.checkpoints | length > 0'
+timeout 480 bash -c 'until curl -fsS --resolve "$1" "$2/release/checkpoints/index.json" | jq -e ".checkpoints | length > 0"; do sleep 5; done' bash "$RESOLVE" "$ORIGIN"
 sudo python3 deploy/testnet/compose_guard.py --public --require-root "$GEN" -- up -d --no-deps signer
 curl -fsS --resolve "$RESOLVE" "$ORIGIN/api/network" | jq -e --argjson id "$CHAIN" --arg hash "$(jq -er .genesis_hash "$RELEASE/manifest.json")" '.chain_id == $id and .genesis_hash == $hash'
 curl -fsS --resolve "$RESOLVE" "$ORIGIN/demo/" >/dev/null
