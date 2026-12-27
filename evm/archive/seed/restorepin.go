@@ -267,6 +267,7 @@ func resolveRestorePin(v *Verified, genesis *types.RootTrustBaseV1, protocol q3f
 type verifiedPrefix struct {
 	lineage *activationproof.Lineage
 	path    *shardPath
+	sizes   []int64 // file sizes for the verified epochs starting at 2
 }
 
 func rememberPrefix(lin *activationproof.Lineage, path *shardPath) *verifiedPrefix {

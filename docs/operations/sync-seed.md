@@ -191,7 +191,7 @@ python3 deploy/testnet/publish_checkpoints.py \
   --bundle-url "$UTB_LISTENER" --max-checkpoint-bytes "$EXPORT_BUDGET"
 ```
 
-The generated Compose project serves the catalog but does not start the publisher. Run the launcher as a separate host service. Set `ROOT_RPC` to the root operator's loopback HTTP origin with an explicit port, normally `http://127.0.0.1:8002`. Run in the root's network namespace or use a private loopback forward to that listener. Keep the operator port private. Set `UTB_LISTENER` to the separate read-only signed history listener. The publisher fetches only missing Q3 activations, verifies them in order and stores them under `checkpoints/activations/` once per catalog. Each v3 snapshot includes only its own epoch's activation. If the root is unavailable, the last index stays in place and watch mode retries on the next interval.
+The generated Compose project serves the catalog but does not start the publisher. Run the launcher as a separate host service. Set `ROOT_RPC` to the root operator's loopback HTTP origin with an explicit port, normally `http://127.0.0.1:8002`. Set `UTB_LISTENER` to the separate read-only signed history listener at `http://127.0.0.1:8011`. Run in the root's network namespace or use private loopback forwards to both listeners. Keep the operator port private. The publisher fetches missing or invalid Q3 activations, verifies them in order and stores them under `checkpoints/activations/` once per catalog. Each v3 snapshot includes only its own epoch's activation. If the root is unavailable, the last index stays in place and watch mode retries on the next interval.
 
 For offline publication, replace `--activation-rpc` with `--activation-dir "$Q3_EXPORTS"` and `--bundle-url` with `--utb-bundle "$SIGNED_UTB_HISTORY"`. Export each epoch N from 2 onward using `ubft q3 proof-envelope --root-rpc "$ROOT_RPC" --epoch "$N" --out "$Q3_EXPORTS/activation-$N.cbor.tmp"` and rename the completed file to `activation-$N.cbor` in the same directory. Keep this directory outside the web root. When the shard archive already contains bundles, omit both activation flags.
 
@@ -206,7 +206,7 @@ For a release with a protocol config ID, use the same `NODE_UTB_PROTOCOL` argume
 ```bash
 nice -n 10 ubft seed publish --watch \
   --activation-rpc http://127.0.0.1:8002 \
-  --bundle-url http://127.0.0.1:8001 --eth-rpc http://127.0.0.1:8545 \
+  --bundle-url http://127.0.0.1:8011 --eth-rpc http://127.0.0.1:8545 \
   --utb-genesis-id "$PIN" "${NODE_UTB_PROTOCOL[@]}" --trust-base ./trust-base.json \
   --full-shard-conf ./full-shard-conf.json --archive ./replica-archive \
   --chain ./genesis.json --datadir ./replica-execution --out ./checkpoint-catalog

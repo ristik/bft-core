@@ -101,8 +101,11 @@ func PublishCheckpoint(ctx context.Context, in ExportInput, opt CheckpointOption
 	} else if in.ActivationDir != "" {
 		opt.source = in.ActivationDir
 	}
-	if opt.prefix != nil && opt.prefix.lineage != nil && !completeArchive(historyDir, opt.prefix.lineage.Tip()) {
-		*opt.prefix = verifiedPrefix{}
+	if p := opt.prefix; p != nil && p.lineage != nil {
+		sizes, err := archiveSizes(historyDir, p.lineage.Tip())
+		if err != nil || !slices.Equal(sizes, p.sizes) {
+			*p = verifiedPrefix{}
+		}
 	}
 	// Avoid rewriting a large state export if the replica has not advanced since publication.
 	var last *VerifiedCheckpoint
@@ -117,8 +120,12 @@ func PublishCheckpoint(ctx context.Context, in ExportInput, opt CheckpointOption
 		return nil, err
 	}
 	if epoch := checkpoint.Pin.RootEpoch; epoch > 1 {
-		if !completeArchive(historyDir, epoch) {
-			return nil, refuse("incomplete activation archive through epoch %d", epoch)
+		sizes, err := archiveSizes(historyDir, epoch)
+		if err != nil {
+			return nil, err
+		}
+		if p := opt.prefix; p != nil && p.lineage != nil && p.lineage.Tip() <= epoch {
+			p.sizes = sizes[:p.lineage.Tip()-1]
 		}
 		if err := syncDirectory(historyDir); err != nil {
 			return nil, err
@@ -175,14 +182,16 @@ func PublishCheckpoint(ctx context.Context, in ExportInput, opt CheckpointOption
 	return checkpoint, syncDirectory(out)
 }
 
-func completeArchive(dir string, through uint64) bool {
+func archiveSizes(dir string, through uint64) ([]int64, error) {
+	var sizes []int64
 	for epoch := uint64(2); epoch <= through; epoch++ {
 		file, err := os.Lstat(filepath.Join(dir, activationName(epoch)))
 		if err != nil || !file.Mode().IsRegular() || file.Size() == 0 || file.Size() > MaxActivationBytes {
-			return false
+			return nil, refuse("missing or invalid archive record %s", activationName(epoch))
 		}
+		sizes = append(sizes, file.Size())
 	}
-	return true
+	return sizes, nil
 }
 
 func buildPublishEvidence(in ExportInput, opt CheckpointOptions, tip *ArchiveTip) (*VerifiedCheckpoint, error) {

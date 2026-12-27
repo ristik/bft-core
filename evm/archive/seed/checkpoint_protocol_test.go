@@ -301,6 +301,14 @@ func TestPublisherResumesOnlyMatchingHistoryAndRepairsArchive(t *testing.T) {
 	require.NoError(t, err)
 	resumed, _ := opt.prefix.resume(previous.Verified, genesis, nil)
 	require.Same(t, opt.prefix.lineage, resumed)
+	// A repeated verification must actually skip the already opened record.
+	repeat := opt
+	repeat.history = func(epoch uint64) ([]byte, error) {
+		t.Fatalf("replayed activation %d despite the verified prefix", epoch)
+		return nil, nil
+	}
+	_, err = ReadCheckpointPin(filepath.Join(catalog, previous.ManifestDigest), repeat)
+	require.NoError(t, err)
 	other := newActivatedChain(t, q3fixture.Options{Checkpoint: true, Chain: first.f, Commitment: bytes.Repeat([]byte{0x5a}, 32)})
 	foreign := *previous.Verified
 	foreign.Bundle = other.bundle
@@ -326,6 +334,12 @@ func TestPublisherResumesOnlyMatchingHistoryAndRepairsArchive(t *testing.T) {
 	_, err = PublishCheckpoint(t.Context(), in, opt, 3, catalog, 2, export)
 	require.NoError(t, err)
 	require.FileExists(t, filepath.Join(dir, activationName(2)))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, activationName(2)), []byte("damaged"), 0o644))
+	_, err = PublishCheckpoint(t.Context(), in, opt, 3, catalog, 2, export)
+	require.NoError(t, err)
+	repaired, err := os.ReadFile(filepath.Join(dir, activationName(2)))
+	require.NoError(t, err)
+	require.Equal(t, first.activation, repaired)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, activationName(3)), first.activation, 0o644))
 	in.FetchActivation = func(_ context.Context, epoch uint64) ([]byte, error) {
 		require.EqualValues(t, 3, epoch)
