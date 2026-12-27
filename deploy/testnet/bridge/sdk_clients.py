@@ -2,6 +2,7 @@
 main commit (deploy/testnet/sdk-clients/pins.json), use their own trust-base fetch/cache API (TrustBaseSession / Session with the file store) against the live aggregator,
 in the validators network, and are compared with the roots' served history.
 
+  pos-sdk-tokens   Before the second handoff each SDK mints, transfers to a fresh key and verifies the decoded token.
   pos-sdk-clients  At root epoch >= 3 (after the second handoff), for each SDK in its own image:
                    - cold:    an empty store; trusts only the generation's genesis EntryID (the shipped genesis bundle, pinned by manifest utb.genesis_id); fetches the chain
                               genesis..tip through the SDK's session; every entry is authenticated from its predecessor by the SDK; the history is persisted;
@@ -11,8 +12,7 @@ in the validators network, and are compared with the roots' served history.
                    - the typed negatives, offline, from fixtures made out of the REAL served entries (sdk-clients/utbcbor.py; nothing is signed): a missing middle entry (epoch 3
                      offered to a session holding the genesis only, nothing fetched), entry 2 with its signatures reduced below floor(2W/3)+1 of the genesis' weights, and a session
                      of another network id than the entries'; each is the SDK's typed error, recorded by name, and each has a control that accepts the unmodified input.
-                   What this does and does not show: the SDKs verify the trust-base entry objects (the epoch chain). They are not bridge verifiers: the plug-in and contracts judge
-                   the deposit/return evidence (nb2/rehearse_nb2.py). The three SDKs do not expose one bridge-verifier API and none is claimed.
+                   - the cold run verifies the same receiver CBOR against the extended history.
 
 The clients are built by `build_sdk_clients` (docker build, from the pinned commits); the stage builds an image that is missing.
 """
@@ -66,13 +66,16 @@ class SdkClients:
             ids[lang] = have.stdout.strip() if have.returncode == 0 and not force else self.build_sdk_client(lang)
         return ids
 
-    def sdk_run(self, lang, mode, store, public, negatives, out):
+    def sdk_run(self, lang, mode, store, public, negatives, out, token=None):
         """One run of the client in its image on the validators network: the published directory and the negatives read-only, its store writable. Returns the client's JSON."""
         args = ['--agg-url', self.sdk_agg_url, '--network-id', str(self.network_id), '--genesis-pin', self.sdk_pin, '--genesis', '/public/trust-base.bundle.cbor',
                 '--store', '/store', '--mode', mode]
-        mounts = ['-v', f'{public}:/public:ro', '-v', f'{store}:/store', '-v', f'{negatives}:/negatives:ro']
-        if mode == 'cold':
+        mounts = ['-v', f'{public}:/public:ro', '-v', f'{store}:/store']
+        if negatives is not None and mode == 'cold':
+            mounts += ['-v', f'{negatives}:/negatives:ro']
             args += ['--negatives', '/negatives']
+        if token is not None:
+            args += ['--token', token]
         run = subprocess.run(['docker', 'run', '--rm', '--read-only', '--network', validators_network(self.gen), '--user', '10001:10001', '--tmpfs', '/tmp', '-e', 'HOME=/tmp/home',
                               *mounts, self.sdk_image(lang), *args], text=True, capture_output=True, timeout=RUN_TIMEOUT)
         (out / f'{lang}-{mode}.stderr.log').write_text(run.stderr)
@@ -91,7 +94,7 @@ class SdkClients:
         _, entries = utbcbor.history(Path(bundle).read_bytes())
         return {utbcbor.entry_fields(e)[2]: utbcbor.entry_id(e).hex() for e in entries}
 
-    def pos_sdk_clients(self):
+    def sdk_context(self):
         utb = self.manifest.get('utb')
         self.expect(bool(self.manifest.get('pos')) and bool(utb), 'the generation is a PoS generation with the signed trust-base history (--pos --utb)')
         self.expect(bool(self.ubft), 'the pinned ubft verifies the roots\' served history offline (--ubft): the clients are compared with it')
@@ -103,6 +106,33 @@ class SdkClients:
         _, genesis_entries = utbcbor.history((public / 'trust-base.bundle.cbor').read_bytes())
         self.expect(len(genesis_entries) == 1 and utbcbor.entry_id(genesis_entries[0]).hex() == self.sdk_pin, 'the shipped trust-base bundle is the genesis entry alone, of the pinned EntryID')
         self.sdk_agg_url = 'http://rpc:8545/aggregator'  # internal address of the public gateway
+        return public
+
+    def pos_sdk_tokens(self):
+        public = self.sdk_context()
+        self.build_sdk_clients()
+        out = self.evidence / 'pos-bridge' / 'sdk-tokens'
+        out.mkdir(parents=True, exist_ok=True)
+        work = self.gen / 'bridge' / 'sdk-tokens'
+        work.mkdir(parents=True)
+        epoch, _, history = self.utb_history('sdk-tokens', self.sdk_pin, wait=True)
+        served = self.served_ids(history)
+        for lang in LANGS:
+            store = work / lang
+            store.mkdir()
+            if os.getuid() == 0:
+                os.chown(store, 10001, 10001)
+            result = self.sdk_run(lang, 'cold', store, public, None, out, token='mint')
+            self.expect(result.get('commit') == self.sdk_pins()[lang]['commit']
+                        and result.get('tipEpoch') == result.get('mintEpoch') == result.get('transferEpoch') == epoch
+                        and result.get('entryIds') == {str(e): v for e, v in served.items()}
+                        and bool(result.get('token')), f'{lang} verified the transferred token at epoch {epoch}',
+                        result.get('message', ''))
+            shutil.copy(out / f'{lang}-cold.json', work / f'{lang}.json')
+
+    def pos_sdk_clients(self):
+        public = self.sdk_context()
+        previous = self.gen / 'bridge' / 'sdk-tokens'
         out = self.evidence / 'pos-bridge' / 'sdk-clients'
         out.mkdir(parents=True, exist_ok=True)
         images = self.build_sdk_clients()
@@ -122,13 +152,18 @@ class SdkClients:
         shutil.rmtree(work, ignore_errors=True)
         for lang in LANGS:
             runs = {}
+            prior = json.loads((previous / f'{lang}.json').read_text())
+            self.expect(prior['commit'] == self.sdk_pins()[lang]['commit']
+                        and prior['transferEpoch'] < tip0 and prior['entryIds'][str(genesis)] == self.sdk_pin,
+                        f'{lang} has a token from this generation before the handoff')
             for mode, store in (('cold', 'cold'), ('warm', 'warm'), ('restart', 'cold')):
                 path = work / lang / store
                 if mode != 'restart':
                     path.mkdir(parents=True)
                     if os.getuid() == 0:
                         os.chown(path, 10001, 10001)   # written by the client as the unprivileged user
-                runs[mode] = self.sdk_run(lang, mode, path, public, negatives, out)
+                runs[mode] = self.sdk_run(lang, mode, path, public, negatives, out,
+                                          token=prior['token'] if mode == 'cold' else None)
             shutil.copytree(work / lang / 'cold', out / f'{lang}-cold-store')
             results[lang] = runs
 
@@ -137,13 +172,14 @@ class SdkClients:
         served = self.served_ids(history1)
         checks, failed = [], []
         for lang in LANGS:
+            checks.append({'ok': results[lang]['cold'].get('reverified') is True,
+                           'what': f'{lang} reverified the earlier token with the extended history', 'detail': ''})
             for ok, what, detail in sdkaccept.check_runs(lang, self.sdk_pins()[lang]['commit'], results[lang], served, (int(tip0), int(tip1)), min_tip=min_tip, genesis=genesis):
                 checks.append({'ok': ok, 'what': what, 'detail': detail})
-                if not ok:
-                    failed.append((what, detail))
+        failed = [(c['what'], c['detail']) for c in checks if not c['ok']]
         (out / 'summary.json').write_text(json.dumps({'generation': self.gen.name, 'aggUrl': self.sdk_agg_url, 'networkId': self.network_id, 'genesisPin': self.sdk_pin,
                                                       'servedTip': [int(tip0), int(tip1)], 'pins': self.sdk_pins(), 'images': images,
-                                                      'scope': 'trust-base entry objects through each SDK\'s session/store; not a bridge verifier',
+                                                      'scope': 'signed trust history and receiver token verification across the handoff',
                                                       'pass': not failed, 'checks': checks}, indent=2) + '\n')
         for c in checks:
             self.expect(c['ok'], c['what'], '' if c['ok'] else c['detail'])

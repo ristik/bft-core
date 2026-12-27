@@ -42,6 +42,8 @@ PoS sequence's first invocation (deploy,fund,pos-deposit) keeps them, and its la
   pos-deposit, pos-return
                 PoS lane only, around rehearse.py's handoff: a deposit, mint and transfer in epoch 1, then a transfer, split, burn and redeem after
                 the epoch change (the verifier judges each certificate under its own epoch's authority), verdicts by all three
+  pos-sdk-tokens
+                PoS lane only, before the second handoff: mint and transfer a token with each SDK and verify it at the receiver
   pos-sdk-clients
                 PoS lane only, after the second handoff: the public JS, Rust and Java SDKs' trust-base sessions against the roots' served history
                 (sdk_clients.py; needs --ubft, the offline verifier of that history)
@@ -811,8 +813,8 @@ class NB2Rehearsal(SdkClients, Rehearsal):
 
 STAGES = (('deploy', 'deploy'), ('limits', 'limits'), ('fund', 'fund'), ('circulate', 'circulate'), ('returns', 'returns'), ('evidence', 'evidence_stage'),
           ('verifier', 'verifier'), ('gas', 'gas'), ('boundary', 'boundary'), ('cold', 'cold'), ('walkthrough', 'walkthrough'), ('pos-deposit', 'pos_deposit'), ('pos-return', 'pos_return'),
-          ('custody', 'custody'), ('pos-sdk-clients', 'pos_sdk_clients'))
-POS_STAGES = ('pos-deposit', 'pos-return', 'pos-sdk-clients')
+          ('custody', 'custody'), ('pos-sdk-tokens', 'pos_sdk_tokens'), ('pos-sdk-clients', 'pos_sdk_clients'))
+POS_STAGES = ('pos-deposit', 'pos-return', 'pos-sdk-tokens', 'pos-sdk-clients')
 
 
 def main():
