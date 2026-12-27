@@ -273,6 +273,7 @@ class Penalties:
         r.expect(row[0] == seat['ident'], f'validator{member} holds seat {ordinal}')
         since = time.time() - 5
         r.compose('stop', f'root{member}')
+        time.sleep(8)   # several rounds: a quick restart can lead the round it left and miss none
         r.compose('start', f'root{member}')
         number = r.wait(f'root{member} votes again after rounds without it', lambda: missed_round(
             self.rec.dc('logs', '--no-color', '--since', str(int(since)), f'root{member}').stdout, state[5]), 240)
