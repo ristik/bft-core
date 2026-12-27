@@ -58,7 +58,7 @@ import org.unicitylabs.sdk.util.verification.VerificationStatus;
 
 /**
  * The public Java SDK's trust-base acceptance client (bft-core #430 row 2): the SDK's own TrustBaseSession + FileTrustBaseStore against a live aggregator.
- * It verifies the trust-base entries the SDK supports; it is NOT a bridge verifier. One JSON object on stdout.
+ * With --token mint, verify a transfer and return its CBOR in hex. With --token HEX, verify the earlier token. One JSON object on stdout.
  *   --agg-url URL --network-id N --genesis-pin HEX --genesis FILE --store DIR --mode cold|warm|restart [--negatives DIR]
  *   --negatives DIR   (the offline negatives alone)
  */
