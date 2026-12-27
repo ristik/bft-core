@@ -56,6 +56,15 @@ def ps_rows(text):
     return [json.loads(line) for line in text.splitlines() if line.strip().startswith('{')]
 
 
+def catalog_health(directory, now, max_age):
+    """Only a successful publication replaces the index. A stalled publisher leaves it aging."""
+    try:
+        age = int(now - (directory / 'index.json').stat().st_mtime)
+    except OSError as error:
+        return {'error': str(error)}
+    return {'age_seconds': age, 'max_age_seconds': max_age}
+
+
 def collect(generation, transport, now=time.time, faucet=True, endpoints=None):
     """One sample of the running generation."""
     if endpoints is None:
@@ -221,6 +230,12 @@ class Watch:
             alerts.append(f'the gateway /healthz answered {sample["gateway"]["healthz"]}')
         if 'faucet' in sample and sample['faucet']['healthz'] != 200:
             alerts.append(f'the faucet /healthz answered {sample["faucet"]["healthz"]}')
+        catalog = sample.get('checkpoint_catalog')
+        if catalog:
+            if 'error' in catalog:
+                alerts.append(f'checkpoint catalog unavailable: {catalog["error"]}')
+            elif catalog['age_seconds'] > catalog['max_age_seconds']:
+                alerts.append(f'checkpoint catalog stale: {catalog["age_seconds"]} s since publication')
         return alerts
 
 
@@ -241,7 +256,11 @@ def main():
     p.add_argument('--mem-samples', type=int, default=5, help='samples in a row above --mem-limit before it is an alert (default 5)')
     p.add_argument('--mem-pressure', type=float, default=1.0, help='memory pressure (PSI full avg60, percent) at or above which a container near its limit is starving (default 1.0)')
     p.add_argument('--no-faucet', action='store_true', help='do not sample the faucet guard (its /healthz needs the signer, which a rehearsal does not start)')
+    p.add_argument('--checkpoint-catalog', type=Path, help='local served catalog directory to monitor')
+    p.add_argument('--max-catalog-age', type=int, default=9*3600, help='alert after this many seconds without a new index (default 9 hours)')
     a = p.parse_args()
+    if a.max_catalog_age <= 0:
+        p.error('--max-catalog-age must be positive')
     try:
         endpoints = generation_ports.resolve(a.generation, ('rpc', 'faucet') if not a.no_faucet else ('rpc',))
     except RuntimeError as error:
@@ -253,6 +272,8 @@ def main():
         while True:
             at = time.monotonic() - start
             sample = collect(a.generation, transport, faucet=not a.no_faucet, endpoints=endpoints)
+            if a.checkpoint_catalog:
+                sample['checkpoint_catalog'] = catalog_health(a.checkpoint_catalog, time.time(), a.max_catalog_age)
             raised = watch.step(sample, at)
             sample['alerts'] = raised
             alerts += [f'{sample["time"]} {x}' for x in raised]

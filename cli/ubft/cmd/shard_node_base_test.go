@@ -89,6 +89,10 @@ func baseJournalContext(t *testing.T) configuredprogress.Context {
 }
 
 // A pin that the node's own verification refuses leaves no journal, so the right pin works next, with the same paths and nothing removed.
+func testBaseActivation(raw []byte) *baseActivations {
+	return &baseActivations{read: func(epoch uint64) ([]byte, error) { return raw, nil }}
+}
+
 func TestARefusedBasePinLeavesNothingBehind(t *testing.T) {
 	ctx := context.Background()
 	check, _ := realEpochTwoPin(t)
@@ -97,7 +101,7 @@ func TestARefusedBasePinLeavesNothingBehind(t *testing.T) {
 	require.NoError(t, err)
 	rawActivation, err := q3active.EncodeBundle(activation)
 	require.NoError(t, err)
-	good.Seed = &baseActivations{bundles: [][]byte{rawActivation}}
+	good.Seed = testBaseActivation(rawActivation)
 	journalCtx, scope := baseJournalContext(t), [32]byte{7}
 	dir := t.TempDir()
 	journal := filepath.Join(dir, "journal.db")
@@ -250,7 +254,7 @@ func TestARealEpochTwoPinIsAccepted(t *testing.T) {
 	plain, err := q3format.ConfigOf(c.Genesis, q3format.Q3Config)
 	require.NoError(t, err)
 	c.Protocol = plain
-	c.Seed = &baseActivations{bundles: [][]byte{loadPinGeneration(t).activation}}
+	c.Seed = testBaseActivation(loadPinGeneration(t).activation)
 	require.ErrorIs(t, checkCertifiedBasePin(context.Background(), c), archivewiring.ErrPin)
 }
 
@@ -261,7 +265,7 @@ func TestCertifiedBaseUsesItsSeedForRequiredActivations(t *testing.T) {
 		require.EqualValues(t, 3, epoch, "only the optional epoch-end proof can use the network")
 		return q3active.Bundle{}, errors.New("the epoch still runs")
 	}
-	c.Seed = &baseActivations{bundles: [][]byte{loadPinGeneration(t).activation}}
+	c.Seed = testBaseActivation(loadPinGeneration(t).activation)
 	require.NoError(t, checkCertifiedBasePin(t.Context(), c))
 	history, err := archivewiring.NewPinHistory(c.Genesis, c.Protocol, c.Shard, c.Limits)
 	require.NoError(t, err)
@@ -271,7 +275,7 @@ func TestCertifiedBaseUsesItsSeedForRequiredActivations(t *testing.T) {
 	require.EqualValues(t, 2, install.ActiveEpoch())
 	c.Seed = &baseActivations{}
 	require.ErrorContains(t, checkCertifiedBasePin(t.Context(), c), "checkpoint seed is missing activation for epoch 2")
-	c.Seed = &baseActivations{bundles: [][]byte{{1}}}
+	c.Seed = testBaseActivation([]byte{1})
 	require.ErrorContains(t, checkCertifiedBasePin(t.Context(), c), "decoding checkpoint seed activation for epoch 2")
 }
 
@@ -341,7 +345,7 @@ func TestAPinTheRuntimeWouldRefuseLeavesNothingBehind(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := check()
-			c.Seed = &baseActivations{bundles: [][]byte{loadPinGeneration(t).activation}}
+			c.Seed = testBaseActivation(loadPinGeneration(t).activation)
 			c.Limits = tt.limits
 			require.ErrorContains(t, request(c), tt.want.Error())
 			left, err := os.ReadDir(dir)

@@ -25,12 +25,22 @@ const (
 	checkpointReaderGrace = 6 * time.Hour
 )
 
+// NewPublisher keeps a verified activation prefix across publications in one
+// watch loop. Its pinned inputs and catalog must stay fixed for its lifetime.
+func NewPublisher(opt CheckpointOptions) CheckpointOptions {
+	opt.prefix = &verifiedPrefix{}
+	return opt
+}
+
 // PublishCheckpoint builds an immutable generation for a static HTTP directory. maxHeight
 // is the caller's bound for persisted finality. export must create the supplied state path
 // with the execution client's read-only exporter and refuses if it cannot export that height.
 func PublishCheckpoint(ctx context.Context, in ExportInput, opt CheckpointOptions, maxHeight uint64, out string, keep int,
 	export func(ctx context.Context, height uint64, path string, lock *os.File) error,
 ) (*VerifiedCheckpoint, error) {
+	if in.ActivationDir != "" && in.FetchActivation != nil {
+		return nil, refuse("give only one activation source")
+	}
 	if keep < 1 || keep > maxCheckpointVersions {
 		return nil, refuse("keep must be within 1..%d", maxCheckpointVersions)
 	}
@@ -62,19 +72,67 @@ func PublishCheckpoint(ctx context.Context, in ExportInput, opt CheckpointOption
 	if err := reconcilePublisher(out, work, index, time.Now()); err != nil {
 		return nil, err
 	}
-	checkpoint, err := buildPublishEvidence(ctx, in, opt, maxHeight)
+	tip, err := seedArchiveTip(ctx, in.ArchiveDir, 2, maxHeight)
 	if err != nil {
 		return nil, err
 	}
+	historyDir := filepath.Join(out, activationArchive)
+	opt.history = archivedActivation(historyDir)
+	opt.storeHistory = storeHistory(historyDir, 0o755, 0o644)
+	opt.source = "the replica archive"
+	opt.fallback = func(epoch uint64) ([]byte, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if in.FetchActivation != nil {
+			return in.FetchActivation(ctx, epoch)
+		}
+		if in.ActivationDir != "" {
+			return archivedActivation(in.ActivationDir)(epoch)
+		}
+		store, err := archive.Open(in.ArchiveDir)
+		if err != nil {
+			return nil, err
+		}
+		return store.GetBundle(archive.BundleRequest{Context: tip.Request.Context, Epoch: epoch})
+	}
+	if in.FetchActivation != nil {
+		opt.source = "the Q3 root RPC"
+	} else if in.ActivationDir != "" {
+		opt.source = in.ActivationDir
+	}
+	if p := opt.prefix; p != nil && p.lineage != nil {
+		sizes, err := archiveSizes(historyDir, p.lineage.Tip())
+		if err != nil || !slices.Equal(sizes, p.sizes) {
+			*p = verifiedPrefix{}
+		}
+	}
 	// Avoid rewriting a large state export if the replica has not advanced since publication.
+	var last *VerifiedCheckpoint
 	if len(index.Checkpoints) > 0 {
-		last, err := ReadCheckpointPin(filepath.Join(out, index.Checkpoints[0]), opt)
+		last, err = ReadCheckpointPin(filepath.Join(out, index.Checkpoints[0]), opt)
 		if err != nil {
 			return nil, fmt.Errorf("checking the last publication: %w", err)
 		}
-		if last.Manifest.ExecutionCheckpoint.Height >= checkpoint.Manifest.ExecutionCheckpoint.Height {
-			return last, nil
+	}
+	checkpoint, err := buildPublishEvidence(in, opt, tip)
+	if err != nil {
+		return nil, err
+	}
+	if epoch := checkpoint.Pin.RootEpoch; epoch > 1 {
+		sizes, err := archiveSizes(historyDir, epoch)
+		if err != nil {
+			return nil, err
 		}
+		if p := opt.prefix; p != nil && p.lineage != nil && p.lineage.Tip() <= epoch {
+			p.sizes = sizes[:p.lineage.Tip()-1]
+		}
+		if err := syncDirectory(historyDir); err != nil {
+			return nil, err
+		}
+	}
+	if last != nil && last.Manifest.ExecutionCheckpoint.Height >= checkpoint.Manifest.ExecutionCheckpoint.Height {
+		return last, nil
 	}
 
 	if err := checkCheckpointSpace(out, opt.byteLimit()); err != nil {
@@ -124,11 +182,20 @@ func PublishCheckpoint(ctx context.Context, in ExportInput, opt CheckpointOption
 	return checkpoint, syncDirectory(out)
 }
 
-func buildPublishEvidence(ctx context.Context, in ExportInput, opt CheckpointOptions, maxHeight uint64) (*VerifiedCheckpoint, error) {
-	tip, err := seedArchiveTip(ctx, in.ArchiveDir, 2, maxHeight)
-	if err != nil {
-		return nil, err
+func archiveSizes(dir string, through uint64) ([]int64, error) {
+	var sizes []int64
+	for epoch := uint64(2); epoch <= through; epoch++ {
+		file, err := os.Lstat(filepath.Join(dir, activationName(epoch)))
+		if err != nil || !file.Mode().IsRegular() || file.Size() == 0 || file.Size() > MaxActivationBytes {
+			return nil, refuse("missing or invalid archive record %s", activationName(epoch))
+		}
+		sizes = append(sizes, file.Size())
 	}
+	return sizes, nil
+}
+
+func buildPublishEvidence(in ExportInput, opt CheckpointOptions, tip *ArchiveTip) (*VerifiedCheckpoint, error) {
+	in.checkpoint = true
 	verified, err := exportEvidence(in, tip)
 	if err != nil {
 		return nil, err
@@ -146,36 +213,30 @@ func buildPublishEvidence(ctx context.Context, in ExportInput, opt CheckpointOpt
 		m.Files = append(m.Files, File{Name: name, Size: int64(len(data)), SHA256: sum(data)})
 	}
 	appendEvidence(CheckpointEvidence, tip.Evidence)
-	if m.Checkpoint.RootEpoch > maxCheckpointFiles {
-		return nil, refuse("checkpoint epoch exceeds the manifest limits")
-	}
-	if m.Checkpoint.RootEpoch > 1 {
-		store, err := archive.Open(in.ArchiveDir)
+	var result *VerifiedCheckpoint
+	baseFiles := len(m.Files)
+	verify := func(current []byte) error {
+		if m.Checkpoint.RootEpoch > 1 {
+			m.Files = m.Files[:baseFiles]
+			appendEvidence(activationName(m.Checkpoint.RootEpoch), current)
+		}
+		raw, err := m.Encode()
 		if err != nil {
-			return nil, err
+			return err
 		}
-		var total int64
-		for epoch := uint64(2); epoch <= m.Checkpoint.RootEpoch; epoch++ {
-			raw, err := store.GetBundle(archive.BundleRequest{Context: tip.Request.Context, Epoch: epoch})
-			if err != nil {
-				return nil, fmt.Errorf("reading activation bundle for epoch %d from the replica archive: %w", epoch, err)
-			}
-			total += int64(len(raw))
-			if len(raw) > maxActivationBytes || total > maxActivationsTotal {
-				return nil, refuse("activation bundles exceed the format limits at epoch %d", epoch)
-			}
-			appendEvidence(activationName(epoch), raw)
+		v, pin, err := verifyCheckpointEvidence(raw, m, files, opt)
+		if err != nil {
+			return err
 		}
+		result = &VerifiedCheckpoint{Verified: v, Pin: pin, activation: checkpointSource(v, opt.history)}
+		return nil
 	}
-	raw, err := m.Encode()
-	if err != nil {
-		return nil, err
+	if m.Checkpoint.RootEpoch == 1 {
+		err = verify(nil)
+	} else {
+		err = opt.verifyActivation(m.Checkpoint.RootEpoch, verify)
 	}
-	v, pin, err := verifyCheckpointEvidence(raw, m, files, opt.Pins, opt.Genesis, opt.Protocol)
-	if err != nil {
-		return nil, err
-	}
-	return &VerifiedCheckpoint{Verified: v, Pin: pin}, nil
+	return result, err
 }
 
 func finishCheckpointPublication(ctx context.Context, dir string, v *VerifiedCheckpoint, limit int64) error {

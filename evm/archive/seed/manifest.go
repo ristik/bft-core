@@ -81,7 +81,7 @@ type Manifest struct {
 
 	Files []File `json:"files"`
 
-	// ExecutionCheckpoint is present only in format 2. The header authenticates the height through the certified block hash.
+	// ExecutionCheckpoint is present only in format 3. The header authenticates the height through the certified block hash.
 	ExecutionCheckpoint *ExecutionCheckpoint `json:"executionCheckpoint,omitempty"`
 
 	// Checkpoint is the certified shard tip the seed was taken at. UC and TR are the canonical files (the restore pin's format).

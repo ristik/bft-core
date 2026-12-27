@@ -955,8 +955,10 @@ a signed certificate, `governed-removal` stops validator 5's participant, root,
 shard and execution client while keeping its signing authority alive. The test
 waits for 600 progress rounds and 1,200 certified seconds. It checks the silent
 member's poor-service departure, the acknowledged four-seat repair and continued
-root and EVM certification. See `testnet-rehearsal-governed-evidence` for the
-assessment, service lifetimes and certificates.
+root and EVM certification. With a build supporting `--activation-rpc`, it then
+publishes an execution checkpoint in epoch 2 using the surviving root's journal.
+See `testnet-rehearsal-governed-evidence` for the assessment, service lifetimes,
+certificates and checkpoint manifest.
 
 The same labels also run **governed stake raise**, on a runner of its own from
 the same images: five equal governed voters, stages `up,governed-raise`, with

@@ -161,6 +161,23 @@ Also not available with a pinned database: exports, bundles and seeds need the c
 
 ## Publishing execution checkpoints
 
+Execution checkpoints use `unicity.seed.v3`. Use a fresh catalog and matching
+publisher and follower binaries. The snapshot contains one activation for its
+root epoch, or none at genesis. Serve the shared `activations/` directory
+alongside the digest directories. It holds each earlier activation once. Keep
+it when pruning snapshots. The follower checks the signed UTB history, opens
+each earlier handoff in order and verifies the current bundle before importing
+execution state. Keep the downloaded `<seed>.activations` directory beside the
+seed for offline pin checks and restarts. A new node needs the earlier evidence
+once. Its first restore and the signed UTB history still grow with the network.
+
+Monitor the local catalog with `observe.py --checkpoint-catalog /path/to/checkpoints`
+alongside the usual generation and output arguments. The sampler reports the
+age of `index.json` and alerts if the index is missing or older than nine hours.
+Set `--max-catalog-age` in seconds for other schedules. A failed publication
+leaves the previous index in place. The age check measures time since the last
+new snapshot, including periods when the chain itself has stopped.
+
 For networks that ship `checkpoint-export` in `unicity-reth` and certified-base restore in `ubft`, run the publisher on a dedicated, full-history following replica. Its shard archive must reach back to block 1. Keep `--archive-prune` enabled on the shard follower so acknowledged entries leave the bounded execution journal. The publisher reads the separate on-disk archive. Give the static web server read access to the catalog directory and serve `index.json` and the digest-named subdirectories. Disable directory listings and access to dotfiles. Allow the index to revalidate on each request. The digest directories are immutable.
 
 For a testnet release, use the opt-in launcher from the source checkout. Give the publisher account write access to the served `release/checkpoints` directory and read access to the release and the shard archive. Run the exporter as the replica's execution user. In a container, mount the execution datadir writable so MDBX can register its reader. The exporter opens the state read-only. Use a generation-specific release directory and the `SHA256SUMS` digest from an independently verified release. Stop its publisher before switching the web server to another generation. Start without `--watch` for the first publication. Add `--watch` to run continuously under an existing supervisor, or use one-shot mode on a six-hour scheduler. The generation does not start the launcher automatically.
@@ -169,9 +186,14 @@ For a testnet release, use the opt-in launcher from the source checkout. Give th
 python3 deploy/testnet/publish_checkpoints.py \
   --release "$WEB_ROOT/release" --release-sha256 "$VERIFIED_RELEASE_SHA256" \
   --ubft "$UBFT" --ureth "$URETH" --archive "$REPLICA_ARCHIVE" \
+  --activation-rpc "$ROOT_RPC" --watch \
   --eth-rpc http://localhost:8545 --datadir "$REPLICA_EXECUTION" \
-  --utb-bundle "$SIGNED_UTB_HISTORY" --max-checkpoint-bytes "$EXPORT_BUDGET"
+  --bundle-url "$UTB_LISTENER" --max-checkpoint-bytes "$EXPORT_BUDGET"
 ```
+
+The generated Compose project serves the catalog but does not start the publisher. Run the launcher as a separate host service. Set `ROOT_RPC` to the root operator's loopback HTTP origin with an explicit port, normally `http://127.0.0.1:8002`. Set `UTB_LISTENER` to the separate read-only signed history listener at `http://127.0.0.1:8011`. Run in the root's network namespace or use private loopback forwards to both listeners. Keep the operator port private. The publisher fetches missing or invalid Q3 activations, verifies them in order and stores them under `checkpoints/activations/` once per catalog. Each v3 snapshot includes only its own epoch's activation. If the root is unavailable, the last index stays in place and watch mode retries on the next interval.
+
+For offline publication, replace `--activation-rpc` with `--activation-dir "$Q3_EXPORTS"` and `--bundle-url` with `--utb-bundle "$SIGNED_UTB_HISTORY"`. Export each epoch N from 2 onward using `ubft q3 proof-envelope --root-rpc "$ROOT_RPC" --epoch "$N" --out "$Q3_EXPORTS/activation-$N.cbor.tmp"` and rename the completed file to `activation-$N.cbor` in the same directory. Keep this directory outside the web root. When the shard archive already contains bundles, omit both activation flags.
 
 Refresh the signed history file atomically as its tip advances, or select `--bundle-url` for an existing read-only UTB bundle listener. The launcher checks the generation's pins against the release checksum and passes them to `ubft seed publish`. The publisher chooses the newest complete certified shard block at or below the replica's finalized height minus the persistence margin. The generated testnet nginx routes serve a fresh catalog at `/release/checkpoints/index.json` and keep publisher work files private. The release checksum manifest covers the immutable bootstrap artifacts. Root-boundary archives under `/release/checkpoints/root/` have their own publication procedure.
 
@@ -183,7 +205,8 @@ For a release with a protocol config ID, use the same `NODE_UTB_PROTOCOL` argume
 
 ```bash
 nice -n 10 ubft seed publish --watch \
-  --bundle-url http://127.0.0.1:8001 --eth-rpc http://127.0.0.1:8545 \
+  --activation-rpc http://127.0.0.1:8002 \
+  --bundle-url http://127.0.0.1:8011 --eth-rpc http://127.0.0.1:8545 \
   --utb-genesis-id "$PIN" "${NODE_UTB_PROTOCOL[@]}" --trust-base ./trust-base.json \
   --full-shard-conf ./full-shard-conf.json --archive ./replica-archive \
   --chain ./genesis.json --datadir ./replica-execution --out ./checkpoint-catalog
