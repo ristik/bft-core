@@ -18,6 +18,18 @@
 
 Run `python3 deploy/testnet/foundation.py init "$HOME/foundation-testnet"` with the matching `ubft` on PATH. Give the generator only `signers.txt`. Back up the entire private directory to encrypted offline storage and keep the backup separate from the machine.
 
+Use the authenticated release manifest and its accompanying deployment file. Alternatively supply all three pins with `--chain-id`, `--registry` and `--multisig`. The testnet script needs Python 3 and ubft.
+
+```bash
+foundation() { python3 deploy/testnet/foundation.py --dir "$HOME/foundation-testnet" --rpc "$RPC_URL" --manifest "$RELEASE/manifest.json" "$@"; }
+foundation show
+foundation change committee-limits --n-min 4 --n-target 5 --n-max 6 --dry-run
+foundation change committee-limits --n-min 4 --n-target 5 --n-max 6
+foundation finish 1
+```
+
+Use the returned ID. Each change directory holds the proposal, approval files, bundle and reviewed digest. Repeat the same command after an interruption. `finish` without an ID walks the saved changes. Use `--once` to check a single step and return. `cancel ID` requires its own approval. For replacement, initialize another directory and fund its signers before running `replace-signers NEWDIR` from the old directory. Repeat it to resume the staged set. Use the new directory for later changes.
+
 The Foundation owns the Validator Registry governance workflow. The default governor is a three-of-five multisig. Signers independently check the chain ID, multisig, nonce, decoded call and intended effect. Keep signer keys offline. Any funded account can submit a complete approval bundle or execute a matured queue item.
 
 ## Governing a generation

@@ -118,6 +118,12 @@ def show(state):
           'root epoch', cfg['KnownRootEpoch'], 'EVM block', int(state['block'], 16))
     print('committee', *state['committee'], 'limits', cfg['NMin'], cfg['NTarget'], cfg['NMax'])
     print('fees', cfg['FeesCurrent'], 'effective block', cfg['FeesEffectiveBlock'])
+    if int(state['block'], 16) < cfg['FeesEffectiveBlock']:
+        print('in force now', cfg['FeesPrevious'])
+    print('governance delays', cfg['DelayRounds'], 'progress units and', cfg['DelaySeconds'], 'UC seconds')
+    for activation in state['activations']:
+        print('rule', bytes(activation['RuleId']).hex(), 'epoch', activation['RootEpoch'],
+              'not before UC time', activation['NotBeforeUcTime'], 'state', activation['State'])
     if state['nextSigners']:
         print('staged', *state['nextSigners'], 'remaining progress and seconds',
               *remaining(state, state['signerProgress'], state['signerTime']))
@@ -292,7 +298,10 @@ def work(args, state, root):
     path.mkdir(parents=True, exist_ok=True)
     proposal = path / 'proposal.json'
     if not proposal.exists():
-        write(path / 'plan.json', json.dumps(plan))
+        if not (path / 'plan.json').exists():
+            write(path / 'plan.json', json.dumps(plan))
+        if read(path / 'plan.json') != plan:
+            raise ValueError('saved plan differs from this request')
         preview = run(*command, *args.pins, '--out', proposal)
         write(path / 'preview.txt', preview)
     p = read(proposal)
@@ -374,6 +383,7 @@ def main():
                                  ('force-remove', ('id',)),
                                  ('schedule-activation', ('rule', 'release-digest', 'root-epoch'))]:
                 entry = kinds.add_parser(kind)
+                entry.add_argument('--dry-run', action='store_true', default=argparse.SUPPRESS)
                 for field in fields:
                     entry.add_argument('--' + field, required=True,
                         type=str if field in ('fee-collector', 'rule', 'release-digest') else int)
