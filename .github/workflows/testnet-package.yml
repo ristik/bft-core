@@ -17,6 +17,10 @@ jobs:
   guards-and-ceremony:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      TN_REQUIRE_COMPOSE: '1'
+      TN_PINNED_BFT: ${{ github.workspace }}/pinned-bft
+      TN_PINNED_URETH: ${{ github.workspace }}/pinned-ureth
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -47,12 +51,13 @@ jobs:
       - run: docker compose version
       # Foundry (the digest-pinned release archive) before the package tests: test_package.py's selector test runs cast sig
       - uses: ./.github/actions/foundry
-      - run: python3 -m unittest discover -s deploy/testnet -p test_package.py -v
+      - name: Run package checks with Compose and both pinned repositories required
+        run: |
+          test "${TN_REQUIRE_COMPOSE:?}" = 1
+          test -e "${TN_PINNED_BFT:?}/.git"
+          test -e "${TN_PINNED_URETH:?}/.git"
+          python3 -m unittest discover -s deploy/testnet -p test_package.py -v
       - run: python3 -m unittest discover -s deploy/testnet -p test_governed_outages.py -v
-        env:
-          TN_REQUIRE_COMPOSE: '1'
-          TN_PINNED_BFT: ${{ github.workspace }}/pinned-bft
-          TN_PINNED_URETH: ${{ github.workspace }}/pinned-ureth
       - run: python3 -m unittest discover -s deploy/testnet -p test_ci_images.py -v
       - run: python3 -m unittest discover -s deploy/testnet -p test_rehearsal_bundle.py -v
       - run: python3 -m unittest discover -s deploy/testnet -p test_public_relay.py -v
