@@ -1,13 +1,18 @@
 # Next network
 
-The operator announces the launch date, the release URL and the SHA-256 digests of the two inventories. Wait for that announcement. Use a fresh account and test UCT only.
+Use the operator's authenticated announcement for the release URL and the SHA-256 digests of the two inventories. Use a fresh account and test UCT only.
 
 ## Release values
 
-Use the authenticated announcement for `RELEASE`, `RELEASE_DIGEST` and `BUNDLE_DIGEST`. The two inventories cover different files. In an empty directory, use Bash, curl, jq and GNU coreutils. Stop if a check fails.
+Start Bash in an empty directory. Install curl, jq and GNU coreutils. Enter the HTTPS release URL ending in `/release` and the two 64-digit digests. Keep this shell open for the next steps. Stop on any error.
 
 ```bash
 set -euo pipefail
+umask 077
+read -rp 'Release URL: ' RELEASE
+read -rp 'Release inventory SHA-256: ' RELEASE_DIGEST
+read -rp 'Validator inventory SHA-256: ' BUNDLE_DIGEST
+[[ $RELEASE == https://*/release && $RELEASE_DIGEST =~ ^[0-9a-f]{64}$ && $BUNDLE_DIGEST =~ ^[0-9a-f]{64}$ ]]
 BUNDLE="$RELEASE/validator-container"
 curl -fsS "$RELEASE/SHA256SUMS" -o release.sums
 curl -fsS "$BUNDLE/SHA256SUMS" -o bundle.sums
@@ -15,7 +20,7 @@ printf '%s  release.sums\n%s  bundle.sums\n' "$RELEASE_DIGEST" "$BUNDLE_DIGEST" 
 fetch_checked() {
   local url=$1 file=$2 sums=$3
   curl -fsS "$url/$file" -o "$file"
-  awk -v file="$file" '$2 == file' "$sums" | sha256sum -c -
+  awk -v file="$file" '$2 == file { print; count++ } END { if (count != 1) exit 1 }' "$sums" | sha256sum -c -
 }
 fetch_checked "$RELEASE" utb-genesis.id release.sums
 fetch_checked "$BUNDLE" manifest.json bundle.sums
@@ -32,6 +37,9 @@ test "$PIN" = "$(cat utb-genesis.id)"
 jq -e --argjson chain "$CHAIN_ID" --arg hash "$GENESIS_HASH" --arg pin "$PIN" --arg digest "$RELEASE_DIGEST" \
   '.format == "unicity.validator-container.v1" and .platform == "linux/amd64" and .chainId == $chain and .genesisHash == $hash and .utbGenesisId == $pin and .sourceReleaseSha256 == $digest' validator.json
 test "$RPC" = "${RELEASE%/release}/rpc/$CHAIN_ID"
+test "$HANDOFF_REVISION" = "$(jq -er .artifacts.sources.bft manifest.json)"
+printf 'Chain %s\nGenesis %s\nEntryID %s\nRPC %s\nImage %s\nNode revision %s\n' \
+  "$CHAIN_ID" "$GENESIS_HASH" "$PIN" "$RPC" "$IMAGE_ID" "$HANDOFF_REVISION"
 rpc_result() {
   curl -fsS --max-time 10 -H 'Content-Type: application/json' --data \
     "$(jq -nc --arg method "$1" --argjson params "$2" '{jsonrpc:"2.0",id:1,method:$method,params:$params}')" "$RPC" |
@@ -46,14 +54,19 @@ The checked manifest gives the root network ID, election intervals and contract 
 
 ```bash
 fetch_checked "$RELEASE" nb2-release.json release.sums
+fetch_checked "$RELEASE" deployment.json release.sums
+jq -e --arg rpc "$RPC" --argjson chain "$CHAIN_ID" --arg hash "$GENESIS_HASH" --arg pin "$PIN" '
+  .package.rpcUrl == $rpc and .package.chainId == $chain and .package.genesisHash == $hash and
+  .trust.genesisEntryId == $pin
+' nb2-release.json
 mkdir seed
 fetch_checked "$RELEASE" seed/manifest.json release.sums
 ```
 
-The fixed starting seed is under `$RELEASE/seed/`. Use the live catalog at `$RELEASE/checkpoints/index.json` for a checkpoint. Verify the selected checkpoint against `$PIN`.
+Compare the printed values with the [release page](RELEASE.md). The fixed starting seed is under `$RELEASE/seed/`. Use the live catalog at `$RELEASE/checkpoints/index.json` for a checkpoint. Verify the selected checkpoint against `$PIN`.
 
 ## Demo
 
 Open the wallet at `${RELEASE%/release}/demo/` in Firefox or Chromium. Get test UCT from `${RELEASE%/release}/faucet/`. The wallet fills in return limits at connection. Check the fee budget before burning. The validator page is at `${RELEASE%/release}/demo/pos.html`.
 
-For validators, continue with [moving to the next network](UPGRADE.md). For proof verification, see [SDK revisions](TESTER.md#7-integrate-with-the-wallet-or-nb2).
+For a new validator, continue with [install and join](UPGRADE.md#validator-operators). For proof verification, see [SDK revisions](TESTER.md#7-integrate-with-the-wallet-or-nb2).

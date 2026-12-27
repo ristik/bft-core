@@ -1,7 +1,7 @@
 # Operations
 
 - [Validator handbook](validator-handbook.md) — install, sync, stake, join, monitor and retire.
-- [Next network](testnet/NEXT-NETWORK.md) · [Moving to the next network](testnet/UPGRADE.md)
+- [Verify the release](testnet/NEXT-NETWORK.md) · [Install and join](testnet/UPGRADE.md#validator-operators) · [Test the network](testnet/TESTER.md) · [Launch a network](../../deploy/testnet/LAUNCH.md)
 - [Foundation handbook](foundation-handbook.md) — multisig governance, releases and seed publishing.
 - [Root signer custody](root-signer-custody.md) — the key fence, host replacement, whole-home copies and the voting gate.
 - [Public sync seed](sync-seed.md) — verification, import and restore.

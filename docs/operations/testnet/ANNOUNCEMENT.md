@@ -7,6 +7,6 @@ Release directory `{{RELEASE}}`
 - Release `SHA256SUMS` SHA-256 `{{RELEASE_DIGEST}}`
 - Validator container `SHA256SUMS` SHA-256 `{{BUNDLE_DIGEST}}`
 
-**Testers** can open the [demo wallet]({{ORIGIN}}/demo/) and [faucet]({{ORIGIN}}/faucet/). Proof verification requires SDK 4.0.0. See the [release page](RELEASE.md) for the version to use.
+**Testers** can open the [demo wallet]({{ORIGIN}}/demo/) and [faucet]({{ORIGIN}}/faucet/). For proof verification use the SDK version on the [release page](RELEASE.md).
 
-**Validator operators** should keep serving the old network until their duties end. Check both inventories, then follow the [upgrade guide](UPGRADE.md#validator-operators) with a fresh identity and volume.
+**Validator operators** should keep serving the old network until their duties end. Check both inventories, then follow the [upgrade guide](UPGRADE.md#validator-operators) with a fresh identity and volume. New operators can join from their own machines using the same guide.

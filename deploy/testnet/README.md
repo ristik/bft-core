@@ -1,24 +1,15 @@
-# Single-server PoA testnet package (TN-OPS groundwork)
+# Testnet package
 
-Read [NOTICE.txt](NOTICE.txt) before using this network. All test UCT and other
-assets are disposable. This package supports #434 and the deployment/reset part
-of #432; it does not close either issue. The bare-metal server, DNS and
-hCaptcha credentials are supplied by the deployment, not by this package. No public deployment,
-independent second-operator rehearsal or production readiness is claimed.
+Read [NOTICE.txt](NOTICE.txt). Use test UCT and disposable accounts. For a public governed network follow the [launch sequence](LAUNCH.md). For an independent validator use the [join guide](../../docs/operations/testnet/UPGRADE.md#validator-operators).
 
 Each validator entity is a **four-container pod**: root, paired ureth, shard,
 signing authority. Separate containers give each process bounded resources,
 observable logs and independent restarts without a custom process supervisor.
 Each pod has separate root/shard/authority keys, Engine JWT, journals and archive.
 Each root records vote evidence in `validatorN/root/evidence.db` on its persistent volume.
-Use `generate.py --no-evidence-journal` to disable recording or set `--evidence-journal-budget-bytes`
-to change the 1 GiB encoded budget per root. See [disk sizing](../../docs/operations/validator-handbook.md#disk-space-for-long-epochs).
-The shard archive keeps one file per block under `archive/records/<hh>/` since #1049; a node migrates the directory-per-block
-layout of an earlier binary by itself, records readable throughout. **Do not roll a migrated archive back to a binary (or an
-`h4-restore-pin`) from before #1049**: it reads only the directory layout, so every packed record is missing to it.
-Handoff bundles live in the shard archive's `bundles/` directory since #1053. A shard node or an `h4-restore-pin` from before #1053
-looks for them only in the archive directory itself: rolled back to one, a node does not see (or republish) the bundles written since, and
-`h4-restore-pin` needs `H4_RESTORE_BODY_IDS` for their epochs.
+The default budget is 1 GiB encoded per root. Allow about 2.8 GiB of disk at the measured allocation ratio, plus space for the rest of the node. Set `--evidence-journal-budget-bytes` to adjust the budget. Check [disk sizing and recovery](../../docs/operations/validator-handbook.md#disk-space-for-long-epochs) if recording stops.
+The shard archive stores one file per block under `archive/records/<hh>/` and keeps handoff bundles under `archive/bundles/`. Use the matching archive tools. Older readers can miss packed records or bundles.
+
 Only its shard and authority share the authority directory/Unix sockets. Operator
 credentials are privileged host material; these pods are not a hostile-container
 security boundary. Never mount one validator's private directory into another.
@@ -28,7 +19,7 @@ changes its key and requires a separately authorized validator replacement. The
 generator enrolls keys inside the long-lived Docker authorities, never in a
 throwaway init process. Full host/daemon loss requires a fresh testnet reset.
 
-**ureth's node key (bft-core#1148).** The execution client signs nothing (block seals are verified, not made, by it; the EVM signing
+**ureth's node key.** The execution client signs nothing (block seals are verified, not made, by it; the EVM signing
 key is the signing authority's), but it has one key of its own: its devp2p node key, its RLPx peer id. The generator and `joiner.py prepare` create it once as `validator<N>/ureth-key/p2p-secret` (directory 0700, file 0600, UID 10001), outside the data
 directory `validator<N>/ureth`, and mounts it read-only into `ureth<N>` only (`--p2p-secret-key /ureth-key/p2p-secret`). It is kept across
 restarts, `up --force-recreate`, image upgrades and a cold restore that empties `validator<N>/ureth`. A preflight in the service's entrypoint
@@ -37,7 +28,7 @@ message instead of making a new key. Restore the file from the generation's back
 place for a running generation. The Engine JWT (`validator<N>/jwt/jwt.hex`) is the one
 secret ureth shares, by design and only within its entity: the HMAC secret of its shard node's Engine API calls (the root reads it too, for
 q3-readiness).
-The one aggregator is aggregator-go (owner decision 40): partition 7, one full-range
+The one aggregator is aggregator-go: partition 7, one full-range
 shard, a single instance without high availability, its state in a single-node
 MongoDB replica set (`mongo` service, pinned image, no authentication, on its own
 internal network that only validator 1's namespace joins, data in `<generation>/mongo`). It runs in validator 1's network namespace, because it reads
@@ -49,25 +40,21 @@ only `blockNumber`. Java SDK versions 1.4.0–1.4.2 and 3.0.1 reject the extra
 **The aggregator partition has no `proof_type`:** aggregator-go sends no SMT
 consistency proof, so the root checks only the aggregator's signature (one signer),
 not its SMT root transitions; rugregator's `aggregator_rsmt_v1` check is not in this
-package. EVM is partition 8/full range. This is PoA with profile-2 authenticated history,
-the single B1 registry (permanent layout, one `ubft engine-api b1-profile` shared by genesis, ureth and the shard nodes) and no bridge or staking allocation. The registry bytecode and
+package. EVM is partition 8 with a single shard. The public governed profile uses revision 5 signed history, the registry, staking contracts and the bridge. The private PoA profile has no staking allocation. The registry bytecode and
 engine protocol are supplied by the pinned BFT/ureth builds.
 
-The generated `compose.yaml` is JSON (valid YAML), default N=4, configurable N=3..16 (the registry's committee ceiling; a PoS generation is further limited to the election cap, 6).
+The generated `compose.yaml` is JSON (valid YAML), default N=4, with 4 to 16 validators for governed genesis.
 All services have CPU/memory/PID limits, explicit restart policies, read-only root filesystems
-and bounded Docker JSON logs (30 MiB/service). Each pod caps memory at about 9.8 GiB (including the root's 6 GiB memory limit and the shard node's 2 GiB, which also covers the kernel cache of its archive tree, #1018:
-a record is one file since #1049, measured at 1.05 inodes and about 3 KB of slab per archived block (13 inodes and about 20 KB in the
+and bounded Docker JSON logs (30 MiB/service). Each pod caps memory at about 9.8 GiB (including the root's 6 GiB memory limit and the shard node's 2 GiB, which also covers the kernel cache of its archive tree, plus the execution client, authority, 16 MiB namespace holder and 64 MiB metrics relay, with another 256 MiB per pod in VR mode). Each record uses one file, measured at 1.05 inodes and about 3 KB of slab per archived block (13 inodes and about 20 KB in the
 directory layout before it), so at about 2800 blocks/h the archive slab reaches 1.4 GB after 7 days if the kernel never reclaims it; a node
-started on an archive an earlier binary wrote migrates it in the background, giving back about 17 KB per block;
-the observer's memory alert below is the early warning,
-plus the execution client, authority, 16 MiB namespace holder and 64 MiB metrics relay, with another 256 MiB per pod in VR mode); shared services cap another 2.375 GiB, approximately **41.7 GiB for N=4** and
+started on an archive an earlier binary wrote migrates it in the background, giving back about 17 KB per block. Watch the observer's memory alert. Shared services cap another 2.375 GiB, approximately **41.7 GiB for N=4** and
 **31.9 GiB for N=3**, plus Docker/OS/page cache/build overhead. Plan at least 48 GiB
 server RAM (each root has a combined memory and swap limit of 8 GiB), 8 cores, 100 GiB initial SSD and off-host backup space; these are initial
 planning budgets, not measured capacity. Each root node gets `--root-cpus` CPUs (default 2: its per-round work grows with the epoch count, and
-at 0.5 the staging roots were throttled after 34 handoffs). The default container memory budgets exceed the shared 16 GiB development Mac. Never build Rust while rehearsing the cluster.
+at 0.5 the staging roots were throttled after 34 handoffs). Allow separate capacity for builds.
 Monitor disks: retention bounds metrics/logs but does not bound chain databases.
 
-Only public RPC (8545), faucet (8088) and Prometheus (9090) bind **host loopback** (`generate.py --port-offset N` adds N to all three, so a second generation can share the host; lane slots use 1000 per slot, docs/lane-slots.md). Tools acting on a generation derive these ports from its `compose.yaml`; `TN_PUBLIC_RPC` and `TN_FAUCET`, when set, must name the same generation's addresses.
+RPC (8545), faucet (8088) and Prometheus (9090) bind **host loopback** (`generate.py --port-offset N` adds N to all three, so a second generation can share the host). Tools acting on a generation derive these ports from its `compose.yaml`; `TN_PUBLIC_RPC` and `TN_FAUCET`, when set, must name the same generation's addresses.
 No root admin, shard admin, authority or Engine endpoint has a published port.
 The validator network is internal (each ureth serves `eth,net,web3,debug` there: the shard node needs `debug_getRawHeader`; the public gateway allow-lists methods and has no `debug_*`). The faucet's isolated signer has Internet
 access for hCaptcha but cannot reach validators; only its relay bridges networks.
@@ -75,12 +62,11 @@ RPC permits an explicit public method list, no batches, bodies <=16 KiB except
 `eth_sendRawTransaction`, `eth_call` and `eth_estimateGas` (<=4.5 MiB, so a
 bridge redemption up to the 2 MiB envelope fits as hex, and so do the call and
 the estimate a wallet makes on it first; at most two such bodies at once), eight
-concurrent upstream jobs, five-second client read timeout, ten requests/IP/second,
-100 requests/second overall and bounded client bookkeeping. The same gateway
+concurrent upstream jobs, five-second client read timeout, 20 requests per address per second,
+400 requests per second overall and bounded client bookkeeping. The same gateway
 serves the aggregator's JSON-RPC on `POST /aggregator` (the SDK's methods only,
 bodies <=64 KiB) and its trust-base pages on `GET /api/v1/trustbases`, with their
-own limit of ten requests/IP/second and 50/second overall; no authentication. Expensive log scans,
-trace/debug and signing methods are excluded. `eth_call`/estimate run under these
+own limit of 20 requests per address per second and 200 overall. Logs, block receipts, account proofs and block history proofs also share a 4 per address and 40 overall limit. Trace, debug and signing methods are excluded. `eth_call`/estimate run under these
 limits and a shared nine-second upstream budget. The public gateway checks chain
 ID and genesis on each backend it uses. Bridge preflight calls start on the
 healthiest backend with the remaining budget, up to eight seconds for the
@@ -122,36 +108,11 @@ operator and execution APIs in each pod continue to bind loopback.
 Treat the pod that owns the namespace as part of the authority lifetime.
 Docker sets port bindings at container creation. Changing them on an
 existing generation requires replacing the namespace owner, and a
-running authority keeps using the namespace it started in. In particular,
-the authorities enrolled in `tn-public-20261122` require their original
-namespaces and loopback execution clients. Apply Docker-managed publishing
-from generation creation until a live migration has been rehearsed with
-authority continuity.
+running authority keeps using the namespace it started in. Keep each authority's original namespace and loopback execution client.
 
 ## Build artifacts on Linux
 
-Use the compatible exact source revisions in [pins.json](pins.json), including the
-ureth and aggregator already exercised by [H6](../../docs/operations/h6/README.md)
-and the [faucet evidence](faucet/evidence/README.md). The BFT pin includes the merged
-faucet. Fetch three separate clean source checkouts at those commits; never use
-`main`, a moving tag or the old fake-executor `deploy/local/docker-compose.evm.yml` for this stack.
-Build on Debian 12/bookworm (the runtime ABI); building on a newer glibc host
-can produce incompatible ELF files. Build requirements and Go/Rust versions are in [the operator guide](../../docs/operations/testnet/OPERATOR.md#2-prerequisites).
-Linux packaging is new groundwork; H6's native macOS evidence does not validate it.
-
-From the repository root, on the target Linux build host, use a build umask
-that lets UID 10001 read and execute the binaries copied into the node image.
-Keep the generation itself private as shown below.
-
-```sh
-umask 022
-python3 deploy/testnet/build-images.py \
-  --bft-source /srv/src/bft-pinned \
-  --ureth-source /srv/src/ureth-pinned \
-  --aggregator-go-source /srv/src/aggregator-go-pinned
-python3 deploy/testnet/check_release_cpu.py /srv/src/bft-pinned /srv/src/ureth-pinned
-go build -o build/tn-keygen ./deploy/testnet/keygen
-```
+Use the exact source revisions in [pins.json](pins.json) and clean checkouts. Build on Debian 12 or use the [Debian builder](../../docs/operations/testnet/OPERATOR.md#3-build-images-from-exact-revisions) on a newer host. Set `umask 022` before checkout so UID 10001 can read the binaries. The [launch sequence](LAUNCH.md) builds the host tools first and the images with the checkpoint pin after the pre-pass.
 
 The Linux amd64 build uses the default x86-64 compiler targets and portable blst.
 The [operator build](../../docs/operations/testnet/OPERATOR.md#2-prerequisites) and each fresh build in
@@ -175,32 +136,13 @@ pin policy. `pins.json` retains the single-parent `aggregator-go-upstream`
 revision `12ab9074b02dedf39b90b0bb49829ac77fb2da68` for
 `build-images.py --aggregator-variant upstream` and
 `generate.py --utb-aggregator upstream`. The nine-stage release rehearsal
-qualified the default integration aggregator at the #24 merge. Replacing the
+qualified the default integration aggregator at the pinned revision. Replacing the
 exception requires a merged upstream-facing build and rehearsal evidence for
 that variant. [Release evidence](evidence/release-manifest.md)
 
-## Generate and deploy (second operator)
+## Generate and deploy
 
-Run with Bash `set -eo pipefail`. Use a dedicated private state parent outside the
-checkout. Use generation directory names beginning `tn-`. On a shared local
-machine take `../briefs/devnet-lock.sh tnops <command...>` around any full rehearsal;
-the lock releases on exit. Do not remove a live lock or run alongside its owner.
-
-```sh
-umask 077
-sudo -E python3 deploy/testnet/generate.py --out /srv/testnet/tn-20261007 \
-  --validators 4 --chain-id 31337 --first-generation \
-  --ubft /srv/src/bft-pinned/build/ubft \
-  --captcha-sitekey YOUR_SITE_KEY \
-  --captcha-secret-file /srv/secrets/hcaptcha-secret
-sudo chown -R 10001:10001 /srv/testnet/tn-20261007
-# Check the host clock before starting the remaining services. Leave authorities running.
-sudo python3 deploy/testnet/start_generation.py /srv/testnet/tn-20261007
-cd /srv/testnet/tn-20261007
-docker compose ps
-curl --fail http://127.0.0.1:8545/healthz
-curl --fail http://127.0.0.1:8088/healthz
-```
+Use a private state directory outside the checkout. For a public generation follow [the launch sequence](LAUNCH.md). For an isolated private rehearsal use a fresh generation name, separate ports and a test captcha configuration. Supply the verified prior history or use `--first-generation` only for a first generation. Run the generator as root on Linux. It starts the authorities. Check the clock before starting the other services.
 
 For a fresh launch, compare the summary's certified start (manifest
 `genesis_uc_time`, Unix seconds) with the host clock. The start command and
@@ -218,14 +160,13 @@ generation before retrying a new name.
 
 Generator initializes and signs the trust base using ubft, enrolls independent
 signing authorities using existing CLI commands, finalizes the B1 genesis (verified against an independent `b1genesis --verify` regeneration before anything starts) and
-funds **only two random dedicated accounts**: the faucet account (`--faucet-balance`,
+funds two dedicated accounts: the faucet account (`--faucet-balance`,
 paid out only by the faucet signer) and the funder account (`--funder-balance`, default
 5,000 UCT, `funder-secrets/`, `funder_address` in the manifest), which signs every transfer
 the package's tools make (rehearsals, owner top-ups, joins, the bridge deployment). Never
 send from the faucet key outside the signer: the signer counts its nonce locally, and a
-foreign transaction leaves it stale (bft-core#1287). Their V3
-keystores and random passwords stay in private files. It creates no known Hardhat
-allocation. Engine JWTs and reset entropy are fresh. The printed block-zero hash
+foreign transaction leaves it stale. Their V3
+keystores and random passwords stay in private files. A governed deployment also funds validator owners and the five Foundation addresses. Engine JWTs and reset entropy are fresh. The printed block-zero hash
 is derived by ubft from the finalized genesis, not its file SHA-256. It writes that
 identity directly into the faucet config and public manifest. Verify every node's
 `eth_chainId` and `eth_getBlockByNumber("0x0", false)` against the manifest before
@@ -235,11 +176,8 @@ trusted client container joined to the project's internal validator network, or
 to make verification easier. Startup races retry through restart policies;
 persistent restart loops are failures, not readiness.
 
-Configure host nginx with [nginx.conf.example](nginx.conf.example) and the
-[faucet nginx example](faucet/nginx.conf.example). Set the RPC example's chain
-ID from `manifest.json` to publish `/rpc/<chain-id>`. Provide real names and TLS
-certificates, run `nginx -t`, then reload. Only open host TCP 443 (80 for certificate
-renewal if needed), with SSH restricted to operators. Do not publish 8545/8088/9090.
+Use the generated nginx routes with TLS and the scoped RPC. Expose only HTTPS, the advertised peer ports and any required certificate renewal endpoint. Keep RPC, faucet and monitoring upstreams on loopback.
+
 The bridged faucet and edge subnets (`--faucet-subnet`, `--edge-subnet`; default
 172.30.88.0/24 and 172.30.89.0/24) must be unused: generate.py refuses, before any key
 exists, a subnet that overlaps any Docker network on the host, including a stopped
@@ -253,7 +191,7 @@ chain/genesis manifest, wallet setup, status URL and the incident-owner role's r
 
 Use a fresh external wallet pinned to the generated chain ID/genesis. Claim test
 UCT via the faucet, wait for a successful receipt, then submit a signed native
-transfer through `https://rpc.<domain>/`. Record hash, successful receipt, block
+transfer through the scoped RPC in the release. Record hash, successful receipt, block
 hash and certified shard head. Gateway responses alone do not prove certification.
 Reject old genesis wallet pins, signing/admin/Engine methods, batches, malformed
 JSON, >16 KiB bodies (other than raw transactions) and burst traffic. Capture 400/429 results and verify ordinary
@@ -271,20 +209,11 @@ For the next public network follow [the launch sequence](LAUNCH.md). Use the pub
 
 `public_routes.py` writes `G/public/nginx/{zones,routes}.conf` (/rpc/<chain-id>, /rpc, /aggregator,
 /api/v1/trustbases, /faucet/ with /api/network and /api/claim, /demo/, /release/); its docstring has
-the install steps. Publishing the native bridge v2 files (`G/bridge/nb2/public/`) is
-bft-core#1178; the protocol 6/7 bridge's /lockproof/ and /bridge/ routes were removed with
-it (#1139). Rehearse on loopback before installing the routes.
+the install steps. Publish the native bridge files with the release. Test the routes in an isolated preview before the switch.
 
 ### Public testnet regeneration
 
-Reserve slot 0 for the fixed host ports and a separate offset slot for the
-join rehearsal. Use the exact node and bridge source pins and record the image
-IDs, the execution genesis hash and the signed trust-base genesis EntryID. Run
-the fifth-validator rehearsal before handing over the public four-member
-generation. The public VR/P85 profile requires the verified VR deployment and
-genesis identities. Track the Compose integration and NB2 continuation deploy
-steps in [#1277](https://github.com/ristik/bft-core/issues/1277) and
-[#1278](https://github.com/ristik/bft-core/issues/1278).
+Use distinct ports and subnets for the old and new networks. Verify the node and bridge pins, the genesis identities and both inventories. A public launch needs the Foundation's `signers.txt` for both passes. See [launch instructions](LAUNCH.md).
 
 Use `public_routes.py --release-source RELEASE_DIR` to verify and stage the
 regular artifacts listed in the operator release's `SHA256SUMS`. Install the
@@ -294,7 +223,7 @@ manifest, and the NB2 release and trust files. Check the digests before copying.
 Keep the faucet credential as a file mount readable by the container UID. Run
 the route tests on loopback before the owner opens ingress.
 
-#### Retired root keys (#1297)
+#### Retired root keys
 
 A root key signs one root history only. Post-term evidence charges a seal from
 its signed bytes, which bind the network N but not the root genesis, so a key
@@ -324,27 +253,7 @@ sudo python3 deploy/testnet/root_keys.py "$OLD" --public --ubft "$UBFT" --utb-ge
 The tool checks the signed history against the installed epochs before publishing
 `history.cbor`, `history-keys.json` and `retired-root-keys.json` together.
 
-In this historical regeneration example, the prior generation was `tn-public-20261126` on the dev server under
-`~/public-testnet-20261126`. Read it only through its public gateway (127.0.0.1:9545
-behind the proxy) and its published release. No private key leaves the server,
-and nothing there is written:
-
-```sh
-PRIOR=~/public-testnet-20261126/release
-ubft trust-base utb-verify --url http://127.0.0.1:9545 --forwarded-for 203.0.113.10 \
-  --utb-genesis-id "$(cat $PRIOR/utb-genesis.id)" \
-  --save-bundle prior-utb.cbor --keys-out prior-utb-keys.json
-# prints: ok: epochs 1..N, tip 0x...
-sudo -E python3 deploy/testnet/generate.py --out /srv/testnet/tn-NEXT ... \
-  --prior-generation prior-utb-keys.json \
-  $( [ -f $PRIOR/retired-root-keys.json ] && echo --prior-generation $PRIOR/retired-root-keys.json )
-```
-
-`tn-public-20261126` predates the list, so its signed history is the whole
-inventory.
-
-On a shared dev server, the generator checks each public generation under
-`/srv/testnet`, the configured generations root, and the final output's parent.
+The generator checks each public generation under the configured generations root and the final output's parent.
 It verifies the signed UTB history against the live manifest pin, reads the
 running roots for the latest installed epoch, and checks the pinned retired
 list digest. Run the pre-pass and final ceremony with access to the live
@@ -368,14 +277,14 @@ The public testnet keeps network ID 3. The EVM chain ID is independent.
 ### Governed release inputs
 
 Use three clean reviewed checkouts to refresh provisional pins from the repository root.
-Keep the legacy bridge contracts pin separate from the VR composer.
+Check the bridge contracts pin separately from the registry build.
 
 ```sh
-python3 deploy/testnet/repin_governed.py --bft /path/to/binary-source --contracts /path/to/vr-contracts --ureth /path/to/ureth
+python3 deploy/testnet/repin_governed.py --bft "$BFT" --contracts "$CONTRACTS" --ureth "$URETH"
 ```
 
 Add `--check` to verify without writing. Review and remeasure any runtime change before refreshing.
-The script checks the shared corpus, SealRegistry artifacts and all three VR hook fixtures.
+The script checks the shared corpus, SealRegistry artifacts and the three registry fixtures.
 It tracks both issuer calibrations in the governed manifest. When an unchanged host
 gets a new merge commit, it updates their release scopes and recomputes their hashes.
 For a bridge contracts repin, update `bridge/pins.json` first and keep both the
@@ -396,7 +305,7 @@ removed on its own if silent, assuming healthy peers and no applicants. Warnings
 The release includes `network/governed-genesis.json` with source pins, contract code and
 layout hashes, gas reservations, protocol, clocks and public file digests. The enclosing
 manifest pins its SHA-256. Offline validation repeats deterministic generation with the
-same signed inputs. Fresh ceremonies always obtain new keys. Pass `--offline-ureth /path/to/unicity-reth`
+same signed inputs. Fresh ceremonies always obtain new keys. Pass `--offline-ureth "$URETH/target/release/unicity-reth"`
 to compare the independently initialized block hash without starting a node.
 The optional `--export-execution-fixture` writes seven checked public execution files into
 a new private sibling directory suffixed `-execution`. It never exports authority, operator
@@ -408,7 +317,7 @@ checksums, run the full registry check from `deploy/testnet` with the pinned
 `ubft` and unpacked release directory. No operator home is required.
 
 ```sh
-python3 -B - /path/to/ubft /path/to/release <<'PYTHON'
+python3 -B - "$BFT/build/ubft" "$RELEASE" <<'PYTHON'
 import json, sys, tempfile
 from pathlib import Path
 import vr_genesis
@@ -427,7 +336,7 @@ PYTHON
 
 For a checkpoint-voting package, run `--prepare-only --prepare-for "$GEN"`
 with a fresh `--keys-dir`. Give the scratch output its own valid generation
-name, such as `--out /srv/testnet/tn-next-prepass`. If you pass
+name, such as `--out "$PRE"`. If you pass
 `--chain-id random`, record the printed EVM chain ID. Read the UTB genesis
 EntryID from the pre-pass output and pass it to `build-images.py` with
 `--checkpoint-voting-generation "$PIN"`. For the final ceremony use
@@ -612,7 +521,7 @@ The generator appends the
 decimal chain ID and puts the wallet URL in the faucet's `/api/network`, the
 release `manifest.json` under `rpc_url` and `nb2-release.json` under
 `package.rpcUrl`. The generated nginx routes and the gateway both refuse the
-other generations' `/rpc/<chain-id>` paths. Scripts and the demo can use `/rpc`.
+other generations' `/rpc/<chain-id>` paths. Use the scoped path for the demo and external wallets.
 The `--captcha-secret-file` must be a regular file with UID 10001 and mode 0400.
 This profile mounts it directly. Use a different path with a fixture secret for
 the private rehearsal.
@@ -667,7 +576,7 @@ described in [Sync from a seed](../../docs/operations/sync-seed.md).
 For every public release, pass `--validator-bundle-url "$ORIGIN/release"`
 and `--validator-foundry-archive "$FOUNDRY_ARCHIVE"` to the final export.
 Use a Linux amd64 Docker builder with the containerd image store and the Linux Foundry archive pinned by
-`.github/workflows/ci-lane.yml`. Confirm the generated peer lists use the
+`scripts/ci/lane-pins.json`. Confirm the generated peer lists use the
 addresses advertised to outside validators. The export builds and seals the
 image bundle alongside the chain files. The bundles have separate checksum
 manifests because the image pins the chain release's checksum manifest.
@@ -680,21 +589,18 @@ URL, chain ID, execution genesis hash, UTB genesis EntryID, both inventory
 digests and the image ID and handoff revision from
 `validator-container/manifest.json`. The export writes the two inventories.
 Publish the authenticated announcement separately. Outside operators
-follow the [validator container quick start](../../docs/operations/validator-handbook.md#quick-start-with-the-validator-container).
+follow the [validator container guide](../../docs/operations/testnet/UPGRADE.md#validator-operators).
 
 Start [execution checkpoint publication](../../docs/operations/sync-seed.md#publishing-execution-checkpoints)
 once the generation and release routes are live. The command provisions the
 independent replica and starts scheduled exports and catalog alerts.
 
-Keep the already-verified static release for `tn-public-20261122`. Its manifest
-predates the startup-file digests. Release re-export starts with the next
-generation, whose manifest must pin both files. Release the wallet with its
-UTB genesis pin and the published 15-minute freshness policy.
+Keep the verified static release and its trust pin. Use the published freshness policy for the wallet.
 
 For the on-host operator start `python3 deploy/testnet/validator_rpc.py` on
 loopback and use `http://127.0.0.1:18485` as the operator RPC. The wrapper
 resolves and pages registration log requests and uses the normal gateway for
-transaction fanout. Use `--gateway-port 9545` on the slot-1 rehearsal.
+transaction fanout. Set `--gateway-port` to the gateway's actual loopback port if using an offset.
 
 For the join rehearsal use a separate operator home and the
 [validator handbook](../../docs/operations/validator-handbook.md). The election
@@ -731,25 +637,24 @@ Pause claims on uncertain nonce outcomes; follow the faucet runbook for refill.
 
 On the Docker host, use an unprivileged account with read access to the
 generation files and access to the local Docker socket. Run from the package
-checkout and provision the evidence parent before starting the watcher.
+checkout. Set `GEN` to the generation directory and provision the evidence parent before starting the watcher.
 
 ```sh
-GEN=/srv/testnet/tn-20261007
 install -d -m 0700 "$HOME/evidence/liveness"
-tmux new-session -d -s liveness-tn-20261007 python3 -B -u \
+tmux new-session -d -s liveness-${GEN##*/} python3 -B -u \
   "$PWD/deploy/testnet/liveness_watch.py" "$GEN" --evidence-dir "$HOME/evidence/liveness"
 python3 -B "$PWD/deploy/testnet/liveness_watch.py" "$GEN" --evidence-dir "$HOME/evidence/liveness" --status
 ```
 
 When generation-file permissions require elevation, use a trusted root-owned
-checkout and a dedicated evidence parent under root-owned directories.
+checkout `PACKAGE` and a dedicated absolute path `EVIDENCE` under root-owned directories.
 
 ```sh
-sudo -n install -d -o root -g root -m 0700 /var/lib/testnet-liveness
-tmux new-session -d -s liveness-tn-20261007 sudo -n python3 -B -u \
-  /opt/bft-core/deploy/testnet/liveness_watch.py "$GEN" --evidence-dir /var/lib/testnet-liveness
-sudo -n python3 -B /opt/bft-core/deploy/testnet/liveness_watch.py "$GEN" \
-  --evidence-dir /var/lib/testnet-liveness --status
+sudo -n install -d -o root -g root -m 0700 "$EVIDENCE"
+tmux new-session -d -s liveness-${GEN##*/} sudo -n python3 -B -u \
+  "$PACKAGE/deploy/testnet/liveness_watch.py" "$GEN" --evidence-dir "$EVIDENCE"
+sudo -n python3 -B "$PACKAGE/deploy/testnet/liveness_watch.py" "$GEN" \
+  --evidence-dir "$EVIDENCE" --status
 ```
 
 The watcher executes GET requests to literal loopback addresses inside each
@@ -772,7 +677,7 @@ whose rounds and commits both progress. Duplicate seats or conflicting threshold
 degrade the check. Governed generations require vote metrics. Archived unit-vote
 nodes without these metrics use `floor(2 * committee_size / 3) + 1`. A
 latched execution stop is read from shard health or its recovery-stop counter.
-The health endpoint can identify an untrusted journal such as #1395. A root
+The health endpoint can identify an untrusted journal. A root
 frontier-fault counter also reports a latched refusal when the binary exports it.
 
 Defaults are 45-second samples, a five-minute stall and UC age window, a
@@ -799,7 +704,7 @@ Both modes accept the generation directory or its `manifest.json` and exit
 or a watcher or input error. Alert delivery requires separate owner approval.
 
 Docker collects every container's stdout/stderr with rotation. Export incidents:
-`docker compose logs --no-color --timestamps --since 1h > /secure/path/incident.log`.
+`docker compose logs --no-color --timestamps --since 1h > "$INCIDENT_LOG"`.
 For each incident record generation, manifest, UTC start/end, affected services,
 transaction hashes, heads, restarts and recovery decision. Never publish env-file
 secrets, keystores, authority stores or `docker inspect` output containing keys.
@@ -827,22 +732,18 @@ execution journals, archives, faucet caps, configs and credentials. Credentials
 are not signing keys; no tar file contains those memory-only keys.
 
 ```sh
-# Stop public routing/claims first. Destination must be outside generation.
-sudo -E python3 /path/to/repo/deploy/testnet/backup.py backup \
-  /srv/testnet/tn-20261007 /srv/backups/tn-20261007.tar.gz
-# Keep authorities live and all other services stopped. Restore in place.
-sudo -E python3 /path/to/repo/deploy/testnet/backup.py restore \
-  /srv/testnet/tn-20261007 /srv/backups/tn-20261007.tar.gz \
-  --live-generation /srv/testnet/tn-20261007
-sudo -E python3 /path/to/repo/deploy/testnet/start_generation.py /srv/testnet/tn-20261007
+# Stop public routing and claims first. Keep the archive outside the generation.
+sudo python3 deploy/testnet/backup.py backup "$G" "$ARCHIVE" --public
+# Restore only if needed, before any service resumes.
+sudo python3 deploy/testnet/backup.py restore "$G" "$ARCHIVE" --live-generation "$G" --public
+sudo python3 deploy/testnet/start_generation.py "$G" --public
 ```
 
 For a public project, close ingress and stop the [snapshot services](../../docs/operations/sync-seed.md#publishing-execution-checkpoints)
-first. Use `--public` for backup, in-place restore and startup. Verify the chain before
+first. Omit `--public` for a private project. Verify the chain before
 starting the signer separately and resuming snapshots.
 
-Use the **original directory** under the generations root (default
-`/srv/testnet`, configurable with `CHECKPOINT_GENERATIONS_ROOT`). The target and
+Use the **original directory** under the generations root (set with `CHECKPOINT_GENERATIONS_ROOT` for a private rehearsal). The target and
 `--live-generation` must resolve to that same directory. The stopped services
 still own their networks. A second project could claim the same subnets or
 start a second signer. Leave automation and all other operators idle throughout.
@@ -873,50 +774,20 @@ Check decrypt/load before relying on them. Backups contain disposable root/shard
 keys, ureth node keys (`validator<N>/ureth-key`), Engine JWTs, faucet key/password, the funder key/password (`funder-secrets/`), operator/client credentials, the aggregator
 key (`aggregator/keys.json`) and the aggregator's MongoDB data; restrict access. SHA-256 checks integrity, not authentication against a
 malicious supplier. Off-host archives support investigation and retained history;
-they are **not full-host same-network disaster recovery**. Coupled rotation,
-interrupted handoff/abort and replay remain #432 acceptance work. If those
-constraints prevent recovery, use the explicitly asset-losing reset below.
+they are **not full-host same-network disaster recovery**. If recovery is impossible, follow the launch sequence for a fresh generation.
 
-## ASSET-LOSING arbitrary reset
+## Reset
 
-Stop public nginx routing/claims; export public evidence and a quiesced backup if
-wanted. Before the teardown, export the old generation's signed UTB history keys
-(`ubft trust-base utb-verify --url ... --keys-out`, see "Retired root keys"):
-`reset.py` refuses without them. The following **deletes the old generation, including all balances,
-history, keys, authority state and faucet budgets**. It records the old public
-manifest beside the old directory and builds a new network. A failed regeneration
-leaves the old network destroyed: retain a backup first when recovery is desired.
+A reset loses all assets. For a public network follow the [launch sequence](LAUNCH.md). Verify and save the old signed history while the roots and gateway are still live. Keep the old authorities live until duties end. Use fresh keys and a new chain ID. Check that the old wallet pin is refused and that the new network accepts a funded transfer.
 
-```sh
-sudo -E python3 /path/to/repo/deploy/testnet/reset.py \
-  --old /srv/testnet/tn-20261007 --lose-all-assets -- \
-  --out /srv/testnet/tn-20261008 --validators 4 --chain-id 31338 \
-  --prior-generation /srv/evidence/tn-20261007-utb-keys.json \
-  --ubft /srv/src/bft-pinned/build/ubft \
-  --keygen /path/to/repo/build/tn-keygen \
-  --captcha-sitekey YOUR_SITE_KEY --captcha-secret-file /srv/secrets/hcaptcha-secret
-sudo chown -R 10001:10001 /srv/testnet/tn-20261008
-```
-
-A disposable `--no-utb` rehearsal generation has no signed history and no
-root-genesis pin, so nothing can bind an inventory to it: `reset.py --old ...
---lose-all-assets --disposable -- ...` resets it with a fresh inventory
-(`--first-generation`). `--disposable` is refused for any generation with a UTB
-pin, so the public reset stays bound to its verified history. `rehearse.py`'s
-reset stage uses `--disposable` for a `--no-utb` generation and otherwise
-exports the generation's own served history with `--keys-out`.
-
-Start as above. Require changed block-zero hash, new keys/account, all validators
-matching the new manifest, old wallet claim 409, new-wallet faucet claim and a
-paid external-client transaction. Update public manifests/wallets/status and
-announce asset loss before restoring ingress. No compatibility or migration.
+`reset.py` is for private rehearsals. It destroys the old generation before creating the next one. Supply the verified prior history for a signed generation. The disposable option applies only to a rehearsal without signed history.
 
 ## Reward pool (PoS profile)
 
 The governed deployment record in `network/deployment.json` carries the funded reward pool (`rewardPool`, `rewardPoolCodeHash`). The generation's `manifest.json` publishes the address as `pos.rewardPool` for clients such as the PoS visualizer.
 The pool's commands are the relayer's `ubft pos-relayer tx reward` (each takes `--eth-rpc`, `--pos-deployment` and `--sender-key`,
 the account that pays for the transaction). The relayer takes a restricted
-deployment file. See `governed_rehearsal.reward` for the fields it accepts.
+deployment file. See [the reward example](../../docs/operations/testnet/UPGRADE.md#6-check-membership-and-signing) for the required fields. The deployment option belongs to the reward relayer.
 
 - `settle`: anyone. It reads the pool's next authenticated root records and closes the next intervals until the pool accepts no more (`--max-steps` bounds a run).
   No operator privilege is involved: the pool decides from the authenticated records.
@@ -932,16 +803,7 @@ transaction. Keep the participants running. The liveness watcher reports
 `vr.rotation` as stalled when a result remains open for three configured cadence
 periods after its certified reservation.
 
-The [rehearsal workflow](../../.github/workflows/testnet-rehearsal.yml) runs
-`governed-removal` for a silent validator, `governed-raise` for a stake increase
-and `governed-join` for two successive admissions. `governed-penalties` signs
-conflicting votes with two validators' own keys and follows both penalties to
-the reporter's reward. The join stage runs the
-participant command itself, so its `up` skips the participant services. It
-checks a decisive vote from the first joiner and verifies the signed history
-with `utb-live`. The [bridge workflow](../../.github/workflows/testnet-bridge-pos.yml)
-rotates two payees and uses `vr-wait-epoch` after each change and after the
-epoch 3 pod restarts.
+The [governed rehearsals](../../.github/workflows/testnet-rehearsal.yml) cover removal, stake increases, two admissions, recovery followed by an ordinary election, outages and penalties. The [bridge workflow](../../.github/workflows/testnet-bridge-pos.yml) also checks wrapping and partial withdrawal, a refused two-seat change and archive restore across a rotation.
 
 See [section 5b](../../docs/operations/testnet/OPERATOR.md#5b-governed-handoffs-and-exact-recovery)
 for the operator checks and [the validator handbook](../../docs/operations/validator-handbook.md)
@@ -962,14 +824,14 @@ certification logs and before/after manifest IDs. Record failures as failures.
 For a public project, use `python3 deploy/testnet/observe.py "$G" --public --out "$OUT"` or
 `python3 deploy/testnet/pos_sample.py "$G" --public --out "$OUT"`. Use a fresh output directory for each run.
 
-The sampler is `observe.py` (read-only: no key, credential or signing method): `python3 deploy/testnet/observe.py $G --out /secure/path/observe` takes one sample a minute for 24 hours (`--interval`, `--duration`, `--samples`): every root's certified epoch and round, the gateway's `/healthz` and block number, the faucet guard's `/healthz` (its body, with the budget and balance, is kept for the OPERATOR to compare with the reserve: not judged by the tool; the aggregator's `/health` and the `mongo` healthcheck are likewise manual), every service's state, health and restart count, memory of this project's containers and disk use. It prints an `ALERT` and exits 1 for the notification rules above: certified heads stopped for `--stall` seconds (120; no root's round moved, or the execution chain's block at the gateway did not: the roots keep certifying while a stuck shard does not), a service not running or unhealthy, a restart count that went up, disk above `--disk-limit` percent (80), the gateway or faucet not answering 200, a container's memory above `--mem-limit` percent (90) of its limit for `--mem-samples` (5) samples in a row while its tasks stall on memory (cgroup memory pressure, PSI full avg60, at least `--mem-pressure` percent, 1.0; docker's figure counts page cache, which can sit at a limit for a whole run without stalling anyone; without pressure figures the samples in a row alone), an OOM kill in a container, and the execution chain's block rate over the last `--rate-window` seconds (3600) below `--rate-drop` (0.5) of the median of such rates, counted after the first `--rate-warmup` seconds (one window) so that a catch-up when sampling starts, or a later burst, is not the usual rate. These catch a starving shard hours before it stalls (#1018: the rate fell from 2800/h to 350/h over four hours, and the memory sat at its limit throughout, at 4 to 11 % memory pressure). The rehearsal runs it as a four-sample smoke (stage `observe`, `--no-faucet`: the faucet guard's health needs the signer, which a rehearsal does not start); that proves the collection and the alert rules on a runner, not a day on the host.
+The sampler is `observe.py` (read-only: no key, credential or signing method): `python3 deploy/testnet/observe.py "$G" --out "$OUT"` takes one sample a minute for 24 hours (`--interval`, `--duration`, `--samples`): every root's certified epoch and round, the gateway's `/healthz` and block number, the faucet guard's `/healthz` (its body, with the budget and balance, is kept for the OPERATOR to compare with the reserve: not judged by the tool; the aggregator's `/health` and the `mongo` healthcheck are likewise manual), every service's state, health and restart count, memory of this project's containers and disk use. It prints an `ALERT` and exits 1 for the notification rules above: certified heads stopped for `--stall` seconds (120; no root's round moved, or the execution chain's block at the gateway did not: the roots keep certifying while a stuck shard does not), a service not running or unhealthy, a restart count that went up, disk above `--disk-limit` percent (80), the gateway or faucet not answering 200, a container's memory above `--mem-limit` percent (90) of its limit for `--mem-samples` (5) samples in a row while its tasks stall on memory (cgroup memory pressure, PSI full avg60, at least `--mem-pressure` percent, 1.0; docker's figure counts page cache, which can sit at a limit for a whole run without stalling anyone; without pressure figures the samples in a row alone), an OOM kill in a container, and the execution chain's block rate over the last `--rate-window` seconds (3600) below `--rate-drop` (0.5) of the median of such rates, counted after the first `--rate-warmup` seconds (one window) so that a catch-up when sampling starts, or a later burst, is not the usual rate. These catch a starving shard hours before it stalls . The rehearsal runs it as a four-sample smoke (stage `observe`, `--no-faucet`: the faucet guard's health needs the signer, which a rehearsal does not start); that proves the collection and the alert rules on a runner, not a day on the host.
 
-For a generation made with `--vr-pos`, `pos_sample.py` (same options, same read-only rule, reuses `observe.collect` and `observe.Watch`) adds the contracts' clock and books to every sample, read through the gateway: the registry's `progress()`, `ucTime()`, `recordCount()`, the custody's `recordCursor()`, the election's `thresholds()`, `openResult()`, `liveCount()`, and the reward pool's balance, `available()`, `totalCredits()`, `accounted()`, `nextStart()`. Extra alerts: registry progress stopped (`--stall`), the custody behind the registry's record count for more than `--lag` s, an election result open for more than `--open-limit` s (while one is open the pool closes the tail only up to the reservation progress, contracts#72), the pool holding less than it has accounted for, no funded balance left, an unreadable view. On a rehearsal runner use `--no-faucet`; the gateway needs the forwarded address, which the sampler sets. The rehearsal stage `pos-observe` runs it for two samples against the running package. It samples the package where it runs; it says nothing about a host unless it runs on that host.
+For a generation made with `--vr-pos`, `pos_sample.py` (same options, same read-only rule, reuses `observe.collect` and `observe.Watch`) adds the contracts' clock and books to every sample, read through the gateway: the registry's `progress()`, `ucTime()`, `recordCount()`, the custody's `recordCursor()`, the election's `thresholds()`, `openResult()`, `liveCount()`, and the reward pool's balance, `available()`, `totalCredits()`, `accounted()`, `nextStart()`. Extra alerts: registry progress stopped (`--stall`), the custody behind the registry's record count for more than `--lag` s, an election result open for more than `--open-limit` s (while one is open the pool closes the tail only up to the reservation progress), the pool holding less than it has accounted for, no funded balance left, an unreadable view. On a rehearsal runner use `--no-faucet`; the gateway needs the forwarded address, which the sampler sets. The rehearsal stage `pos-observe` runs it for two samples against the running package. It samples the package where it runs; it says nothing about a host unless it runs on that host.
 
 The hosted rehearsal (`.github/workflows/testnet-rehearsal.yml`) builds the images once
 and runs fresh generations on separate runners. Manual dispatch with a stage
 list runs the selected PoA checks. With an empty list it runs the full PoA
-rehearsal and all four governed jobs. Set `recovery_only` to run only recovery.
+rehearsal and six governed jobs. Select just one of `recovery_only`, `raise_only`, `outages_only` or `penalties_only` to run a single profile.
 
 Use `rehearse` to test the packaged BFT revision or `rehearse-head` to test
 the PR’s exact BFT head. The latter takes precedence if both labels are present.
@@ -1003,9 +865,7 @@ Five seats are needed: with four, the quarter limit leaves every seat one equal
 share. The job restarts two validators, checks session fencing and requires a
 decisive vote after recreating a root container with its original store. It
 uses `--empty-reward-rehearsal` to close an empty interval before funding the
-pool. It checks two claims and replays the reward events against the state at
-the second claim, then checks retirement and premature
-maturity. Finally, the disposable run starts the old identity with an empty
+pool. It closes three consecutive intervals, replays the credits, checks one full claim and refuses the same claim again. It then checks retirement and premature maturity. Finally, the disposable run starts the old identity with an empty
 store. It must report a signing conflict while the other roots keep certifying.
 See `testnet-rehearsal-raise-evidence`.
 
@@ -1021,19 +881,10 @@ the served history verified from genesis. See `testnet-rehearsal-join-evidence`.
 
 **Governed recovery** runs on its own four-validator generation. It uses
 `up,governed-recovery`, automatic recovery off, and a tagged binary only on
-the private roots. The nightly schedule and the recovery-only dispatch use
-the package pins. An unlabelled PR touching the recovery, handover or root
-consensus paths runs this profile against the PR head. See
+the private roots. It checks the next ordinary handover, all four voters, payments before, during and after, and signed history through the successor. The nightly schedule and single-profile dispatch use the package pins. A ready, unlabelled PR touching recovery, handover or root consensus can also select other affected profiles. See
 `testnet-rehearsal-recovery-evidence` and [CI lanes](../../docs/ci-lanes.md).
 
-CI runs gateway refusal/topology tests, existing faucet tests, two fresh genesis
-ceremonies with fixture image IDs, Compose validation, Prometheus rule/config
-validation and RPC-image build. It does not run four ureths. Native previous
-faucet evidence is retained; its explicit limits still apply. Local Docker bring-up,
-external client transfer, faucet dispense, restart, quiesced restore and real reset
-are **pending** when no daemon/server is available; see evidence/README.md. Do not
-close #432/#434 without server rehearsal, second-operator results and independent
-internal review. No merge is authorized by this package.
+The nightly run also selects outages and penalties. Outages stops all shards for 300 seconds, restarts the roots together, then restarts one validator and its execution client. It compares certified block bytes, applied records and balances. Penalties checks two offences, settlement, reporter claims and a lost election result. The bridge workflow's `rest_only` dispatch checks native wrapping and partial withdrawal, a refused replacement and a restored archive with signed history.
 
 ## Package regression checks
 
@@ -1082,4 +933,4 @@ required above. Local validation is deferred to PR CI for this revision.
 
 ### Signed trust-base history (UTB) profile
 
-`generate.py --utb` (ON by default since the VR/UTB work; `--no-utb` generates the package without the profile, as the two legacy PoS jobs do) gives every root, shard node and the aggregator the signed-history profile with one pin (the genesis EntryID in `network/utb-genesis.id`, passed as its own argument). `--utb-aggregator integration` (default) is the integration aggregator (genesis entry file, own append-only store); `--utb-aggregator upstream` is the upstream-facing aggregator (a one-entry tagged bundle `network/utb-bundle.cbor`, `UTB_EXPECTED_NETWORK`, its history in its MongoDB). The images must be built with the matching `build-images.py --aggregator-variant` (pins `aggregator-go` / `aggregator-go-upstream`); `generate.py` refuses a mismatch. The hosted PoA rehearsal passes the pinned binary with `--ubft`. At startup and after reset it fetches the gateway's trust-base history and verifies the single genesis entry against the generation's pin. After the handoff stages, the rehearsal stage `utb-live` checks that the aggregator's history holds exactly the roots' epochs, each entry admitted once, nothing refused and no version 1 trust base consulted.
+`generate.py --utb` (enabled by default) gives every root, shard node and the aggregator the signed-history profile with one pin (the genesis EntryID in `network/utb-genesis.id`, passed as its own argument). `--utb-aggregator integration` (default) is the integration aggregator (genesis entry file, own append-only store); `--utb-aggregator upstream` is the upstream-facing aggregator (a one-entry tagged bundle `network/utb-bundle.cbor`, `UTB_EXPECTED_NETWORK`, its history in its MongoDB). The images must be built with the matching `build-images.py --aggregator-variant` (pins `aggregator-go` / `aggregator-go-upstream`); `generate.py` refuses a mismatch. The hosted PoA rehearsal passes the pinned binary with `--ubft`. At startup and after reset it fetches the gateway's trust-base history and verifies the single genesis entry against the generation's pin. After the handoff stages, the rehearsal stage `utb-live` checks that the aggregator's history holds exactly the roots' epochs, each entry admitted once, nothing refused and no version 1 trust base consulted.

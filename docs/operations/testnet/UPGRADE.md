@@ -1,6 +1,6 @@
-# Moving to the next network
+# Install or move a validator
 
-Wait for the operator’s launch announcement. Keep serving the current network until the operator confirms that your duties there have ended. A launch date alone is insufficient.
+A new operator can join from a separate machine with the published release and validator bundle. If you already serve another network, keep serving until your duties end.
 
 ## What changes
 
@@ -18,11 +18,11 @@ Use the [release values](NEXT-NETWORK.md). Add the new chain ID and RPC URL to y
 
 ## Validator operators
 
-The commands below are for the validator container.
+Use a Linux amd64 host with Docker, Python 3.11 or later, Bash, curl, jq and GNU coreutils. Synchronize the clock and use a persistent local SSD. Check the [CPU requirements](../validator-handbook.md#quick-start-with-the-validator-container) and [disk speed](../validator-handbook.md#disk-speed). Allow outbound HTTPS and peer connections. Make TCP ports 27652 and 29252 reachable on your public IPv4 address. Keep the operator, execution and Engine listeners private. The containers use host networking.
 
 ### 1. Get and verify the new release
 
-Run [the release checks](NEXT-NETWORK.md) in an empty directory. In the same shell, check the [CPU requirements](../validator-handbook.md#quick-start-with-the-validator-container) and verify the bundle before running its loader.
+Run [the release checks](NEXT-NETWORK.md) in an empty directory. In the same shell, download the bundle and check every file before running its loader. Use the local image ID printed by the loader for both containers.
 
 ```bash
 mkdir validator
@@ -38,7 +38,7 @@ cp bundle.sums validator/SHA256SUMS
 IMAGE=$(python3 validator/load.py "$PWD/validator" "$BUNDLE_DIGEST")
 ```
 
-### 2. Stop your old validator
+### 2. Stop your old validator if you have one
 
 Skip this step if you have no old validator.
 
@@ -53,7 +53,9 @@ Skip this step if you have no old validator.
 
    ```bash
    docker stop --time 60 unicity-node
-   docker stop --time 60 unicity-follower   # only if you ran one
+   if docker container inspect unicity-follower >/dev/null 2>&1; then
+     docker stop --time 60 unicity-follower
+   fi
    docker stop --time 60 unicity-authority
    docker inspect --format '{{.State.Running}}' unicity-node unicity-authority  # both false
    ```
@@ -66,7 +68,7 @@ For a manual installation, stop the node processes and then the signing authorit
 
 ### 3. Start on a new volume
 
-If your validator is in the new genesis, follow the operator's genesis instructions and skip the rest of this page. Otherwise you join as a new validator, on the same kind of host and ports as before.
+If your validator is in the new genesis, follow the operator's genesis instructions and skip the rest of this page. Otherwise join as a new validator. Use your own address and fresh keys. The image obtains its peers and network settings from the release.
 
 1. Use a new volume named for the verified chain ID. If this volume already exists, stop and check its contents before continuing.
 
@@ -88,7 +90,7 @@ If your validator is in the new genesis, follow the operator's genesis instructi
      --seed-url "$RELEASE/checkpoints" --utb-genesis-id "$PIN"
    ```
 
-   Stop on any error. If the command was interrupted or timed out, check with `docker ps` that its container has exited before you run it again on the same volume. Record the payee that a successful `init` prints.
+   Record the payee that a successful `init` prints. If interrupted, check that the container has exited before repeating `init` with the same volume. It keeps completed downloads. If a checkpoint is refused, see [snapshot recovery](../validator-handbook.md#start-from-a-snapshot).
 
 3. Start the authority, then the node.
 
@@ -97,11 +99,12 @@ If your validator is in the new genesis, follow the operator's genesis instructi
      -v "$VOLUME:/data" "$IMAGE" authority
    docker run -d --name unicity-node --restart=no --network host \
      -v "$VOLUME:/data" "$IMAGE" run
+   docker logs --tail 50 unicity-node
    ```
 
 From now on:
 
-- The handbook's commands name the volume `unicity-validator`. On the next network, replace it with the value of `$VOLUME` in every command, including authority loss. The old name holds your old data.
+- Record the value of `$VOLUME` with the release details. Use that same volume for every restart and upgrade on this network.
 - Keep the authority running across node restarts, and keep the volume with its signing records and authority marker.
 - If the authority exits, stop signing and follow [Authority loss](../validator-handbook.md#authority-loss).
 - Never copy the volume, restore a signing key from a backup, or run two nodes or authorities with the same key, even on different hosts.
@@ -112,15 +115,19 @@ From now on:
 
    ```bash
    timeout 45m bash -c 'until curl -fsS --max-time 4 http://localhost:29452/ 2>/dev/null | jq -e ".ready == true and (.followOnly // false) == false" >/dev/null; do sleep 10; done'
-   timeout 30s docker exec unicity-node ubft-validator status
-   docker exec unicity-node handoff-ubft validator doctor
+   timeout 30s docker exec unicity-node ubft-validator status > startup.json
+   jq -e --arg hash "$GENESIS_HASH" --arg pin "$PIN" '
+     .generation.genesisHash == $hash and .generation.utbGenesisId == $pin and
+     .rootProgress.voteCoverage.disabled == false
+   ' startup.json
+   docker exec unicity-node handoff-ubft validator doctor --root-rpc http://127.0.0.1:26852
    ```
 
    In the status, `generation.genesisHash` must equal `$GENESIS_HASH`. The readiness listener can answer before the status RPC is available. If status reports a refused connection, wait for the local listeners and run status again. Keep the authority running. Check the node log if the error persists.
 
    The doctor may still report a follower while the node is completing startup. Wait for the shard to admit duty and run the doctor again. The doctor can warn that ports are in use when this node owns them. Check the listeners and confirm host clock synchronization if the container cannot read it. If the disk check fails, stop before funding. Address the storage problem and repeat the check. A slow catch-up alone is no reason to restart a node that is making progress.
 
-   If the node keeps waiting, check [checkpoint admission](../validator-handbook.md#join-and-check-activation).
+   The shard repairs gaps in signed history in the background. Check the [shard status](../validator-handbook.md#signed-history-after-a-checkpoint) if catch-up stalls. The root records votes by default. Allow about 2.8 GiB of disk for the default 1 GiB encoded budget at the measured allocation ratio. Check [vote recording](../validator-handbook.md#disk-space-for-long-epochs) if the journal is disabled or the retained span is short.
 
 2. Compare a finalized block of your node with the public RPC. The last command must print `true`.
 
@@ -150,16 +157,16 @@ From now on:
 ### 5. Fund and join
 
 1. Read [Stake and votes](../validator-handbook.md#stake-and-votes) and choose your bond. It is 100 UCT unless you add `--bond` with a higher amount in steps of 10 UCT. You can change the amount until `join` starts applying. Later additions use `validator top-up`.
-2. Fund only the new payee, from the [faucet](NEXT-NETWORK.md#demo) or a funded account. The container waits for your bond plus 1 UCT for gas: 101 test UCT by default.
+2. Fund only the new payee printed by `init`. Use the recipient field at `${RELEASE%/release}/faucet/` or a funded account. The container waits for your bond plus 1 UCT for gas: 101 test UCT by default.
 3. Join.
 
    ```bash
-   timeout 45m docker exec unicity-node ubft-validator join --yes
+   docker exec unicity-node ubft-validator join --yes
    ```
 
    For a larger bond, add for example `--bond 150` to this command.
 
-   A free seat can be filled at an eligible election, and only a limited number of seats change at each one. The timeout does not necessarily stop the command inside the container. Before you run it again, check the status and that the first run has ended. Resume only with the same volume.
+   A free seat can be filled at an eligible election, and only a limited number of seats change at each one. The command submits the application, consent, delegation and bond, then waits for election and activation. No separate approval is needed. If interrupted, check status and confirm the first command ended before repeating it on the same volume.
 
 ### 6. Check membership and signing
 
@@ -167,8 +174,8 @@ From now on:
 timeout 30s docker exec unicity-node ubft-validator status
 ```
 
-- `member` is `true`, `seat` is set and `rootEpoch` matches the public network.
-- `quality.identityOffer` is present and its `removals` is `0`.
+- `member` is `true`, `seat` is set and `rootEpoch` matches the acknowledged `quality.rootEpoch`.
+- `quality.identityOffer` shows the offer and any prior removals.
 - `certifiedTip` advances between two calls and `lastSignedUC` shows a certificate signed by your node.
 
 Keep watching the node for the first few elections. Both the progress and certified time floors must pass. Check `quality.dueProgress`, `quality.dueTime` and `quality.now` in the status. An eligible offer can wait through an unchanged election. Check the EVM leader turns separately. A signature on a certificate does not show who proposed its block. Read the shard epoch from the signed certificate, then fetch the corresponding configuration from your own root. The progress command checks it against the certified hash.
@@ -236,7 +243,7 @@ docker exec unicity-node ubft-validator exit --yes
 docker exec unicity-node ubft-validator status
 ```
 
-Use the saved `ID` and `PAYEE` in the handbook checks. The follower's status can omit the identity. The downloaded `validator.json` describes the image. Keep the saved values when the handbook reads them from a local validator file.
+Use the saved `ID` and `PAYEE` in the handbook checks. Run the public RPC queries on your host and use `docker exec unicity-node ubft-validator status` for the status checks. The follower's status can omit the identity. The downloaded `validator.json` describes the image. Use the saved ID for the custody checks.
 
 Wait for zero live exposures and the holder retirement record, then preview the claim.
 
@@ -246,11 +253,11 @@ docker exec unicity-node ubft validator claim --dry-run
 
 If the preview lists a term anchor, run `docker exec unicity-node ubft-validator exit --claim --yes` to submit it. Check the receipt. An anchor starts a new hold. The command can then stop at the maturity check. Read the floors again after the anchor lands.
 
-The preview can show just the number of lots. After the handbook reads `GENERATION_WORD`, look up the lot IDs on your node.
+The preview can show just the number of lots. Read the custody generation from the saved offer and look up its lot IDs on your node.
 
 ```bash
 docker exec unicity-node cast call "$CUSTODY" 'generationLots(uint64,uint64)(uint256[])' \
-  "$ID" "$((0x$GENERATION_WORD))" --block finalized --rpc-url http://127.0.0.1:18552
+  "$ID" "$(jq -er .quality.identityOffer.generation before-exit.json)" --block finalized --rpc-url http://127.0.0.1:18552
 docker exec unicity-node ubft-validator status | jq '.quality.now | {progress,ucTime}'
 ```
 

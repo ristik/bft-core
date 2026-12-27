@@ -1,87 +1,73 @@
-# TN-1 operator guide (single server, container per validator)
+# Testnet operator guide
 
-Setting up this testnet **is** the independent rehearsal (H6 #23, T6-TEST #432). Follow only this page and its
-links; record every gap as a documentation defect (section 9) instead of asking the authors.
+Use the [launch sequence](../../../deploy/testnet/LAUNCH.md) for a public governed network. The examples below include private setup and checks for a running generation.
 
 ## 1. What you run
 N validator pods (default 4), each a BFT root node, a paired EVM shard node, its ureth execution client and an
 in-memory signing authority; plus one aggregator (aggregator-go, one shard, its state in a `mongo` service), a public JSON-RPC gateway (`rpc`), the faucet (`faucet`,
-`signer`, `relay`) and Prometheus, all on one Docker host. Consensus is PoA.
-Read [NOTICE.txt](../../../deploy/testnet/NOTICE.txt) first. **Test UCT has no value, the network is reset
-arbitrarily, and one host/disk/operator failure stops the whole testnet.** Authority keys exist only in memory:
+`signer`, `relay`) and Prometheus, all on one Docker host. The public profile uses governed proof of stake.
+Read [NOTICE.txt](../../../deploy/testnet/NOTICE.txt) first. Use test UCT only. A reset clears balances. A single host or disk failure can stop the whole network. Authority keys exist only in memory:
 **never restart an `authorityN` container**, and never run `docker compose down`, `up --force-recreate` or a host
 reboot on a network you intend to keep. Design detail: [deploy/testnet/README.md](../../../deploy/testnet/README.md).
 
 ## 2. Prerequisites
 - One Debian 12/bookworm server (the runtime glibc). It builds the images too: `images.json` records *local* image IDs.
-  Plan 24 GiB RAM, 8 cores, 100 GiB SSD for N=4 (budgets; measured on a 12-core, 62 GiB server: all containers together 1.3-1.5 GiB idle and 1.9 GiB at 100 transfers/s, +0.6 GiB of disk per 9,000 transfers, see X-56) plus off-host backup space.
+  Plan 24 GiB RAM, 8 cores, 100 GiB SSD for N=4 (budgets; measured on a 12-core, 62 GiB server: all containers together 1.3-1.5 GiB idle and 1.9 GiB at 100 transfers/s, +0.6 GiB of disk per 9,000 transfers, allow for vote journals) plus off-host backup space.
   **On a newer-glibc host (Ubuntu 24.04 was tried) build in the Debian 12 container of step 3b**: `build-images.py` run directly on the host links the binaries against the host's glibc, which the bookworm runtime image does not have.
 - Use `qemu-x86_64-static` from Ubuntu 24.04's `qemu-user-static` (QEMU 8.2) or a compatible version. Ubuntu 22.04's QEMU 6.2 fails to open the reth database. The rehearsal extracts the static emulator separately so the build stays on Ubuntu 22.04. The CPU check also needs Foundry v1.8.1 at `$HOME/.foundry/bin/cast` and a C compiler with static libc (`build-essential`) to build the handoff CLI.
 - Docker Engine with the Compose v2 plugin (not pinned: record versions), Go 1.27.4 (official tarball), Rust 1.97.1
   (rustup), clang/libclang, make, git, Python 3.11+, jq, curl, and Foundry's `cast` on PATH (v1.8.1 in CI: `generate.py` takes the registry's genesis commitment from the finalized genesis with `cast keccak`, the PoS profile checks code hashes with it, and the rehearsal signs its transactions with it). Work as a non-root user in the `docker` group who
-  owns `/srv/src`; only the commands shown with `sudo` need root (they keep your PATH, so `go` is found). **`go` and `cast` must be on the host even when the images were built in a container**: `generate.py` runs `go version -m` on the built `ubft`/`b1genesis`, and `generate.py`, `rehearse.py` and `loadgen.py` run `cast`. `sudo` drops a `$HOME`-based PATH, so use `sudo env PATH="$PATH:$HOME/.foundry/bin" …`. The generation directory is owned by uid 10001 with mode 0700: every host tool that reads `manifest.json`, `faucet-secrets/` or the compose file (`observe.py`, `loadgen.py`, `du`) needs `sudo`.
+  owns the source directory. Only the commands shown with `sudo` need root (they keep your PATH, so `go` is found). **`go` and `cast` must be on the host even when the images were built in a container**: `generate.py` runs `go version -m` on the built `ubft`/`b1genesis`, and `generate.py`, `rehearse.py` and `loadgen.py` run `cast`. `sudo` drops a `$HOME`-based PATH, so use `sudo env PATH="$PATH:$HOME/.foundry/bin" …`. The generation directory is owned by uid 10001 with mode 0700: every host tool that reads `manifest.json`, `faucet-secrets/` or the compose file (`observe.py`, `loadgen.py`, `du`) needs `sudo`.
 - Public: TCP 443 (and 80 only for certificate renewal), SSH for operators. Ports 8545 (RPC), 8088 (faucet) and
-  9090 (Prometheus) bind host loopback only; never publish them or any validator port. Docker subnets
-  172.30.88.0/24 and 172.30.89.0/24 must be free. DNS names, TLS certificates and hCaptcha keys come from the owner.
+  9090 (Prometheus) bind host loopback only; never publish them. Only expose the designated public peer ports and HTTPS. Check the chosen subnets and the three automatic Docker pools before the pre-pass. DNS names, TLS certificates and hCaptcha keys come from the owner.
 
 **Keep root RPC private.** The root (and shard node) RPC address has no operator authentication of its own: the `/api/v1/handoff/*` and `/api/v1/q3/*` endpoints only require a loopback TCP peer, which a reverse proxy on the same host defeats.
 Bind it to loopback or an isolated operator network (the containers' internal Docker network, port not published); never publish it or
-proxy it through the public JSON-RPC gateway. The operator listeners bind to the generator's `--rpc-bind` (a loopback address, default `127.0.0.1`; owner decision Q25: operator access is loopback only; a non-loopback value is refused before any key is generated; the chosen value is `operator_rpc.bind` in `manifest.json` and in the roots' and shards' `--rpc-server-address`), so the start-up `WARN` "the root RPC address is not loopback ..." must NOT appear in a root or shard log: if it does, the generation is misconfigured, do not start it (`docker compose logs root1 shard1 | grep -i "not loopback"` must print nothing).
-What each endpoint can do if reached: [root-rpc-exposure.md](../root-rpc-exposure.md) ([#533](https://github.com/ristik/bft-core/issues/533)).
+proxy it through the public JSON-RPC gateway. The operator listeners bind to the generator's `--rpc-bind` (a loopback address, default `127.0.0.1`; a non-loopback value is refused before any key is generated; the chosen value is `operator_rpc.bind` in `manifest.json` and in the roots' and shards' `--rpc-server-address`), so the start-up `WARN` "the root RPC address is not loopback ..." must NOT appear in a root or shard log: if it does, the generation is misconfigured, do not start it (`docker compose logs root1 shard1 | grep -i "not loopback"` must print nothing).
+What each endpoint can do if reached: [root-rpc-exposure.md](../root-rpc-exposure.md).
 
 ## 3. Build images from exact revisions
-`/srv/src/pkg` is this repository at the guide commit you were given (`main` lacks the package); the other three
-are clean checkouts of the exact revisions in [pins.json](../../../deploy/testnet/pins.json). Set `GUIDE_COMMIT` first.
-```sh
-GUIDE_COMMIT=REPLACE_WITH_GIVEN_COMMIT bash -eo pipefail <<'EOF'   # stops at the first error, keeps your shell
-git clone -b integration/enshrined-evm https://github.com/ristik/bft-core.git /srv/src/pkg
-git -C /srv/src/pkg checkout --detach "$GUIDE_COMMIT"
-for r in bft:bft-core ureth:ureth aggregator-go:aggregator-go; do n=${r%%:*}; pin=$(jq -r --arg n $n '.[$n]' /srv/src/pkg/deploy/testnet/pins.json)
-  git clone https://github.com/ristik/${r#*:}.git /srv/src/$n-pinned && git -C /srv/src/$n-pinned fetch -q origin $pin
-  git -C /srv/src/$n-pinned checkout --detach $pin; done
-cd /srv/src/pkg
-python3 deploy/testnet/build-images.py --bft-source /srv/src/bft-pinned \
-  --ureth-source /srv/src/ureth-pinned --aggregator-go-source /srv/src/aggregator-go-pinned
-python3 deploy/testnet/check_release_cpu.py /srv/src/bft-pinned /srv/src/ureth-pinned
-go build -o build/tn-keygen ./deploy/testnet/keygen
-go build -C /srv/src/bft-pinned -o build/b1genesis ./scripts/b1genesis   # the independent genesis-registry regeneration, from the pinned source
-EOF
-```
-Keep `deploy/testnet/artifacts/images.json` (pins, binary SHA-256, local image IDs) and the `Nehalem passed` output together for release review. Stop if the CPU check fails. Repeat it after every rebuild.
 
-**3b. Building on a host that is not Debian 12.** Build the same step in a Debian 12 container (`deploy/testnet/Dockerfile.builder`: bookworm, Go 1.27.4, Rust 1.97.1, clang, the static Docker CLI), with the Docker socket and `/srv/src` mounted at the same paths. The binaries it produces run on the newer host and in the runtime image; on 12 cores the whole build took 9 minutes. Install `go` (official tarball) and Foundry v1.8.1 on the host as well (§2).
-```sh
-bash -eo pipefail <<'EOF'
-docker build -t tn1-builder:bookworm -f /srv/src/pkg/deploy/testnet/Dockerfile.builder /srv/src/pkg/deploy/testnet
-docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v /srv/src:/srv/src -w /srv/src/pkg tn1-builder:bookworm bash -eo pipefail -c '
-  git config --global --add safe.directory "*"
-  python3 deploy/testnet/build-images.py --bft-source /srv/src/bft-pinned --ureth-source /srv/src/ureth-pinned --aggregator-go-source /srv/src/aggregator-go-pinned
-  go build -o build/tn-keygen ./deploy/testnet/keygen
-  go build -C /srv/src/bft-pinned -o build/b1genesis ./scripts/b1genesis'
-sudo chown -R "$USER" /srv/src   # the container wrote as root
-cd /srv/src/pkg
-python3 deploy/testnet/check_release_cpu.py /srv/src/bft-pinned /srv/src/ureth-pinned
-EOF
+Use a fresh absolute source directory `SRC`. Set `GUIDE_COMMIT` to the reviewed package revision. Use the same shell for the [launch sequence](../../../deploy/testnet/LAUNCH.md).
+
+```bash
+set -euo pipefail
+umask 022
+git clone https://github.com/ristik/bft-core.git "$SRC/pkg"
+git -C "$SRC/pkg" checkout --detach "$GUIDE_COMMIT"
+cd "$SRC/pkg"
+for pair in bft:bft-core ureth:ureth aggregator-go:aggregator-go; do
+  name=${pair%%:*}
+  pin=$(jq -er --arg name "$name" '.[$name]' deploy/testnet/pins.json)
+  git clone "https://github.com/ristik/${pair#*:}.git" "$SRC/$name"
+  git -C "$SRC/$name" checkout --detach "$pin"
+done
+BFT="$SRC/bft"
+URETH="$SRC/ureth"
+AGG="$SRC/aggregator-go"
 ```
+
+On Debian 12 run the launch build directly. On a newer host use the Debian 12 builder below instead of the direct image build, after the pre-pass supplies `PIN`. Keep Go, Forge and Cast on the host. Mount the dedicated source directory at the same path inside the container.
+
+```bash
+docker build -t testnet-builder -f deploy/testnet/Dockerfile.builder deploy/testnet
+docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$SRC:$SRC" \
+  -w "$SRC/pkg" testnet-builder bash -eo pipefail -c '
+    for dir in "$PWD" "$1" "$2" "$3"; do git config --global --add safe.directory "$dir"; done
+    python3 deploy/testnet/build-images.py --bft-source "$1" --ureth-source "$2" \
+      --aggregator-go-source "$3" --checkpoint-voting-generation "$4"
+  ' bash "$BFT" "$URETH" "$AGG" "$PIN"
+sudo chown -R "$USER" "$SRC"
+```
+
+Run the launch CPU check on the host. Retain the output and `deploy/testnet/artifacts/images.json` for review.
 
 ## 4. Generate a fresh generation and start it
-```sh
-cd /srv/src/pkg; umask 077; G=/srv/testnet/tn-$(date -u +%Y%m%d)   # tn-<lowercase>, must not exist
-sudo env PATH="$PATH" python3 deploy/testnet/generate.py --out $G --validators 4 --chain-id 31337 \
-  --ubft /srv/src/bft-pinned/build/ubft --b1genesis /srv/src/bft-pinned/build/b1genesis --captcha-sitekey SITE_KEY --captcha-secret-file /srv/secrets/hcaptcha-secret
-sudo chown -R 10001:10001 $G && cd $G && docker compose config --quiet
-SERVICES=$(docker compose config --services | sed '/^authority/d')   # authorities are already running
-docker compose up -d $SERVICES && docker compose ps
-```
-The roots and shard nodes serve the Q3/handoff operator endpoints, which accept only the configured operator sources (`--operator-allowed-sources`, default **loopback only**: 127.0.0.0/8 and ::1; the generated testnet leaves it at the default, see `docs/operations/root-rpc-exposure.md`), and their operator listeners **bind to the `--rpc-bind` loopback address, 127.0.0.1 by default** (8002 root, 9101 shard; the examples below and the wrapper use that default, the wrapper and the metrics relay read the value from the generated Compose file): nothing on the shared Docker network can reach them, including their unguarded write endpoints. Each validator entity's root and shard node share one network namespace, owned by a small holder container `pod<i>` (it carries the DNS names `root<i>` and `shard<i>`; a `metrics<i>` relay in it serves only `/root/metrics` and `/shard/metrics` to Prometheus). Reach the operator endpoints with `docker compose exec root<i>` / `shard<i>` (either one: both see the same loopback), as the examples below do. **Lifecycle:** never restart `pod<i>` alone (the containers in its namespace would be left with a dead one): `docker compose up -d --force-recreate pod<i> root<i> shard<i> metrics<i>`. Recreating only `root<i>` (the install restart) or restarting only `shard<i>` is safe, and the install override of `handoff.py install-override` replaces only the root's entrypoint, so the recreated root stays in the entity's namespace. **After a host reboot or a Docker daemon restart** a container that joins another's namespace can fail to start before its holder is up: recover with the same `--force-recreate pod<i> root<i> shard<i> metrics<i>` (never the authorities), and include it in the rehearsal checks beside the root recreation. The holder runs under `init: true`, so stopping it does not wait out the grace period. Authorities stay outside (unix sockets) and are never recreated.
-The generator makes fresh root/shard/authority keys per validator, the trust base, a B1 genesis (registry layout 3 from one `b1-profile`, checked by `b1genesis --verify`) that funds
-**only** a new random faucet account (the signer's alone) and a new random funder account (`funder-secrets/`, the tools' transfers), Engine JWTs and `manifest.json`. Success: it prints the
-block-zero hash, the manifest and `Authorities are live and enrolled. Do NOT restart them.`; `docker compose ps`
-shows nothing restarting. On failure: `docker compose down`, delete the directory, retry under a new name.
-Configure nginx from [nginx.conf.example](../../../deploy/testnet/nginx.conf.example) and
-[faucet/nginx.conf.example](../../../deploy/testnet/faucet/nginx.conf.example) (real names, TLS, `nginx -t`, reload).
-Set the RPC example's chain ID from the generation manifest, or use the routes generated by `public_routes.py`.
-**No container step of this guide has yet run on a live server** ([evidence](../../../deploy/testnet/evidence/README.md)).
+
+Follow the [launch sequence](../../../deploy/testnet/LAUNCH.md) for the public network. Keep the signing authorities live. The guarded public startup leaves the faucet signer stopped until the preview checks.
+
+The roots and shard nodes serve the operator endpoints, which accept only the configured operator sources (`--operator-allowed-sources`, default **loopback only**: 127.0.0.0/8 and ::1; the generated testnet leaves it at the default, see `docs/operations/root-rpc-exposure.md`), and their operator listeners **bind to the `--rpc-bind` loopback address, 127.0.0.1 by default** (8002 root, 9101 shard; the examples below and the wrapper use that default, the wrapper and the metrics relay read the value from the generated Compose file): nothing on the shared Docker network can reach them, including their unguarded write endpoints. Each validator entity's root and shard node share one network namespace, owned by a small holder container `pod<i>` (it carries the DNS names `root<i>` and `shard<i>`; a `metrics<i>` relay in it serves only `/root/metrics` and `/shard/metrics` to Prometheus). Reach the operator endpoints with `docker compose exec root<i>` / `shard<i>` (either one: both see the same loopback), as the examples below do. **Lifecycle:** never restart `pod<i>` alone (the containers in its namespace would be left with a dead one): `docker compose up -d --force-recreate pod<i> root<i> shard<i> metrics<i>`. Recreating only `root<i>` (the install restart) or restarting only `shard<i>` is safe, and the install override of `handoff.py install-override` replaces only the root's entrypoint, so the recreated root stays in the entity's namespace. **After a host reboot or a Docker daemon restart** a container that joins another's namespace can fail to start before its holder is up: recover with the same `--force-recreate pod<i> root<i> shard<i> metrics<i>` (never the authorities), and include it in the rehearsal checks beside the root recreation. The holder runs under `init: true`, so stopping it does not wait out the grace period. Authorities stay outside (unix sockets) and are never recreated.
+Check the generation's chain ID, genesis hash and service status. If setup fails, preserve the logs and check for live authorities before starting over with fresh paths and keys. Use the nginx routes from `public_routes.py`.
 
 **Root round timeout.** All profiles start at **3 s**. Use the same pinned build on all roots.
 The timer is local to the binary. It is absent from signed genesis and has no operator override. Keep existing
@@ -129,7 +115,7 @@ passed over and the count of failures starts again.
 
 All roots decide this from the same agreed record, and it carries over to the next epoch for members with the same IDs and keys. The
 root logs `EVM round N: validator X is passed over, Y leads`. In the validator summary, turns passed over count as turns without
-success at once if the validator's root votes are missing, so a dead validator is replaced as soon as if it had lost them all. If it
+success at once if the validator's root votes are missing. If it
 votes, they count only when its next trial has failed too. The next success deletes them.
 
 **Measured range.** In private four- and sixteen-root trials with 1,500 warm rounds per case, the 3 s timer
@@ -141,18 +127,17 @@ tested operating range on one host. Multi-host validation is pending.
 
 **EVM block interval.** The public testnet uses a 1 s target, a 1 s certified minimum and a 5 s shard T2. The generation's `manifest.json` records these values under `evm_block`. [Public network identity](TESTER.md#public-testnet-current-generation)
 
-The generator's default target is 10 s. `--block-interval-ms` sets the target used by each shard node's `--target-block-interval`.
+The default outside governed genesis is 10 s. Governed profile 1 defaults to 1 s. `--block-interval-ms` sets the target used by each shard node's `--target-block-interval`.
 Target pacing is best effort and per node. The leader waits until the interval has passed since its previous block, and a follower gives it that much longer.
 The certified minimum is enforced separately by shard signers using their first local verification of the execution parent. The shard conf's T2 must cover
 both waits (a 10 s target gives 20 s:
 `shard-node run` refuses an interval its T2 cannot cover, and `shard-node doctor --target-block-interval` reports the same rule). A larger T2 also means a
 silent leader's round times out after 20 s instead of 5 s, and a transaction waits up to one interval plus a round trip for its block when it reaches
 every validator (the gateway and the faucet relay send to all). The genesis execution clients also gossip pending transactions among themselves: each
-trusts the others by `--trusted-peers` ([#1362](https://github.com/ristik/bft-core/issues/1362)), so a transaction sent to one genesis client reaches the
+trusts the others by `--trusted-peers`, so a transaction sent to one genesis client reaches the
 others' pools within a few seconds. A joiner's execution client has no such peers. A transaction sent only to it waits for that validator to lead, up to
 the committee size times the interval (measured 6 to 69 s at four validators), so give tools that take one `--eth-rpc` the comma-separated list of every
-validator. `--block-interval-ms 0` is the unpaced cadence of the CI lanes (one block per certification
-round trip, about 2 s, T2 5 s).
+validator. The governed test profile uses the one-second target.
 
 Two thresholds move with the interval. **Peer fetch:** a shard node that has received no certificate for `--uc-relay-after` (1 s) asks two shard peers
 for theirs; with an interval the wait is `--uc-relay-after` plus the interval, so the node does not poll its peers through every expected paced gap. The
@@ -167,7 +152,9 @@ is a larger `--inactivity-timeout` on the shard nodes.
 ## 5. Verify before opening to the public
 **The gateway refuses a request that did not come through the trusted proxy:** a direct `eth_*` call to `127.0.0.1:8545` answers `400 {"error": "invalid proxy address"}` (`/healthz` is exempt), and so does `tester-check.py` (exit 2). Until nginx is in front, send the header the proxy would set: `-H 'X-Forwarded-For: 203.0.113.9'`; `observe.py` and `loadgen.py` do.
 ```sh
-curl -fsS http://127.0.0.1:8545/healthz; curl -fsS http://127.0.0.1:8088/healthz   # {"head":...}; budget/balance
+curl -fsS "http://127.0.0.1:$((8545 + OFFSET))/healthz"
+# Check faucet health after enabling the signer in the preview.
+curl -fsS "http://127.0.0.1:$((8088 + OFFSET))/healthz"
 docker compose exec -T rpc python3 - <<'EOF'   # every node must print True (chain ID and block zero match)
 import json, urllib.request as u
 m = json.load(open('/network/network.json'))
@@ -176,20 +163,20 @@ for url in m['validator_rpc_urls']:
         'params': p}).encode(), {'Content-Type': 'application/json'}), timeout=5))['result']
     print(url, int(c('eth_chainId', []), 16) == m['chain_id'] and c('eth_getBlockByNumber', ['0x0', False])['hash'] == m['genesis_hash'])
 EOF
-for i in 1 2 3 4; do docker compose exec -T shard$i ubft shard-node certified-parent --url http://127.0.0.1:9101; done
+for i in $(seq 1 "$N"); do docker compose exec -T shard$i ubft shard-node certified-parent --url http://127.0.0.1:9101; done
 ```
 `certified-parent` prints the certified tip hash (height and root round on stderr); repeat after a minute: heights
 must rise on every shard, and `docker compose logs shard1 | grep 'certificate admitted'` keeps growing.
-Then, from a fresh browser wallet on the manifest's chain ID and `https://rpc.<domain>/`, claim at
-`https://<faucet-host>/` (200 with a tx hash) and send a native transfer. Check both:
-```sh
-curl -s https://rpc.DOMAIN/ -H 'Content-Type: application/json' \
-  -d '{"jsonrpc":"2.0","id":1,"method":"eth_getTransactionReceipt","params":["0xTXHASH"]}' | jq .result.status   # "0x1"
+On the isolated preview, use the manifest's scoped RPC and the faucet at `$ORIGIN/faucet/`. Send a transfer with a fresh test account. Check its receipt and then a certified shard height at or above the receipt block.
+
+```bash
+curl -fsS --resolve "$RESOLVE" "$ORIGIN/rpc/$CHAIN" -H 'Content-Type: application/json' \
+  -d "$(jq -nc --arg tx "$TX_HASH" '{jsonrpc:"2.0",id:1,method:"eth_getTransactionReceipt",params:[$tx]}')" |
+  jq -e '.result | select(.status == "0x1") | {blockNumber,blockHash}'
 ```
-and a certified shard height at or above the receipt's `blockNumber` (a receipt alone is not certification).
+
 The gateway allows basic `eth_*` reads, call/estimate and `eth_sendRawTransaction` only (no `eth_feeHistory`, no
-batches, 16 KiB bodies except raw transactions, `eth_call` and `eth_estimateGas` up to 4.5 MiB, 10 req/s per IP), and the aggregator on `/aggregator` and
-`/api/v1/trustbases` (its own 10 req/s per IP). Open nginx routing last (`nginx.conf.example` routes all three paths).
+batches, 16 KiB bodies except raw transactions, `eth_call` and `eth_estimateGas` up to 4.5 MiB, 20 req/s per address and 400 overall). Expensive reads also have a 4 per address and 40 overall limit. The aggregator and trust history share a separate budget of 20 per address and 200 overall. Use the generated routes.
 
 ### Host wrapper for networks without a validator registry
 
@@ -207,13 +194,11 @@ if it is outside the generation's usual paths.
 
 ## 5a. Governed proof of stake
 
-The tools for regen12 are in commit `d8c5ea3435a22878b534916159ff6284beb5c811`.
-
 For a fresh governed generation follow the [VR package instructions](../../../deploy/testnet/README.md#vr-proof-of-stake-package).
 Use `--vr-pos --utb --governed-genesis` with the selected quality profile,
 the contracts checkout at the `vr-contracts` pin and its independent measurement.
 For a public generation pass `--public-project-name --governor-signers "$ADDRESSES" --governor-threshold 3`.
-Use the same address file for the pre-pass and final ceremony. It contains five
+Use the same `signers.txt` from [Foundation initialization](../../../deploy/testnet/LAUNCH.md) for the pre-pass and final ceremony. It contains five
 distinct nonzero Foundation addresses, one per line or comma-separated. Keep
 the signing keys with their holders. The reviewed contract requires three
 approvals. Check `manifest.json` under `pos` and compare the five addresses with
@@ -308,7 +293,7 @@ docker compose exec -T root1 ubft validator last-signed-uc \
   --epoch "$E" --block-hash "$BLOCK_HASH"
 ```
 
-### 14. Abort and exact recovery
+### Abort and exact recovery
 
 An ordered election handoff cannot be aborted. If the successor fails to
 acknowledge it, the roots can recover to the exact committee retained in the
@@ -364,10 +349,20 @@ Reward credits belong to the payee. Use `ubft pos-relayer tx reward` with
 the execution RPC, the pool deployment pins and the sender's key file.
 See the [reward pool instructions](../../../deploy/testnet/README.md#reward-pool-pos-profile)
 for funding, permissionless settlement and claims. The governed raise
-rehearsal checks two partial claims and refuses premature withdrawal.
+rehearsal checks three consecutive intervals, a full claim, refusal of the same claim and premature withdrawal.
 
 ## 6. Routine operations
-In a new shell, first: `G=/srv/testnet/tn-…; cd $G && SERVICES=$(docker compose config --services | sed '/^authority/d')`.
+Set `G` to the generation directory. Run Compose checks from that directory and package tools from the package checkout. Use the generation's actual ports.
+
+**Vote recording.** Each generated root records votes in its persistent journal. Budget 1 GiB encoded per root by default, about 2.8 GiB on disk at the measured ratio. Check `UnicityRootEvidenceShortSpan` and the root's `voteCoverage`. If recording is disabled, preserve the journal, fix the storage fault and restart only that root on the original store. Verify that recording resumed. See [disk sizing](../validator-handbook.md#disk-space-for-long-epochs).
+
+```bash
+docker compose exec -T root1 python3 -c '
+import urllib.request as u
+req = u.Request("http://127.0.0.1:8002/api/v1/q3/status", b"{}", {"Content-Type": "application/json"})
+print(u.urlopen(req, timeout=5).read().decode())
+' | jq -e .voteCoverage
+```
 
 **Restart one validator (authority stays live).** Success: the shard logs `execution journal restored`, then new
 `certificate admitted` lines, and the other shards never stop advancing.
@@ -392,41 +387,10 @@ Check section 5, resume snapshots with the original release, then enable the sig
 `sudo python3 deploy/testnet/compose_guard.py --public --require-root "$G" -- up -d --no-deps signer`.
 Check the faucet before opening ingress. For a private project omit `--public`.
 
-**For networks without a validator registry**, see the native procedures for coupled rotation,
-operator Abort and archive restore of a single validator. See rotation [H6 §1](../h6/scenarios.md#1-coupled-key-rotation-joiners-stalled-successors-and-supersession-h3)
-and [H3](../h3-evm-assignment-runbook.md), Abort [H6 §6](../h6/scenarios.md#6-abort-before-and-after-h)
-and [root-handoff-abort.md](../root-handoff-abort.md), restore [M2 §3](../m2-runbook.md#3-replace-a-validator-after-complete-disk-loss); H6 is validated on macOS x86_64 only.
-
-**Turnover policy (PoS election profile).** Normal handoffs should replace only a small subset of validators.
-The election measures normalized L1 weight distance `D = Σ|newWeight/newTotal − oldWeight/oldTotal|`;
-`D/2` is total variation, and replacing k of n unit-weight members with new identities gives `D = 2k/n`.
-The production default `D <= 1/4` is a conservative safety recommendation, not a fixed protocol rule;
-the testnet PoS profile uses `D <= 1/2`. The configured distance gate and other continuity checks remain enforced;
-no additional headcount-turnover gate is introduced. Emergency supersession to the exact authorized recovery
-committee K exists in PoA and PoS and must be rehearsed on testnet; it is not routine turnover.
+**Turnover policy.** A regular election limits arrivals and departures to a quarter of the smaller committee. Voting weight and continuity limits also apply. See [seats and elections](../validator-handbook.md#seats-and-elections).
 
 ## 7. Reset to a fresh genesis (destroys all assets)
-Stop nginx routing; take a backup for evidence if wanted. This deletes the old generation, keys and balances.
-```sh
-sudo env PATH="$PATH" python3 /srv/src/pkg/deploy/testnet/reset.py --old $G --lose-all-assets -- --out /srv/testnet/tn-NEWNAME \
-  --validators 4 --chain-id 31337 --ubft /srv/src/bft-pinned/build/ubft --b1genesis /srv/src/bft-pinned/build/b1genesis \
-  --keygen /srv/src/pkg/build/tn-keygen --captcha-sitekey SITE_KEY --captcha-secret-file /srv/secrets/hcaptcha-secret
-```
-Success: `Old balances, transactions and keys destroyed. ...`. Start and verify as in sections 4–5; require a new
-block-zero hash and faucet address. Compare `/api/network` with the new manifest
-and check that the wallet RPC URL names the new chain. The old pin must get 409
-before the captcha check. Use the actual retired chain ID and hash.
-
-```sh
-curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:8088/api/claim \
-  -d "$(jq -c '{address:"0x0000000000000000000000000000000000000001",chain_id,genesis_hash}' "$G.retired-manifest.json")"
-```
-
-Run `python3 -m unittest test_gateway` in `deploy/testnet/faucet` for the local
-checks. They use a test captcha and simulated RPC and signer responses. On the
-running generation check `/healthz` for the balance and remaining claims. An
-empty faucet returns 503. Refill from the separate funding account, wait for
-confirmation and check for 200 before announcing the reset.
+For a public reset, use the [launch sequence](../../../deploy/testnet/LAUNCH.md). Save the old signed history, keep the old authorities live through the switch and retire them only after their duties end. Verify the new chain ID, block-zero hash, faucet address and scoped RPC. Use fresh keys and a new volume. Old balances and contracts do not carry over.
 
 ## 8. Troubleshooting
 | Symptom / log line | Cause and fix |
@@ -440,18 +404,18 @@ confirmation and check for 200 before announcing the reset.
 | `keep ALL authorities live and ALL other services stopped` | backup/restore precondition: `docker compose stop` the listed non-authority services. |
 | `authority lifetime/state advanced since backup` | The network signed after the backup; this archive cannot be restored. Resume `$G`, or reset. |
 | faucet `/healthz` 503 `Check RPC, identity, backend, balance and daily budget` | `docker compose logs --tail=100 signer faucet relay`; refill or wait out the 24 h budget ([faucet README](../../../deploy/testnet/faucet/README.md)). |
-| Every public client gets 429 `rate limit` | nginx is not the trusted proxy peer (172.30.88.1 faucet, 172.30.89.1 rpc), so all clients share one bucket: fix the peer. |
-| `Pool overlaps with other one on this address space` | 172.30.88/89.0/24 in use: free them (the subnets are fixed in generate.py). |
-| Handoff or archive-restore refusals | See the [H6 table](../h6/evidence.md#refusals-stop-at-the-first-unexplained-one). |
+| Every public client gets 429 `rate limit` | Compare the trusted proxy addresses with the generation's faucet and edge networks. Check that nginx overwrites `X-Forwarded-For`. |
+| `Pool overlaps with other one on this address space` | Choose unused subnets and repeat the network pool check. |
+| Handoff or archive-restore refusals | Preserve the stores and compare the installed epochs and signed history against the verified release. |
 | `400 invalid proxy address` from the gateway, `tester-check.py` exit 2 | The request did not come from the trusted proxy; see the note at the start of §5. |
 | `FileNotFoundError: ... 'go'` although the images were built in a container | The host needs `go` too (`generate.py` runs `go version -m`): install the Go 1.27.4 tarball and link it into `/usr/local/bin`. |
 | `observe.py` alerts every minute `signer has no container` and `the faucet /healthz answered 503` | The rehearsal never starts the faucet signer (no hCaptcha key); start `observe.py` with `--no-faucet` for a package without it. |
 
-### 8a. A shard's request is lost at every root, or certification does not progress (bft-core#976)
+### 8a. A shard's request is lost at every root, or certification does not progress
 
 Nothing at the roots replays a shard request after every root that held it (the per-validator buffer, the retained aggregated request, the leader's buffer: all in memory) has restarted or been replaced, and nothing detects the loss. What recovers the shard, when the **premises** hold, is the roots' own T2 timer, which does not depend on a request: a repeat of the shard's last input record is certified from `u + floor(T2 / (block rate / 2)) + 1` root rounds after the shard's last certificate `u`, and the shard then builds and sends a **new** request. The original signed request is not delivered: a repeat supersedes its authorization. The shard's unchanged re-send (on a duplicate of the certificate it holds, for example after the 30 s inactivity handshake) is a second path (T2 is 20 s on a package paced to 10 s blocks, 5 s unpaced: see §4) with its own limits: at most 10 re-sends, at least 5 s apart, to the same two ingress roots; 30 s is an inactivity threshold polled every 5 s, not a delivery deadline.
 
-**Premises:** a responsive root quorum, a live shard leader and shard quorum, a working executor and subscription, and reachable ingress roots. No finite bound holds when they do not (the default root timeout is 3 s and several turns can be missed, quorum loss halts advancement, a pending change or configuration switch suppresses T2 proposals, and the first proposal of a recovery run carries no repeat). Account for the recovery as `time to an eligible repeat proposal + its commit + shard delivery, application and fresh-request acceptance (R) + the fresh request's certification`; R was measured on the package at about 1 s only on successful cycles, and #886 records cycles with a paused next shard leader where no fresh request came.
+**Premises:** a responsive root quorum, a live shard leader and shard quorum, a working executor and subscription, and reachable ingress roots. No finite bound holds when they do not (the default root timeout is 3 s and several turns can be missed, quorum loss halts advancement, a pending change or configuration switch suppresses T2 proposals, and the first proposal of a recovery run carries no repeat). Account for the recovery as `time to an eligible repeat proposal + its commit + shard delivery, application and fresh-request acceptance (R) + the fresh request's certification`; R was measured on the package at about 1 s only on successful cycles, and a paused next shard leader can prevent a fresh request.
 
 **What the shard reports** (in memory, reset by a restart; thresholds are operational, not a T2 deadline; set `PendingWarnAfter` negative to silence the warning):
 - `shardnode.request.outstanding_age` (s): time since the first submission of the pending request on the certificate the shard still holds; zero when none is pending. A re-send does not restart it; a certificate that advances the round, or a repeat, retires it.
@@ -462,12 +426,12 @@ Nothing at the roots replays a shard request after every root that held it (the 
 A rising `no_progress_age` with repeats is a shard that is rebuilding without being certified: check the roots' quorum and the shard leader first, not the request.
 
 ## 9. Rehearsal evidence to record
-- Operator name, date, this guide's commit, host specs, Docker/Compose versions, `images.json`, `manifest.json`.
-- Every command with its output and exit code; UTC timestamps; `docker compose ps` before/after each operation.
+- Date, package revision, host specifications, Docker and Compose versions, `images.json` and `manifest.json`.
+- Record UTC times, exit codes, service status and redacted output. Keep private configuration out of the report.
 - Section 5: identity check, certified heights twice, claim and transfer hashes, receipt, certified height.
 - Section 6: restart log lines and authority status before/after, backup SHA-256, then section 5 after restore.
 - Section 7: old/new block-zero hashes and faucet addresses, old pin 409, then section 5 on the new generation.
 - 24 h observation: certified heights, restarts, disk/RAM each minute; any stall, its duration and recovery.
-- Rotation, Abort and single-validator restore as **not supported here** unless done via the H6 lanes.
+- Record the result of the governed rotation, recovery and restore checks separately.
 - Every documentation defect: where you were stuck, what you guessed, what worked. Publish only public output:
   never keystores, `aggregator/keys.json`, credentials, `docker inspect` output or private state.

@@ -16,15 +16,16 @@ Compare these values with the authenticated announcement. Follow the [release ch
 | Trust-base genesis EntryID | `{{PIN}}` |
 | RPC | `{{RPC}}` |
 | Validator image ID | `{{IMAGE_ID}}` |
+| Node revision | `{{HANDOFF_REVISION}}` |
 
 ## Testers
 
 Open the [wallet]({{ORIGIN}}/demo/) in Firefox or Chromium. Get test UCT from the [faucet]({{ORIGIN}}/faucet/). Review the fee budget before a return. The [validator registry]({{ORIGIN}}/demo/pos.html) shows stake, votes and election results. See the [upgrade instructions](UPGRADE.md#developers) for existing applications.
 
-Only SDK 4.0.0 can verify this network’s stake-weighted proofs and signed committee history. SDK 3.0.1 counts signatures and cannot verify these proofs.
+Proof verification needs the stake-weighted checks and signed committee history in SDK 4.0.0. SDK 3.0.1 counts signatures and cannot verify these proofs.
 
 SDK 4.0.0 is pending. Use the pinned release candidate `4.0.0-rc.4152485` or the browser demo.
 
 ## Validator operators
 
-Keep serving the old network until the operator confirms your duties have ended. Follow the [validator upgrade guide](UPGRADE.md#validator-operators) with a new volume and identity. Verify the checkpoint selected from the [catalog]({{RELEASE}}/checkpoints/index.json) against the genesis EntryID. The default bond is 100 test UCT. Allow another 1 UCT for gas. Joining requires an election.
+If you serve the old network, keep it running until your duties end. Follow the [install and join guide](UPGRADE.md#validator-operators) with a new volume and identity. Verify the checkpoint selected from the [catalog]({{RELEASE}}/checkpoints/index.json) against the genesis EntryID. The default bond is 100 test UCT. Allow another 1 UCT for gas. Joining requires an election.
