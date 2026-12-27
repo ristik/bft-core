@@ -4,7 +4,7 @@ The operator announces the launch date, the release URL and the SHA-256 digests 
 
 ## Release values
 
-Use the authenticated announcement for `RELEASE`, `RELEASE_DIGEST` and `BUNDLE_DIGEST`. The two inventories cover different files. In an empty directory, run the following in Bash. For the last command use the path to your copy of [the endpoint checker](../../../deploy/testnet/tester-check.py) as `CHECKER`. Stop if a check fails.
+Use the authenticated announcement for `RELEASE`, `RELEASE_DIGEST` and `BUNDLE_DIGEST`. The two inventories cover different files. In an empty directory, use Bash, curl, jq and GNU coreutils. Stop if a check fails.
 
 ```bash
 set -euo pipefail
@@ -32,7 +32,14 @@ test "$PIN" = "$(cat utb-genesis.id)"
 jq -e --argjson chain "$CHAIN_ID" --arg hash "$GENESIS_HASH" --arg pin "$PIN" --arg digest "$RELEASE_DIGEST" \
   '.format == "unicity.validator-container.v1" and .platform == "linux/amd64" and .chainId == $chain and .genesisHash == $hash and .utbGenesisId == $pin and .sourceReleaseSha256 == $digest' validator.json
 test "$RPC" = "${RELEASE%/release}/rpc/$CHAIN_ID"
-python3 "$CHECKER" --rpc "$RPC" --chain-id "$CHAIN_ID" --genesis-hash "$GENESIS_HASH"
+rpc_result() {
+  curl -fsS --max-time 10 -H 'Content-Type: application/json' --data \
+    "$(jq -nc --arg method "$1" --argjson params "$2" '{jsonrpc:"2.0",id:1,method:$method,params:$params}')" "$RPC" |
+    jq -er 'select(.id == 1 and .error == null) | .result'
+}
+test "$(rpc_result eth_chainId '[]')" = "$(printf '0x%x' "$CHAIN_ID")"
+test "$(rpc_result net_version '[]')" = "$CHAIN_ID"
+test "$(rpc_result eth_getBlockByNumber '["0x0",false]' | jq -er .hash)" = "$GENESIS_HASH"
 ```
 
 The checked manifest gives the root network ID, election intervals and contract addresses. Read the bridge and issuer digests from `release.sums`. Check the bridge release and starting seed before use.

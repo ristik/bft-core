@@ -38,7 +38,9 @@ cp bundle.sums validator/SHA256SUMS
 IMAGE=$(python3 validator/load.py "$PWD/validator" "$BUNDLE_DIGEST")
 ```
 
-### 2. Stop the old network
+### 2. Stop your old validator
+
+Skip this step if you have no old validator.
 
 1. Confirm that the operator has ended duties on the old network. Until then, keep serving.
 2. List what is running and what it mounts. Check every host. If a path or volume is unclear, stop here.
@@ -70,7 +72,10 @@ If your validator is in the new genesis, follow the operator's genesis instructi
 
    ```bash
    VOLUME="unicity-validator-$CHAIN_ID"
-   docker volume inspect "$VOLUME"  # expect no such volume
+   if docker volume inspect "$VOLUME" >/dev/null 2>&1; then
+     echo "Volume already exists: $VOLUME" >&2
+     exit 1
+   fi
    ```
 
 2. Create it and initialize once. Use this volume in all the commands below.
@@ -121,14 +126,24 @@ From now on:
    read_block() {
      curl -fsS -H 'Content-Type: application/json' --data \
        "$(jq -nc --arg tag "$2" '{jsonrpc:"2.0",id:1,method:"eth_getBlockByNumber",params:[$tag,false]}')" "$1" |
-       jq -e '.result | select(.number and .hash)'
+       jq -e '.result | select((.number | test("^0x[0-9a-fA-F]+$")) and .hash)'
    }
    LOCAL=$(read_block http://localhost:18552 finalized)
    REMOTE=$(read_block "$RPC" "$(jq -r .number <<<"$LOCAL")")
    jq -en --argjson a "$LOCAL" --argjson b "$REMOTE" '$a.number == $b.number and $a.hash == $b.hash'
    ```
 
-3. Repeat after a minute. The block number must have grown. Stop if a check fails or the blocks differ.
+3. Save the first height and repeat after a minute. Both hashes must match at the new height.
+
+   ```bash
+   FIRST=$(jq -er .number <<<"$LOCAL")
+   sleep 60
+   LOCAL=$(read_block http://localhost:18552 finalized)
+   REMOTE=$(read_block "$RPC" "$(jq -er .number <<<"$LOCAL")")
+   jq -en --argjson a "$LOCAL" --argjson b "$REMOTE" '$a.number == $b.number and $a.hash == $b.hash'
+   SECOND=$(jq -er .number <<<"$LOCAL")
+   test "$(( SECOND ))" -gt "$(( FIRST ))"
+   ```
 
 ### 5. Fund and join
 
