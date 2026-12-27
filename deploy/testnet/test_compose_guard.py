@@ -550,6 +550,12 @@ class ResetValidatesBeforeTeardown(unittest.TestCase):
             self.assertEqual(argv[:5], ['compose', '-p', 'tn-old', '-f', str((old / 'compose.yaml').resolve()), ], argv)
             self.assertEqual(argv[5:], ['down'], argv)   # the teardown keeps reset.py's own command, in the verified project
             self.assertTrue(old.exists(), 'a failed teardown leaves the generation')
+            overlay = old / 'snapshot-replica/compose.json'
+            overlay.parent.mkdir()
+            overlay.write_text('{"services": {}}')
+            spy.unlink()
+            self.reset(d, old, pathlib.Path(d) / 'tn-new')
+            self.assertEqual(spy.read_text().split()[5:], ['-f', str(overlay.resolve()), 'down'], 'the snapshot services stop with their generation')
 
 
 class TheGuardItself(unittest.TestCase):

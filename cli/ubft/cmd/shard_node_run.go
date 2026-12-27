@@ -356,6 +356,7 @@ type shardNodeRunFlags struct {
 	ArchiveStore         string
 	ArchiveReplicas      []string
 	ArchivePublicReads   bool // serve archive reads to non-validators under a separate budget
+	SnapshotSource       bool // serve installed activations and signed history to a local publisher
 	UCRelayAfter         time.Duration
 	BlockInterval        time.Duration // best-effort minimum interval between blocks (bft-core#1167); 0 = one per certification round trip
 	FollowSources        []string      // non-root bootstrap peers; set, roots are refused while this node is not active
@@ -514,6 +515,8 @@ protocol and docs/engine-api-adapter-plan.md for how this command's pieces fit t
 		"require a positive certified block interval and support for its v1 signing policy")
 	cmd.Flags().BoolVar(&flags.ArchivePublicReads, "archive-public-reads", false,
 		"serve archive reads (never writes) to peers that are not validators, such as root-free followers, under a separate bounded budget")
+	cmd.Flags().BoolVar(&flags.SnapshotSource, "snapshot-source", false,
+		"serve the full-history follower's signed UTB and installed Q3 activations on its loopback operator RPC for seed publish")
 	cmd.Flags().StringSliceVar(&flags.FollowSources, "follow-source", nil,
 		"libp2p multiaddress of a non-root peer (shard validator or archive replica) to bootstrap from while this node is not an active validator; with it set, root connections are refused until activation")
 	cmd.Flags().StringSliceVar(&flags.ArchiveReplicas, "archive-replica", nil,
@@ -761,6 +764,14 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 	}
 	if flags.Q3Lane && !flags.TrustHistoryProfile2 {
 		return errors.New("--q3-lane requires --trust-history-profile-2")
+	}
+	if flags.SnapshotSource {
+		if flags.Restore || len(flags.FollowSources) == 0 || !flags.Q3Lane || flags.UTBGenesisFile == "" || !flags.ArchivePrune {
+			return errors.New("--snapshot-source requires a full-history follower with --follow-source, --q3-lane, --utb-genesis and --archive-prune")
+		}
+		if err := validatePairedActivationOrigin("http://" + flags.RPCServerAddress); err != nil {
+			return fmt.Errorf("--snapshot-source requires a loopback --rpc-server-address: %w", err)
+		}
 	}
 	if err := validateB1RunFlags(flags); err != nil {
 		return err
@@ -2383,9 +2394,23 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		g.Go(func() error { qualify(gctx); return nil })
 	}
 	var laneEndpoints []func(*http.ServeMux)
-	if node.Health().Snapshot().CertifiedBase {
+	certifiedBase := node.Health().Snapshot().CertifiedBase
+	if flags.SnapshotSource {
+		if certifiedBase || q3rt == nil || utbEntries == nil {
+			return errors.New("--snapshot-source requires full history and an installed Q3 runtime")
+		}
+		history := newUTBBundleServer("", utbEntries, flags.observe).Handler
+		laneEndpoints = append(laneEndpoints, func(mux *http.ServeMux) {
+			mux.Handle("GET /api/v1/utb/bundle", history)
+		})
+	}
+	if certifiedBase || flags.SnapshotSource {
 		laneEndpoints = append(laneEndpoints, func(mux *http.ServeMux) {
 			mux.HandleFunc("POST /api/v1/q3/bundle", installedCheckpointBundle(q3rt))
+		})
+	}
+	if certifiedBase {
+		laneEndpoints = append(laneEndpoints, func(mux *http.ServeMux) {
 			mux.HandleFunc("POST /api/v1/checkpoint-installed-trust", checkpointInstalledTrust(q3rt.ActiveEpoch, q3Trust.Verified().GetByEpoch))
 			mux.HandleFunc("POST /api/v1/q3/shard-conf", checkpointShardConfiguration(checkpointConf.Load, bindingSource.binding))
 			mux.HandleFunc("POST /api/v1/checkpoint-installed-conf", checkpointInstalledConfiguration(q3rt.ActiveEpoch,

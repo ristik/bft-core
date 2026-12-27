@@ -287,16 +287,18 @@ cleanup() {
   done
   # A background client can inherit ignored INT. Give it time to drain, then
   # recheck ownership of the same PIDs before each escalation.
+  # In an EXIT trap Bash can retain completed jobs in jobs -p. Only running
+  # and stopped jobs can still block wait.
   deadline=$((SECONDS + 20))
   for signal in TERM KILL; do
-    while [ -n "$(jobs -p)" ] && [ "$SECONDS" -lt "$deadline" ]; do sleep 0.1; done
+    while [ -n "$(jobs -pr; jobs -ps)" ] && [ "$SECONDS" -lt "$deadline" ]; do sleep 0.1; done
     for p in $rethPids; do
       if owned_pid "$p" 'reth.* node'; then lane_signal_pid "$p" "$signal" || true; fi
     done
     deadline=$((SECONDS + 5))
   done
-  while [ -n "$(jobs -p)" ] && [ "$SECONDS" -lt "$deadline" ]; do sleep 0.1; done
-  if [ -z "$(jobs -p)" ]; then
+  while [ -n "$(jobs -pr; jobs -ps)" ] && [ "$SECONDS" -lt "$deadline" ]; do sleep 0.1; done
+  if [ -z "$(jobs -pr; jobs -ps)" ]; then
     wait 2>/dev/null || true
   else
     echo "cleanup: child jobs still running after bounded shutdown" >&2

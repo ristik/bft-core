@@ -14,8 +14,6 @@ seconds (a catch-up burst, when sampling starts or later, is not the chain's rat
 It only reads: no key, no credential, no signing method. The faucet's budget and balance are in its /healthz body, kept as text in the sample for the operator to
 compare with the reserve; this tool does not interpret them. It measures the package where it runs, nothing about a host unless it runs on that host.
 """
-import compose_guard
-import generation_ports
 import argparse
 import collections
 import http.client
@@ -28,7 +26,6 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import handoff_ops   # noqa: E402
 
 CLIENT_IP = '203.0.113.200'   # documentation range (RFC 5737)
 
@@ -67,6 +64,9 @@ def catalog_health(directory, now, max_age):
 
 def collect(generation, transport, now=time.time, faucet=True, endpoints=None):
     """One sample of the running generation."""
+    import compose_guard
+    import generation_ports
+    import handoff_ops
     if endpoints is None:
         endpoints = generation_ports.resolve(generation, ('rpc', 'faucet') if faucet else ('rpc',))
     # the verified project, pinned with -p (compose_guard): a sampling tool must read the generation it was given, not the environment's project
@@ -230,19 +230,39 @@ class Watch:
             alerts.append(f'the gateway /healthz answered {sample["gateway"]["healthz"]}')
         if 'faucet' in sample and sample['faucet']['healthz'] != 200:
             alerts.append(f'the faucet /healthz answered {sample["faucet"]["healthz"]}')
-        catalog = sample.get('checkpoint_catalog')
-        if catalog:
-            if 'error' in catalog:
-                alerts.append(f'checkpoint catalog unavailable: {catalog["error"]}')
-            elif catalog['age_seconds'] > catalog['max_age_seconds']:
-                alerts.append(f'checkpoint catalog stale: {catalog["age_seconds"]} s since publication')
+        alerts.extend(catalog_alerts(sample.get('checkpoint_catalog')))
         return alerts
+
+
+def catalog_alerts(catalog):
+    if not catalog:
+        return []
+    if 'error' in catalog:
+        return [f'checkpoint catalog unavailable: {catalog["error"]}']
+    if catalog['age_seconds'] > catalog['max_age_seconds']:
+        return [f'checkpoint catalog stale: {catalog["age_seconds"]} s since publication']
+    return []
+
+
+def observe_catalog(directory, max_age, interval, samples):
+    """Run beside the publisher without Docker access or the generation's credentials."""
+    count = 0
+    while True:
+        status = catalog_health(directory, time.time(), max_age)
+        alerts = catalog_alerts(status)
+        for alert in alerts:
+            print(f'ALERT {alert}', flush=True)
+        count += 1
+        if samples is not None and count >= samples:
+            return int(bool(alerts))
+        time.sleep(interval)
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('generation', type=Path)
-    p.add_argument('--out', type=Path, required=True, help='directory for samples.jsonl and summary.json')
+    p.add_argument('generation', type=Path, nargs='?')
+    p.add_argument('--out', type=Path, help='directory for samples.jsonl and summary.json')
+    p.add_argument('--catalog-only', action='store_true', help='watch just the catalog indefinitely, logging alerts')
     p.add_argument('--interval', type=float, default=60)
     g = p.add_mutually_exclusive_group()
     g.add_argument('--duration', type=float, default=86400, help='seconds (default 24 h)')
@@ -261,6 +281,14 @@ def main():
     a = p.parse_args()
     if a.max_catalog_age <= 0:
         p.error('--max-catalog-age must be positive')
+    if a.catalog_only:
+        if not a.checkpoint_catalog or a.interval <= 0 or a.generation or a.out:
+            p.error('--catalog-only requires --checkpoint-catalog and a positive interval, without generation or --out')
+        raise SystemExit(observe_catalog(a.checkpoint_catalog, a.max_catalog_age, a.interval, a.samples))
+    if not a.generation or not a.out:
+        p.error('supply generation and --out for a generation observation')
+    import generation_ports
+    import handoff_ops
     try:
         endpoints = generation_ports.resolve(a.generation, ('rpc', 'faucet') if not a.no_faucet else ('rpc',))
     except RuntimeError as error:
