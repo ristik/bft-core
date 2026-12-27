@@ -121,8 +121,9 @@ def load_compose(generation):
 class DockerTransport:
     """HTTP POSTs to an entity's root operator endpoint from inside that entity's network namespace."""
 
-    def __init__(self, generation, project=None):
+    def __init__(self, generation, project=None, *, deadline=None):
         self.generation = Path(generation)
+        self.deadline = deadline
         self.overrides = overrides(self.generation)   # compose_guard adds these itself: an argv prefix is not a file list
         compose = load_compose(self.generation)
         self.project = project or compose['name']
@@ -158,7 +159,16 @@ class DockerTransport:
         return json.loads(payload)
 
     def post(self, i, path, body, timeout=10):
-        done = subprocess.run(self.command(i, path, timeout), input=body, capture_output=True, timeout=timeout + 30)
+        # A caller polling several roots can share one monotonic deadline across
+        # the container lookup and the request, rather than restart it per root.
+        holder_timeout = 10 if self.deadline is None else min(10, self.deadline - time.monotonic())
+        if holder_timeout <= 0:
+            raise HandoffError('root request deadline expired')
+        command = self.command(i, path, timeout, holder_timeout=holder_timeout)
+        process_timeout = timeout + 30 if self.deadline is None else min(timeout + 30, self.deadline - time.monotonic())
+        if process_timeout <= 0:
+            raise HandoffError('root request deadline expired')
+        done = subprocess.run(command, input=body, capture_output=True, timeout=process_timeout)
         if done.returncode != 0:
             raise HandoffError(f'entity {i}: the helper failed: {done.stderr.decode(errors="replace")[:500]}')
         status, _, payload = done.stdout.partition(b'\n')

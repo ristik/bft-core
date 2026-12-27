@@ -21,8 +21,10 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
+import handoff_ops
 from rehearse import Failure   # noqa: E402  (nb2/rehearse_nb2.py puts the package directory on sys.path first)
 from deploy_bridge import validators_network   # noqa: E402
 
@@ -110,8 +112,10 @@ class SdkClients:
 
     def sdk_epoch(self):
         # A signed entry may be available before the roots start certifying in its epoch.
+        transport = handoff_ops.DockerTransport(self.gen, deadline=time.monotonic() + 30)
+
         def agreed():
-            epochs = [self.root_epoch(i) for i in range(1, self.n + 1)]
+            epochs = [self.root_epoch(i, transport) for i in range(1, self.n + 1)]
             return epochs[0] if all(e == epochs[0] for e in epochs) else None
 
         epoch = self.wait('the original roots certify at one epoch', agreed, 30, every=1)
