@@ -30,7 +30,7 @@ const hex = (b) => HexConverter.encode(b);
 const idsOf = async (history) => Object.fromEntries(await Promise.all(history.entries.map(async (e) => [String(e.epoch), hex(await e.entryId())])));
 const readBytes = (p) => new Uint8Array(readFileSync(p));
 
-async function tokens(aggregator, session, input) {
+async function tokens(aggregator, session, input, stale) {
   const { StateTransitionClient } = await load('StateTransitionClient.js');
   const { CertificationData } = await load('api/CertificationData.js');
   const { Token } = await load('transaction/Token.js');
@@ -55,8 +55,9 @@ async function tokens(aggregator, session, input) {
   const certificates = new UnicityCertificateVerifier(
     new UnicitySealQuorumSignaturesVerificationRule(new Secp256k1SignatureVerifier(), new VerifiedSealCache(256)),
   );
-  const context = new VerificationContext(session.history, predicates, certificates,
+  const contextFor = history => new VerificationContext(history, predicates, certificates,
     new MintJustificationVerifierService(), new TokenIssuanceVerifierService(false));
+  const context = contextFor(session.history);
   async function certify(tx, data) {
     assert.equal((await client.submitCertificationRequest(data)).status, 'SUCCESS');
     const proof = await waitInclusionProof(client, session.history, predicates, certificates, tx);
@@ -69,7 +70,28 @@ async function tokens(aggregator, session, input) {
   }
   if (input !== 'mint') {
     await receive(HexConverter.decode(input));
-    return { reverified: true };
+    if (!stale) return { reverified: true };
+    // A fresh certificate from the successor must first fail on the genesis-only history.
+    const fresh = await tokens(aggregator, session, 'mint');
+    const token = await Token.fromCBOR(HexConverter.decode(fresh.token));
+    const { verifyWithUpdate } = await load('api/bft/verification/verifyWithUpdate.js');
+    const { findNoTrustBaseEntry } = await load('api/bft/verification/TrustBaseEntryResult.js');
+    const verify = () => token.verify(contextFor(stale));
+    const missing = findNoTrustBaseEntry(await verify());
+    assert.equal(Number(missing.epoch), fresh.mintEpoch);
+    assert.equal(missing.tipEpoch, stale.tip.epoch);
+    const calls = [];
+    const source = { getTrustBasePage(request, opts) {
+      calls.push(Number(request.fromEpoch));
+      return aggregator.getTrustBasePage(request, opts);
+    } };
+    assert.equal((await verifyWithUpdate(stale, [source], verify)).status, VerificationStatus.OK);
+    assert.equal(calls[0], Number(missing.tipEpoch) + 1);
+    assert.deepEqual(await idsOf(stale), await idsOf(session.history));
+    const fetched = calls.length;
+    assert.equal((await verifyWithUpdate(stale, [source], verify)).status, VerificationStatus.OK);
+    assert.equal(calls.length, fetched);
+    return { reverified: true, retry: { missing: Number(missing.epoch), calls, tip: Number(stale.tip.epoch) } };
   }
   const alice = SigningService.generate();
   const bob = SignaturePredicate.fromSigningService(SigningService.generate());
@@ -100,6 +122,11 @@ async function live(a, out) {
   if (session.networkId.id !== Number(a['network-id'])) throw new Error(`the genesis is of network ${session.networkId.id}, not ${a['network-id']}`);
   if (hex(await genesis.entryId()) !== a['genesis-pin'].toLowerCase().replace(/^0x/, '')) throw new Error('the shipped genesis is not the pinned EntryID');
   out.heldAtOpen = session.history.entries.length;
+  if (a.mode === 'offline') {
+    out.entryIds = await idsOf(session.history);
+    Object.assign(out, await tokens(null, session, a.token));
+    return;
+  }
   out.diagnostics = diagnostics.map((d) => d.code + (d.reason ? `:${d.reason}` : ''));
   const aggregator = new AggregatorClient(a['agg-url']);
   const { appended, flush } = await session.refresh([aggregator]);
@@ -111,7 +138,12 @@ async function live(a, out) {
   const stored = await store.read(session.key, LIMITS.maxBytes);
   const reloaded = await TrustBaseHistory.fromBundle(await TrustBaseBundle.decode(stored.bytes, LIMITS), await genesis.entryId());
   out.persisted = reloaded.entries.length === session.history.entries.length && hex(await reloaded.tip.entryId()) === hex(await session.tip.entryId());
-  if (a.token) Object.assign(out, await tokens(aggregator, session, a.token));
+  if (a.token) {
+    const stale = a.mode === 'cold' && a.token !== 'mint'
+      ? await TrustBaseHistory.fromBundle(await TrustBaseBundle.decode(genesisBundle, LIMITS), await genesis.entryId())
+      : null;
+    Object.assign(out, await tokens(aggregator, session, a.token, stale));
+  }
 }
 
 async function negatives(dir) {
