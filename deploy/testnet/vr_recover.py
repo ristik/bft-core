@@ -356,8 +356,9 @@ class Recovery:
                         mounts=[(validator / 'auth', '/home/authority:ro'),
                                 (validator / 'evm/keys.json', '/home/evm-node/keys.json:ro')])
 
-    def status(self, pod, home, auth):
-        done = self.cli(pod, home, 'validator', 'status', '--custody', self.deployment['custody'], '--json', mounts=[(auth, '/home/authority:ro')])
+    def status(self, pod, home, auth, *, sample='3s'):
+        done = self.cli(pod, home, 'validator', 'status', '--custody', self.deployment['custody'],
+                        '--sample', sample, '--json', mounts=[(auth, '/home/authority:ro')])
         return json.loads(done.stdout)
 
     # --- the stage ----------------------------------------------------------------------------------------------------------------

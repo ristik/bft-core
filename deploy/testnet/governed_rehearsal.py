@@ -295,7 +295,8 @@ def raise_stake(r):
     auth = vr_recover.authority_dir(r.gen, rec.compose, 1)
 
     def status(label):
-        report = rec.status(1, home, auth)
+        # A catch-up rate sample can take longer than the reservation itself.
+        report = rec.status(1, home, auth, sample='0s')
         (directory / f'status-{label}.json').write_text(json.dumps(report, indent=1) + '\n')
         return report
 
@@ -355,7 +356,7 @@ def raise_stake(r):
                 (directory / 'status-reserved.json').write_text(json.dumps(report, indent=1) + '\n')
             reserved.append(seat)
 
-    after = r.wait('the next election installs the raised stake', boundary, 3 * RAISE_CADENCE['ucSeconds'], every=5)
+    after = r.wait('the next election installs the raised stake', boundary, 3 * RAISE_CADENCE['ucSeconds'], every=1)
     r.expect(not early, 'no effective weight changed before the epoch boundary', str(early[:1]))
     r.expect(reserved and reserved[0]['weight'] == old_weight + 1,
              'validator status showed the reserved stake and weight while the old weight was still installed', str(reserved[:1]))
