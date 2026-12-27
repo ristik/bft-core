@@ -37,7 +37,7 @@ same production contract sources and the same ureth tree.
 
 ## Block-hash history in the SealRegistry
 
-The package pairs contracts `a74b54d68d3d119fc5a9aaa9414fb0714c620900`
+The package pairs contracts `edc51f19be6b8ccd86b2e3d69e67e90f559447af`
 with ureth `95eba8b6f0d3a1c7248ab8f68c62a6725a9a0616`. The governed
 SealRegistry is now
 `0x0907f0e1f8657d243b055053d2200fd3703cb450900f9cbffe15ab32b3653257`.
