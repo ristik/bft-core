@@ -567,7 +567,7 @@ def replay_rewards(rec, receipt, funding):
 
     class Chain:
         def raw(self, address, signature, *args):
-            data = r.cast_run('calldata', signature, *args)
+            data = r.cast_run('calldata', signature, *map(str, args))
             return rewards_check.words(r.ureth(1, 'eth_call', [{'to': address, 'data': data}, at]))
 
     args = SimpleNamespace(block=int(block, 16), cast=r.cast, pool=d['rewardPool'], custody=d['custody'],
