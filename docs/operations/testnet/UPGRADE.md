@@ -185,14 +185,18 @@ docker exec unicity-node handoff-ubft validator progress --execution http://127.
 jq --arg node "$EVM_NODE" '.epochs[] | {epoch, evm, missedByThisNode: .evm.byLeader[$node]}' progress.json
 ```
 
-The report counts missed turns. A missing entry alone does not establish that you led a block. Check the coverage and the node's logs.
+The report counts missed turns. To check a led block, look for a submitted certification request marked `leader: true` in the node log. Match its round to an accepted certificate and check the block hash. A missing entry in the report alone does not establish leadership.
+
+```bash
+docker logs --since 10m unicity-node 2>&1 | grep -E 'submitting block certification request|accepted certificate'
+```
 
 Check the payee's settled credit in wei. The amount can stay at zero until the pool settles an interval.
 
 ```bash
 POOL=$(jq -er .pos.rewardPool manifest.json)
 PAYEE=$(jq -er .payee status.json)
-docker exec unicity-node cast call "$POOL" 'credits(address)(uint256)' "$PAYEE" --block finalized --rpc-url "$RPC"
+docker exec unicity-node cast call "$POOL" 'credits(address)(uint256)' "$PAYEE" --block finalized --rpc-url http://127.0.0.1:18552
 ```
 
 For a planned node restart, keep the authority running and use the same volume. Check membership and a fresh signed certificate after the restart.
