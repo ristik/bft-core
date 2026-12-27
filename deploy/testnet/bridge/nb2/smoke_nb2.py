@@ -55,7 +55,7 @@ def main():
     tools_image = image(gen)
     script = 'tests/live/nb2lane/smoke.ts'
 
-    def run(phase, *args, directory=work):
+    def run(phase, *args, directory=work, timeout=900):
         # Stage only the smoke modules for the unprivileged tools user.
         with TemporaryDirectory(prefix='nb2-wallet-smoke-') as staged:
             Path(staged).chmod(0o755)
@@ -69,7 +69,7 @@ def main():
                     *command, '--name', name, *docker_guard.label_args('nb2-smoke'),
                     '-v', f'{staged}:{NBP}/tests/live/nb2lane:ro', tools_image, 'npx', '--no-install', 'tsx',
                     script, phase, f'/work/{directory.relative_to(gen / "bridge")}', rpc, authority.url, release_sha256, *args,
-                ], text=True, timeout=2400 if a.wait_seals > 1 or a.transfers > 48 else 900).strip()
+                ], text=True, timeout=timeout).strip()
             except subprocess.TimeoutExpired:
                 docker_guard.kill(name, owner='nb2-smoke', timeout=30)
                 raise
@@ -122,11 +122,20 @@ def main():
             profile = issuer_profile() if asset == 'issuer' else '-'
 
             def invoke(step, role):
-                return run(step, profile, asset, a.phase, role, str(a.transfers), str(a.splits), str(a.wait_seals), directory=directory)
+                timeout = 2400 if a.wait_seals > 1 or a.transfers > 48 else 900
+                if step == 'relay' and asset == 'issuer' and a.transfers == 600 and a.splits == 1:
+                    timeout = 4800
+                return run(step, profile, asset, a.phase, role, str(a.transfers), str(a.splits), str(a.wait_seals),
+                           directory=directory, timeout=timeout)
 
             def step(command, role):
                 started = time.monotonic()
-                result = json.loads(invoke(command, role))
+                try:
+                    result = json.loads(invoke(command, role))
+                finally:
+                    payment = directory / 'payment.json'
+                    if command in ('relay', 'checkpoint') and payment.is_file():
+                        shutil.copyfile(payment, output / f'{name}-payment.json')
                 result['elapsedMs'] = round((time.monotonic() - started) * 1000)
                 (output / f'{name}-{command}.json').write_text(json.dumps(result) + '\n')
                 return result

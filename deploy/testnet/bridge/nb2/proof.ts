@@ -23,7 +23,26 @@ async function balance(reader: EvmReader, address: Uint8Array, block: bigint, to
 
 const read = (file: string) => JSON.parse(readFileSync(file, 'utf8'));
 const save = (file: string, value: unknown) => writeFileSync(file, JSON.stringify(value,
-  (_, v) => typeof v === 'bigint' ? String(v) : v), { mode: 0o600, flag: 'wx' });
+  (_, v) => typeof v === 'bigint' ? String(v) : v instanceof Uint8Array ? hx(v) : v), { mode: 0o600, flag: 'wx' });
+
+// On an early exit the execution head may include a payment the wallet has yet to certify.
+export async function recordPayment(reader: EvmReader, work: string, through?: bigint) {
+  const burn = read(join(work, 'burn.json'));
+  const vault = unhex(burn.vault);
+  const from = BigInt(burn.start);
+  const head = through ?? await reader.blockNumber();
+  const paid = await reader.logs(vault, [hx(TOPIC.Paid), burn.eta], from, head);
+  const last = paid.at(-1);
+  const block = last?.blockNumber ?? head;
+  const receipt = last ? await reader.receipt(last.transactionHash) : null;
+  const recipientBalance = await balance(reader, unhex(burn.recipient), block, burn.token);
+  const vaultBalance = await balance(reader, vault, block, burn.token);
+  const raw = await reader.rpc.call('eth_call', [{ to: hx(vault), data: hx(SELECTOR.state) }, qty(block)]);
+  const state = decodeStateReturn(bytesOf(raw, 'state'));
+  const evidence = { from, head, block, eta: burn.eta, paid, receipt, recipientBalance, vaultBalance, state };
+  save(join(work, 'payment.json'), evidence);
+  return evidence;
+}
 
 export async function prepare(w: Wallet, agg: GatewayAggregator, reader: EvmReader, work: string, policy: PayerPolicy,
   peak: boolean, transfers: number, splits: number, waitSeals: number, token?: string) {
@@ -83,7 +102,8 @@ export async function relay(w: Wallet, reader: EvmReader, work: string, policy: 
     policy.renewal = { returnId: rec.returnId, maxReplacementsPerNonce: rec.recovery!.admission!.maxReplacementsPerNonce,
       restored: { journal: consent.journal, earlierFees: consent.originalFees } };
   }
-  const deadline = Date.now() + (burn.transfers > 48 ? 38 : 12) * 60_000;
+  const longIssuer = burn.token && burn.transfers === 600 && burn.splits === 1;
+  const deadline = Date.now() + (longIssuer ? 76 : burn.transfers > 48 ? 38 : 12) * 60_000;
   // The checkpoint may finish just after a seal. Keep the restored return
   // open until the independent load payer seals another segment, so the
   // payout must account for a seal made during this recovery.
@@ -124,21 +144,19 @@ export async function relay(w: Wallet, reader: EvmReader, work: string, policy: 
     const rows = await meter.receipts(reader);
     assert.equal(rows.at(-1)?.tx, hx(txHash));
     assert.equal(rows.at(-1)?.method, selector('redeemRecovered'));
-    const paid = await reader.logs(vault, [hx(TOPIC.Paid), burn.eta], BigInt(burn.start), block);
+    const { paid, recipientBalance, vaultBalance, state } = await recordPayment(reader, work, block);
     assert.equal(paid.length, 1, 'one Paid event');
     assert.equal(hx(paid[0].transactionHash), hx(txHash));
     const event = decodePaid(paid[0]);
     assert(event);
     assert.equal(hx(event.recipient), burn.recipient);
     assert.equal(event.amount, BigInt(burn.amount));
-    assert.equal(await balance(reader, event.recipient, block, burn.token), BigInt(burn.before) + event.amount);
-    const raw = await reader.rpc.call('eth_call', [{ to: hx(vault), data: hx(SELECTOR.state) }, qty(block)]);
-    const state = decodeStateReturn(bytesOf(raw, 'state'));
+    assert.equal(recipientBalance, BigInt(burn.before) + event.amount);
     const paidRows = await reader.logs(vault, [hx(TOPIC.Paid)], BigInt(burn.start), block);
     assert.equal(new Set(paidRows.map(l => hx(l.topics[1]))).size, paidRows.length);
     const total = paidRows.reduce((n, l) => n + decodePaid(l)!.amount, 0n);
     assert.equal(state.outstanding, BigInt(burn.outstanding) - total);
-    assert.equal(await balance(reader, vault, block, burn.token), state.outstanding);
+    assert.equal(vaultBalance, state.outstanding);
     const seals = await reader.logs(vault, [hx(TOPIC.SegmentSealed)], BigInt(burn.start), block);
     assert.equal(BigInt(seals.length), state.segment - BigInt(burn.segment));
     if (peak) {

@@ -18,7 +18,7 @@ import {
 } from '../../../wallet/core.js';
 import type { PayerPolicy } from '../../../wallet/recovery.js';
 import { Meter } from './meter.js';
-import { prepare, relay } from './proof.js';
+import { prepare, recordPayment, relay } from './proof.js';
 import { sealLoad } from './pressure.js';
 
 const [phase, work, rpc, authority, releaseSha256, profileSha256, asset, scenario, role,
@@ -161,7 +161,15 @@ async function live(stage: string, reader: EvmReader, agg: GatewayAggregator, ag
     // Keep the wallet on the gateway. The load driver uses the package's local
     // execution RPC so unrelated public read throttling cannot pace the seals.
     if (stage === 'pressure') return await sealLoad(wallet, new EvmReader(operator), work, policy, Number(waitSeals));
-    return await relay(wallet, reader, work, policy, meter, scenario === 'peak', stage === 'checkpoint', new EvmReader(operator));
+    const execution = new EvmReader(operator);
+    try {
+      return await relay(wallet, reader, work, policy, meter, scenario === 'peak', stage === 'checkpoint', execution);
+    } catch (error) {
+      if (!existsSync(join(work, 'payment.json'))) {
+        await recordPayment(execution, work).catch(failure => console.error('Payment evidence unavailable', failure));
+      }
+      throw error;
+    }
   } finally {
     wallet.close();
   }
