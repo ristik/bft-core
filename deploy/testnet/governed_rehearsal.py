@@ -375,7 +375,9 @@ def raise_stake(r):
         closed = r.relayer_receipt(output, 'close')
         r.expect(r.view(pool, 'available()(uint256)', block=closed['blockNumber'])[0] == 0,
                  'the first interval closed with no funds')
-        fund_rewards(rec, home, payee, settle=False)
+        # Cover the remaining intervals through the restart, including the
+        # short interval ending at the handoff and the following grid points.
+        fund_rewards(rec, home, payee, amount=10 * vr_genesis.POS_REWARD_RATE, settle=False)
 
     restart(rec, trust, q['shardEpoch'], old_session)
     receipt = claim_rewards(rec, home, payee)
@@ -516,12 +518,11 @@ def reward(rec, home, action, *args):
     return done.stderr
 
 
-def fund_rewards(rec, home, payee, *, settle=True):
+def fund_rewards(rec, home, payee, *, amount=10 ** 15, settle=True):
     r, pool = rec.r, rec.deployment['rewardPool']
     r.expect(len(r.call('eth_getCode', [pool, 'latest'])) > 100, 'the reward pool has code')
-    r.wait_receipt_block(r.funder_send(payee, 10 ** 18))
+    r.wait_receipt_block(r.funder_send(payee, max(10 ** 18, amount)))
     before = r.balance(pool, validator=1)
-    amount = 10 ** 15
     output = reward(rec, home, 'fund', '--value-wei', str(amount))
     receipt = r.relayer_receipt(output, 'fund')
     r.expect_receipt_balance(pool, receipt, before + amount, 'the reward pool received the exact funding')
