@@ -1940,6 +1940,11 @@ func (r *Round) produceBlock(ctx context.Context, head BlockRef, exp Expectation
 		params.WithoutTransactions = r.withoutTransactions
 		buildStart := time.Now()
 		r.pacer.mark(buildStart)
+		if boundary && r.log != nil {
+			r.log.InfoContext(ctx, "building the first block after a handover",
+				slog.Uint64("rootEpoch", held.GetRootEpoch()), slog.Uint64("rootRound", held.GetRootRoundNumber()),
+				slog.Uint64("round", exp.Round), slog.String("parentHash", fmt.Sprintf("%x", params.Parent.Hash)))
+		}
 		r.traceRound(ctx, held, exp.Round, "leader build")
 		endBuild := trace.Phase("buildBlock")
 		id, err := r.buildFinal(ctx, params, held, ticket)
