@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -126,4 +127,52 @@ func TestFourWeekCheckpointPinWarnsAfterSevenDaysUntilIndependentlyReconfirmed(t
 	out, err = check(strict, epochclock.Duration)
 	require.NoError(t, err)
 	require.NotContains(t, out, warning)
+}
+
+func TestCheckpointPublisherRetries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		start := time.Now()
+		var attempts []time.Duration
+		var log bytes.Buffer
+		err := runCheckpointPublisher(ctx, &log, true, time.Minute, 6*time.Hour, func(_ context.Context, startup bool) error {
+			require.Equal(t, len(attempts) == 0, startup)
+			attempts = append(attempts, time.Since(start))
+			switch len(attempts) {
+			case 5:
+				return nil
+			case 7:
+				cancel()
+			}
+			return fmt.Errorf("replica unavailable")
+		})
+		require.NoError(t, err)
+		require.Equal(t, []time.Duration{
+			0, time.Minute, 3 * time.Minute, 8 * time.Minute, 13 * time.Minute,
+			6*time.Hour + 13*time.Minute, 6*time.Hour + 14*time.Minute,
+		}, attempts)
+		require.Contains(t, log.String(), "retry in 5m0s")
+	})
+}
+
+func TestCheckpointReplicaStartup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		read := func(context.Context) error {
+			if time.Since(start) < 4*time.Second {
+				return fmt.Errorf("not ready")
+			}
+			return nil
+		}
+		require.Error(t, waitForCheckpointReplica(t.Context(), false, read))
+		require.NoError(t, waitForCheckpointReplica(t.Context(), true, read))
+		require.Equal(t, 4*time.Second, time.Since(start))
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		require.ErrorContains(t, waitForCheckpointReplica(ctx, true, func(context.Context) error {
+			return fmt.Errorf("no finalized block")
+		}), "no finalized block")
+		require.Equal(t, 5*time.Second, time.Since(start))
+	})
 }

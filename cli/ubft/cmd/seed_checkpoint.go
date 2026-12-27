@@ -213,22 +213,27 @@ func seedPublishCmd() *cobra.Command {
 			}
 			ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
-			once := func(ctx context.Context) error {
+			once := func(ctx context.Context, startup bool) error {
 				in := seed.ExportInput{GenesisID: pins.GenesisID, ArchiveDir: archiveDir, ActivationDir: activationDir,
 					FetchActivation: fetchActivation, Now: time.Now()}
-				if bundleFile != "" {
-					in.UTBBundle, err = seed.ReadFileBounded(bundleFile, seed.MaxUTBBytes)
-				} else {
-					in.UTBBundle, err = httpGetBounded(ctx, strings.TrimRight(bundleURL, "/")+"/api/v1/utb/bundle", seed.MaxUTBBytes)
-				}
-				if err != nil {
-					return fmt.Errorf("reading signed trust-base history: %w", err)
-				}
-				in.Ureth = func(height uint64, hash string) (*seed.UrethRef, error) { return urethRef(ctx, ethRPC, height, hash) }
-				height, err := finalizedHeight(ctx, ethRPC, lag)
-				if err != nil {
+				var height uint64
+				read := func(ctx context.Context) error {
+					var err error
+					if bundleFile != "" {
+						in.UTBBundle, err = seed.ReadFileBounded(bundleFile, seed.MaxUTBBytes)
+					} else {
+						in.UTBBundle, err = httpGetBounded(ctx, strings.TrimRight(bundleURL, "/")+"/api/v1/utb/bundle", seed.MaxUTBBytes)
+					}
+					if err != nil {
+						return fmt.Errorf("reading signed trust-base history: %w", err)
+					}
+					height, err = finalizedHeight(ctx, ethRPC, lag)
 					return err
 				}
+				if err := waitForCheckpointReplica(ctx, startup, read); err != nil {
+					return err
+				}
+				in.Ureth = func(height uint64, hash string) (*seed.UrethRef, error) { return urethRef(ctx, ethRPC, height, hash) }
 				got, err := seed.PublishCheckpoint(ctx, in, opt, height, out, keep, func(ctx context.Context, height uint64, path string, lock *os.File) error {
 					exporter := exec.CommandContext(ctx, ureth, "checkpoint-export", "--chain", chain, "--datadir", datadir,
 						"--block", strconv.FormatUint(height, 10), "--output", path)
@@ -246,22 +251,7 @@ func seedPublishCmd() *cobra.Command {
 					got.Manifest.ExecutionCheckpoint.Height, got.ManifestDigest, out)
 				return nil
 			}
-			for {
-				attempt, cancel := context.WithTimeout(ctx, timeout)
-				err := once(attempt)
-				cancel()
-				if !watch {
-					return err
-				}
-				if err != nil && ctx.Err() == nil {
-					fmt.Fprintf(cmd.ErrOrStderr(), "checkpoint publication failed: %v\n", err)
-				}
-				select {
-				case <-ctx.Done():
-					return nil
-				case <-time.After(interval):
-				}
-			}
+			return runCheckpointPublisher(ctx, cmd.ErrOrStderr(), watch, timeout, interval, once)
 		},
 	}
 	pf.add(cmd)
@@ -282,13 +272,65 @@ func seedPublishCmd() *cobra.Command {
 	f.Uint64Var(&lag, "lag-blocks", 128, "stay this many blocks behind reported finality to allow the replica to persist its state")
 	f.IntVar(&keep, "keep", 3, "number of complete generations to retain (1 through 8)")
 	f.Int64Var(&maxBytes, "max-checkpoint-bytes", 0, "maximum published checkpoint bytes (default 64 GiB)")
-	f.BoolVar(&watch, "watch", false, "publish immediately and then repeat after each interval")
-	f.DurationVar(&interval, "interval", 6*time.Hour, "interval between attempts with --watch")
+	f.BoolVar(&watch, "watch", false, "wait for the replica, publish, and retry failures sooner than the normal interval")
+	f.DurationVar(&interval, "interval", 6*time.Hour, "interval after a successful publication with --watch")
 	f.DurationVar(&timeout, "timeout", 30*time.Minute, "time limit for each publication")
 	for _, name := range []string{"trust-base", "full-shard-conf", "archive", "eth-rpc", "chain", "datadir", "out"} {
 		_ = cmd.MarkFlagRequired(name)
 	}
 	return cmd
+}
+
+// The replica starts alongside the publisher. Reuse the successful reads for
+// the first export, without waiting for a full publication interval on startup.
+func waitForCheckpointReplica(ctx context.Context, startup bool, read func(context.Context) error) error {
+	if !startup {
+		return read(ctx)
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	for {
+		err := read(ctx)
+		if err == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("waiting for checkpoint replica: %w", err)
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+func runCheckpointPublisher(ctx context.Context, log io.Writer, watch bool, timeout, interval time.Duration, publish func(context.Context, bool) error) error {
+	retries := [...]time.Duration{time.Minute, 2 * time.Minute, 5 * time.Minute}
+	failures := 0
+	startup := watch
+	for {
+		attempt, cancel := context.WithTimeout(ctx, timeout)
+		err := publish(attempt, startup)
+		cancel()
+		if !watch {
+			return err
+		}
+		startup = false
+		if ctx.Err() != nil {
+			return nil
+		}
+		delay := interval
+		if err == nil {
+			failures = 0
+		} else {
+			delay = min(interval, retries[failures])
+			failures = min(failures+1, len(retries)-1)
+			fmt.Fprintf(log, "checkpoint publication failed: %v (retry in %s)\n", err, delay)
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(delay):
+		}
+	}
 }
 
 func finalizedHeight(ctx context.Context, endpoint string, lag uint64) (uint64, error) {

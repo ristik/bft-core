@@ -1282,6 +1282,15 @@ class GovernedGenesisWeights(unittest.TestCase):
         self.assertEqual([10, 10, 10, 10], list(vr_genesis.genesis_weights(self.plan(2, 1, 1, 1)).values()))
 
 
+class RehearsalCalls(unittest.TestCase):
+    def test_every_scanned_call_names_a_known_contract(self):
+        # The workflow compares the signatures after building the contracts. A local helper it mistakes for a call fails here first.
+        import check_rehearsal_abi as abi
+        calls = [(path.name, line, address) for path in abi.sources() for line, address, _ in abi.queries(path)]
+        self.assertGreater(len(calls), 50)
+        self.assertEqual([call for call in calls if call[2] not in abi.ROLES], [])
+
+
 class GovernedRaise(unittest.TestCase):
     def test_the_raise_has_its_own_profile_with_the_clocks_the_stage_requires(self):
         import governed_rehearsal as stage

@@ -83,13 +83,15 @@ def queries(path):
                 yield call.lineno, target(request['to']), data.value
 
 
+def sources():
+    names = 'rehearse', 'pos_sample', 'governed_join', 'governed_rehearsal', 'governed_outages', 'pos_owner', 'recovery_election'
+    return [HERE / (name + '.py') for name in names] + sorted(HERE.glob('vr_*.py'))
+
+
 def check(contracts):
     abi = methods(contracts)
-    paths = [HERE / (name + '.py') for name in ('rehearse', 'pos_sample', 'governed_join', 'governed_rehearsal', 'governed_outages',
-                                                'pos_owner', 'recovery_election')]
-    paths.extend(sorted(HERE.glob('vr_*.py')))
     count = 0
-    for path in paths:
+    for path in sources():
         for line, address, signature in queries(path):
             if signature == 'parkedUntil(uint64)' and path.stem in ('vr_reject', 'vr_pop_miss'):
                 # Both legacy stages refuse governed elections before any call.
