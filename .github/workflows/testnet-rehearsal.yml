@@ -103,7 +103,7 @@ jobs:
                    deploy/testnet/checkpoint-evidence deploy/testnet/rehearse.py
                    deploy/testnet/governed_outages.py deploy/testnet/test_governed_outages.py
                    deploy/testnet/check_rehearsal_abi.py deploy/testnet/service_lifecycle.py
-                   deploy/testnet/generate.py deploy/testnet/vr_genesis.py deploy/testnet/vr_participant.py
+                   deploy/testnet/vr_genesis.py deploy/testnet/vr_participant.py deploy/testnet/generate.py
                    evm/archive evm/registry cli/ubft/cmd/validator_status.go
                    .github/workflows/testnet-rehearsal.yml)
             if git diff --quiet HEAD^1 HEAD -- "${paths[@]}"; then
