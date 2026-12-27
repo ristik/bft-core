@@ -40,7 +40,7 @@ func TestCheckpointEnrollmentAtCertifiedGenesis(t *testing.T) {
 	require.NoError(t, err)
 	held := func() (*types.UnicityCertificate, *certification.TechnicalRecord) { return pin.UC, pin.TR }
 	require.Zero(t, rt.ActiveEpoch(), "no handover has happened")
-	active := rt.ActiveEpoch
+	active := func() uint64 { return checkpointInstalledEpoch(rt, trust, entries, held) }
 	binding := shardnode.Binding{NodeID: "joiner", ShardConfHash: "genesis", History: []shardnode.HistoryEntry{{Epoch: 1}}}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(checkpointDutyReport{NodeID: binding.NodeID, RootEpoch: 1,
@@ -58,8 +58,30 @@ func TestCheckpointEnrollmentAtCertifiedGenesis(t *testing.T) {
 	require.NoError(t, firstPost(ctx, []string{installed.URL}, "", q3EpochRequest{Epoch: 1}, &base))
 	require.EqualValues(t, 1, base.Epoch)
 	require.Error(t, firstPost(ctx, []string{installed.URL}, "", q3EpochRequest{Epoch: 2}, &base))
-	_ = entries
-	_ = held
+	conf := loadPinGeneration(t).shardConf(t)
+	config := httptest.NewServer(checkpointInstalledConfiguration(active,
+		func(uint64) *types.PartitionDescriptionRecord { return conf },
+		func(uint64) ([]byte, bool) { return pin.Shard.ConfHash, true }))
+	defer config.Close()
+	var got types.PartitionDescriptionRecord
+	require.NoError(t, firstPost(ctx, []string{config.URL}, "", q3EpochRequest{Epoch: 1}, &got))
+	require.Equal(t, conf.Epoch, got.Epoch)
+	bundle := httptest.NewServer(installedCheckpointBundle(rt))
+	defer bundle.Close()
+	require.Error(t, firstPost(ctx, []string{bundle.URL}, "", q3EpochRequest{Epoch: 1}, &q3BundleResponse{}))
+
+	uc := pin.UC
+	pin.UC = nil
+	require.ErrorIs(t, duty(), errCheckpointDuty, "no admitted certificate")
+	require.Error(t, firstPost(ctx, []string{installed.URL}, "", q3EpochRequest{Epoch: 1}, &base))
+	pin.UC = uc
+	require.Zero(t, checkpointInstalledEpoch(rt, nil, entries, held), "no verified root trust")
+	require.Zero(t, checkpointInstalledEpoch(rt, trust, nil, held), "no verified UTB genesis")
+	id[0] ^= 1
+	entries, err = utbstore.Open(memorydb.New(), genesis, id)
+	require.ErrorIs(t, err, utbstore.ErrGenesis)
+	require.ErrorIs(t, duty(), errCheckpointDuty, "wrong genesis pin")
+	require.Error(t, firstPost(ctx, []string{config.URL}, "", q3EpochRequest{Epoch: 1}, &got))
 }
 
 func TestCheckpointEnrollmentNeedsLiveEligibilityWithoutDemandingAVote(t *testing.T) {
