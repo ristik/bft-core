@@ -302,6 +302,9 @@ func (s *Source) Cursor(ctx context.Context, origin observation.RootOriginV2) (r
 				err = errors.Join(ErrUnavailable, err)
 			} else {
 				state, cursor, err = VerifyCut(cut, origin)
+				// The origin authenticates the tip independently of the source.
+				// A failed extension needs another suffix, not another cut.
+				known = err == nil
 			}
 		} else {
 			err = nil
@@ -314,7 +317,7 @@ func (s *Source) Cursor(ctx context.Context, origin observation.RootOriginV2) (r
 			s.history.Record(src.id, err)
 		}
 		if err == nil {
-			if !verified || !known {
+			if !verified {
 				s.retainCut(key, cut)
 			}
 			return cursor, nil
