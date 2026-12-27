@@ -110,10 +110,13 @@ class SdkClients:
 
     def sdk_epoch(self):
         # A signed entry may be available before the roots start certifying in its epoch.
-        epochs = [self.root_epoch(i) for i in range(1, self.n + 1)]
-        self.expect(epochs[0] is not None and all(e == epochs[0] for e in epochs),
-                    'the original roots certify at one epoch', str(epochs))
-        return epochs[0]
+        def agreed():
+            epochs = [self.root_epoch(i) for i in range(1, self.n + 1)]
+            return epochs[0] if all(e == epochs[0] for e in epochs) else None
+
+        epoch = self.wait('the original roots certify at one epoch', agreed, 30, every=1)
+        self.say(f'  the original roots certify at epoch {epoch}')
+        return epoch
 
     def pos_sdk_tokens(self):
         public = self.sdk_context()
