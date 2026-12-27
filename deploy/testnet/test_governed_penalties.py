@@ -76,7 +76,7 @@ class Profile(unittest.TestCase):
         self.assertTrue(callable(rehearse.Rehearsal.governed_penalties))
         self.assertIn(f"matrix.profile == 'penalties' && '--quality-genesis-units {','.join(map(str, stage.UNITS))}'", WORKFLOW)
         self.assertIn(f"matrix.profile == 'penalties' && '{len(stage.UNITS)}'", WORKFLOW)
-        self.assertIn(f"ROUNDS: ${{{{ matrix.profile == 'governed' && '600' || '{RAISE_CADENCE['rounds']}' }}}}", WORKFLOW)
+        self.assertIn(f"matrix.profile == 'governed' && '600' || '{RAISE_CADENCE['rounds']}' }}}}", WORKFLOW)
         self.assertIn('--vote-harness "$RUNNER_TEMP/vote-harness" --stages up,governed-penalties\n', WORKFLOW)
 
     def test_a_root_without_a_journal_is_refused(self):
@@ -114,17 +114,24 @@ class Profile(unittest.TestCase):
         for path, profiles in (('evm/pos/evidence/x.go', ['penalties']),
                                ('core/handoff/x.go', ['recovery', 'outages']),
                                ('evm/archive/x.go', ['outages']),
-                               ('deploy/testnet/rehearse.py', ['outages']),
+                               ('deploy/testnet/rehearse.py', ['outages', 'lost-members']),
+                               ('deploy/testnet/governed_lost_members.py', ['lost-members']),
+                               ('deploy/testnet/test_governed_lost_members.py', ['lost-members']),
+                               ('core/continuity/governed.go', ['recovery', 'outages', 'lost-members']),
+                               ('cli/ubft/cmd/validator_status.go', ['outages', 'lost-members']),
                                ('evm/registry/root/x.go', ['recovery', 'outages', 'penalties'])):
             self.assertEqual(('true', 'false', profiles), select(path), path)
         self.assertEqual(('false', 'false', []), select('docs/x.md'))
         self.assertEqual(('false', 'false', []), select('evm/pos/evidence/x.go', DRAFT='true'))
-        self.assertEqual(('true', 'false', ['recovery', 'outages', 'penalties']), select(EVENT='schedule'))
+        self.assertEqual(('true', 'false', ['recovery', 'outages', 'penalties', 'lost-members']), select(EVENT='schedule'))
         for profile in ('recovery', 'outages', 'penalties'):
             self.assertEqual(('true', 'false', [profile]), select(EVENT='workflow_dispatch', **{profile.upper() + '_ONLY': 'true'}))
+        self.assertEqual(('true', 'false', ['lost-members']), select(EVENT='workflow_dispatch', LOST_MEMBERS_ONLY='true'))
         with self.assertRaises(subprocess.CalledProcessError):
             select(EVENT='workflow_dispatch', OUTAGES_ONLY='true', PENALTIES_ONLY='true')
-        self.assertEqual(('true', 'true', ['governed', 'raise', 'join', 'recovery', 'outages', 'penalties']), select(FULL='true'))
+        with self.assertRaises(subprocess.CalledProcessError):
+            select(EVENT='workflow_dispatch', LOST_MEMBERS_ONLY='true', RECOVERY_ONLY='true')
+        self.assertEqual(('true', 'true', ['governed', 'raise', 'join', 'recovery', 'outages', 'penalties', 'lost-members']), select(FULL='true'))
 
 
 if __name__ == '__main__':
