@@ -6,13 +6,9 @@ repo=$(cd "$here/../.." && pwd)
 PINS=${PINS:-$here/lane-pins.json}
 say() { printf '%s\n' "$*"; }
 
-# the native set of a product's source on stdin, as sorted "name address" lines. Two forms: the unicityNativePrecompiles map of a pre-#1199
-# engineapi/profile.go (the frozen product), and the revision table of evm/registry/projection/execrev.go (ExecutionRevisionNatives: {"name", [20]byte{18: 0x01, 19: 0x00}},
-# from #1199 on, where engineapi derives its check from that one table)
+# Read the execution revision table as sorted name/address pairs.
 profile_set() {
-  awk '/^var unicityNativePrecompiles = map\[string\]string\{/ {on=1; next} on && /^\}/ {exit} on && match($0, /"[^"]+":[ \t]*"0x[0-9a-fA-F]+"/) {
-         s = substr($0, RSTART, RLENGTH); gsub(/[" \t]/, "", s); split(s, kv, ":"); print kv[1], tolower(kv[2]) }
-       /^\t\t\{"[^"]+", \[20\]byte\{18: 0x[0-9a-fA-F][0-9a-fA-F], 19: 0x[0-9a-fA-F][0-9a-fA-F]\}\}/ {
+  awk '/^\t\t\{"[^"]+", \[20\]byte\{18: 0x[0-9a-fA-F][0-9a-fA-F], 19: 0x[0-9a-fA-F][0-9a-fA-F]\}\}/ {
          l = $0; match(l, /"[^"]+"/); n = substr(l, RSTART + 1, RLENGTH - 2); match(l, /18: 0x[0-9a-fA-F]+/); a = substr(l, RSTART + 6, 2); match(l, /19: 0x[0-9a-fA-F]+/); b = substr(l, RSTART + 6, 2)
          printf "%s 0x%036d%s%s\n", n, 0, tolower(a), tolower(b) }' | LC_ALL=C sort
 }

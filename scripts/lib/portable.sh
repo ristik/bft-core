@@ -75,7 +75,7 @@ host_evidence() {
 # A Go tool of scripts/<name>: the prebuilt binary in $LANE_TOOLS_DIR when there is one (a CI run job carries binaries only), else `go run ./scripts/<name>`.
 lane_go_run() { local t=$1; shift; if [ -n "${LANE_TOOLS_DIR:-}" ] && [ -x "$LANE_TOOLS_DIR/$t" ]; then "$LANE_TOOLS_DIR/$t" "$@"; else go run "./scripts/$t" "$@"; fi; }
 # `go version -m BIN...` (module and VCS information embedded in a Go binary): the prebuilt buildinfo tool when $LANE_TOOLS_DIR has it, else the go command.
-lane_buildinfo() { if [ -n "${LANE_TOOLS_DIR:-}" ] && [ -x "$LANE_TOOLS_DIR/buildinfo" ]; then "$LANE_TOOLS_DIR/buildinfo" "$@"; else go version -m "$@"; fi; }
+lane_buildinfo() { go version -m "$@"; }
 
 # A command that must not reach the network (the offline F7 verification). lane_net_deny_mechanism prints how it is done here, or nothing when no real mechanism
 # exists (the caller then keeps its stripped-proxy-environment fallback and says so); lane_net_deny_run CMD... runs CMD with the network denied: macOS sandbox-exec,

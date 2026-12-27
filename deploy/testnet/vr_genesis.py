@@ -12,10 +12,9 @@ import utb_protocol
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-PARTITION, CHAIN_ID = 8, 3
+PARTITION = 8
 FEE_COLLECTOR = '0x00000000000000000000000000000000000000fe'   # generate.py FEE: the shard nodes' --engine-fee-collector
 CONTINUITY = '1/2'                                                # generate.py EVM_CONTINUITY_MAX_DISTANCE
-MAX_EPOCHS, DELTA_EV, DELTA_HOLD = 2, 16, 17                      # generate.py
 VR = '0xff00000000000000000000000000000000000003'
 
 # The PoS prototype's choices. The committee ceiling and the identity pool are the contracts'
@@ -29,7 +28,6 @@ POS_REWARD_RATE = 10**18
 # A design bound for pairing floors, independent of consensus and EVM pacing.
 SLOW_ROOT_SECONDS = 2
 POS_CADENCE = (600, 1200)
-POS_LIMITS = '4,5,5'   # nMin,nTarget,nMax: nTarget 5 so the fifth identity (the joiner) is elected
 COMPOSE_POS_LIMITS = (4, 5, 16)
 WEIGHTED_REHEARSAL_LIMITS = (4, 7, 16)
 WEIGHTED_REHEARSAL_PREFIX = 'tn-cp-live-1511-'
@@ -105,10 +103,6 @@ def dev_keys(out, n, new_key=None, *, governor_signers=None):
     import vr_dev_keys
     return vr_dev_keys.write(out / 'dev-keys', n, governor_signers=governor_signers,
                              **({'new_key': new_key} if new_key else {}))
-
-
-def network_word(generation):
-    return '0x' + hashlib.sha256(('unicity.testnet.vr.' + generation).encode()).hexdigest()
 
 
 def governor_addresses(path, threshold, generation, *, public):
@@ -202,14 +196,6 @@ def certified_block_interval_flags(ubft, interval_ms, *, default_ms=1000):
     return [flag, f'{interval_ms if interval_ms is not None else default_ms}ms']
 
 
-def funded_base_genesis(chain_id, max_gas, entropy):
-    return {'config': {'chainId': chain_id, 'homesteadBlock': 0, 'eip150Block': 0, 'eip155Block': 0, 'eip158Block': 0, 'byzantiumBlock': 0,
-        'constantinopleBlock': 0, 'petersburgBlock': 0, 'istanbulBlock': 0, 'berlinBlock': 0, 'londonBlock': 0, 'mergeNetsplitBlock': 0,
-        'shanghaiTime': 0, 'cancunTime': 0, 'terminalTotalDifficulty': 0, 'terminalTotalDifficultyPassed': True},
-        'nonce': '0x0', 'timestamp': '0x0', 'extraData': '0x' + entropy, 'gasLimit': hex(max_gas), 'difficulty': '0x0',
-        'mixHash': '0x' + '00' * 32, 'coinbase': '0x' + '00' * 20, 'baseFeePerGas': '0x3b9aca00', 'alloc': {}}
-
-
 def merge_alloc(genesis, extra):
     have = {k.lower().removeprefix('0x') for k in genesis['alloc']}
     for address in extra:
@@ -236,11 +222,6 @@ def git_commit(path):
         return 'unknown: no git metadata at ' + str(Path(path).resolve())
     dirty = subprocess.run(['git', '-C', str(path), 'status', '--porcelain'], text=True, capture_output=True).stdout.strip()
     return done.stdout.strip() + (' (modified)' if dirty else '')
-
-
-def hook_build(standing=False):
-    """ureth's VR_HOOK_BUILD of a PoS generation: `pos-standing` is the standing-consent build (its own core and standing facet), `pos` the plain one."""
-    return 'pos-standing' if standing else 'pos'
 
 
 def pos_sample_deployment(contracts, work):

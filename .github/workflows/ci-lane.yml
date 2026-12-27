@@ -96,7 +96,7 @@ jobs:
           sha=$(git rev-parse HEAD)
           { echo "sha=$sha"; echo "targeted=$targeted"; echo "need_ureth=$need_ureth"
             echo "selftests=$selftests"; echo "note=$note"; } >>"$GITHUB_OUTPUT"
-          { echo "### ci-lane plan"; echo "- event: $EVENT, lane: $lane"; echo "- commit under test: `$sha`"
+          { echo "### ci-lane plan"; echo "- event: $EVENT, lane: $lane"; echo "- commit under test: \`$sha\`"
             echo "- selected: build=$need_ureth ureth-targeted=$targeted selftests=$selftests"; [ -z "$note" ] || echo "- $note"
             case "$EVENT" in push|pull_request) ;; *) echo "- resolved once from \`integration/enshrined-evm\`; every job checks out this SHA" ;; esac
             # a draft pull request is not classified (c and src are unset; under set -u they must not be read)

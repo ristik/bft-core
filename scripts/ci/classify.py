@@ -92,7 +92,7 @@ def selftest():
         ("the paired monitor does not change the Ureth pin", ["scripts/d1-monitor.py"], False, False),
         ("the shared faucet probe", ["deploy/testnet/faucet/devnet_probe.py"], True, True),
         ("the shared EVM key helper", ["deploy/testnet/evm_keys.py"], True, True),
-        ("the pinned-image helper used by lane builds", ["deploy/testnet/ci_images.py"], True, True),
+        ("the pinned-image helper", ["deploy/testnet/ci_images.py"], True, True),
         ("the Compose guard every generation script runs", ["deploy/testnet/compose_guard.py"], True, True),
         ("the docker guard every generation script runs", ["deploy/testnet/docker_guard.py"], True, True),
         ("an unreached deploy file selects nothing", ["deploy/testnet/package.json"], False, False),
