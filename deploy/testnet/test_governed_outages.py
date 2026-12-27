@@ -1,4 +1,6 @@
 """Regression cases for the governed outage evidence."""
+import io
+import json
 import unittest
 from unittest.mock import Mock, patch
 
@@ -52,3 +54,25 @@ class OutageEvidence(unittest.TestCase):
             self.assertEqual(r.compose.call_args_list[-1].args, ('start', *services))
         with self.assertRaises(ValueError):
             stage.restart(r, [], None)
+
+
+class PodProbe(unittest.TestCase):
+    def run_probe(self, mode, config, replies):
+        with patch('sys.argv', ['probe', mode, json.dumps(config)]), patch('sys.stdout', new_callable=io.StringIO) as out, \
+                patch('urllib.request.urlopen', side_effect=[io.BytesIO(json.dumps(r).encode()) for r in replies]):
+            exec(stage.PROBE, {})
+            return json.loads(out.getvalue())
+
+    def test_only_a_verified_tip_served_by_its_own_execution_client_counts(self):
+        tip = dict(height=10, hash='0x12')
+        status = dict(certifiedTip=tip, certifiedTipVerified=True)
+        self.assertIsNone(self.run_probe('tip', 'http://localhost', [{**status, 'certifiedTipVerified': False}]))
+        self.assertIsNone(self.run_probe('tip', 'http://localhost', [status, {'result': {'hash': '0x34'}}]))
+        self.assertEqual(self.run_probe('tip', 'http://localhost', [status, {'result': {'hash': '0x12'}}]), tip)
+
+    def test_block_bytes_are_checked_even_when_the_height_is_unchanged(self):
+        first = self.run_probe('blocks', 1, [{'result': '0x1234'}])
+        changed = self.run_probe('blocks', 1, [{'result': '0x1235'}])
+        self.assertNotEqual(first, changed)
+        with self.assertRaises(ValueError):
+            self.run_probe('blocks', 1, [{'result': None}])

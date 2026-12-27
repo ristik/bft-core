@@ -85,7 +85,7 @@ def queries(path):
 
 def check(contracts):
     abi = methods(contracts)
-    paths = [HERE / (name + '.py') for name in ('rehearse', 'pos_sample', 'governed_join', 'governed_rehearsal',
+    paths = [HERE / (name + '.py') for name in ('rehearse', 'pos_sample', 'governed_join', 'governed_rehearsal', 'governed_outages',
                                                 'pos_owner', 'recovery_election')]
     paths.extend(sorted(HERE.glob('vr_*.py')))
     count = 0
