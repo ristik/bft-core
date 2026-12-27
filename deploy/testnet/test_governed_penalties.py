@@ -58,6 +58,18 @@ class Progress(unittest.TestCase):
         self.assertEqual((4, 6), stage.longest_gap([(0, 5), (1, 6), (2, 6), (3, None), (5, 7), (6, 6)]))
         self.assertEqual((9, 6), stage.longest_gap([(0, 5), (1, 6), (10, 6)]))
 
+    def test_the_samples_must_cover_the_stage(self):
+        stage.check_span([(0, 5), (50, None), (100, 9)], 0, 101)
+        for samples in ([], [(0, 5)], [(0, 5), (100, 5)], [(0, 5), (40, 9)], [(60, 5), (100, 9)], [(0, None), (100, None)]):
+            with self.assertRaises(ValueError, msg=samples):
+                stage.check_span(samples, 0, 101)
+
+    def test_only_a_running_submitter_without_an_outcome_was_interrupted(self):
+        self.assertTrue(stage.interrupted(True, True, 137, ''))
+        done = 'epoch 1 round 90 ab: submitted case=01 tx=0x02 \n'
+        for case in ((False, True, 137, ''), (True, False, 137, ''), (True, True, 0, ''), (True, True, 137, done)):
+            self.assertFalse(stage.interrupted(*case), case)
+
 
 class Profile(unittest.TestCase):
     def test_the_workflow_starts_the_generation_the_stage_requires(self):

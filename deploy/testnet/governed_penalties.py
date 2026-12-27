@@ -99,6 +99,20 @@ def longest_gap(samples):
     return best
 
 
+def interrupted(running, killed, code, said):
+    """`ubft evidence submit` prints the case once its receipt is there. 137 is docker's exit for a killed process."""
+    return running and killed and code == 137 and ' case=' not in said
+
+
+def check_span(samples, began, ended, slack=35):
+    """The samples cover the stage and saw progress. Otherwise a sampler that never ran would look like a network without a gap."""
+    seen = [(at, number) for at, number in samples if number is not None]
+    if len(seen) < 2 or seen[0][0] - began > slack or ended - seen[-1][0] > slack:
+        raise ValueError(f'{len(seen)} answered samples do not cover the stage')
+    if seen[-1][1] <= seen[0][1]:
+        raise ValueError(f'no new finalized block between the first and the last sample ({seen[0][1]})')
+
+
 class Heads:
     """The finalized height as a client sees it, once a second for the whole stage."""
 
@@ -328,18 +342,22 @@ class Penalties:
         container = f'{r.gen.name}-{off.name}'
         first = subprocess.Popen(self.command(1, 'ubft', *self.submit_args(off), name=container), stdin=subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        killed = False
         try:
             r.wait('the submission is on its way', lambda: first.poll() is not None or int(
                 r.ureth(1, 'eth_getTransactionCount', [self.reporter, 'pending']), 16) > self.sent, 240, every=0.2)
+            running = first.poll() is None
         finally:
             try:
                 docker_guard.kill(container, owner=r.gen.name)
                 killed = True
             except (docker_guard.Refused, docker_guard.DockerError):   # it ended by itself
-                killed = False
-            r.keep_redacted(self.ev / f'{off.name}-submit.log', first.communicate(timeout=60)[0])
+                pass
+            said = first.communicate(timeout=60)[0]
+            r.keep_redacted(self.ev / f'{off.name}-submit.log', said)
+        r.expect(interrupted(running, killed, first.returncode, said), 'the submitter was killed after it sent its transaction and before it knew the outcome',
+                 f'running {running}, killed {killed}, exit {first.returncode}')
         log = r.wait('the evidence is admitted', accepted, 120, every=1)
-        r.say(f"  the first submitter was {'killed' if killed else 'already done'} after it sent its transaction")
         off.case = log['topics'][1]
         tx = r.ureth(1, 'eth_getTransactionByHash', [log['transactionHash']])
         receipt = r.ureth(1, 'eth_getTransactionReceipt', [log['transactionHash']])
@@ -357,7 +375,7 @@ class Penalties:
                  and all(admitted['lots'][n][k] == lot[k] for n, lot in before['lots'].items() for k in ('initial', 'remaining', 'penalized')),
                  'the case holds only the offender\'s lot and nothing is taken yet')
         off.before = before
-        off.summary = dict(member=off.member, epoch=off.epoch, round=off.round, receivers=off.receivers, case=off.case, submitterKilled=killed,
+        off.summary = dict(member=off.member, epoch=off.epoch, round=off.round, receivers=off.receivers, case=off.case, submitterKilled=True,
                            admittedBlock=int(log['blockNumber'], 16))
 
     def depart(self, off, before, exits=()):
@@ -478,6 +496,7 @@ class Penalties:
                  'the genesis committee has the planned weights')
         total, first = sum(s['weight'] for s in self.seats.values()), self.seats[OFFENDERS[0]]
         r.expect(3 * (total - first['weight']) > 2 * total, 'the quorum holds without the first offender')
+        began = time.monotonic()
         with Heads(r) as heads:
             pos_owner.retire(self.rec)
             off = self.offence(OFFENDERS[0], 1)
@@ -496,6 +515,7 @@ class Penalties:
             receipt = governed_rehearsal.claim_rewards(self.rec, self.rec.home(1, 'reward-operator'), payee)
             governed_rehearsal.replay_rewards(self.rec, receipt, self.funding)
             r.wait('custody applied every root record', lambda: self.read(self.custody, 'recordCursor()') == self.read(SEAL_REGISTRY, 'recordCount()'), 180)
+        check_span(heads.samples, began, time.monotonic())
         gap, height = longest_gap(heads.samples)
         summary = dict(offences=[off.summary, other.summary], longestGapSeconds=round(gap, 1), stoodAt=height, samples=len(heads.samples))
         (self.ev / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')
