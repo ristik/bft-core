@@ -37,7 +37,7 @@ export async function prepare(w: Wallet, agg: GatewayAggregator, reader: EvmRead
   assert(state.outstanding >= amount);
   assert.equal(await balance(reader, vault, start, token), state.outstanding);
   assert.equal(K, 64n);
-  const load = peak ? K * 6n : 0n;
+  const load = peak ? K * 8n : 0n;
   if (peak) {
     await split(w, 'coin', 0, [{ label: 'main', amount: amount - load }, { label: 'load', amount: load }]);
     await prepareLoad(w, agg, work, Number(load));
