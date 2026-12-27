@@ -10,7 +10,7 @@ BRIDGE_DIR=${BRIDGE_DIR:-test-nodes/bridge-receipts}
 # keccak256("unicity.dev.bridge-deployer"): a development key, public by construction
 BRIDGE_DEPLOYER_KEY=${BRIDGE_DEPLOYER_KEY:-0x$(python3 -I -c 'import sys;sys.path.insert(0,"deploy/testnet");import evm_keys;print(evm_keys.keccak256(b"unicity.dev.bridge-deployer").hex())')}
 
-export BRIDGE_DIR BRIDGE_DEPLOYER_KEY   # scripts/nb2-t7/drive.sh creates the graph with this deployer
+export BRIDGE_DIR BRIDGE_DEPLOYER_KEY
 
 br_die() { echo "bridge-receipts: $*" >&2; return 1; }
 
@@ -25,12 +25,8 @@ deployer = evm_keys.address(key.removeprefix("0x"))
 deployer = deployer if deployer.startswith("0x") else "0x" + deployer
 native = br.native_plan(deployer)
 emitter = br.create_address(deployer, 0)
-if os.environ.get("BRIDGE_NATIVE") == "1":
-    # the real NB2 graph from the deployer's nonces 0..4 (scripts/nb2-t7/driver.ts, deploy_nb2.py order)
-    emitters = br.emitters(native)
-else:
-    # a test emitter at nonce 0 stands in for the vault (scripts/bridge-receipt-steps.sh)
-    emitters = br.table([(emitter, "native-vault"), (native["addresses"]["NativeBridgeRecovery11"], "native-recovery")])
+# a test emitter at nonce 0 stands in for the vault (scripts/bridge-receipt-steps.sh)
+emitters = br.table([(emitter, "native-vault"), (native["addresses"]["NativeBridgeRecovery11"], "native-recovery")])
 pins = {"release": br.release_digest(ureth), "notBeforeUcTime": 0, "digest": br.digest(emitters)}
 plan = {"deployer": deployer.lower(), "emitter": emitter, "emitters": emitters, "pins": pins, "flags": br.ureth_flags(pins),
         "native": {"vault": native["addresses"]["NativeBridgeVault11"], "recovery": native["addresses"]["NativeBridgeRecovery11"]},

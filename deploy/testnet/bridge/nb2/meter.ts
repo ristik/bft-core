@@ -36,26 +36,40 @@ export function packet(raw: Uint8Array, policy: PayerPolicy) {
 }
 
 export class Meter {
-  readonly offers = new Map<string, ReturnType<typeof packet>>();
+  private readonly offers = new Map<string, ReturnType<typeof packet> & { sent: number; proofMs?: number; backlog?: bigint }>();
+  private covered = 0n;
   constructor(private readonly policy: PayerPolicy) {}
   wrap = (rpc: HttpJsonRpc) => ({
     call: async <T>(method: string, params: unknown[]) => {
       if (method === 'eth_sendRawTransaction') {
         const offer = packet(bytesOf(params[0], method), this.policy);
-        this.offers.set(offer.tx, offer);
+        if (!this.offers.has(offer.tx)) this.offers.set(offer.tx, { ...offer, sent: performance.now() });
       }
       return rpc.call<T>(method, params);
     },
   });
+  // Only a wallet-confirmed checkpoint or payment makes this proof usable.
+  async confirm(tx: Uint8Array, execution: EvmReader, vault: Uint8Array, start: bigint) {
+    const offer = this.offers.get(hx(tx));
+    assert(offer, 'missing offer for certified transaction');
+    if (offer.proofMs !== undefined) return;
+    offer.proofMs = Math.round(performance.now() - offer.sent);
+    this.covered += BigInt(offer.gaps);
+    const { segment } = await execution.vaultState(vault);
+    offer.backlog = segment - start - this.covered;
+    assert(offer.backlog >= 0n);
+  }
   async receipts(reader: EvmReader) {
     const rows = [];
-    for (const offer of this.offers.values()) {
+    for (const { sent, ...offer } of this.offers.values()) {
       const r = await reader.receipt(unhex(offer.tx));
-      assert(r?.gasUsed, 'missing recovery receipt');
+      assert(r?.gasUsed && r.effectiveGasPrice, 'missing recovery receipt or gas price');
       const gasUsed = BigInt(r.gasUsed);
       assert(gasUsed > 0n && gasUsed <= offer.gasLimit);
+      const feeWei = gasUsed * BigInt(r.effectiveGasPrice);
+      assert(feeWei <= offer.maxFee);
       const complete = r.logs.some(l => l.topics[0] === completeTopic);
-      rows.push({ ...offer, complete, block: BigInt(r.blockNumber), gasUsed, status: r.status });
+      rows.push({ ...offer, complete, block: BigInt(r.blockNumber), gasUsed, feeWei, status: r.status });
     }
     return rows;
   }

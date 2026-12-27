@@ -930,7 +930,6 @@ class TheCallersUseIt(unittest.TestCase):
         self.assertIn('claim_retire "$MON"', monitor)
         # a launcher mints one id and passes it to both halves
         self.assertIn('CLAIM_ID=$(scripts/lane-slot.sh claim-id)', self.source('scripts/ci/run-lane.sh'))
-        self.assertIn('scripts/lane-slot.sh claim-id', self.source('scripts/nb2-t7/run.sh'))
 
     def test_the_live_gate_driver_and_stage_share_the_owner(self):
         driver = self.source('scripts/checkpoint-live-gate.sh')
@@ -956,8 +955,7 @@ class TheCallersUseIt(unittest.TestCase):
         self.assertIn('docker_guard.kill(name, owner=release_nb2.DRIVER_OWNER', self.source('deploy/testnet/bridge/nb2/rehearse_nb2.py'))
 
     def test_the_scripts_whose_docker_reading_changed_go_through_the_guard(self):
-        for relative, marker in (('scripts/nb2-t7/run.sh', 'docker_guard.py'),
-                                 ('scripts/h6/expiry/run.sh', 'docker_guard.py'),
+        for relative, marker in (('scripts/h6/expiry/run.sh', 'docker_guard.py'),
                                  ('scripts/checkpoint-live-gate.sh', 'docker_guard.py'),
                                  ('deploy/testnet/generate.py', 'docker_guard.networks(')):
             self.assertIn(marker, self.source(relative), relative)

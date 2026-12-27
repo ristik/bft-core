@@ -22,7 +22,7 @@ ISSUER_SCHEMA = 'unicity-nb2-issuer-network-v1'
 CALIBRATION_SCHEMA = 'unicity-nb2-issuer-calibration-v1'
 ISSUER_PLANNER = '3444c89fc0039115bbc335ff4dfc07c439dbba2d'
 ISSUER_BATCH_PLANNER = '80bcb180cfe310050246f84a076b44f38b52769b'
-ISSUER_CONTRACTS = '1c7cfe078750a35908e9c5f39faed23839270b4a'
+ISSUER_CONTRACTS = 'edc51f19be6b8ccd86b2e3d69e67e90f559447af'
 
 
 def verify_issuer_measurements(calibration, scope, ingress):

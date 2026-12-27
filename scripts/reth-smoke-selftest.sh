@@ -313,7 +313,9 @@ CO=$T/co OTHER=$T/other
 mkdir -p "$CO/scripts/lib" "$CO/build" "$CO/fake" "$OTHER/build" "$OTHER/fake"
 cp scripts/reth-smoke.sh "$CO/scripts/"; cp scripts/lib/{reth-pin,lane-slot,portable}.sh "$CO/scripts/lib/"; cp helper.sh stop-evm.sh "$CO/"
 for d in "$CO" "$OTHER"; do
-  printf '#!/usr/bin/perl\nsleep 600;\n' >"$d/build/ubft"; cp "$d/build/ubft" "$d/fake/reth"; chmod +x "$d/build/ubft" "$d/fake/reth"
+  printf '#!/usr/bin/perl\nsleep 600;\n' >"$d/build/ubft"
+  printf '#!/usr/bin/perl\n$SIG{INT} = sub { exit 0 };\nsleep 600;\n' >"$d/fake/reth"
+  chmod +x "$d/build/ubft" "$d/fake/reth"
 done
 startIn() { (cd "$1" && exec "${@:2}" >/dev/null 2>&1 </dev/null) & echo $!; }
 execd() { local i; for i in $(seq 1 50); do ps -o command= -p "$1" 2>/dev/null | grep -q perl && return 0; sleep 0.1; done; return 1; }
@@ -360,7 +362,7 @@ mode=\$1
 . ./helper.sh
 . scripts/lib/portable.sh
 validators=2 negativeReths="reth-wrong reth-laterfork"
-rootStallWatchPid= laneStallDumpSecs=0 nb2DriverPid=
+rootStallWatchPid= laneStallDumpSecs=0
 . ./paired-cleanup.sh
 # The cleanup takes a while, as stopping real clients does (2s here). A supervisor that signals the
 # group again during it cuts it short, and then no "ran" marker is written — deterministically, where
@@ -377,7 +379,7 @@ echo ${sentinels[2]} >test-nodes/reth2/pid; echo ${sentinels[2]} >test-nodes/ret
 mkdir -p test-nodes/leftover test-nodes/leftover2; echo ${sentinels[0]} >test-nodes/leftover/pid; echo ${sentinels[3]} >test-nodes/leftover2/pid
 case \$mode in
   fail) exit 1 ;;
-  cancel) touch "$T/nested-cancel.up"; sleep 300 ;;
+  cancel) touch "$T/nested-cancel.up"; sleep 300 & wait ;;
 esac
 STUB
 nestedRun() { rm -rf "$CO/test-nodes" "$T/nested-$1".*; RETH_SMOKE_TEST_SCENARIOS="bash $T/nested.sh $1" "$CO/scripts/reth-smoke.sh" --reth-bin "$T/good/reth" --run-dir "$T/ev/nested-$1"; }

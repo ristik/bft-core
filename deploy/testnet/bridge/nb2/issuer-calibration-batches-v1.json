@@ -4324,7 +4324,7 @@
   "schema": "unicity-nb2-issuer-calibration-v1",
   "scope": {
     "bridgeBuildSha256": "0xe3964e2fa46b4d3c456d2454182828f90aeae3804dff966c474a39439a39515c",
-    "contracts": "1c7cfe078750a35908e9c5f39faed23839270b4a",
+    "contracts": "edc51f19be6b8ccd86b2e3d69e67e90f559447af",
     "planner": "80bcb180cfe310050246f84a076b44f38b52769b",
     "receiptRule": "0x2d85a60da0b677fda77ca9bb382151be671ebc1cded123ab901e7d64d0670b94",
     "sealSpacingBlocks": 11,

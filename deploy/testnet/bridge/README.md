@@ -157,6 +157,12 @@ It checks the payer nonce, the ordinary call, the exact recipient balance and
 gas below the wallet quote at the certified payout block. The public result is
 `issuer.json`. Keep the wallet's private journal under the disposable generation.
 
+For longer live trials, `--phase restore` and `--phase peak` take `--transfers` (default 48) and `--splits` (default 0) for the
+token's history, and `--phase peak` takes `--wait-seals` (default 1): the number of segments sealed before recovery starts. The
+summary records the quoted reserve and the fees paid, and each phase's rows give the gaps settled, the time to a certified proof
+and the remaining backlog of each call. A large `--wait-seals` takes long to prepare, since the load is certified and verified
+token by token.
+
 The hosted rehearsal first runs `wallet/deployment.test.ts` offline in the
 pinned image. It exercises two genuine vaults under one trust pin, a false
 configuration, mismatched proofs, offline reopen and recovery from damaged
@@ -168,7 +174,7 @@ and return, then checks the second handoff and restarts at epoch 3.
 For manual setup or restore of a native v2 test-only wallet, pass
 `--release-sha256 HEX` to `init` or `resume`. Use the 64 lowercase hex
 characters published by the operator for the exact `nb2-release.json`.
-[Reference wallet guide](https://github.com/ristik/native-bridge-plugins/blob/f41295559fcb7fb90682f7b71e96fe496255a717/docs/nb2-wallet-guide.md)
+[Reference wallet guide](https://github.com/ristik/native-bridge-plugins/blob/6e7a9d16f38932215a877bda5d3966022b975845/docs/nb2-wallet-guide.md)
 
 ## Shared files
 

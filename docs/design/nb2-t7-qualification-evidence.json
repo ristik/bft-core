@@ -222,7 +222,7 @@
         }
       }
     },
-    "missing": "Combined maximum witnesses and fees through a full reserve, including retries, remain unmeasured on these pins. No actual fee totals were collected."
+    "missing": "Combined maximum witnesses, replacements and retries through a full reserve remain unmeasured. Actual fees of the long history and backlog runs are under packageCampaign."
   },
   "peakWindowEnvelope": {
     "scope": "Finite load samples. Load duration includes receipt waits and the final batch. Seal blocks run through certified payment. These samples do not establish a sustained rate or usable-proof percentiles.",
@@ -288,7 +288,7 @@
         ]
       }
     },
-    "missing": "Measure verified gaps per call and submission to next usable proof including retries. Demonstrate shrinking backlog and q / proofSecondsP99 >= 2 * peakSealsPerSecond over sustained windows."
+    "missing": "One ERC20 backlog series on a loaded host is under packageCampaign. Percentiles over sustained windows, competing final calls and a UCT backlog above one batch remain unmeasured."
   },
   "boundaryChecks": {
     "scope": "Separate offline replays, not live samples. The wallet replay used an earlier base. The contract tests add checks to the pinned contracts.",
@@ -309,6 +309,363 @@
       "revision": "c03370238a8bc2faf1759b7f6f66c35a57257630",
       "result": "Native and ERC20 oversized seal receipts at index 0 or 2, forged or missing suffixes and bad state proofs. Native and WUCT closing payment certified by a later seal without a second send."
     }
+  },
+  "packageCampaign": {
+    "network": "Testnet package, four validators, private slot 2, chain 852511700. The dev server was shared and loaded. Blocks took about 2.3 s.",
+    "harness": "b75aff003: a192a05a5 plus periodic trust history sync in the load driver",
+    "setupFailure": "The first ERC20 backlog attempt stopped while preparing its load: verification outlasted the 15 minute trust freshness window. It sent no recovery call.",
+    "runs": {
+      "long-token-uct": {
+        "transactions": 72,
+        "signedBytes": 1736357,
+        "gas": 233204171,
+        "reserveWei": "5674678144000000000",
+        "actualFeeWei": "466641546171000000",
+        "paid": "0xd898925f3ac3163eebf0e0160409d71d8ed5531cd4346cf91e80fa7eec95f747",
+        "transfers": 600,
+        "splits": 1,
+        "evidenceBytes": 992471
+      },
+      "long-token-erc20": {
+        "transfers": 600,
+        "splits": 1,
+        "evidenceBytes": 994158,
+        "transactions": 157,
+        "signedBytes": 2336648,
+        "gas": 310857587,
+        "reserveWei": "7107708232000000000",
+        "actualFeeWei": "310857897857587",
+        "paid": "0x1218fd950f7ff51394a0e113edba4f014b9d620c94d706583a9e073b7c733c65",
+        "driverResult": "The test driver stopped at its 38 minute relay limit before the post-payment checks.",
+        "source": "The operator reported the relay totals, transaction hash and elapsed time. The count of matching Paid events was not retained.",
+        "firstToPaymentSeconds": 2260
+      },
+      "twenty-splits-uct": {
+        "transactions": 4,
+        "signedBytes": 111205,
+        "gas": 22266000,
+        "reserveWei": "426799488000000000",
+        "actualFeeWei": "44554266000000000",
+        "paid": "0xb35676b585e07cff5d054725f854440d4785a109ea63453ec5e96c519c8857e5",
+        "transfers": 0,
+        "splits": 20
+      },
+      "backlog-uct": {
+        "transactions": 5,
+        "signedBytes": 135102,
+        "gas": 18890455,
+        "reserveWei": "498467072000000000",
+        "actualFeeWei": "37799800455000000",
+        "paid": "0x3db43b56ab6e465f44963ef3bdd21e5fec6519d8eba03ffc821d7559216deeb0",
+        "waitSeals": 30,
+        "loadTransactions": 2080,
+        "loadSealBlocks": [
+          2193,
+          2205,
+          2216,
+          2228,
+          2240,
+          2251,
+          2263,
+          2275,
+          2286,
+          2298,
+          2310,
+          2322,
+          2334,
+          2346,
+          2358,
+          2370,
+          2382,
+          2395,
+          2406,
+          2417,
+          2429,
+          2441,
+          2453,
+          2465,
+          2477,
+          2489,
+          2501,
+          2513,
+          2525,
+          2537,
+          2549,
+          2561
+        ],
+        "calls": [
+          {
+            "call": "0x3a276523",
+            "gaps": 0,
+            "block": 2545,
+            "proofMs": 7953,
+            "backlog": 30,
+            "complete": false,
+            "tx": "0xe754baf5aec06662ec46118f3d8acb25dd65955530f8fcfb677f0ed96d1718f2"
+          },
+          {
+            "call": "0x3a276523",
+            "gaps": 0,
+            "block": 2549,
+            "proofMs": 6458,
+            "backlog": 31,
+            "complete": false,
+            "tx": "0xf75e7a505682207e5e025b5c47f02c1b005218e6c16b31fda66bc4056ee3111c"
+          },
+          {
+            "call": "0x3a276523",
+            "gaps": 0,
+            "block": 2553,
+            "proofMs": 6413,
+            "backlog": 31,
+            "complete": false,
+            "tx": "0x04d5de4a498598fb5b8e83160bd2504bf6754eb9d83b2860200372991c003e18"
+          },
+          {
+            "call": "0x3a276523",
+            "gaps": 0,
+            "block": 2557,
+            "proofMs": 8165,
+            "backlog": 31,
+            "complete": true,
+            "tx": "0x644cfa1bc13710325b2d694980aa87c022b78505a0cc7f82af8eba3317f6d6e6"
+          },
+          {
+            "call": "0xe5b89472",
+            "gaps": 32,
+            "block": 2565,
+            "proofMs": 6002,
+            "backlog": 0,
+            "complete": false,
+            "tx": "0x3db43b56ab6e465f44963ef3bdd21e5fec6519d8eba03ffc821d7559216deeb0"
+          }
+        ]
+      },
+      "backlog-erc20": {
+        "transactions": 18,
+        "signedBytes": 172299,
+        "gas": 23809026,
+        "reserveWei": "859462124000000000",
+        "actualFeeWei": "23809049809026",
+        "paid": "0x792199be96b5e960e1808198d9482925ce8c5b05e44eccb72f6771902fd2d5e9",
+        "waitSeals": 30,
+        "loadTransactions": 2448,
+        "loadSealBlocks": [
+          1277,
+          1289,
+          1301,
+          1312,
+          1324,
+          1336,
+          1348,
+          1360,
+          1371,
+          1383,
+          1395,
+          1407,
+          1419,
+          1431,
+          1442,
+          1454,
+          1466,
+          1478,
+          1489,
+          1500,
+          1512,
+          1524,
+          1536,
+          1548,
+          1559,
+          1571,
+          1584,
+          1596,
+          1608,
+          1620,
+          1632,
+          1644,
+          1656,
+          1668,
+          1680,
+          1692,
+          1704,
+          1716
+        ],
+        "calls": [
+          {
+            "call": "0x3a276523",
+            "gaps": 0,
+            "block": 1627,
+            "proofMs": 6745,
+            "backlog": 30,
+            "complete": false,
+            "tx": "0xef7958350fb1ec17d37933cdea28ac3218bf3427df99193afa08f50b7b69a469"
+          },
+          {
+            "call": "0x3a276523",
+            "gaps": 0,
+            "block": 1632,
+            "proofMs": 7284,
+            "backlog": 31,
+            "complete": false,
+            "tx": "0x4324fc103c2a1dd94b77903f745e5b87704c42192e3a45ad5b699ce9ab6fcadf"
+          },
+          {
+            "call": "0x3a276523",
+            "gaps": 0,
+            "block": 1637,
+            "proofMs": 4865,
+            "backlog": 31,
+            "complete": false,
+            "tx": "0x2e1aa2442662b56757ee86b28f2d8d1f7d2c1a6be3e1e457ba638339e0fc6013"
+          },
+          {
+            "call": "0x3a276523",
+            "gaps": 0,
+            "block": 1642,
+            "proofMs": 7402,
+            "backlog": 31,
+            "complete": false,
+            "tx": "0xe3364831f091466527753f0910b1f78bd389d2d2ebc37e8d8f9ca12223530335"
+          },
+          {
+            "call": "0x3a276523",
+            "gaps": 0,
+            "block": 1647,
+            "proofMs": 5994,
+            "backlog": 32,
+            "complete": true,
+            "tx": "0x4d53529e2666bcb5e25810da5d75a341f56e46cfecdc5c983c474a2e4e3f60a9"
+          },
+          {
+            "call": "0x86797dab",
+            "gaps": 3,
+            "block": 1654,
+            "proofMs": 6228,
+            "backlog": 29,
+            "complete": false,
+            "tx": "0x68976226ef166f58bf7839e2b8ca3ade6cd96ef8c2701a7390c9ad260cd064c8"
+          },
+          {
+            "call": "0x86797dab",
+            "gaps": 3,
+            "block": 1659,
+            "proofMs": 6259,
+            "backlog": 27,
+            "complete": false,
+            "tx": "0x5ed0c0397a93c4a64f59e42679fbb443e22c4d186d089ad8e598fa5ad0583636"
+          },
+          {
+            "call": "0x86797dab",
+            "gaps": 3,
+            "block": 1664,
+            "proofMs": 7529,
+            "backlog": 24,
+            "complete": false,
+            "tx": "0x0e2ca837584e6385846643efe1615fd2c7c52e51d4b0989d189c1cf401e55c60"
+          },
+          {
+            "call": "0x86797dab",
+            "gaps": 3,
+            "block": 1669,
+            "proofMs": 5810,
+            "backlog": 22,
+            "complete": false,
+            "tx": "0x8fcc26ed8c31a7b0854324008e734eb416d8c00bcad8156cee7fc38d8510342b"
+          },
+          {
+            "call": "0x86797dab",
+            "gaps": 3,
+            "block": 1674,
+            "proofMs": 6005,
+            "backlog": 19,
+            "complete": false,
+            "tx": "0xa385b49f80ac8687f990f6dc968ca9a7ec06190c3593e02e8e696f8f25d78991"
+          },
+          {
+            "call": "0x86797dab",
+            "gaps": 3,
+            "block": 1679,
+            "proofMs": 5993,
+            "backlog": 17,
+            "complete": false,
+            "tx": "0x16da7abc418044383301954ff9268c3dab6908db026cb0b6dd61a23bd1f679b9"
+          },
+          {
+            "call": "0x86797dab",
+            "gaps": 3,
+            "block": 1684,
+            "proofMs": 7305,
+            "backlog": 14,
+            "complete": false,
+            "tx": "0xfb244bdb1237b0054b25df7fa814939da16ede239b578ed85dc370743e1363a4"
+          },
+          {
+            "call": "0x86797dab",
+            "gaps": 3,
+            "block": 1690,
+            "proofMs": 8103,
+            "backlog": 11,
+            "complete": false,
+            "tx": "0xf9e22876061d45e8481b45b0daf4158a02ba9d69888ed4d81a6db7c0fb444f34"
+          },
+          {
+            "call": "0x86797dab",
+            "gaps": 3,
+            "block": 1695,
+            "proofMs": 7476,
+            "backlog": 9,
+            "complete": false,
+            "tx": "0x12c70398a79c435a0365a670dac6c973ee7d4e29323c9164c75f80c6fb87d312"
+          },
+          {
+            "call": "0x86797dab",
+            "gaps": 3,
+            "block": 1700,
+            "proofMs": 5828,
+            "backlog": 6,
+            "complete": false,
+            "tx": "0xb15da7148178802164384fa41a53543ebe018a03478e668e894fa662ed44bc08"
+          },
+          {
+            "call": "0x86797dab",
+            "gaps": 3,
+            "block": 1705,
+            "proofMs": 5481,
+            "backlog": 4,
+            "complete": false,
+            "tx": "0x041a1c005797246526ba542b3cdd742ae2fa2dec277282df5fd73f4601fcbbc6"
+          },
+          {
+            "call": "0x86797dab",
+            "gaps": 3,
+            "block": 1710,
+            "proofMs": 7470,
+            "backlog": 1,
+            "complete": false,
+            "tx": "0x91ced9ad78b654ce1d5a325c8748b6acd2e19515cb4d09a3bf2b50f9e07fe4a6"
+          },
+          {
+            "call": "0xe5b89472",
+            "gaps": 1,
+            "block": 1716,
+            "proofMs": 7114,
+            "backlog": 1,
+            "complete": false,
+            "tx": "0x792199be96b5e960e1808198d9482925ce8c5b05e44eccb72f6771902fd2d5e9"
+          }
+        ]
+      }
+    },
+    "erc20CatchUp": {
+      "backlogAtFirstGapCall": 32,
+      "gapsPerCall": 3,
+      "advanceCalls": 12,
+      "blocksPerCall": 5.2,
+      "blocksPerSeal": 11.9,
+      "factor": 5.7,
+      "note": "In one series with blocks about 2.3 s apart, 34 gaps settled while 6 segments sealed after the first gap call through the last (blocks 1655 to 1716 inclusive). Backlog was sampled at proof confirmation. The load sealed one segment per 11 to 13 blocks."
+    },
+    "uctCatchUp": "All 32 gaps fitted the released batch of 64 and were settled in the payment call. No repeated Advance was exercised."
   },
   "provisionalInputs": "Only the historical generations below feed release_nb2.py disposable_recovery. They retain the existing test-only pricing inputs from contracts e159bea91db54834aae2ce70e512c33c7f57d743 and wallet ef0f995b36d3c02105fab64fbf4231ee968234e2. The live observations above are not admission limits.",
   "generations": {
