@@ -254,7 +254,7 @@ func TestLockRestorationFails(t *testing.T) {
 		m, db := startFrom(t, lag, path, nil)
 		lock, voted, head := mustRound(t, db.GetHighestQcRound), mustRound(t, db.GetHighestVotedRound), m.blockStore().CommittedRound()
 		failure := errors.New("injected")
-		m.stageRecovery = func(*abdrc.StateMsg, *drctypes.QuorumCert) error { return failure }
+		m.stageRecovery = func(*storage.RecoveryReplay, *drctypes.QuorumCert) error { return failure }
 		require.NoError(t, restoreOnly(t, m))
 		require.Equal(t, head, m.blockStore().CommittedRound())
 		synced, err := db.SyncedRound()

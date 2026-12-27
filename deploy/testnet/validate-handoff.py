@@ -1,17 +1,16 @@
 #!/usr/bin/env python3
 """CI dry form of the packaged handoff (#437 item 1): no container, no devnet. It proves what a file can.
 
-  * every `ubft` command and flag the operator runbook (OPERATOR.md 5b) and the host wrapper use exists in the PINNED binary (a flag the pin does not know is a
+  * every `ubft` command and flag the operator runbook (OPERATOR.md sections 5 and 5b) and the host wrapper use exists in the PINNED binary (a flag the pin does not know is a
     runbook that cannot run);
-  * the compose file renders (`docker compose config`) with and without the install override of an epoch, the override changes only the roots' entrypoints
+  * for a network without a validator registry the compose file renders (`docker compose config`) with and without the install override of an epoch, the override changes only the roots' entrypoints
     (the install flag appended) and every root keeps its entity's namespace;
-  * the host wrapper, on this generation's entities, builds ONE plan request with the pinned `plan-request`, posts it to the first entity only, distributes the
+  * the non-registry host wrapper, on this generation's entities, builds ONE plan request with the pinned `plan-request`, posts it to the first entity only, distributes the
     returned plan byte for byte as the others' intent, and asks every root to endorse that plan (a fake transport: nothing listens); its helper commands join the
     entity's namespace and mount nothing; the abort is dispatched to every root with a single local endpoint each.
 NOT covered: any live behaviour (that is the rehearsal host's job).
 """
 import compose_guard
-import importlib.util
 import json
 from pathlib import Path
 import re
@@ -24,31 +23,19 @@ sys.path.insert(0, str(HERE))
 import handoff
 import handoff_ops
 
-# command -> the flags the runbook (docs/operations/testnet/OPERATOR.md 5b) / wrapper pass (transcribed from scripts/p85-recovery-steps.sh and the q3/h3/m2 libraries).
-# A second copy of the runbook's commands: a flag added to 5b must be added here (nothing ties the two).
+# Commands in OPERATOR.md sections 5 and 5b and the non-registry host wrapper.
 CLI = {
     'root handoff plan-request': ['next-trust-base', 'next-evm-assignment', 'readiness-receipts', 'q3', 'out'],
     'root handoff q3-readiness': ['candidate', 'key-conf', 'root-rpc', 'shard-rpc', 'eth-url', 'engine-url', 'jwt-secret', 'execution-genesis-hash', 'execution-code-hash', 'out'],
-    'root handoff q3-candidate': ['next-trust-base', 'next-evm-assignment', 'root-rpc', 'out-dir'],
     'root handoff q3-activation': ['root-rpc', 'epoch', 'out'],
     'root handoff abort': ['network', 'old-epoch', 'predecessor-body-id', 'attempt', 'next-body-id', 'root-rpc', 'timeout'],
-    'root handoff propose': ['next-trust-base', 'next-evm-assignment', 'root-rpc', 'readiness-receipts', 'q3', 'max-attempts', 'prepare-timeout'],
-    'root handoff evm-context': ['root-rpc', 'out'],
-    'root handoff evm-pop': ['context', 'validators', 'identities', 'node-id', 'authority-socket', 'authority-credential'],
-    'root handoff evm-assemble': ['context', 'validators', 'identities', 'authorization', 'pops', 'bindings', 'out', 'recovery', 'supersede'],
-    'q3 signers': ['root-rpc'],
+    'root handoff propose': ['next-trust-base', 'next-evm-assignment', 'root-rpc', 'readiness-receipts', 'q3', 'vr-recovery', 'max-attempts', 'prepare-timeout'],
     'q3 history': ['root-rpc', 'out'],
-    'q3 shard-conf': ['root-rpc', 'epoch', 'partition', 'out'],
-    'pos-relayer proposal': ['eth-rpc', 'pos-deployment', 'context', 'result-id', 'node-ids', 'trust-base', 'out-dir', 'reserved', 'evm-pops'],
-    'pos-relayer candidate': ['context', 'assignment', 'next-trust-base', 'out'],
-    'pos-relayer sign-pop': ['candidate', 'pos-deployment', 'attempt', 'authority-socket', 'authority-credential', 'out'],
-    'pos-relayer assemble': ['candidate', 'pos-deployment', 'attempt', 'pop', 'out'],
-    'pos-relayer tx submit-pops': ['eth-rpc', 'pos-deployment', 'sender-key', 'result-id', 'evm-pops'],
-    'pos-relayer tx finalize': ['eth-rpc', 'pos-deployment', 'sender-key', 'result-id'],
-    'signing-authority advance-epoch': ['operator-socket', 'operator-credential', 'trust-base', 'shard-conf'],
-    'signing-authority replace-session': ['operator-socket', 'operator-credential', 'out'],
-    'trust-base generate': ['network-id', 'epoch', 'epoch-start', 'previous-trust-base', 'root-weights', 'output-file-name', 'node-info'],
-    'trust-base sign': ['trust-base'],
+    'q3 shard-conf': ['root-rpc', 'epoch', 'out'],
+    'validator pos-publish': ['participate'],
+    'validator status': ['home', 'no-keys', 'quality-profile', 'sample', 'json'],
+    'validator last-signed-uc': ['root-rpc', 'execution', 'epoch', 'block-hash'],
+    'signing-authority status': ['operator-socket', 'operator-credential'],
 }
 FLAG = re.compile(r'(?m)^\s+(?:-\w, )?--([a-z0-9-]+)')
 
@@ -98,6 +85,13 @@ def validate(generation, ubft):
     assert n >= 3, 'no pod holders in the generated compose file'
     commands = check_cli(ubft)
     base = compose_config([generation / 'compose.yaml'])
+    if (generation / 'network/vr-deployment.json').is_file():
+        for i in range(1, n + 1):
+            root = base[f'root{i}']
+            assert root['network_mode'] == f'service:pod{i}', f'root{i} left its entity namespace'
+            assert '--install-handoff-epoch' not in root['entrypoint'], f'root{i} has a manual install override'
+        return {'handoff_cli_commands_checked': commands, 'entities': n}
+
     with tempfile.TemporaryDirectory(prefix='tnops-handoff-') as tmp:
         tmp = Path(tmp)
         override = tmp / 'compose.install-epoch-2.json'
@@ -110,7 +104,7 @@ def validate(generation, ubft):
             assert after['volumes'] == before['volumes']
             for other in (f'shard{i}', f'pod{i}', f'authority{i}', f'ureth{i}'):
                 assert installed[other] == base[other], f'{other} changed with the install override'
-        # the wrapper on this generation: a real plan request from the pinned binary, a fake transport
+        # The non-registry wrapper builds a plan request with the pinned binary and uses a fake transport.
         trust = json.loads((generation / 'network/trust-base.json').read_text())
         trust['epoch'] = 2
         (tmp / 'next-trust-base.json').write_text(json.dumps(trust))

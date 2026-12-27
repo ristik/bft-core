@@ -2,7 +2,8 @@
 """Encode PR A's portion of the shared corpus using the pinned reference model.
 
 The independent model owns the measurement arithmetic. This adapter encodes its
-rows and service state in the agreed wire format; no Go expected output is used.
+rows and service state in the agreed wire format. Only the leader health bytes
+come from Go, by replaying the source histories with the production transitions.
 Run from a checkout containing the pinned revision, or pass --reference with its
 exact file. --make-cases produces deterministic source traces; normal runs only
 read cases.json. Later stages are null until their corresponding PRs land.
@@ -17,6 +18,7 @@ import random
 import struct
 import subprocess
 import sys
+import tempfile
 import types
 from fractions import Fraction
 from dataclasses import replace
@@ -45,6 +47,14 @@ def load_model(path):
     sys.modules[model.__name__] = model
     exec(compile(raw, MODEL_PATH, "exec"), model.__dict__)
     return model
+
+
+def leader_health():
+    with tempfile.TemporaryDirectory() as directory:
+        output = Path(directory) / "health.json"
+        subprocess.run(["go", "test", "./core/continuity/quality", "-run", "^TestGenerateFixtureHealth$",
+                        "-count=1", "-args", "-fixture-health-output", str(output)], cwd=REPO, check=True)
+        return json.loads(output.read_bytes())
 
 
 def canon(obj):
@@ -177,25 +187,6 @@ class Trace:
         self.parent_ordinary = False
         self.root_slot, self.evm_slot = 0, 0
         self.samples, self.roots, self.evms = [], [], []
-        self.absent, self.failed = set(), dict.fromkeys(self.ids, 0)
-
-    def inherit(self, old):
-        """Members of an earlier epoch stay as they were; the bindings of a case never change."""
-        for i in set(self.ids) & set(old.ids):
-            self.failed[i] = old.failed[i]
-            self.absent |= {i} & old.absent
-
-    def observe(self, voters):
-        """A vote ends an absence. Enough certificates without one, from more than F by weight, start it."""
-        retained = self.samples[-len(self.ids)*self.p.window:]
-        for i in self.ids:
-            if i in voters:
-                self.absent.discard(i)
-                continue
-            since = retained[max((k + 1 for k, s in enumerate(retained) if i in s.voters), default=0):]
-            collectors = {s.collector for s in since}
-            if len(since) >= max(8, len(self.ids)) and model.weight(self.roster, collectors) > model.fault(self.roster):
-                self.absent.add(i)
 
     def ordinary(self, event):
         epoch, child = int(event["rootEpoch"]), int(event["round"])
@@ -211,7 +202,6 @@ class Trace:
             if len(voters) != len(set(voters)):
                 raise ValueError("duplicate voter in input")
             self.samples.append(model.Sample(leader, frozenset(voters)))
-            self.observe(voters)
         # The independent model scores only the last miss within the gap
         # limit. Slots use the ordinary-round distance, not absolute rounds.
         new_slot = self.root_slot + distance
@@ -224,7 +214,6 @@ class Trace:
             self.evm_slot += 1
             member = int(event["evmLeader"])
             self.evms.append(model.Turn(self.evm_slot, member, event["resolution"] == "block"))
-            self.failed[member] = 0 if event["resolution"] == "block" else min(4, self.failed[member] + 1)
             return True
         return False
 
@@ -242,8 +231,10 @@ class Trace:
     def record(self, counters, issue_round):
         return cbor([*counters, self.evidence(issue_round)])
 
-    def service(self):
+    def service(self, health):
         n, l = len(self.ids), self.p.window
+        if len(health) != 3 * n:
+            raise ValueError("wrong leader health size")
         def bitmap(voters):
             b = bytearray((n + 7) // 8)
             for i, identity in enumerate(self.ids):
@@ -260,13 +251,7 @@ class Trace:
             return [[t.slot, int(t.success)] for t in turns(self.evms, self.evm_slot, identity, l)]
         samples = [[self.ids.index(s.collector), bitmap(s.voters)] for s in self.samples[-n*l:]]
         return cbor([self.epoch, h(self.preimage), self.root_slot, self.evm_slot, samples,
-                     [[roots(i), evms(i)] for i in self.ids], self.health(), 0])
-
-    def health(self):
-        """Absence and failed EVM turns in a row of each member, three bytes each.
-
-        A trace names the EVM leaders itself, so nobody is passed over in it."""
-        return b"".join(bytes([i in self.absent, self.failed[i], 0]) for i in self.ids)
+                     [[roots(i), evms(i)] for i in self.ids], health, 0])
 
 
 class Failure(Exception):
@@ -427,8 +412,7 @@ def derive(case):
             changed_shard = int(event["shardEpoch"]) != t.shard
             if changed_shard:
                 previous, prior_roster, counters = current, t.seats, zero
-            closing, t = t, Trace(case,old,event)
-            t.inherit(closing)
+            t = Trace(case,old,event)
             current = t.record(counters,0)
         elif kind not in ("suffix","anchor","repeat"):
             raise ValueError(f"unsupported trace event {kind}")
@@ -470,7 +454,7 @@ def narrowed_verdicts(case, trace):
     return verdict(old, trial, forward_errors), verdict(trial, recovery, reverse_errors)
 
 
-def expected(case):
+def expected(case, health):
     out = dict.fromkeys(EXPECTED)
     try:
         t, derived_a, derived_b, prior_roster = derive(case)
@@ -496,7 +480,7 @@ def expected(case):
             require(actual[0][3]==reference[0][3] and actual[0][3]<=int(auth["sealRound"]),"context","stale")
             if actual[0][3]==0:
                 require(actual[0][6:9]==(0,0,0) and all(row==(0,0,1,1,1,0,0,0,0,0) for row in actual[1]),"context","bounds")
-        service=t.service()
+        service=t.service(bytes.fromhex(health[case["id"]]))
         scheduler=unhex(case["context"]["scheduler"])
         leaf=h(b"\x82"+cbor("unicity/root-leader-state/v2")+b"\x87"+scheduler[1:]+service)
         p,e,se,r,digest,n,m,w,mask=br[0]
@@ -658,10 +642,10 @@ def make_cases():
         ("slowdown-test-16","test",[1]*16,set(),0,.25,300,1,0,"Hold")):
         seats16,bindings16=fixtures(len(weights),weights)
         case=source_case(name,network,seats16,bindings16,dropping_history(weights,group,drop,noise,length,seed,dead),[12,23,34,45,56,67,78])
-        t,_,_,_=derive(case)
+        t,_,current,_=derive(case)
         evidence=model.summarize(t.roster,t.samples,t.roots,t.evms,t.root_slot,t.evm_slot,t.p)
         assert model.mode(t.roster,model.classify(t.roster,evidence,t.p))==model.Mode.HOLD, name
-        assessed=expected(case)["assessment"]
+        assessed=assess(*decode_record(current),case["old"])
         assert assessed["mode"]==want, (name,assessed)
         assert (assessed["silent"]!="0")==(dead!=0), (name,assessed)
         cases.append(case)
@@ -722,8 +706,8 @@ def make_cases():
     # Everybody is healthy, so changes go on without a mask.
     seats_ok,bindings_ok=fixtures(4,[1]*4)
     healthy=source_case("healthy","test",seats_ok,bindings_ok,dropping_history([1]*4,set(),0,0,60,1))
-    assert expected(healthy)["assessment"]==dict(mode="Routine",healthy="15",poor="0",silent="0",unmeasured="0")
     _,_,kb,_=derive(healthy);altered=bytearray(kb);offset=len(kb)-142;altered[offset+68:offset+70]=(14).to_bytes(2,"big")
+    assert assess(*decode_record(kb),healthy["old"])==dict(mode="Routine",healthy="15",poor="0",silent="0",unmeasured="0")
     negative("mask-not-needed",current=bytes(altered),base=healthy)
     altered=bytearray(hb);offset=len(hb)-142;altered[offset+68:offset+70]=(15).to_bytes(2,"big")
     negative("mask-half-voting",current=bytes(altered),base=half)
@@ -764,7 +748,8 @@ def main():
         raise ValueError("source is not the canonical current schema")
     cases=sorted(source["cases"],key=lambda x:x["id"])
     if len(set(x["id"] for x in cases))!=len(cases): raise ValueError("duplicate case id")
-    vectors=canon(dict(schema=SCHEMA,paper=PAPER,cases=[dict(input=c,expect=expected(c)) for c in cases]))
+    health = leader_health()
+    vectors=canon(dict(schema=SCHEMA,paper=PAPER,cases=[dict(input=c,expect=expected(c,health)) for c in cases]))
     manifest=canon(dict(schema=SCHEMA,paper=PAPER,modelCommit=MODEL,sourceSha256=hx(h(raw)),vectorsSha256=hx(h(vectors)),count=str(len(cases))))
     for name,value in (("vectors.json",vectors),("manifest.json",manifest)):
         path=HERE/name

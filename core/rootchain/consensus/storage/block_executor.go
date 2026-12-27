@@ -47,6 +47,7 @@ type (
 		// successorOutput is the output the final check derived for a block that orders H (never serialized: the store stages it when the
 		// block is added, successor_output.go)
 		successorOutput []byte
+		witnesses       Witnesses // transient, consumed by the block write
 	}
 
 	IRChangeReqVerifier interface {

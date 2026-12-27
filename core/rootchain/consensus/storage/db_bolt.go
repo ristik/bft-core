@@ -546,7 +546,7 @@ func (db BoltDB) WriteBlock(block *ExecutedBlock, root bool) error {
 			return write(tx)
 		})
 	}
-	return db.writeReplicaBlock(binary.BigEndian.AppendUint64(nil, block.GetRound()), write)
+	return db.writeReplicaBlock(block, write)
 }
 
 // WriteRootReplay writes the root and the replay position in one transaction: a crash leaves either both or neither, so a restart can never
@@ -579,6 +579,17 @@ func writeBlockTx(tx *bbolt.Tx, block *ExecutedBlock, data []byte, root bool) er
 	b := tx.Bucket(bucketBlocks)
 	if b == nil {
 		return errNoBlocksBucket
+	}
+	if len(block.witnesses) != 0 {
+		var meta metadataBucket = tx.Bucket(bucketMetadata)
+		if changes := tx.Bucket(bucketBoundaryChanges); changes != nil {
+			meta = trackedMetadata{Bucket: tx.Bucket(bucketMetadata), changes: changes}
+		}
+		for hash, raw := range block.witnesses {
+			if err := putWitness(meta, hash, raw); err != nil {
+				return err
+			}
+		}
 	}
 	if err := b.Put(key, data); err != nil {
 		return fmt.Errorf("storing block: %w", err)
@@ -1002,9 +1013,11 @@ func installEpochAnchorSafetyTx(tx *bbolt.Tx, a *rctypes.EpochAnchor) error {
 	if err := tx.Bucket(bucketVotes).Delete(keyVote); err != nil {
 		return err
 	}
-	if tx.Bucket(bucketVoteBlocks) != nil {
-		if err := tx.DeleteBucket(bucketVoteBlocks); err != nil {
-			return err
+	for _, name := range [][]byte{bucketVoteBlocks, bucketVoteWitnesses} {
+		if tx.Bucket(name) != nil {
+			if err := tx.DeleteBucket(name); err != nil {
+				return err
+			}
 		}
 	}
 	if certs := tx.Bucket(bucketCertificates); certs != nil {

@@ -25,6 +25,7 @@ import subprocess
 import time
 
 import handoff_ops
+from vr_contracts import SEAL_REGISTRY, VR_REGISTRY
 import joiner as joiner_lib
 import pos_join
 import vr_recover
@@ -69,7 +70,7 @@ def vr_pop_miss(r):
     ev = r.evidence / 'pop-miss'
     ev.mkdir(parents=True, exist_ok=True)
     gen, dep = r.gen, rec.deployment
-    vr_addr, election = dep['registry'], dep['election']
+    vr_addr, election = VR_REGISTRY, dep['election']
     ids = {m: vr_recover.genesis_identity(gen, m)[0] for m in incumbents}
     x = incumbents[-1]
     xid = ids[x]
@@ -84,7 +85,7 @@ def vr_pop_miss(r):
         return rid if int(rid, 16) else None
 
     def progress():
-        return r.view(r.REGISTRY, 'progress()(uint64)')[0]
+        return r.view(SEAL_REGISTRY, 'progress()(uint64)')[0]
 
     def epoch_now():
         return rec.root_view(live[0])['activeEpoch']
@@ -254,8 +255,8 @@ def vr_pop_miss(r):
     r.say('  ordered: ' + (r.scrub(ordered[-1][-300:]) if ordered else 'no log line'))
 
     def record_at(i):
-        return vr_reject.decode_record(r.call('eth_call', [{'to': r.REGISTRY, 'data': r.cast_run('calldata', 'recordAt(uint64)', str(i))}, 'latest']))
-    count = r.view(r.REGISTRY, 'recordCount()(uint64)')[0]
+        return vr_reject.decode_record(r.call('eth_call', [{'to': SEAL_REGISTRY, 'data': r.cast_run('calldata', 'recordAt(uint64)', str(i))}, 'latest']))
+    count = r.view(SEAL_REGISTRY, 'recordCount()(uint64)')[0]
     rej = vr_reject.find_rejection(record_at, count, rid)
     r.expect(rej is not None, 'the SealRegistry holds the ordered OutputRejected of the result', str(count))
     r.expect(rej['reason'] == vr_reject.REJ_EXPIRED, 'the ordered rejection is Expired', str(rej))

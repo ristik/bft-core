@@ -118,7 +118,7 @@ func TestAheadLeaderExtendsTheSameShardState(t *testing.T) {
 	require.ErrorIs(t, err, rctypes.ErrInvalidRequest)
 	require.ErrorContains(t, err, "has not elapsed")
 	require.Empty(t, follower.net.SentMessages(network.ProtocolRootVote))
-	_, err = follower.manager.blockStore().AddReplay(early.Block, follower.manager.irReqVerifier, nil)
+	_, err = follower.manager.blockStore().AddReplay(early.Block, follower.manager.irReqVerifier, nil, nil)
 	require.ErrorIs(t, err, rctypes.ErrInvalidRequest)
 	require.ErrorContains(t, err, "has not elapsed")
 

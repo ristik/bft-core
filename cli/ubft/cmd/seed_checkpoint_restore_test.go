@@ -38,7 +38,7 @@ func TestLoadBaseActivationsBindsTheCheckpointToTheRestorePin(t *testing.T) {
 	require.NoError(t, err)
 	loaded, err := loadBaseActivations(dir, opt, uc, tr, hex0x(verified.Pin.BodyID[:]))
 	require.NoError(t, err)
-	require.Empty(t, loaded.bundles)
+	require.NotNil(t, loaded.read)
 	tr.Round++
 	_, err = loadBaseActivations(dir, opt, uc, tr, hex0x(verified.Pin.BodyID[:]))
 	require.ErrorIs(t, err, archivewiring.ErrPin)

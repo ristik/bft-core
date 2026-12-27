@@ -99,7 +99,7 @@ func (x *ConsensusManager) addRetirements(ctx context.Context, block *drctypes.B
 			continue // an operator submitted the same one
 		}
 		trials++
-		if err := x.blockStore().StoreWitness(p.Witness); err != nil {
+		if err := x.blockStore().OfferWitness(p.Witness); err != nil {
 			x.log.WarnContext(ctx, "retirement witness not retained", "id", p.ID, "generation", p.Generation, "error", err)
 			continue
 		}

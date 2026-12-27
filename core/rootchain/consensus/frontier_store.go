@@ -404,6 +404,15 @@ func (s *frontierPersistentStore) Witness(hash [32]byte) ([]byte, error) {
 	return store.Witness(hash)
 }
 
+func (s *frontierPersistentStore) HasReplicaWitness(hash [32]byte) (bool, error) {
+	if db, ok := s.PersistentStore.(interface {
+		HasReplicaWitness([32]byte) (bool, error)
+	}); ok {
+		return db.HasReplicaWitness(hash)
+	}
+	return s.HasWitness(hash)
+}
+
 func (s *frontierPersistentStore) HasWitness(hash [32]byte) (bool, error) {
 	store, ok := s.PersistentStore.(storage.WitnessStore)
 	if !ok {

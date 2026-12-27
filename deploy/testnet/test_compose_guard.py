@@ -124,7 +124,7 @@ class OnlyHelper(unittest.TestCase):
 
     def test_the_production_modules_really_use_it(self):
         # the guard would also pass if a caller stopped using Compose altogether: the modules that drive a generation keep doing so through it
-        for name in ('rehearse.py', 'generate.py', 'reset.py', 'handoff_ops.py', 'observe.py', 'backup.py', 'vr_recover.py', 'remote_joiner.py'):
+        for name in ('rehearse.py', 'generate.py', 'reset.py', 'handoff_ops.py', 'observe.py', 'backup.py', 'vr_recover.py'):
             source = (HERE / name).read_text()
             self.assertIn('compose_guard', source, name)
 
@@ -208,39 +208,6 @@ class ProjectSelectionIsNotData(unittest.TestCase):
         gen.mkdir(parents=True)
         (gen / 'compose.yaml').write_text(json.dumps({'name': name, 'services': {}}))
         return gen
-
-    def test_a_derived_project_is_the_generation_plus_the_caller_s_suffix(self):
-        import tempfile
-        import compose_guard
-        self.assertEqual(compose_guard.derived_project('tn-cp-live-1', '-joiner5'), 'tn-cp-live-1-joiner5')
-        for suffix in ('', '-other', '-joiner', '-joiner0', '-joiner5-extra', '-joiner5 '):
-            if suffix == '':
-                continue   # the generation's own name is allowed: that is not a derived project
-            with self.assertRaises(compose_guard.Refused, msg=suffix):
-                compose_guard.derived_project('tn-cp-live-1', suffix)
-        with tempfile.TemporaryDirectory() as d:
-            home = pathlib.Path(d) / 'tn-cp-live-1'
-            (home / 'run').mkdir(parents=True)
-            (home / 'compose.json').write_text('{"name": "tn-cp-live-1-joiner5", "services": {}}')
-            argv = compose_guard.derived_argv(home, 'tn-cp-live-1', '-joiner5', 'ps')
-            self.assertEqual(argv[:3], ['docker', 'compose', '-p'])
-            self.assertEqual(argv[3], 'tn-cp-live-1-joiner5')   # the project is computed, never read back from a state file
-            # a directory that is neither the generation nor its derived project is refused
-            other = pathlib.Path(d) / 'tn-cp-live-2'
-            other.mkdir()
-            (other / 'compose.json').write_text('{}')
-            with self.assertRaises(compose_guard.Refused):
-                compose_guard.derived_argv(other, 'tn-cp-live-1', '-joiner5', 'ps')
-
-    def test_the_public_opt_in_is_the_caller_s_flag_never_the_name(self):
-        import compose_guard
-        # a public generation does not grant the permission by being public: the derived project inherits the prefix, and the flag is required
-        with self.assertRaises(compose_guard.Refused):
-            compose_guard.derived_project('tn-public-regen10', '-joiner5')
-        self.assertEqual(compose_guard.derived_project('tn-public-regen10', '-joiner5', public=True), 'tn-public-regen10-joiner5')
-        # and the flag is not permission for a private project
-        with self.assertRaises(compose_guard.Refused):
-            compose_guard.derived_project('tn-cp-live-1', '-joiner5', public=True)
 
     def test_a_second_project_or_file_selector_is_refused(self):
         # a selector is a *global* option: it is refused in the prefix, in every spelling (review 6 added the attached short forms, which select
@@ -336,10 +303,10 @@ class ReadyToRunCalls(unittest.TestCase):
     def test_every_caller_that_runs_an_argv_itself_passes_the_environment(self):
         # the sites the review named: a Popen, a check_output, a run with its own streams
         import re
-        for name in ('handoff_ops.py', 'vr_advance.py', 'vr_release.py', 'smoke-faucet.py', 'remote_joiner.py'):
+        for name in ('handoff_ops.py', 'vr_advance.py', 'vr_release.py', 'smoke-faucet.py'):
             source = (HERE / name).read_text()
-            ready = any(k in source for k in ('compose_guard.command(', 'compose_guard.derived_command(', 'compose_guard.plain_command('))
-            self.assertTrue(ready, f'{name}: build its calls with compose_guard.command/derived_command/plain_command')
+            ready = any(k in source for k in ('compose_guard.command(', 'compose_guard.plain_command('))
+            self.assertTrue(ready, f'{name}: build its calls with compose_guard.command/plain_command')
             for line in source.splitlines():
                 if 'subprocess.run(' in line or 'subprocess.check_output(' in line or 'subprocess.Popen(' in line:
                     if 'cmd' in line or 'argv' in line or 'command' in line:

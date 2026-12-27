@@ -79,16 +79,70 @@ func checkpointFixture(t *testing.T, height uint64) (*Manifest, map[string][]byt
 	return m, files, CheckpointOptions{Pins: Pins{GenesisID: pin, ShardConf: chain.Full}, Genesis: chain.TrustBase}
 }
 
+func TestCheckpointManifestDoesNotGrowWithActivationCount(t *testing.T) {
+	m, _, _ := checkpointFixture(t, 3)
+	m.Files = append(m.Files[:len(PayloadFiles)+1], append([]File{{Name: activationName(2), Size: 45000, SHA256: sum([]byte("fixture"))}}, m.Files[len(PayloadFiles)+1:]...)...)
+	var first int
+	for epoch := uint64(2); epoch <= 2000; epoch++ {
+		m.Checkpoint.RootEpoch = epoch
+		m.Network.UTBTipEpoch = epoch
+		m.Files[len(PayloadFiles)+1].Name = activationName(epoch)
+		raw, err := m.Encode()
+		require.NoError(t, err)
+		got, err := decodeCheckpointManifest(raw, maxCheckpointBytes)
+		require.NoError(t, err)
+		require.Equal(t, len(PayloadFiles)+2, got.evidenceCount())
+		if epoch == 2 {
+			first = len(raw)
+		}
+		require.LessOrEqual(t, len(raw)-first, 9, "only decimal epoch digits grow")
+	}
+	m.Checkpoint.RootEpoch = 26281
+	m.Files[len(PayloadFiles)+1].Name = activationName(26281)
+	raw, err := m.Encode()
+	require.NoError(t, err)
+	_, err = decodeCheckpointManifest(raw, maxCheckpointBytes)
+	require.NoError(t, err)
+	m.Format = "unicity.seed.v2"
+	raw, err = m.Encode()
+	require.NoError(t, err)
+	_, err = decodeCheckpointManifest(raw, maxCheckpointBytes)
+	require.Error(t, err)
+}
+
+func BenchmarkCheckpointManifest(b *testing.B) {
+	for _, epoch := range []uint64{2, 2000, 26281} {
+		b.Run(activationName(epoch), func(b *testing.B) {
+			m := &Manifest{Format: CheckpointFormat, ExecutionCheckpoint: &ExecutionCheckpoint{Height: 2}}
+			m.Checkpoint.RootEpoch = epoch
+			m.Network.UTBTipEpoch = epoch
+			for _, name := range []string{UTBFile, TipUCFile, TipTRFile, CheckpointEvidence, activationName(epoch), "state/manifest.json"} {
+				m.Files = append(m.Files, File{Name: name, Size: 45000, SHA256: sum([]byte("fixture"))})
+			}
+			raw, err := m.Encode()
+			require.NoError(b, err)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if _, err := decodeCheckpointManifest(raw, maxCheckpointBytes); err != nil {
+					b.Fatal(err)
+				}
+			}
+			b.ReportMetric(float64(len(raw)), "manifest-bytes")
+		})
+	}
+}
+
 func TestCheckpointManifestLimitsAndPin(t *testing.T) {
 	m, files, opt := checkpointFixture(t, 3)
 	raw, err := m.Encode()
 	require.NoError(t, err)
 	_, err = DecodeManifest(raw)
 	require.Error(t, err, "legacy seed tools must not drop execution state")
-	_, _, err = verifyCheckpointEvidence(raw, m, files, opt.Pins, opt.Genesis, opt.Protocol)
+	_, _, err = verifyCheckpointEvidence(raw, m, files, opt)
 	require.NoError(t, err)
 	m.ExecutionCheckpoint.Height++
-	_, _, err = verifyCheckpointEvidence(raw, m, files, opt.Pins, opt.Genesis, opt.Protocol)
+	_, _, err = verifyCheckpointEvidence(raw, m, files, opt)
 	require.ErrorContains(t, err, "checkpoint header")
 	m.Checkpoint.RootEpoch++
 	raw, err = m.Encode()

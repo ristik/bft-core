@@ -211,7 +211,8 @@ func (db BoltDB) keepVoteBlocks(tx *bbolt.Tx, round uint64) error {
 	if err != nil {
 		return fmt.Errorf("creating bucket for voted blocks: %w", err)
 	}
-	if err := deleteVoteRows(b, func(key []byte) bool { return bytes.Compare(key, voteBlockKey(v.synced)) <= 0 }); err != nil {
+	removed, err := deleteVoteRows(b, func(key []byte) bool { return bytes.Compare(key, voteBlockKey(v.synced)) <= 0 })
+	if err != nil {
 		return err
 	}
 	add := map[uint64][]byte{}
@@ -238,22 +239,29 @@ func (db BoltDB) keepVoteBlocks(tx *bbolt.Tx, round uint64) error {
 	if rows > v.maxRows || size > v.maxBytes {
 		needed := neededVoteRows(b, v.branch, max(v.lock, v.branch[0].GetParentRound()), v.synced)
 		before, bytesBefore := voteRowsSize(b)
-		if err := deleteVoteRows(b, func(key []byte) bool { return len(key) != 8 || !needed[binary.BigEndian.Uint64(key)] }); err != nil {
+		dropped, err := deleteVoteRows(b, func(key []byte) bool { return len(key) != 8 || !needed[binary.BigEndian.Uint64(key)] })
+		if err != nil {
 			return err
 		}
+		removed = removed || dropped
 		after, bytesAfter := voteRowsSize(b)
 		rows, size = rows-before+after, size-bytesBefore+bytesAfter
 		if rows > v.maxRows || size > v.maxBytes {
 			v.setFull(round, rows, size)
-			return nil
+			return pruneVoteWitnesses(tx, v.branch[0].Epoch, removed)
 		}
 	}
 	for round, row := range add {
-		if err := b.Put(voteBlockKey(round), row); err != nil {
+		key := voteBlockKey(round)
+		removed = removed || b.Get(key) != nil
+		if err := b.Put(key, row); err != nil {
 			return fmt.Errorf("keeping voted block %d: %w", round, err)
 		}
 	}
-	return nil
+	if err := db.keepVoteWitnesses(tx, v.branch, add); err != nil {
+		return err
+	}
+	return pruneVoteWitnesses(tx, v.branch[0].Epoch, removed)
 }
 
 // neededVoteRows are the rounds of the branch and of the path from the lock down to it or to the synced head. A vote can be for a block that
@@ -274,7 +282,7 @@ func neededVoteRows(b *bbolt.Bucket, branch []*rctypes.BlockData, lock, synced u
 	return needed
 }
 
-func deleteVoteRows(b *bbolt.Bucket, drop func(key []byte) bool) error {
+func deleteVoteRows(b *bbolt.Bucket, drop func(key []byte) bool) (bool, error) {
 	var keys [][]byte
 	c := b.Cursor()
 	for k, _ := c.First(); k != nil; k, _ = c.Next() {
@@ -284,10 +292,10 @@ func deleteVoteRows(b *bbolt.Bucket, drop func(key []byte) bool) error {
 	}
 	for _, key := range keys {
 		if err := b.Delete(key); err != nil {
-			return fmt.Errorf("dropping a voted block: %w", err)
+			return false, fmt.Errorf("dropping a voted block: %w", err)
 		}
 	}
-	return nil
+	return len(keys) != 0, nil
 }
 
 func voteRowsSize(b *bbolt.Bucket) (rows, size int) {

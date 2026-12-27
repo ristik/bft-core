@@ -5,7 +5,7 @@ ureth holds one key of its own: the secp256k1 devp2p node key, which is its RLPx
 generate.py gives each genesis ureth the others' enodes as --trusted-peers, trusted_peers below, bft-core#1362). Left to
 itself reth makes it on its first start as <datadir>/discovery-secret, mode 0644, and makes a NEW one, silently, whenever that file is missing: after a
 cold restore or a joiner restore empties the data directory, the node comes back under another identity. So the package makes the key once, when the
-entity's directories are made (generate.py, joiner.py prepare, remote_joiner.py init), in the entity's own directory validator<N>/ureth-key/ (0700),
+entity's directories are made (generate.py, joiner.py prepare), in the entity's own directory validator<N>/ureth-key/ (0700),
 file p2p-secret (0600, the service user's), outside the data directory, and mounts it read-only into ureth<N> only. ureth reads it with
 --p2p-secret-key; it cannot rewrite it, and a preflight in the service's entrypoint refuses to start when it is missing or empty, so a lost key is a
 visible restart loop with a clear message, never a new identity; so is a symbolic link or an unreadable file. The key is the execution client's alone: no other service mounts it, and it is

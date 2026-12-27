@@ -80,6 +80,24 @@ def check_calibrations(data, changes):
         data['sha256'][str(path.relative_to(REPO))] = hashlib.sha256(raw).hexdigest()
 
 
+def repin_issuer_contracts(contracts, selected, changes):
+    """Carry both measurements forward only for the same bridge build."""
+    bridge = json.loads((HERE / 'bridge/pins.json').read_text())['contracts']
+    for name in CALIBRATIONS:
+        path = HERE / name
+        text = changes.get(path, path.read_text())
+        old = json.loads(text)['scope']['contracts']
+        if old == bridge:
+            continue
+        if bridge != selected or git(contracts, 'diff', '--name-only', '--ignore-submodules=none', old, bridge,
+                                     '--', 'src', 'lib', 'artifacts', 'foundry.toml', 'remappings.txt',
+                                     'script/nb2', 'script/nb2-erc20/generate.py', ':!src/issuer/README.md'):
+            raise ValueError(f'issuer calibration requires a new bridge measurement in {path}')
+        if text.count(old) != 1:
+            raise ValueError(f'check bridge admission in {path}')
+        changes[path] = text.replace(old, bridge)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('bft', 'contracts', 'ureth'):
@@ -102,6 +120,7 @@ def main():
             if text.count(pins['ureth']) != 1:
                 raise ValueError(f'check host admission in {path}')
             changes[path] = text.replace(pins['ureth'], new['ureth'])
+    repin_issuer_contracts(args.contracts, new['vr-contracts'], changes)
     check_calibrations(data, changes)
     changes[PIN_FILE] = json.dumps({**pins, **new}, indent=2) + '\n'
     changes[HERE / 'governed-inputs.json'] = json.dumps(data, sort_keys=True, indent=2) + '\n'

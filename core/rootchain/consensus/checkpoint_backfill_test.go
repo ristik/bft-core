@@ -1379,9 +1379,10 @@ func TestCheckpointFollowerKeepsAGapAcrossAnUnverifiedActivationOutstanding(t *t
 // votingFollower is a checkpoint-started root with signer custody and its gate on, observing the EVM shard and reconstructing from its peers,
 // in a cluster that also observes it: a returning validator that votes in the chain it follows.
 type votingFollower struct {
-	rc     *returningCustody
-	source *flakySource
-	acks   func() []storage.ObservationID
+	rc           *returningCustody
+	source       *flakySource
+	acks         func() []storage.ObservationID
+	holdAfterCut func(uint64)
 	// stopObserver ends the stand-in for the registry's observer, for a test that decides itself when duties are derived
 	stopObserver func()
 }
@@ -1448,6 +1449,9 @@ func (v *votingFollower) cutAndRelease(t *testing.T) (uint64, uint64) {
 	// to its next poll does not sit behind the old proposals.
 	inbox := fresh.cm.net.(*skewedConn).box
 	cutRound := reference.cm.CurrentRound()
+	if v.holdAfterCut != nil {
+		v.holdAfterCut(cutRound + missedRounds)
+	}
 	require.Eventually(t, func() bool {
 		inbox.mu.Lock()
 		// The loop takes the origin on receipt, including for the message
@@ -1529,6 +1533,17 @@ func TestACheckpointVoterReconstructsAJumpWhileItKeepsVoting(t *testing.T) {
 	require.Empty(t, conflicts)
 }
 
+// Let the requested round commit, then keep the next votes in flight while
+// the checkpoint voter catches up. A timeout can skip a round, so use the
+// committed head rather than the number of the next vote.
+func (c *rulesCluster) holdAfterCommit(round uint64) func() {
+	release := c.net.holdVotes(c.t, func(_ peer.ID, _ *abdrc.VoteMsg) bool {
+		return c.roots[0].cm.blockStore().CommittedRound() >= round
+	})
+	c.t.Cleanup(release)
+	return release
+}
+
 // The live run's sequence: the first jump is reconstructed, the observer consumes
 // live across the switch, and a second jump in epoch 3 has to be reconstructed
 // even if the sources have evicted every observation through the live cursor.
@@ -1536,20 +1551,44 @@ func TestACheckpointVoterReconstructsAJumpWhileItKeepsVoting(t *testing.T) {
 func TestACheckpointVoterReconstructsASecondJumpAfterItsObserverCrossedTheSwitch(t *testing.T) {
 	v := startVotingFollower(t)
 	c, fresh := v.rc.c, v.rc.fresh
+	var release func()
+	v.holdAfterCut = func(round uint64) { release = c.holdAfterCommit(round) }
 	gap := v.jump(t)
 	require.EqualValues(t, 2, gap.BelowEpoch)
 	require.Eventually(t, func() bool { return v.atTheHead(t) }, 2*backfillRetryMax+60*time.Second, 50*time.Millisecond,
 		"the first jump is reconstructed and the observer reaches the head")
+	release()
 
-	// No source answers while the root commits across the switch: nothing is staged, and the observer, no longer held back, consumes the
-	// rounds the root commits by consensus into epoch 3.
-	v.source.fail.Store(true)
 	signers := map[string]abcrypto.Signer{}
 	for _, r := range c.roots {
 		signers[r.node.PeerConf.ID.String()] = r.node.Signer
 	}
+	// Give the shard request room to commit without letting the incumbents
+	// run ahead while the returning voter processes the same block.
+	release = c.holdAfterCommit(c.roots[0].cm.CurrentRound() + 6)
 	c.certifyShard()
-	require.NoError(t, c.handoff(func() abdrc.HandoffApprovalMsg { return c.planNext(signers) }))
+	require.NoError(t, c.handoff(func() abdrc.HandoffApprovalMsg {
+		// The plan's activation floor comes from the first root's head.
+		// Keep it still until every voter can propose from that head.
+		if release == nil {
+			release = c.holdAfterCommit(0)
+		}
+		defer func() {
+			release()
+			release = nil
+		}()
+		head := c.roots[0].cm.blockStore().CommittedRound()
+		c.all(60*time.Second, "all voters reach the planning head", func(r *rulesRoot) bool {
+			return r.cm.blockStore().CommittedRound() >= head
+		})
+		// Certification can itself cause a jump. Finish its replay before
+		// taking the sources offline for the live crossing into epoch 3.
+		require.Eventually(t, func() bool {
+			return v.atTheHead(t) && fresh.cm.CheckpointVoting().Voting
+		}, replayWait, 20*time.Millisecond, "the observer is current and the voter is ready for the handoff")
+		v.source.fail.Store(true)
+		return c.planNext(signers)
+	}))
 	c.all(60*time.Second, "every root, the custody root included, installs epoch 3", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 3 })
 	store := fresh.cm.blockStore()
 	require.Eventually(t, func() bool {

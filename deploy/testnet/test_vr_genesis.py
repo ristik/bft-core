@@ -112,16 +112,17 @@ class PinnedFixtureTable(unittest.TestCase):
             write(contracts/'test/vr/fixtures'/name)
         for path in (contracts/'artifacts/seal-registry.json', self.bft/'evm/registry/artifact/quality-seal-registry.json',
                      execution/'quality-seal-registry.json', execution/'quality-hook.json', execution/'pair-binding-vectors.json',
-                     host/'Cargo.lock', contracts/'shared', self.bft/'copy', package/'bridge/pins.json', package/'vr-hook-measurement.json'):
+                     host/'Cargo.lock', contracts/'shared', self.bft/'copy', package/'vr-hook-measurement.json'):
             write(path)
         contract = self.commit(contracts)
+        write(package/'bridge/pins.json', json.dumps({'contracts': contract}))
         ureth = self.commit(host)
         table = {'contracts': {'commit': contract}, 'fixtures': [{'contracts': 'shared', 'bftCore': ['copy']}]}
         write(self.table, json.dumps(table))
         write(self.current, json.dumps(table))
         write(package/'pins.json', json.dumps({'ureth': ureth}))
         for name in repin.CALIBRATIONS:
-            write(package/name, json.dumps({'scope': {'ureth': ureth}}))
+            write(package/name, json.dumps({'scope': {'ureth': ureth, 'contracts': contract}}))
         self.commit(self.bft)
         script = package/'repin_governed.py'
         write(script, Path(repin.__file__).read_text())
@@ -175,6 +176,36 @@ class PinnedFixtureTable(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('ureth Cargo.lock changed', result.stderr)
         self.assertEqual(json.loads((package/'pins.json').read_text())['ureth'], new)
+
+    def test_issuer_repin_requires_unchanged_bridge_sources(self):
+        import repin_governed
+
+        contracts = Path(self.argv[-3])
+        package = self.manifest.parent
+        bridge = package/'bridge/pins.json'
+        source = contracts/'src/nb2/Vault.sol'
+        source.parent.mkdir(parents=True)
+        source.write_text('reviewed bridge')
+        new = self.commit(contracts)
+        bridge.write_text(json.dumps({'contracts': new}))
+        table = json.loads(self.table.read_text())
+        table['contracts']['commit'] = new
+        self.table.write_text(json.dumps(table))
+        self.commit(self.bft)
+        result = subprocess.run(self.argv, text=True, capture_output=True)
+        self.assertIn('requires a new bridge measurement', result.stderr)
+        source.unlink()
+        (contracts/'test/nb2').mkdir(parents=True)
+        (contracts/'test/nb2/Gas.t.sol').write_text('test only')
+        new = self.commit(contracts)
+        bridge.write_text(json.dumps({'contracts': new}))
+        table['contracts']['commit'] = new
+        self.table.write_text(json.dumps(table))
+        self.commit(self.bft)
+        subprocess.run(self.argv, check=True)
+        subprocess.run(self.argv + ['--check'], check=True)
+        for name in repin_governed.CALIBRATIONS:
+            self.assertEqual(json.loads((package/name).read_text())['scope']['contracts'], new)
 
     def test_wrong_contract_in_pinned_table(self):
         table = json.loads(self.table.read_text())
@@ -361,6 +392,57 @@ def fake_keys():
 
 
 class DevKeys(unittest.TestCase):
+    def test_public_governor_is_required_before_setup(self):
+        import generate
+
+        with tempfile.TemporaryDirectory() as d:
+            target = Path(d) / 'tn-public-next'
+            argv = ['generate.py', '--vr-pos', '--governed-genesis', '--quality-profile', '1',
+                    '--captcha-sitekey', 'fixture', '--captcha-secret-file', str(Path(d) / 'absent')]
+            for args in (['--out', str(target), '--public-project-name'],
+                         ['--out', str(Path(d) / 'tn-prepass'), '--prepare-only', '--prepare-for', str(target)]):
+                stderr = io.StringIO()
+                with patch.object(sys, 'argv', argv + args), redirect_stderr(stderr), self.assertRaises(SystemExit):
+                    generate.main()
+                self.assertIn('public --vr-pos requires --governor-signers', stderr.getvalue())
+                self.assertFalse(target.exists())
+
+    def test_governor_file_and_fixed_threshold(self):
+        name = 'tn-public-next'
+        addresses = ['0x%040x' % i for i in range(1, 6)]
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'addresses'
+            path.write_text('\n'.join(reversed(addresses)))
+            self.assertEqual(vr_genesis.governor_addresses(path, 3, name, public=True), addresses)
+            with self.assertRaisesRegex(ValueError, '3 of 5'):
+                vr_genesis.governor_addresses(path, 2, name, public=True)
+            for invalid in (addresses[:4], addresses[:4] + [addresses[0]], addresses[:4] + ['0x' + '0'*40],
+                            addresses + ['unexpected'], vr_genesis.dev_signers(name)):
+                path.write_text(','.join(invalid))
+                with self.assertRaises(ValueError):
+                    vr_genesis.governor_addresses(path, 3, name, public=True)
+            self.assertIsNone(vr_genesis.governor_addresses(None, 3, name, public=False))
+
+    def test_supplied_governor_reaches_the_plan_without_generating_signers(self):
+        addresses = ['0x%040x' % i for i in range(1, 6)]
+        args = argparse.Namespace(validators=4, quality_principals=[100]*4, vr_weighted_rehearsal=False,
+                                  governor_signers=addresses, pos_cadence_rounds=600, pos_cadence_seconds=120)
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            with patch.object(vr_dev_keys, 'write_exclusive'), patch.object(vr_genesis, 'dev_keys',
+                    side_effect=lambda out, n, **kw: vr_dev_keys.write(out / 'dev-keys', n, new_key=fake_keys(), **kw)) as keys, \
+                    patch.object(vr_genesis, 'run', side_effect=RuntimeError('stop at plan')) as run:
+                with self.assertRaisesRegex(RuntimeError, 'stop at plan'):
+                    vr_genesis.compose_pos_genesis(args, ubft='ubft', home=home, network=home,
+                        generation='tn-public-next', roots=list('abcd'), evms=list('efgh'),
+                        root_genesis='fixture', funded={'alloc': {}}, flags=[], standing={'deployment': 'fixture'})
+                self.assertEqual(keys.call_args.kwargs['governor_signers'], addresses)
+                plan = run.call_args.args
+                self.assertEqual(plan[plan.index('--governor-signers') + 1], ','.join(addresses))
+                balances = json.loads((home / 'funded-accounts.json').read_text())
+                self.assertEqual(len(balances), 9)
+                self.assertTrue(set(addresses) <= balances.keys())
+
     def test_the_keys_are_written_atomically_private_and_in_the_plans_shapes(self):
         with tempfile.TemporaryDirectory() as d:
             out = Path(d) / 'dev-keys'

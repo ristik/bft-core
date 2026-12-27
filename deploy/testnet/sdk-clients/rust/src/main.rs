@@ -1,5 +1,5 @@
 //! The public Rust SDK's trust-base acceptance client (bft-core #430 row 2): the SDK's own Session + FileStore against a live aggregator.
-//! It verifies the trust-base entries the SDK supports; it is NOT a bridge verifier. One JSON object on stdout.
+//! With --token mint, verify a transfer and return its CBOR in hex. With --token HEX, verify the earlier token. One JSON object on stdout.
 //!   sdk-trustbase-client --agg-url URL --network-id N --genesis-pin HEX --genesis FILE --store DIR --mode cold|warm|restart [--negatives DIR]
 //!   sdk-trustbase-client --negatives DIR   (the offline negatives alone)
 use std::collections::HashMap;
@@ -18,7 +18,11 @@ use unicity_token::api::bft::trust_base_file_store::FileStore;
 use unicity_token::api::bft::trust_base_update::{update, TrustBaseSource, UpdateOptions};
 use unicity_token::api::bft::{Appended, HistoryError, TrustBaseEntry, TrustBaseError, TrustBaseHistory};
 use unicity_token::api::NetworkId;
-use unicity_token::client::HttpAggregatorClient;
+use unicity_token::client::{self, HttpAggregatorClient};
+use unicity_token::crypto::signer::{Secp256k1Signer, Signer};
+use unicity_token::predicate::builtin::SignaturePredicate;
+use unicity_token::transaction::ids::{StateMask, TokenSalt, TokenType};
+use unicity_token::transaction::Token;
 
 static VT: RawWakerVTable = RawWakerVTable::new(|_| RawWaker::new(std::ptr::null(), &VT), |_| {}, |_| {}, |_| {});
 
@@ -112,6 +116,34 @@ fn live(a: &HashMap<String, String>, out: &mut Value) -> Result<(), String> {
     };
     let reloaded = TrustBaseHistory::from_bundle(&stored, Some(pin.genesis_entry_id)).map_err(|e| e.to_string())?;
     out["persisted"] = json!(reloaded.entries().len() == h.entries().len() && reloaded.latest().entry_id() == h.latest().entry_id());
+    if let Some(input) = a.get("token") {
+        tokens(&client, h, input, out).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn tokens(client: &HttpAggregatorClient, history: &TrustBaseHistory, input: &str, out: &mut Value) -> Result<(), Box<dyn std::error::Error>> {
+    if input != "mint" {
+        Token::from_cbor(&hex::decode(input)?)?.verify(history)?;
+        out["reverified"] = json!(true);
+        return Ok(());
+    }
+    let alice = Secp256k1Signer::generate()?;
+    let bob = SignaturePredicate::new(Secp256k1Signer::generate()?.public_key());
+    let issued = client::mint(
+        client, history, history.network_id(), &SignaturePredicate::new(alice.public_key()),
+        TokenType::random()?, TokenSalt::random()?, None, None, None,
+    )?;
+    let sent = client::transfer(client, history, &issued, &bob, &alice, StateMask::random()?, None, None)?;
+    let received = Token::from_cbor(&sent.to_cbor())?;
+    received.verify(history)?;
+    if received.latest_state().1 != bob.to_encoded() {
+        return Err("wrong recipient".into());
+    }
+    let transfer = received.transactions().last().ok_or("missing transfer")?;
+    out["token"] = json!(hex::encode(sent.to_cbor()));
+    out["mintEpoch"] = json!(received.genesis().inclusion_proof().unicity_certificate.unicity_seal.epoch);
+    out["transferEpoch"] = json!(transfer.inclusion_proof().unicity_certificate.unicity_seal.epoch);
     Ok(())
 }
 

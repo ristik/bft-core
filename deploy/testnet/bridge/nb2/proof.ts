@@ -37,7 +37,7 @@ export async function prepare(w: Wallet, agg: GatewayAggregator, reader: EvmRead
   assert(state.outstanding >= amount);
   assert.equal(await balance(reader, vault, start, token), state.outstanding);
   assert.equal(K, 64n);
-  const load = peak ? K * BigInt(waitSeals === 1 ? 6 : waitSeals + 12) : 0n;
+  const load = peak ? K * BigInt(waitSeals === 1 ? 8 : waitSeals + 12) : 0n;
   if (peak) {
     await split(w, 'coin', 0, [{ label: 'main', amount: amount - load }, { label: 'load', amount: load }]);
     await prepareLoad(w, agg, work, Number(load));
@@ -84,6 +84,16 @@ export async function relay(w: Wallet, reader: EvmReader, work: string, policy: 
       restored: { journal: consent.journal, earlierFees: consent.originalFees } };
   }
   const deadline = Date.now() + (burn.transfers > 48 ? 38 : 12) * 60_000;
+  // The checkpoint may finish just after a seal. Keep the restored return
+  // open until the independent load payer seals another segment, so the
+  // payout must account for a seal made during this recovery.
+  if (peak && !checkpoint) {
+    while ((await reader.vaultState(vault)).segment <= start.segment) {
+      assert(!existsSync(join(work, 'exhausted')), 'load ran out before the next seal');
+      assert(Date.now() < deadline, 'no seal during checkpoint recovery');
+      await delay(1000);
+    }
+  }
   while (Date.now() < deadline) {
     // A visible seal may still be waiting for its child certificate. Reconcile
     // the same wallet journal again, leaving the decision to send to the wallet.

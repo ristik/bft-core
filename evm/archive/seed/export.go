@@ -25,6 +25,7 @@ import (
 
 // ExportInput is what a synced validator supplies.
 type ExportInput struct {
+	checkpoint bool
 	// UTBBundle is the node's complete signed trust-base history (the GetTrustBase bundle encoding).
 	UTBBundle []byte
 	// GenesisID is the pinned genesis EntryID the exporter checks its own export against.
@@ -33,6 +34,10 @@ type ExportInput struct {
 	// every block from 1 to its newest certified one; that of a node that started from a certified base does not, and is also marked as such
 	// (archive.PartialHistory).
 	ArchiveDir string
+	// ActivationDir supplies Q3 journal exports when the shard archive holds only execution records.
+	ActivationDir string
+	// FetchActivation supplies a missing Q3 bundle. Publication verifies it before caching it.
+	FetchActivation func(context.Context, uint64) ([]byte, error)
 	// StatusJSON, when set, is the shard node's /api/v1/operator/status answer: its frontier pins go into the manifest.
 	StatusJSON []byte
 	// Ureth, when set, is asked about the archive tip's block (its number and hash): it returns the execution client's reference, or refuses when
@@ -218,7 +223,9 @@ func exportEvidence(in ExportInput, tip *ArchiveTip) (*Verified, error) {
 
 	m, payload := assemble(bundle, tipID, in.UTBBundle, tip.UC, tip.TR, &uc, in.GenesisID, in.Now)
 	cp := &m.Checkpoint
-	m.Archive.BundleEpochs = bundleEpochs(in.ArchiveDir)
+	if !in.checkpoint {
+		m.Archive.BundleEpochs = bundleEpochs(in.ArchiveDir)
+	}
 	if len(in.StatusJSON) > 0 {
 		st, err := readNodeStatus(in.StatusJSON)
 		if err != nil {

@@ -184,7 +184,7 @@ func (x *ConsensusManager) restoreLock(ctx context.Context) error {
 		if x.holds(qc) {
 			break
 		}
-		err := x.replayVotedBlocks(ctx, blocks, qc)
+		err := x.replayVotedBlocks(ctx, blocks, qc, false)
 		if err == nil {
 			x.log.InfoContext(ctx, "restored the certificate of the lock", "lock", lock, "certificate", qc.GetRound(), "committed", x.blockStore().CommittedRound())
 			break
@@ -230,14 +230,15 @@ func (x *ConsensusManager) addVotedBlock(ctx context.Context, store *storage.Blo
 			return err
 		}
 	}
-	if err := x.fetchWitnessesWithin(ctx, store, block, outsideRoundFetchBudget); err != nil {
+	batch := witnessBatch{store: store}
+	if err := x.fetchWitnessesWithin(ctx, &batch, block, outsideRoundFetchBudget); err != nil {
 		return err
 	}
-	_, err := store.Add(block, x.irReqVerifier)
+	_, err := store.AddTimed(block, x.irReqVerifier, nil, batch.data)
 	return err
 }
 
-func (x *ConsensusManager) replayVotedBlocks(ctx context.Context, blocks map[uint64]*drctypes.BlockData, qc *drctypes.QuorumCert) error {
+func (x *ConsensusManager) replayVotedBlocks(ctx context.Context, blocks map[uint64]*drctypes.BlockData, qc *drctypes.QuorumCert, localOnly bool) error {
 	state, err := x.blockStore().VotedState(blocks, qc.GetRound())
 	if err != nil {
 		return err
@@ -248,7 +249,7 @@ func (x *ConsensusManager) replayVotedBlocks(ctx context.Context, blocks map[uin
 			x.recovery.Clear()
 		}
 	}()
-	if err := x.onStateResponse(ctx, state); err != nil {
+	if err := x.acceptAnswer(ctx, &recoveryAnswer{state: state, localOnly: localOnly}); err != nil {
 		if errors.Is(err, storage.ErrPersistenceUncertain) { // the commit by qc itself
 			err = errors.Join(errRecoveryWrite, err)
 		}

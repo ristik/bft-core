@@ -32,19 +32,22 @@ def write_exclusive(path, text, mode):
         f.write(text)
 
 
-def write(directory, owners, new_key=cast_new_key):
-    """Generates and writes the keys; returns {'owners': [...], 'signers': [...]} (addresses and keys). The directory must not exist."""
+def write(directory, owners, new_key=cast_new_key, *, governor_signers=None):
+    """With supplied public addresses, generate only owner keys and leave the signer key list empty."""
     if owners < 1:
         raise ValueError('at least one owner')
     d = Path(directory)
     d.mkdir(mode=0o700, parents=False)
-    keys = {'owners': [new_key() for _ in range(owners)], 'signers': sorted((new_key() for _ in range(SIGNERS)), key=lambda k: k['address'])}
-    addresses = [k['address'] for k in keys['owners'] + keys['signers']]
+    keys = {'owners': [new_key() for _ in range(owners)], 'signers': []}
+    if governor_signers is None:
+        keys['signers'] = sorted((new_key() for _ in range(SIGNERS)), key=lambda k: k['address'])
+        governor_signers = [k['address'] for k in keys['signers']]
+    addresses = [k['address'] for k in keys['owners']] + governor_signers
     if len(set(addresses)) != len(addresses):
         raise ValueError('a generated address repeats')
     write_exclusive(d / 'keys.json', json.dumps(keys, indent=1) + '\n', 0o600)
     write_exclusive(d / 'owners.json', json.dumps([{'owner': k['address'], 'payee': k['address']} for k in keys['owners']], indent=1) + '\n', 0o644)
-    write_exclusive(d / 'signers.txt', ','.join(k['address'] for k in keys['signers']) + '\n', 0o644)
+    write_exclusive(d / 'signers.txt', ','.join(governor_signers) + '\n', 0o644)
     return keys
 
 

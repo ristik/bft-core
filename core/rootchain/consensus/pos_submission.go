@@ -122,7 +122,7 @@ func (x *ConsensusManager) opSubmitPosControl(ctx context.Context, control drcty
 	if err := x.checkSubmittable(control); err != nil {
 		return err
 	}
-	if err := x.blockStore().StoreWitness(witness); err != nil {
+	if err := x.blockStore().OfferWitness(witness); err != nil {
 		return fmt.Errorf("%w: %w", ErrPosSubmission, err)
 	}
 	epoch := x.trustBase.Load().Epoch
@@ -226,7 +226,7 @@ func (x *ConsensusManager) prefetchPosWitness(store *storage.BlockStore, s posSu
 		err = errors.New("the fetched bytes are not the committed witness")
 	}
 	if err == nil {
-		err = store.StoreWitness(data)
+		err = store.OfferWitness(data)
 	}
 	if err != nil {
 		x.log.Warn("submitted control dropped: its witness cannot be had", "submitter", s.signer, "error", err)
