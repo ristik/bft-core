@@ -107,6 +107,8 @@ jobs:
           set -euo pipefail
           image=$(python3 -c "import json; print(json.load(open('deploy/testnet/bridge/pins.json'))['node'])")
           lane=tests/live/nb2lane
+          # Docker cannot create a nested mount point inside the read-only plug-in checkout.
+          mkdir -p "pinned-nbp/$lane"
           work=$(mktemp -d)
           name=nb2-restart-${{ github.run_id }}-${{ github.run_attempt }}
           guard=(python3 deploy/testnet/docker_guard.py --owner nb2-driver --timeout 15)
