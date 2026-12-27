@@ -1017,10 +1017,11 @@ def vr_recovery_after():
     return ['--vr-recovery-after', value]
 
 
-def root_command(n, pins, k):
+def root_command(n, pins, k, *, evidence_journal=True):
     d = auth_dir(k)
     utb = [*UTB, '--utb-genesis-id', pins['utb_genesis_id'], *utb_protocol.flag(pins.get('utb_protocol_config_id'))]
-    return [BINARIES['ubft'], 'root-node', 'run', '--home', HOME/'root', *p2p(n, 'root', 0), '--bootnodes', ','.join(peers('root')),
+    evidence = ['--evidence-journal', HOME/'root/evidence.db', '--evidence-journal-budget-bytes', '1073741824'] if evidence_journal else []
+    return [BINARIES['ubft'], 'root-node', 'run', '--home', HOME/'root', *evidence, *p2p(n, 'root', 0), '--bootnodes', ','.join(peers('root')),
             '--rpc-server-address', '127.0.0.1:26852', '--trust-base', RELEASE/'trust-base.json',
             '--shard-conf', RELEASE/'full-shard-conf.json', '--shard-conf', RELEASE/'aggregator-conf.json',
             '--profile-3', '--q3-lane', '--b1-registry', '--genesis-identities', RELEASE/'genesis-identities.json',
@@ -1430,7 +1431,7 @@ def node(a, pins):
                 return scope
 
             ready = waiting('the verified checkpoint to reach the certified head', caught_up, 3600, values=local_height)
-        root_args = root_command(n, pins, k)
+        root_args = root_command(n, pins, k, evidence_journal=getattr(a, 'evidence_journal', True))
         if checkpoint_voter:
             root_args[0] = 'handoff-ubft'
             root_args += ['--checkpoint-pair']
@@ -2377,6 +2378,8 @@ def main():
     p.add_argument('--seed-url', help='static checkpoint catalog URL (follow defaults to the release URL plus /checkpoints)')
     p.add_argument('--freshness-rpc', action='append', help='additional HTTPS finalized-head source for checkpoint readiness')
     p.add_argument('--new-checkpoint', action='store_true', help='replace the selected snapshot before execution import completes')
+    p.add_argument('--evidence-journal', action=argparse.BooleanOptionalAction, default=True,
+                   help='with run or follow: record votes in root/evidence.db (1 GiB encoded, default on)')
     p.add_argument('--full-replay', action='store_true', help='use the full replay startup path and its surviving signing authority')
     p.add_argument('--max-pin-age', type=int, metavar='DAYS', help='refuse a checkpoint without independent pin confirmation within DAYS')
     p.add_argument('--max-snapshot-age', type=int, metavar='HOURS', help='refuse snapshots certified more than HOURS ago')

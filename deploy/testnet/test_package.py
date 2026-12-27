@@ -89,6 +89,20 @@ class BlockInterval(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out=Path(tmp)/'tn-fixture';out.mkdir()
             return generate.topology(out,n,{'root':['r%d'%i for i in range(n)],'evm':['e%d'%i for i in range(n)]},self.images,'captcha',**kw)
+    def test_root_evidence_journals(self):
+        for enabled in (True, False):
+            cfg = self.topo(4, **({} if enabled else {'evidence_journal': False}))
+            for name, service in cfg['services'].items():
+                args = service.get('entrypoint', [])
+                if enabled and name.startswith('root'):
+                    self.assertIn(f'./validator{name[4:]}/root:/state', service['volumes'])
+                    self.assertEqual(args.count('--evidence-journal'), 1)
+                    self.assertEqual(args[args.index('--evidence-journal') + 1], '/state/evidence.db')
+                    self.assertEqual(args[args.index('--evidence-journal-budget-bytes') + 1], '1073741824')
+                else:
+                    self.assertNotIn('--evidence-journal', args)
+                    self.assertNotIn('--evidence-journal-budget-bytes', args)
+
     def test_the_default_is_ten_seconds_and_t2_covers_it(self):
         self.assertEqual(generate.BLOCK_INTERVAL_MS,10000)
         self.assertEqual(generate.t2_for_block_interval(10000),20000)

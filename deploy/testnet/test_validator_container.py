@@ -1731,6 +1731,11 @@ class ValidatorContainer(unittest.TestCase):
                             node = {'ports':[1, 2, 3], 'announce':None}
                             shard = validator.shard_command(node, pins, 2)
                             root = validator.root_command(node, pins, 2)
+                            self.assertEqual(root[root.index('--evidence-journal') + 1], home/'root/evidence.db')
+                            self.assertEqual(root[root.index('--evidence-journal-budget-bytes') + 1], '1073741824')
+                            disabled = validator.root_command(node, pins, 2, evidence_journal=False)
+                            self.assertNotIn('--evidence-journal', disabled)
+                            self.assertNotIn('--evidence-journal-budget-bytes', disabled)
                             self.assertEqual(shard[:3], [validator.BINARIES['ubft'], 'shard-node', mode])
                             for entry in (shard, root):
                                 start = entry.index(utb_protocol.NODE_FLAG)
