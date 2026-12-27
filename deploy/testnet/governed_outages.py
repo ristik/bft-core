@@ -74,7 +74,8 @@ import hashlib, json, subprocess, sys, urllib.request
 
 def rpc(method, params):
     request = json.dumps(dict(jsonrpc="2.0", id=1, method=method, params=params)).encode()
-    with urllib.request.urlopen("http://127.0.0.1:8545", request, timeout=8) as response:
+    with urllib.request.urlopen(urllib.request.Request(
+            "http://127.0.0.1:8545", request, {"Content-Type": "application/json"}), timeout=8) as response:
         return json.load(response)["result"]
 
 def get(url):

@@ -59,8 +59,13 @@ class OutageEvidence(unittest.TestCase):
 class PodProbe(unittest.TestCase):
     def run_probe(self, mode, config, replies):
         with patch('sys.argv', ['probe', mode, json.dumps(config)]), patch('sys.stdout', new_callable=io.StringIO) as out, \
-                patch('urllib.request.urlopen', side_effect=[io.BytesIO(json.dumps(r).encode()) for r in replies]):
+                patch('urllib.request.urlopen', side_effect=[io.BytesIO(json.dumps(r).encode()) for r in replies]) as rpc:
             exec(stage.PROBE, {})
+            for call in rpc.call_args_list:
+                request = call.args[0]
+                if mode != 'root':
+                    self.assertEqual(request.get_header('Content-type'), 'application/json')
+                    self.assertEqual(json.loads(request.data)['jsonrpc'], '2.0')
             return json.loads(out.getvalue())
 
     def test_only_a_verified_tip_served_by_its_own_execution_client_counts(self):
