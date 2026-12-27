@@ -663,6 +663,12 @@ class Rehearsal:
         import vr_standing_rehearsal
         vr_standing_rehearsal.run(self)
 
+    def governed_recovery(self):
+        import vr_exactk
+        self.expect(self.manifest.get('vr_recovery_after') == 0 and self.checkpoint_evidence,
+                    'only the operator requests recovery and the evidence helper is available')
+        vr_exactk.GovernedRecovery(self, self.checkpoint_evidence).run()
+
     def vr_exactk_recover(self):
         """Exact-K recovery of a committed, unacknowledged assignment (vr_exactk.py; vrdev build, manual)."""
         import vr_exactk
@@ -1286,7 +1292,7 @@ POS_STAGES = (('pos-smoke', 'pos_smoke'), ('pos-observe', 'pos_observe'), ('pos-
 
 VR_STANDING_STAGES = (('vr-silent-successor', 'vr_silent_successor'),)
 # Manual and opt-in: needs a vrdev ubft (the handoff hold marker) and the checkpoint evidence helper, on its own fresh standing generation; see docs/ci-lanes.md.
-VR_EXACTK_STAGES = (('vr-exactk-recover', 'vr_exactk_recover'), ('vr-exactk-member', 'vr_exactk_member'),
+VR_EXACTK_STAGES = (('governed-recovery', 'governed_recovery'), ('vr-exactk-recover', 'vr_exactk_recover'), ('vr-exactk-member', 'vr_exactk_member'),
                     ('vr-exactk-auto', 'vr_exactk_auto'), ('vr-ack-progress', 'vr_ack_progress'))
 UTB_STAGES = (('utb-live', 'utb_live'), ('utb-repair', 'utb_repair'))
 # Manual and opt-in: the checkpoint live gate's stages, in this order on one fresh private VR/UTB generation whose package is built for that
@@ -1331,7 +1337,7 @@ def main():
     r.reset_args = {k[len('reset_'):]: v for k, v in vars(a).items() if k.startswith('reset_')}
     wanted = a.stages.split(',')
     # These stages either drive publication themselves or exercise the standing-consent hook alone.
-    r.manual_vr_publication = bool(set(wanted) & {name for name, _ in VR_STAGES + VR_STANDING_STAGES})
+    r.manual_vr_publication = 'governed-recovery' in wanted or bool(set(wanted) & {name for name, _ in VR_STAGES + VR_STANDING_STAGES})
     ordered = STAGES + POS_STAGES + VR_STAGES + VR_STANDING_STAGES + VR_EXACTK_STAGES + UTB_STAGES + CHECKPOINT_LIVE_STAGES + (
         ('vr-bridge-rotate', 'vr_bridge_rotate'),
         ('vr-wait-epoch', 'vr_wait_epoch'),

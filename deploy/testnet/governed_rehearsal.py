@@ -415,13 +415,13 @@ def restart(rec, trust, shard, old_session):
            lambda: r.view(custody, 'recordCursor()(uint64)')[0] == r.view(SEAL_REGISTRY, 'recordCount()(uint64)')[0], 180)
 
 
-def check_empty_store(rec, trust, shard):
+def check_empty_store(rec, trust, shard, epoch=2):
     """End the disposable run with root2 fenced. Never start the old store again."""
     r = rec.r
     voter = rec.transport.root_node_id(2)
     r.expect(not rec.root_view(2).get('signingFault'), 'root2 starts this check without a signing conflict')
     root = r.gen / 'validator2/root'
-    saved = root.with_name('root-epoch2')
+    saved = root.with_name(f'root-epoch{epoch}')
     r.expect(not saved.exists() and not root.is_symlink(), 'a single empty-store trial')
     rec.dc('stop', 'root2')
     root.rename(saved)
@@ -438,7 +438,7 @@ def check_empty_store(rec, trust, shard):
                  'root2 reports an uncleared signing conflict')
 
         def head():
-            uc = rec.verified_uc(1, 2)
+            uc = rec.verified_uc(1, epoch)
             code, data = rec.transport.post(1, '/api/v1/q3/signers', b'{}')
             if uc and uc['shardEpoch'] == shard and code == 200:
                 return dict(uc=uc, height=int(rec.block(uc['blockHash'])['number'], 16), qc=json.loads(data))
