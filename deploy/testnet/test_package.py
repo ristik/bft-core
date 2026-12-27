@@ -1237,7 +1237,10 @@ class GovernedRemoval(unittest.TestCase):
             rec.verified_uc.side_effect = [dict(rootRound=3)] + [dict(rootRound=i, shardEpoch=2, blockHash=str(i)) for i in (10, 11, 12)]
             rec.transport.post.side_effect = [(200, json.dumps(dict(epoch=2, quorum=True, round=i))) for i in (10, 10, 12)]
             r.ureth.side_effect = [dict(number=hex(i)) for i in (10, 15, 16)] + ['0xab', 'encoded assessment']
-            r.cast_run.side_effect = ['selector1', 'selector2', json.dumps(dict(data=[True, self.assessment]))]
+            healthy = [40, 1, 1, 1, 1, 8, 8, 0, 8, 8]
+            silent = [0, 0, 1, 0, 1, 8, 0, 40, 8, 0]
+            evidence = [None] * 8 + ['digest', 5, 40, 40, 0, [healthy, silent, healthy, healthy, healthy]]
+            r.cast_run.side_effect = ['selector1', 'selector2', json.dumps(dict(data=[True, self.assessment, evidence]))]
             self.stage.run(r)
             rec.verified_uc.assert_any_call(1, 1, signer='root5')
             rec.dc.assert_called_once_with('stop', *parts, timeout=180)
@@ -3916,7 +3919,9 @@ class NB2DriverKeys(unittest.TestCase):
     def test_nb2_deployment_binds_the_imported_tip_profile(self):
         m = self.deploy_module()
         with tempfile.TemporaryDirectory() as tmp:
-            gen = Path(tmp)
+            gen = Path(tmp).resolve() / 'tn-nb2'
+            gen.mkdir()
+            (gen / 'compose.yaml').write_text(json.dumps({'name': gen.name, 'services': {}}))
             (gen / 'public').mkdir()
             (gen / 'network').mkdir()
             pins = json.loads((m.REPO / 'deploy/testnet/pins.json').read_bytes())

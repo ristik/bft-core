@@ -387,8 +387,7 @@ const LEDGER_DEADLINE_MS = 120_000;
 async function ledger(w: Wallet, label: string, notBefore: bigint): Promise<void> {
   const { verifyNonInclusion } = await import('@unicitylabs/state-transition-sdk/lib/api/NonInclusionVerification.js');
   const { UnicityCertificateVerifier } = await import('@unicitylabs/state-transition-sdk/lib/api/bft/verification/UnicityCertificateVerifier.js');
-  const { UnicitySealQuorumSignaturesVerificationRule } = await import('@unicitylabs/state-transition-sdk/lib/api/bft/verification/rule/UnicitySealQuorumSignaturesVerificationRule.js');
-  const { Secp256k1SignatureVerifier } = await import('@unicitylabs/state-transition-sdk/lib/crypto/secp256k1/Secp256k1SignatureVerifier.js');
+  const { BridgeQuorumRule } = await import('../../../packages/native-bridge-plugin/src/trust.js');
   const res: Record<string, unknown> = { label, notBefore, network: w.trust.network.id, deadlineMs: LEDGER_DEADLINE_MS };
   try {
     const token = w.token(label);
@@ -404,7 +403,7 @@ async function ledger(w: Wallet, label: string, notBefore: bigint): Promise<void
     const client = new AggregatorClient(lane.agg);
     const context = {
       trustBase: w.trust.history,
-      unicityCertificateVerifier: new UnicityCertificateVerifier(new UnicitySealQuorumSignaturesVerificationRule(new Secp256k1SignatureVerifier(), undefined, { maxSignatures: 16 })),
+      unicityCertificateVerifier: new UnicityCertificateVerifier(new BridgeQuorumRule()),
     };
     const ask = async (signal: AbortSignal): Promise<Answer> => {
       const r = await client.getNonInclusionProof(sid, { signal });

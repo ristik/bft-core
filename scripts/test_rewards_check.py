@@ -238,6 +238,10 @@ elif a[0] == "call":
     to, sig, params = args[i], args[i + 1], args[i + 2:]
     if sig.startswith("segmentCount"): out([len(W["segments"])])
     elif sig.startswith("segmentAt"): s = W["segments"][int(params[0])]; out([int(s[0], 16), s[1], s[2] or 0, 1 if s[2] is not None else 0])
+    elif sig.startswith("assignmentSeatCount"): out([len(W["members"])])
+    elif sig.startswith("assignmentSeat"):
+        m = W["members"][int(params[1])]
+        out([0] * 6 + [int(m[1], 16), m[0]] + [0] * 5)
     elif sig.startswith("assignmentExposures"): out([32, len(W["members"])] + [100 + k for k in range(len(W["members"]))])
     elif sig.startswith("exposures"): k = int(params[0], 16) - 100; m = W["members"][k]; out([0, 0, 0, m[0], 0, 0, 0, int(m[1], 16)])
     elif sig.startswith("currentPolicyID"): out([len(W["snapshots"]) - 1])
@@ -301,6 +305,11 @@ class ReplayAgainstTheChain(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         self.assertIn("REWARDS-REPLAY ok", r.stdout)
         self.assertIn('"zeroBudget": 1', r.stdout)
+
+    def test_compact_custody_replays_the_same_events_from_assignment_seats(self):
+        result = self.run_cli(self.world(), "--compact", "--require-exhaustion", "--require-refill")
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertIn("REWARDS-REPLAY ok", result.stdout)
 
     def test_a_chain_state_that_differs_from_the_logs_is_refused(self):
         for name, tamper in (("available", lambda w: w["final"].update(available=w["final"]["available"] + 1)),

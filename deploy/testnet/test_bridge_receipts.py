@@ -469,7 +469,7 @@ class DeploymentBindingTest(unittest.TestCase):
         ran = []
         orig = (deploy_bridge.subprocess.run, deploy_bridge.validators_network, deploy_bridge.image)
         deploy_bridge.subprocess.run = lambda cmd, **kw: ran.append(cmd) or _subprocess.CompletedProcess(cmd, 0, '', '')
-        deploy_bridge.validators_network = lambda _g: 'net'
+        deploy_bridge.validators_network = lambda _g, **kw: 'net'
         deploy_bridge.image = lambda _g: 'img'
         try:
             deploy_bridge.tools(gen, 'cast', 'wallet', 'address')

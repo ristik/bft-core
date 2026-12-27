@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from typing import NamedTuple
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))   # deploy/testnet: compose_guard, the one way this repository runs Compose
@@ -71,9 +72,14 @@ def record_image(gen, found):
         own.write_text(json.dumps({'image': found}, indent=2) + '\n')
 
 
-def validators_network(gen):
+class BridgeProject(NamedTuple):
+    generation: Path
+    public: bool
+
+
+def validators_network(gen, *, public=False):
     # Compose names a project's networks <project>_<network>; the project is the generation's
-    name = json.loads(compose_guard.output(gen, 'config', '--format', 'json'))['name']
+    name = json.loads(compose_guard.output(gen, 'config', '--format', 'json', public=public, require_root=public))['name']
     return f'{name}_validators'
 
 
@@ -82,11 +88,15 @@ def tools(gen, *args, capture=False, network=None):
     # are the faucet signer's alone (bft-core#1287), nor the validators' or owners' keys; the bridge directory writable at /work; the image itself is
     # read-only. HOME and every scratch copy live on the tmpfs: GENERATION/bridge is backed up with the generation, and backup.py restores plain files
     # and directories only
+    # Pass the opt-in with this deployment only. Other callers still use a private path.
+    public = False
+    if isinstance(gen, BridgeProject):
+        gen, public = gen
     keys = ['-v', f'{gen / "funder-secrets"}:/gen/funder-secrets:ro'] if (gen / 'funder-secrets').is_dir() else []
     # bft-core#1355: the dedicated bridge deployer whose planned nonces the genesis emitter table pins, read-only like the funder's
     if (gen / 'bridge-deployer-secrets').is_dir():
         keys += ['-v', f'{gen / "bridge-deployer-secrets"}:/gen/bridge-deployer-secrets:ro']
-    network = validators_network(gen) if network is None else network
+    network = validators_network(gen, public=public) if network is None else network
     cmd = ['docker', 'run', '--rm', '--read-only', '--network', network, '--user', f'{os.getuid()}:{os.getgid()}', '-e', 'HOME=/tmp/home',
            '-v', f'{gen / "network"}:/gen/network:ro', *keys, '-v', f'{gen / "bridge"}:/work',
            '--tmpfs', '/tmp', '-w', '/work', image(gen), *args]

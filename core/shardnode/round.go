@@ -76,7 +76,7 @@ type Round struct {
 	// pacer is the best-effort block interval (pacing.go, bft-core#1167): it only delays this node's
 	// build or extends its wait, and is never part of what a block must satisfy. Guarded by mu.
 	pacer blockPacer
-	// certificationInterval times this role's authorization before the common signature.
+	// certificationInterval times the certified parent before the common signature.
 	certificationInterval *certificationInterval
 
 	mu      sync.Mutex
@@ -734,7 +734,7 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 	}
 	var certificationDeadline time.Time
 	if r.certificationInterval != nil {
-		certificationDeadline = r.certificationInterval.hold(certificationParent, r.leaseToken, time.Now())
+		certificationDeadline = r.certificationInterval.hold(certificationParent, time.Now())
 	}
 	if r.activation != nil {
 		var end func()
@@ -1115,11 +1115,13 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 		r.recordReadinessAbstained(ctx, readinessErr)
 		return nil
 	}
+	var signingWait time.Duration
 	if !certificationDeadline.IsZero() {
 		endInterval := trace.Phase("certificationInterval")
 		waitStarted := time.Now()
 		err := r.waitToCertify(ctx, uc, certificationDeadline)
-		trace.Excuse(time.Since(waitStarted)) // the configured spacing of certified blocks
+		signingWait = time.Since(waitStarted)
+		trace.Excuse(signingWait) // the configured spacing of certified blocks
 		endInterval()
 		if err != nil {
 			if errors.Is(err, errAwaitSuperseded) {
@@ -1220,6 +1222,7 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 		}
 		r.log.InfoContext(ctx, "certification request signed", slog.Uint64("round", exp.Round),
 			slog.Uint64("shardRound", uc.GetRoundNumber()), slog.Uint64("rootRound", uc.GetRootRoundNumber()),
+			slog.Int64("signingWaitMs", signingWait.Milliseconds()),
 			slog.String("parentHash", fmt.Sprintf("%x", params.Parent.Hash)), slog.String("childHash", fmt.Sprintf("%x", block.Hash)),
 			slog.String("snapshotID", proof.SnapshotID), slog.Time("verifiedAt", proof.VerifiedAt),
 			slog.String("requestDigest", requestDigest))
@@ -1940,6 +1943,11 @@ func (r *Round) produceBlock(ctx context.Context, head BlockRef, exp Expectation
 		params.WithoutTransactions = r.withoutTransactions
 		buildStart := time.Now()
 		r.pacer.mark(buildStart)
+		if boundary && r.log != nil {
+			r.log.InfoContext(ctx, "building the first block after a handover",
+				slog.Uint64("rootEpoch", held.GetRootEpoch()), slog.Uint64("rootRound", held.GetRootRoundNumber()),
+				slog.Uint64("round", exp.Round), slog.String("parentHash", fmt.Sprintf("%x", params.Parent.Hash)))
+		}
 		r.traceRound(ctx, held, exp.Round, "leader build")
 		endBuild := trace.Phase("buildBlock")
 		id, err := r.buildFinal(ctx, params, held, ticket)

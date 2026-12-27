@@ -121,9 +121,10 @@ def load_compose(generation):
 class DockerTransport:
     """HTTP POSTs to an entity's root operator endpoint from inside that entity's network namespace."""
 
-    def __init__(self, generation, project=None, *, deadline=None):
+    def __init__(self, generation, project=None, *, deadline=None, public=False):
         self.generation = Path(generation)
         self.deadline = deadline
+        self.public = public
         self.overrides = overrides(self.generation)   # compose_guard adds these itself: an argv prefix is not a file list
         compose = load_compose(self.generation)
         self.project = project or compose['name']
@@ -131,7 +132,9 @@ class DockerTransport:
         self.root_rpc = operator_rpc.common_urls(compose)[0]   # the listener the generated Compose file configured, the same on every root
         self.entities = sorted(int(n[3:]) for n in compose['services'] if n.startswith('pod') and n[3:].isdigit())
 
-    def holder(self, i, timeout=10, *, public=False):
+    def holder(self, i, timeout=10, *, public=None):
+        if public is None:
+            public = self.public
         done = compose_guard.run(self.generation, 'ps', '-q', f'pod{i}', extra_files=self.overrides, check=False,
                                  timeout=timeout, public=public, require_root=public)
         cid = done.stdout.strip()
@@ -315,11 +318,12 @@ class Wrapper:
         raise AssertionError('unreachable')
 
 
-def abort_commands(generation, entities, flags):
+def abort_commands(generation, entities, flags, *, public=False):
     """Manual Abort: the same target is dispatched locally to every old root (exec in that entity, one --root-rpc), each result collected by the
     caller. Each value is a ready-to-run call — the argv and the cleared child environment — so the caller cannot run it with its own COMPOSE_*."""
     root_rpc = operator_rpc.common_urls(load_compose(generation))[0]
-    return {i: compose_guard.command(generation, 'exec', '-T', f'root{i}', 'ubft', 'root', 'handoff', 'abort', *flags, '--root-rpc', root_rpc)
+    return {i: compose_guard.command(generation, 'exec', '-T', f'root{i}', 'ubft', 'root', 'handoff', 'abort', *flags, '--root-rpc', root_rpc,
+                                     public=public, require_root=public)
             for i in entities}
 
 
@@ -342,9 +346,9 @@ def wait_abort_exec(process, timeout):
         raise
 
 
-def run_abort(generation, flags, weights, threshold, output=print, *, exec_timeout=ABORT_EXEC_TIMEOUT):
+def run_abort(generation, flags, weights, threshold, output=print, *, exec_timeout=ABORT_EXEC_TIMEOUT, public=False):
     """Return as soon as a quorum reports the same committed record for this target."""
-    commands = abort_commands(generation, weights, flags)
+    commands = abort_commands(generation, weights, flags, public=public)
     records = {}
     jobs = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(commands)) as pool:
@@ -399,8 +403,8 @@ def build_request(ubft, out, next_trust_base, assignment=None, receipts=None, q3
     return Path(out).read_bytes().rstrip(b'\n')
 
 
-def proposal_transport(generation, committee=None):
-    transport = DockerTransport(generation)
+def proposal_transport(generation, committee=None, *, public=False):
+    transport = DockerTransport(generation, public=public)
     if committee is not None:
         transport.entities = sorted(committee)
     return transport
@@ -453,11 +457,17 @@ def main():
     r.add_argument('--exec-timeout', type=float, default=ABORT_EXEC_TIMEOUT, help='host Docker exec deadline in seconds (default: %(default)g)')
     r.add_argument('generation', type=Path)
     r.add_argument('flags', nargs=argparse.REMAINDER)
+    for command in (q, r):
+        command.add_argument('--public', action='store_true', help='operate on a public generation under the generations root')
     a = p.parse_args()
+    try:
+        compose_guard.project_of(a.generation, public=a.public, require_root=a.public)
+    except compose_guard.Refused as error:
+        p.error(str(error))
     if a.action == 'abort':
         if not math.isfinite(a.exec_timeout) or a.exec_timeout <= 0:
             r.error('--exec-timeout must be a positive finite number of seconds')
-        transport = DockerTransport(a.generation)
+        transport = DockerTransport(a.generation, public=a.public)
         flags = a.flags[1:] if a.flags[:1] == ['--'] else a.flags
         if '--' in flags or utb_protocol.flag_values(flags, '--root-rpc'):
             r.error('Abort uses each entity’s own --root-rpc')
@@ -472,10 +482,10 @@ def main():
             weights, threshold = incumbent_quorum(transport, entities, incumbent)
         except (HandoffError, OSError, ValueError, KeyError) as error:
             r.error(str(error))
-        record, _ = run_abort(a.generation, flags, weights, threshold, exec_timeout=a.exec_timeout)
+        record, _ = run_abort(a.generation, flags, weights, threshold, exec_timeout=a.exec_timeout, public=a.public)
         raise SystemExit(0 if record else 1)
     committee = getattr(a, 'committee', None)
-    transport = proposal_transport(a.generation, map(int, committee.split(',')) if committee else None)
+    transport = proposal_transport(a.generation, map(int, committee.split(',')) if committee else None, public=a.public)
     incumbent = proposal_incumbent_base(a.generation, a.next_trust_base, a.old_trust_base)
     work = a.generation / 'handoff'
     work.mkdir(mode=0o700, exist_ok=True)

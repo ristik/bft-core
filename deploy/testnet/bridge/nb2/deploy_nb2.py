@@ -22,7 +22,7 @@ from typing import NamedTuple
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE.parent.parent))
-from deploy_bridge import image, record_image, tools   # noqa: E402  (the bridge tools image by its recorded ID, #1092)
+from deploy_bridge import BridgeProject, image, record_image, tools   # noqa: E402  (the bridge tools image by its recorded ID, #1092)
 import compose_guard   # noqa: E402  (deploy/testnet: the one way this repository runs Compose)
 from handoff_ops import compose_files, overrides   # noqa: E402
 import release_nb2   # noqa: E402
@@ -59,13 +59,14 @@ def cast(gen, *args):
     return tools(gen, 'cast', *args, capture=True).strip()
 
 
-def execution_rpc(gen, name, service, *, vr_pos):
+def execution_rpc(gen, name, service, *, vr_pos, public=False):
     pod = release_nb2.execution_pod(name, service, vr_pos=vr_pos)
     if pod is None:
         return ExecutionRPC(f'http://{name}:8545')
 
     def running_container(service_name):
-        cid = compose_guard.output(gen, 'ps', '--status', 'running', '-q', service_name, extra_files=overrides(gen)).strip()
+        cid = compose_guard.output(gen, 'ps', '--status', 'running', '-q', service_name, extra_files=overrides(gen),
+                                   public=public, require_root=public).strip()
         if not re.fullmatch(r'[0-9a-f]{64}', cid):
             raise SystemExit(f'{service_name} must have exactly one running container in this generation')
         return cid
@@ -177,7 +178,8 @@ def create(gen, initcode, label, **kwargs):
 
 def authenticated_bridge(gen, manifest, target=ETH):
     """Bind the checked execution genesis to the running chain before signing."""
-    section = bridge_receipts.require_genesis_table(gen / 'network', manifest)
+    path = gen.generation if isinstance(gen, BridgeProject) else gen
+    section = bridge_receipts.require_genesis_table(path / 'network', manifest)
     local = local_genesis_hash(gen)
     live = rpc(gen, target, 'eth_getBlockByNumber', '0x0', False)['hash'].lower()
     if not (local == manifest['genesis_hash'].lower() == live):
@@ -603,7 +605,8 @@ def verify_graph(gen, record, head, target=ETH):
             same(f'{target.url} {role} {getter}', cast(gen, 'abi-decode', getter, raw), value)
 
 
-def run_deployment(gen, evidence_bin, qmax, output, *, wuct_instances=0):
+def run_deployment(gen, evidence_bin, qmax, output, *, wuct_instances=0, public=False):
+    compose_guard.project_of(gen, public=public, require_root=public)
     manifest = json.loads((gen / 'manifest.json').read_text())
     if not manifest.get('utb'):
         raise SystemExit('NB2 v1.1 requires a UTB generation')
@@ -635,13 +638,15 @@ def run_deployment(gen, evidence_bin, qmax, output, *, wuct_instances=0):
     for name in ('contracts', 'native-bridge-plugins'):
         same(f'bridge image {name} pin', sources.get(name), pins[name])
     same('bridge dnb-tool bft pin', sources.get('bft'), manifest['artifacts']['sources']['bft'])
-    targets = [execution_rpc(gen, f'ureth{i}', services[f'ureth{i}'], vr_pos=vr_pos) for i in range(1, manifest['validators'] + 1)]
+    targets = [execution_rpc(gen, f'ureth{i}', services[f'ureth{i}'], vr_pos=vr_pos, public=public)
+               for i in range(1, manifest['validators'] + 1)]
+    project = BridgeProject(gen, public)
     record_image(gen, bridge)
-    tools(gen, 'dnb-tool', 'trust-bundle', '--trust-base', '/gen/network/trust-base.json',
+    tools(project, 'dnb-tool', 'trust-bundle', '--trust-base', '/gen/network/trust-base.json',
           '--out', '/work/nb2/public/trust-base.bundle.cbor', '--out-pin', '/work/nb2/public/trust-base.genesis.entryid')
     pin = '0x' + (output / 'public/trust-base.genesis.entryid').read_text().strip().removeprefix('0x')
     same('trust bundle genesis', pin, '0x' + manifest['utb']['genesis_id'].removeprefix('0x'))
-    record = deploy_graph(gen, evidence_bin, manifest, output, bridge, pin, qmax, targets[0],
+    record = deploy_graph(project, evidence_bin, manifest, output, bridge, pin, qmax, targets[0],
                           network_id=network_id, wuct_instances=wuct_instances)
     record['certifiedBlockInterval'] = interval
     record['walletRevision'] = sources['native-bridge-plugins']
@@ -649,14 +654,14 @@ def run_deployment(gen, evidence_bin, qmax, output, *, wuct_instances=0):
     write_json(record_path, record)
     checkpoints = []
     for i, target in enumerate(targets, 1):
-        genesis = rpc(gen, target, 'eth_getBlockByNumber', '0x0', False)
+        genesis = rpc(project, target, 'eth_getBlockByNumber', '0x0', False)
         same(f'ureth{i} execution genesis', genesis['hash'], manifest['genesis_hash'])
         # Wait for each paired validator to see the vault creation before comparing its graph.
         block = record['erc20']['block'] if 'erc20' in record else record['contracts']['vault']['block']
-        head = wait_finalized(gen, target, block)
-        verify_graph(gen, record, head, target)
+        head = wait_finalized(project, target, block)
+        verify_graph(project, record, head, target)
         if 'erc20' in record:
-            verify_erc20(gen, target, head, record['erc20'], manifest['bridge_receipts']['erc20'], record['deployer'])
+            verify_erc20(project, target, head, record['erc20'], manifest['bridge_receipts']['erc20'], record['deployer'])
         checkpoint = {'validator': i, 'blockHash': head['hash'], 'blockNumber': int(head['number'], 16)}
         checkpoints.append(checkpoint)
         print(f'ureth{i}: verified five contracts and native registry at finalized block '
@@ -675,7 +680,7 @@ def run_deployment(gen, evidence_bin, qmax, output, *, wuct_instances=0):
     if erc20:
         hashes = manifest['bridge_receipts']['erc20']['plan']['artifactKeccak']
         for filename, (contract, _) in bridge_receipts.ISSUER_INITCODE_FILES.items():
-            code = artifact(gen, contract, hashes[contract], 'out-nb2-erc20')
+            code = artifact(project, contract, hashes[contract], 'out-nb2-erc20')
             destination = output / 'public' / filename
             staged_code = destination.with_suffix('.tmp')
             staged_code.write_text(code + '\n')
@@ -698,6 +703,7 @@ def run_deployment(gen, evidence_bin, qmax, output, *, wuct_instances=0):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('generation', type=Path)
+    p.add_argument('--public', action='store_true', help='deploy to a public generation under the generations root')
     p.add_argument('--nb2-evidence', type=Path, required=True,
                    help='build from this checkout with go build ./scripts/nb2-evidence')
     p.add_argument('--qmax', type=int, default=NATIVE_QMAX_DEFAULT, help='native UCT vault liability cap')
@@ -707,6 +713,10 @@ def main():
     if a.wuct_instances < 0:
         p.error('--wuct-instances must be nonnegative')
     gen = a.generation.resolve()
+    try:
+        compose_guard.project_of(gen, public=a.public, require_root=a.public)
+    except compose_guard.Refused as error:
+        p.error(str(error))
     output = gen / 'bridge/nb2'
     (output / 'public').mkdir(parents=True, exist_ok=True)
     with (output / '.deploy.lock').open('a') as lock:
@@ -716,7 +726,7 @@ def main():
             raise SystemExit('another NB2 deployment is active for this generation') from None
         if (output / '.deployment-started').exists() or (output / 'deployment.json').exists():
             raise SystemExit('this generation already attempted an NB2 deployment; use a fresh generation')
-        run_deployment(gen, a.nb2_evidence.resolve(), a.qmax, output, wuct_instances=a.wuct_instances)
+        run_deployment(gen, a.nb2_evidence.resolve(), a.qmax, output, wuct_instances=a.wuct_instances, public=a.public)
 
 
 if __name__ == '__main__':

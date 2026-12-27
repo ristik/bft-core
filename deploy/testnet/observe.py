@@ -62,7 +62,7 @@ def catalog_health(directory, now, max_age):
     return {'age_seconds': age, 'max_age_seconds': max_age}
 
 
-def collect(generation, transport, now=time.time, faucet=True, endpoints=None):
+def collect(generation, transport, now=time.time, faucet=True, endpoints=None, *, public=False):
     """One sample of the running generation."""
     import compose_guard
     import generation_ports
@@ -78,7 +78,7 @@ def collect(generation, transport, now=time.time, faucet=True, endpoints=None):
             sample['roots'][str(i)] = {'epoch': head['epoch'], 'round': head['round']} if head else {'status': status}
         except (handoff_ops.HandoffError, ValueError, KeyError, subprocess.SubprocessError) as error:
             sample['roots'][str(i)] = {'error': str(error)[:200]}
-    ps = compose_guard.run(generation, 'ps', '-a', '--format', 'json', check=False)
+    ps = compose_guard.run(generation, 'ps', '-a', '--format', 'json', check=False, public=public, require_root=public)
     for row in ps_rows(ps.stdout):
         restarts, _, ident = subprocess.run(['docker', 'inspect', '--format', '{{.RestartCount}} {{.Id}}', row['ID']], text=True, capture_output=True).stdout.strip().partition(' ')
         sample['services'][row['Service']] = {'state': row.get('State'), 'health': row.get('Health') or None, 'restarts': int(restarts) if restarts.isdigit() else None}
@@ -261,6 +261,7 @@ def observe_catalog(directory, max_age, interval, samples):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('generation', type=Path, nargs='?')
+    p.add_argument('--public', action='store_true', help='sample a public generation under the generations root')
     p.add_argument('--out', type=Path, help='directory for samples.jsonl and summary.json')
     p.add_argument('--catalog-only', action='store_true', help='watch just the catalog indefinitely, logging alerts')
     p.add_argument('--interval', type=float, default=60)
@@ -282,24 +283,28 @@ def main():
     if a.max_catalog_age <= 0:
         p.error('--max-catalog-age must be positive')
     if a.catalog_only:
+        if a.public:
+            p.error('--public requires a generation')
         if not a.checkpoint_catalog or a.interval <= 0 or a.generation or a.out:
             p.error('--catalog-only requires --checkpoint-catalog and a positive interval, without generation or --out')
         raise SystemExit(observe_catalog(a.checkpoint_catalog, a.max_catalog_age, a.interval, a.samples))
     if not a.generation or not a.out:
         p.error('supply generation and --out for a generation observation')
+    import compose_guard
     import generation_ports
     import handoff_ops
     try:
+        compose_guard.project_of(a.generation, public=a.public, require_root=a.public)
         endpoints = generation_ports.resolve(a.generation, ('rpc', 'faucet') if not a.no_faucet else ('rpc',))
-    except RuntimeError as error:
+    except (RuntimeError, compose_guard.Refused) as error:
         p.error(str(error))
     a.out.mkdir(parents=True, exist_ok=True)
-    transport = handoff_ops.DockerTransport(a.generation)
+    transport = handoff_ops.DockerTransport(a.generation, public=a.public)
     watch, alerts, start, n = Watch(a.stall, a.disk_limit, a.mem_limit, a.rate_window, a.rate_drop, a.mem_samples, a.mem_pressure, a.rate_warmup), [], time.monotonic(), 0
     with (a.out / 'samples.jsonl').open('a') as out:
         while True:
             at = time.monotonic() - start
-            sample = collect(a.generation, transport, faucet=not a.no_faucet, endpoints=endpoints)
+            sample = collect(a.generation, transport, faucet=not a.no_faucet, endpoints=endpoints, public=a.public)
             if a.checkpoint_catalog:
                 sample['checkpoint_catalog'] = catalog_health(a.checkpoint_catalog, time.time(), a.max_catalog_age)
             raised = watch.step(sample, at)

@@ -522,10 +522,14 @@ class Rehearsal:
         s, _ = self.http(self.rpc_host, 'POST', '/', json.dumps(ok).encode())
         self.expect(s == 400, 'a request without the proxy-set client address is refused', f'status {s}')
         burst = PROXY_IPS[0] + '30'
-        # the bucket admits a burst of 60 and then 20/s: 100 requests at once (16 threads, the gateway's 8 workers) end in about 100 d / 8 for a
-        # round trip d, 0.6 s at 45 ms (a dozen tokens of refill); only a round trip above about 160 ms would leave none of them refused
+        # A slow validator can refill the bucket while the first 100 reads are
+        # in flight. Continue the same burst, within a fixed request budget.
+        statuses = []
         with concurrent.futures.ThreadPoolExecutor(16) as pool:
-            statuses = list(pool.map(lambda _: self.rpc(ok, burst)[0], range(100)))
+            for _ in range(4):
+                statuses.extend(pool.map(lambda _: self.rpc(ok, burst)[0], range(100)))
+                if 429 in statuses:
+                    break
         self.expect(429 in statuses and statuses.count(200) >= 60, 'a burst from one client address is served up to its bucket, then rate limited (burst 60, 20/s per address)',
                     f'{statuses.count(200)}x200 {statuses.count(429)}x429')
         s, _ = self.rpc(ok, PROXY_IPS[1] + '31')

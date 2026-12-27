@@ -184,6 +184,8 @@ class GenerationKeyIsolation(unittest.TestCase):
         self.assertEqual(argv[argv.index('--utb-genesis-id') + 1], ONE)
         if self.history_error:
             raise self.history_error
+        if '--save-bundle' in argv:
+            pathlib.Path(argv[argv.index('--save-bundle') + 1]).write_bytes(b'verified')
         output = pathlib.Path(argv[argv.index('--keys-out') + 1])
         generate.write(output, {'format': generate.root_keys.HISTORY_FORMAT, 'genesisId': ONE,
                                 'networkId': 3, 'epochs': self.verified_epochs})
@@ -267,6 +269,28 @@ class GenerationKeyIsolation(unittest.TestCase):
                 self.assertIn(message, result)
                 self.assertEqual(self.calls, [])
                 self.assertFalse(self.keys.exists())
+
+    def test_retirement_exports_only_the_history_that_covers_installed_roots(self):
+        gen = self.public_generation(99, rotated=98)
+        out = gen.parent / 'final-history'
+        inventory = generate.root_keys
+        with (mock.patch.object(generate.compose_guard, 'root', return_value=gen.parent),
+              mock.patch.object(generate.subprocess, 'run', side_effect=self.verify_utb),
+              mock.patch.object(generate.compose_guard, 'output', side_effect=self.compose_output),
+              mock.patch.object(generate.compose_guard, 'exec_output', side_effect=self.root_status)):
+            with self.assertRaises(generate.compose_guard.Refused):
+                inventory.export_history(gen, 'ubft', ONE, out, public=False)
+            with self.assertRaisesRegex(inventory.RetiredKeyError, 'authenticated genesis'):
+                inventory.export_history(gen, 'ubft', 'other', out, public=True)
+            last = self.verified_epochs.pop()
+            with self.assertRaisesRegex(inventory.RetiredKeyError, 'latest installed epoch is 2'):
+                inventory.export_history(gen, 'ubft', ONE, out, public=True)
+            self.assertFalse(out.exists())
+            self.verified_epochs.append(last)
+            inventory.export_history(gen, 'ubft', ONE, out, public=True)
+        self.assertEqual((out / 'history.cbor').read_bytes(), b'verified')
+        self.assertEqual(inventory.history_of(out / 'history-keys.json'), (ONE, 2))
+        self.assertIn(inventory.key_hash(self.public_key(98)), inventory.read_list(out / inventory.FILE))
 
     def test_signed_prefix_cannot_cover_a_later_installed_epoch(self):
         self.public_generation(99, rotated=98)

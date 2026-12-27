@@ -15,6 +15,9 @@ go build -o /tmp/nb2-evidence ./scripts/nb2-evidence
 sudo python3 deploy/testnet/bridge/nb2/deploy_nb2.py "$GENERATION" --nb2-evidence /tmp/nb2-evidence
 ```
 
+For a public generation pass `--public` to both `deploy_nb2.py` and `publish_admission.py`.
+Use the reviewed digests in [governed-inputs.json](../governed-inputs.json) for both issuer calibrations.
+
 The dedicated bridge deployer starts at nonce zero. Before signing, the
 package compares the genesis table at `0xff000000000000000000000000000000000000e1`
 with the EVM shard configuration and the deployment plan, and verifies the
@@ -174,7 +177,7 @@ and return, then checks the second handoff and restarts at epoch 3.
 For manual setup or restore of a native v2 test-only wallet, pass
 `--release-sha256 HEX` to `init` or `resume`. Use the 64 lowercase hex
 characters published by the operator for the exact `nb2-release.json`.
-[Reference wallet guide](https://github.com/ristik/native-bridge-plugins/blob/6e7a9d16f38932215a877bda5d3966022b975845/docs/nb2-wallet-guide.md)
+[Reference wallet guide](https://github.com/ristik/native-bridge-plugins/blob/98a6100ec7425c5010fe9d5088310b892be11d55/docs/nb2-wallet-guide.md)
 
 ## Shared files
 
