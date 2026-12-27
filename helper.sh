@@ -157,31 +157,12 @@ function start_root_nodes() {
       profileArgs=(--profile-3)
       if [ "${Q3_B1:-0}" = 1 ]; then
         # Q3 #50: the coupled runtime from genesis, and the PoA genesis committee's identity records the first coupled handoff names as K
-        if [ "${P85_LANE:-0}" = 1 ]; then
-          profileArgs+=(--q3-lane)   # the genesis committee's records are the contracts' (--pos-genesis-identities below)
-        elif [ "${VR_LANE:-0}" = 1 ]; then
-          # a VR generation (scripts/lib/vr-lib.sh): the genesis committee is the plan's (StakingID = the VR id), and VR-mode services wired
-          source scripts/lib/vr-lib.sh
-          profileArgs+=(--q3-lane $(vr_root_flags "$i" "http://127.0.0.1:$(( ${rethEthBase:-(18545+LANE_PORT_OFFSET)} + i - 1 ))"))
-        else
-          [ -s test-nodes/genesis-identities.json ] || q3_prepare_genesis_identities || exit 1
-          profileArgs+=(--q3-lane --genesis-identities test-nodes/genesis-identities.json)
-        fi
+        [ -s test-nodes/genesis-identities.json ] || q3_prepare_genesis_identities || exit 1
+        profileArgs+=(--q3-lane --genesis-identities test-nodes/genesis-identities.json)
         # the shards of a B1 deployment (--b1-profile) refuse a committee above the registry's 16 members; the roots admit the handoff with the same bound
         [ -z "${EVM_B1_PROFILE:-}" ] || profileArgs+=(--b1-registry)
         # a lane that exercises the install restart itself keeps it from the genesis roots on (bft-core#1086; m2_start_root does the same)
         [ -z "${M2_IN_PROCESS_SWITCH:-}" ] || profileArgs+=(--in-process-epoch-switch="$M2_IN_PROCESS_SWITCH")
-      fi
-      if [ "${P85_LANE:-0}" = 1 ]; then
-        # proof of stake (briefs/p85-recovery-lane.md): the coupled runtime, the P85 control executor and the genesis committee as K
-        source scripts/lib/p85-lib.sh
-        profileArgs+=($(p85_root_flags "$i" "http://127.0.0.1:${rethEthBase:-$((18545+LANE_PORT_OFFSET))}"))
-      fi
-      if [ "${UTB_LANE:-0}" = 1 ]; then
-        # the signed trust-base entry profile from the first voting epoch: the generated genesis entry and its pin, read from the files
-        declare -F utb_root_flags >/dev/null || source scripts/lib/vr-lib.sh
-        utbFlags=$(utb_root_flags "$i") || exit 1
-        profileArgs+=($utbFlags)
       fi
       # Under the handoff profile PUT /api/v1/configurations is refused (#329): the genesis shard
       # configurations are fixed at start, so hand every one of them over by flag.
@@ -250,7 +231,6 @@ function start_root_nodes() {
 # ============================================================================
 
 evmValidatorPortStart=$((28111+LANE_PORT_OFFSET))
-if [ "${VR_POS16:-0}" = 1 ]; then evmValidatorPortStart=$(lane_port 28030); fi
 evmDisseminationPortStart=$((28211+LANE_PORT_OFFSET))
 evmRPCPortStart=$((28311+LANE_PORT_OFFSET))
 
@@ -290,28 +270,10 @@ function init_evm_authorities() {
     chmod 700 "$home"
     nodeID=$(evm_validator_id "$i") || return 1
     build/ubft signing-authority credential --out "$home/operator.cred" || return 1
-    # VR lane under SIGNING=authority: the root member signs the handoff possession proof through the authority's own socket (a credential of its own), and
-    # the authority may sign the one registration or binding the lane's validator command needs (scripts/vr-authority-policy.py)
-    local -a vrArgs=()
-    if [ "${VR_LANE:-0}" = 1 ]; then
-      build/ubft signing-authority credential --out "$home/pop.cred" || return 1
-      if [ "$i" -le "${VR_INCUMBENTS:-4}" ]; then
-        python3 scripts/vr-authority-policy.py "$home/registration-policy.json" binding "$i" "${VR_INCUMBENTS:-4}" || return 1
-      else
-        python3 scripts/vr-authority-policy.py "$home/registration-policy.json" register "$i" || return 1
-      fi
-      vrArgs=(--pop-socket "$home/pop.sock" --pop-credential "$home/pop.cred" --registration-policy "$home/registration-policy.json")
-      # The activation-schedule fence is mandatory on a VR generation (design 7.4), but this authority starts first: the shard configuration and the
-      # genesis are generated from its key. It therefore starts in the pre-genesis enrollment mode (it signs and advances nothing) and enables signing when
-      # provision_authority_fence writes its fence file from the generated b1 profile and execution genesis hash. It verifies its own activation proofs
-      # from the deployment's genesis trust base (advance-with-proof, authority_advance_scope).
-      vrArgs+=(--lineage-genesis-trust-base "$trustBase" --fence-provision-file "$home/fence.json")
-      [ "${UTB_LANE:-0}" != 1 ] || vrArgs+=(--lineage-utb-genesis)
-    fi
-    # the PoS lane pins the election after the genesis (vr_pos_pin_authority): the authority verifies the pin against its execution client (#1222)
+    local -a metricsArgs=()
     # MONITORING=1 (VT-12): the authority serves its read-only status gauges (unicity_authority_*) on loopback, port MON_AUTH_PORT_BASE+i-1
-    [ "${MONITORING:-0}" != 1 ] || vrArgs+=(--metrics-address "127.0.0.1:$(( ${MON_AUTH_PORT_BASE:-29301} + i - 1 ))")
-    lane_start "$home/pid" "$home/authority.log" w build/ubft signing-authority run --home "$home" ${vrArgs[@]+"${vrArgs[@]}"} \
+    [ "${MONITORING:-0}" != 1 ] || metricsArgs+=(--metrics-address "127.0.0.1:$(( ${MON_AUTH_PORT_BASE:-29301} + i - 1 ))")
+    lane_start "$home/pid" "$home/authority.log" w build/ubft signing-authority run --home "$home" ${metricsArgs[@]+"${metricsArgs[@]}"} \
       --client-socket "$home/client.sock" --operator-socket "$home/operator.sock" \
       --operator-credential "$home/operator.cred" --authority-id "paired-evm-$i" \
       --node-id "$nodeID" --network-id 3 --partition-id "$partitionID" --shard-id 0x80 \
@@ -332,48 +294,16 @@ function init_evm_authorities() {
       grep -q 'signing authority running' "$home/authority.log" 2>/dev/null && break
       sleep 0.1
     done
-    # an authority started after the genesis exists (a joiner's) is provisioned at once; the first ones, before it, by the lane once it is generated
-    if [ "${VR_LANE:-0}" = 1 ] && [ -s test-nodes/execution-genesis-hash ]; then provision_authority_fence "$i" || return 1; fi
     build/ubft signing-authority node-info --operator-socket "$home/operator.sock" \
       --operator-credential "$home/operator.cred" --out "$home/node-info.json" || return 1
   done
 }
 
-# provision_authority_fence i - give authority i the fence inputs of the generated VR generation: its b1 profile, the execution genesis hash taken from the
-# generation's own genesis artifacts (test-nodes/execution-genesis-hash, written from `engine-api genesis`, never read back from the endpoint it checks)
-# and its own validator's ureth as the activation source. Signing is enabled once the authority has read the file.
-function provision_authority_fence() {
-  local i=$1 home="test-nodes/auth$1" gen
-  gen=$(cat test-nodes/execution-genesis-hash 2>/dev/null) && [ -n "$gen" ] || { echo "authority $i: no execution genesis hash to provision" >&2; return 1; }
-  printf '{"b1Profile":"%s","activationSourceUrl":"http://127.0.0.1:%s","executionGenesisHash":"%s"}\n' \
-    "${EVM_B1_PROFILE:-test-nodes/b1-profile.json}" "$(lane_reth_eth_port "$i")" "$gen" >"$home/fence.json.tmp" && mv "$home/fence.json.tmp" "$home/fence.json" || return 1
-  for _ in $(seq 1 100); do
-    grep -q 'fence provisioned' "$home/authority.log" 2>/dev/null && return 0
-    sleep 0.1
-  done
-  echo "authority $i did not enable signing after its fence was provisioned" >&2
-  return 1
-}
-
-# authority_advance_scope i rootEpoch trustBaseFile shardConf - move authority i into root epoch rootEpoch. A VR generation's authority verifies the root's
-# activation bundles itself (advance-with-proof) and decides its activation fence from their checkpoints, so it is handed the bundles of every epoch from 2
-# (the ones it holds are replays); other lanes keep the operator-trusted advance-epoch.
+# The paired devnet advances its authorities using the operator's installed epoch.
 function authority_advance_scope() {
-  local i=$1 epoch=$2 trustFile=$3 conf=$4 home="test-nodes/auth$1" e r roots="" f
-  local -a proofs=()
-  if [ "${VR_LANE:-0}" != 1 ]; then
-    build/ubft signing-authority advance-epoch --operator-socket "$home/operator.sock" --operator-credential "$home/operator.cred" \
-      --trust-base "$trustFile" --shard-conf "$conf"
-    return
-  fi
-  for r in ${H3_ROOTS:-1 2 3}; do roots="${roots:+$roots,}http://127.0.0.1:$(m2_rpc_port "$r")"; done
-  for e in $(seq 2 "$epoch"); do
-    f="$home/bundle-epoch$e.bin"
-    build/ubft q3 proof-envelope --root-rpc "$roots" --epoch "$e" --out "$f" || return 1
-    proofs+=(--proof "$f")
-  done
-  build/ubft signing-authority advance-with-proof --operator-socket "$home/operator.sock" --operator-credential "$home/operator.cred" \
-    --client-socket "$home/client.sock" --out "$home/client.cred" "${proofs[@]}"
+  local home="test-nodes/auth$1"
+  build/ubft signing-authority advance-epoch --operator-socket "$home/operator.sock" --operator-credential "$home/operator.cred" \
+    --trust-base "$3" --shard-conf "$4"
 }
 
 # Optional $3/$4 enroll first..n against another configuration (default: validators 1..n against the genesis shard configuration).
@@ -704,8 +634,8 @@ function start_one_evm_validator() {
   local rpcArgs=()
   if [ "$exposeRPC" == "rpc" ]; then
     rpcArgs=(--rpc-server-address "$(evm_validator_rpc_addr "$i")")
-    # Both VT-07 schedule checks and VT-12 monitoring scrape this shard RPC address.
-    if [ "${VR_SCHEDULE:-0}" != 0 ] || [ "${MONITORING:-0}" = 1 ]; then
+    # VT-12 monitoring scrapes this shard RPC address.
+    if [ "${MONITORING:-0}" = 1 ]; then
       rpcArgs+=(--metrics prometheus)
     fi
   fi
@@ -725,12 +655,6 @@ function start_one_evm_validator() {
     profileArgs=(--trust-history-profile-2)
     # Q3 #50: the shard node runs the verified coupled runtime (its own verification from the pinned genesis)
     [ "${Q3_B1:-0}" != 1 ] || profileArgs+=(--q3-lane)
-  fi
-  if [ "${UTB_LANE:-0}" = 1 ]; then   # the shard node keeps its own store of the finalized entries, rooted in the same pinned genesis
-    source scripts/lib/vr-lib.sh
-    local utbShardFlags
-    utbShardFlags=$(utb_shard_flags "$i") || return 1
-    profileArgs+=($utbShardFlags)
   fi
 
   # The registry layout only matters to the engine-api executor; resolve it from the run's persisted file.

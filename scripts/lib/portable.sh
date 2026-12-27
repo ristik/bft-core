@@ -1,7 +1,7 @@
 # Portable helpers of the lane scripts (Mac and a Linux CI runner). Definitions only: sourcing this file starts nothing and reads nothing.
 # The caller sets REPO_ROOT. AGRE_ROOT is the lane's explicit root (builds/, briefs/devnet-runs, .devnet-lock live under it): the caller's value, else the parent of the checkout.
 
-# Both the VR launcher and standalone H3 seed restore read the generated protocol pin.
+# Standalone H3 seed restore reads the generated protocol pin.
 utb_protocol_pin() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["derived"]["protocolConfigId"])' "${UTB_DIR:-test-nodes/utb}/utb-manifest.json"; }
 
 lane_agre_root() { echo "${AGRE_ROOT:-$(cd "$REPO_ROOT/.." && pwd)}"; }

@@ -275,7 +275,7 @@ func selectionCases() []selCase {
 	five := uniform(1, 5, 1)
 	add("skip: a weight-2 outsider alone leaves no feasible change (refused, WeightChurn)", five, append(append([]vMember{}, five...), sel(6, 6, 2)), pkg)
 	add("skip: a weight-2 outsider is skipped and the next unit outsider joins", five, append(append([]vMember{}, five...), sel(6, 6, 2), sel(7, 7, 1)), pkg)
-	add("skip: a weight-3 joiner against four unit members alone is refused (the overbound lane)", uniform(1, 4, 1), append(append([]vMember{}, uniform(1, 4, 1)...), sel(5, 5, 3)), pkg)
+	add("skip: a weight-3 joiner against four unit members alone is refused", uniform(1, 4, 1), append(append([]vMember{}, uniform(1, 4, 1)...), sel(5, 5, 3)), pkg)
 	add("skip: a lost incumbent shrinks the committee while the heavy outsider is skipped", five, append(append([]vMember{}, uniform(1, 4, 1)...), sel(6, 6, 3)), pkg)
 	add("skip: the incumbents alone break the membership budget", five, []vMember{sel(1, 1, 1), sel(2, 2, 1), sel(6, 6, 1), sel(7, 7, 1), sel(8, 8, 1)}, pkg)
 	add("skip: the incumbents left are fewer than the minimum and the outsider is skipped", five, []vMember{sel(1, 1, 1), sel(2, 2, 1), sel(3, 3, 1), sel(6, 6, 3)}, pkg)
