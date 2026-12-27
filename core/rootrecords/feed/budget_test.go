@@ -30,6 +30,26 @@ func (o *budgetOpener) CreateStream(ctx context.Context, id peer.ID, protocol st
 	return pipeStream{c}, nil
 }
 
+func TestPairedRootFollowsTheAssignmentAndYieldsAfterFailure(t *testing.T) {
+	src := NewSource(P2PRemote{Roots: []peer.ID{"a", "b", "c"}})
+	var paired peer.ID
+	src.PreferRoot(func() peer.ID { return paired })
+	order := func() []peer.ID {
+		var ids []peer.ID
+		for _, c := range src.candidates() {
+			ids = append(ids, c.remote.(P2PRemote).Roots[0])
+		}
+		return ids
+	}
+	require.Equal(t, []peer.ID{"a", "b", "c"}, order())
+	paired = "b"
+	require.Equal(t, []peer.ID{"b", "a", "c"}, order())
+	paired = "c"
+	require.Equal(t, []peer.ID{"c", "a", "b"}, order())
+	src.history.Record(src.candidates()[0].id, ErrUnavailable)
+	require.Equal(t, []peer.ID{"a", "b", "c"}, order())
+}
+
 func TestCursorSharesBindingTime(t *testing.T) {
 	chain := buildChain(t, 2)
 	cut, origin := chain.cutOf(t, 200, 9000)

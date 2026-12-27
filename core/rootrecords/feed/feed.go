@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/libp2p/go-libp2p/core/peer"
 	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
@@ -129,7 +130,7 @@ func VerifyCut(cut Cut, origin observation.RootOriginV2) (rootrecords.State, roo
 // Source is the verified view of the root's record log of one pair: a rootinput.RecordsSource.
 type Source struct {
 	remotes   []Remote
-	preferred string // routing hint only, among the peers allowed by the current role
+	preferred func() peer.ID // routing hint only, among the peers allowed by the current role
 
 	mu      sync.Mutex
 	history sourcebudget.History[string]
