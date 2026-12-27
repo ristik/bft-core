@@ -2,10 +2,13 @@
 
 Owner supplies five Foundation addresses and decides when to go live. Operators do the rest. Use Bash with `set -euo pipefail` from the package checkout. Keep the old network live. Stop on any failure.
 
-**1. Prepare.** Follow [build checks](README.md#build-artifacts-on-linux) and [governed genesis](../../docs/operations/testnet/OPERATOR.md#5a-governed-proof-of-stake). Set `umask 022` **before checkout**. Use clean pinned sources, free ports and subnets, fresh public `GEN`, private `PRE` and `KEYS`. Keep Go, Forge and Cast on the host PATH. Check the compiler and test the same PATH under sudo before the pre-pass. Set `OLD` and the authenticated `OLD_PIN`. Verify [prior history and retired keys](README.md#retired-root-keys-1297) into a fresh `PRIOR` directory. Record the printed chain ID as `CHAIN`.
+**1. Prepare.** Follow [build checks](README.md#build-artifacts-on-linux) and [governed genesis](../../docs/operations/testnet/OPERATOR.md#5a-governed-proof-of-stake). Set `umask 022` **before checkout**. Set `CONTRACTS` to a new checkout path. Update the submodules again after checking out the pin. Use clean pinned sources, free ports and subnets, fresh public `GEN`, private `PRE` and `KEYS`. Keep Go, Forge and Cast on the host PATH. Check the compiler and test the same PATH under sudo before the pre-pass. Set `OLD` and the authenticated `OLD_PIN`. Verify [prior history and retired keys](README.md#retired-root-keys-1297) into a fresh `PRIOR` directory. Record the printed chain ID as `CHAIN`.
 
 ```bash
 umask 022
+git clone --recurse-submodules https://github.com/ristik/unicity-pos-contracts.git "$CONTRACTS"
+git -C "$CONTRACTS" checkout --detach "$(jq -er .contracts deploy/testnet/bridge/pins.json)"
+git -C "$CONTRACTS" submodule update --init --recursive
 sudo env PATH="$PATH" bash -c 'command -v go forge cast'
 test -r deploy/testnet/faucet/relay.py
 test -r deploy/testnet/faucet/gateway.py
