@@ -175,7 +175,8 @@ if [ "${RETH_SMOKE_SUPERVISED:-0}" != "1" ]; then
   # the self-test's cancellation case never saw it finish), so it only gets the time to drain,
   # bounded, before the KILL.
   [ "$stopMoment" = "on interrupt" ] || kill -TERM -- "-$childPid" 2>/dev/null
-  for _ in $(seq 1 20); do pgrep -g "$childPid" >/dev/null 2>&1 || break; sleep 0.5; done
+  # Longer than the bounded shutdown in the paired devnet's cleanup (30 s).
+  for _ in $(seq 1 90); do pgrep -g "$childPid" >/dev/null 2>&1 || break; sleep 0.5; done
   kill -KILL -- "-$childPid" 2>/dev/null
   owned=$(ownedPids | sort -u)
   [ -n "$owned" ] && kill $owned 2>/dev/null
