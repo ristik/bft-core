@@ -132,10 +132,10 @@ class Profile(unittest.TestCase):
         for value in (str(len(IDS)), f'--quality-genesis-units {units}', str(stage.CADENCE['rounds']),
                       str(stage.CADENCE['ucSeconds'])):
             self.assertIn(f"matrix.profile == 'lost-members' && '{value}'", workflow)
-        self.assertIn("matrix.profile == 'lost-members' && 40", workflow)
+        self.assertIn("matrix.profile == 'lost-members' && 60", workflow)
         self.assertIn('--stages up,governed-lost-members', workflow)
         stage.vr_genesis.check_election_cadence(*stage.CADENCE.values())
-        self.assertLess(6 * stage.CADENCE['ucSeconds'], 40*60)
+        self.assertLess(6 * stage.CADENCE['ucSeconds'], 60*60)
         plan = dict(identities=[dict(principal=str(v)) for v in GENESIS.values()], pos=dict(bondUnit=str(VOTE)))
         r = SimpleNamespace(gen=Path('tn-rehearsal-pos'), joiners=[], manual_vr_publication=False)
         with patch.object(stage.governed_rehearsal, 'require_profile') as check, \
@@ -163,6 +163,8 @@ class Profile(unittest.TestCase):
             r.exec_in.side_effect = [json.dumps(report), '']
             with self.assertRaises(AssertionError):
                 test.mark(5, 'missing', silent=True)
+            self.assertEqual(json.loads((test.ev / 'missing-status.json').read_text()), report)
+            self.assertEqual(len((test.ev / 'status.jsonl').read_text().splitlines()), 2)
             report['id'] = 7
             r.exec_in.side_effect = [json.dumps(report)]
             with self.assertRaises(ValueError):

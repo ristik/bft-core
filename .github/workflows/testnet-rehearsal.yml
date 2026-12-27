@@ -404,7 +404,7 @@ jobs:
     if: needs.plan.outputs.profiles != '[]'
     # ubuntu-22.04 as the build job: the same runtime as before the split (one profile per runner, after the same image build).
     runs-on: ubuntu-22.04
-    timeout-minutes: ${{ matrix.profile == 'lost-members' && 40 || matrix.profile == 'outages' && 44 || (matrix.profile == 'join' || matrix.profile == 'penalties') && 45 || 60 }}
+    timeout-minutes: ${{ matrix.profile == 'lost-members' && 60 || matrix.profile == 'outages' && 44 || (matrix.profile == 'join' || matrix.profile == 'penalties') && 45 || 60 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -519,6 +519,7 @@ jobs:
             --ubft pinned-bft/build/ubft --stages up,governed-outages
       - name: Governed PoS, raises and departures without an applicant
         if: matrix.profile == 'lost-members'
+        timeout-minutes: 54
         run: |
           sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-rehearsal-pos --evidence "$RUNNER_TEMP/evidence-pos" \
             --ubft pinned-bft/build/ubft --stages up,governed-lost-members

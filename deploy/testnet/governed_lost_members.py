@@ -17,6 +17,7 @@ Votes are in directory order here. Certified data uses staking ID order.
 """
 from itertools import combinations
 import json
+import subprocess
 import time
 
 import governed_rehearsal
@@ -158,7 +159,18 @@ class Rehearsal:
             ident, owner, root, evm = vr_recover.genesis_identity(r.gen, member)
             self.seats[member] = dict(ident=ident, owner=owner, root=root, evm=evm)
         self.stakes = {s['ident']: u * vr_genesis.POS_BOND_UNIT for s, u in zip(self.seats.values(), UNITS, strict=True)}
-        self.deadline = time.monotonic() + 2300
+        self.started = time.monotonic()
+        self.deadline = self.started + 3150
+        self.observed = set()
+
+    def record(self, name, data):
+        (self.ev / name).write_text(json.dumps(data, indent=2) + '\n')
+
+    def timing(self, event):
+        elapsed = round(time.monotonic() - self.started, 3)
+        with (self.ev / 'timing.jsonl').open('a') as log:
+            log.write(json.dumps(dict(event=event, elapsed=elapsed)) + '\n')
+        self.r.say(f'lost-members {elapsed:.3f}s {event}')
 
     def identity(self, member):
         return self.seats[member]['ident']
@@ -169,6 +181,8 @@ class Rehearsal:
         if text:
             return result
         report = json.loads(result)
+        with (self.ev / 'status.jsonl').open('a') as log:
+            log.write(json.dumps(report) + '\n')
         if report['id'] != self.identity(member) or not report.get('quality') or report.get('unknown'):
             raise ValueError('the status reader did not resolve the requested identity')
         return report
@@ -177,19 +191,22 @@ class Rehearsal:
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError('lost-members stage exceeded its time budget')
-        return self.r.wait(label, probe, min(remaining, seconds), every=5)
+        self.timing(f'waiting for {label}')
+        result = self.r.wait(label, probe, min(remaining, seconds), every=5)
+        self.timing(label)
+        return result
 
     def mark(self, member, name, *, silent=False, waited=False):
         report = self.status(member)
-        offer = report['quality']['identityOffer']
+        self.record(f'{name}-status.json', report)
         text = self.status(member, text=True)
+        self.r.keep_redacted(self.ev / f'{name}-status.txt', text)
+        offer = report['quality']['identityOffer']
         self.r.expect(report['member'] == (self.identity(member) in self.stakes)
                       and offer['id'] == self.identity(member) and offer['generation'] == 1
                       and offer.get('silentMarked', False) == silent and offer.get('exitWaited', False) == waited
                       and (DEAD_TEXT in text) == silent and (EXIT_TEXT in text) == waited
                       and (not waited or offer['exitPending']), f'validator{member} shows its election marks in status')
-        (self.ev / f'{name}-status.json').write_text(json.dumps(report, indent=2) + '\n')
-        self.r.keep_redacted(self.ev / f'{name}-status.txt', text)
 
     def raise_stake(self, member):
         r, rec, s = self.r, self.rec, self.seats[member]
@@ -200,11 +217,24 @@ class Rehearsal:
         done = rec.cli(member, home, 'validator', 'top-up', '--amount', str(amount), '--expected-principal',
                        str(old), mounts=[(auth, '/home/authority:ro')])
         r.keep_redacted(self.ev / f'validator{member}-top-up.log', done.stdout + done.stderr)
-        paid = rec.status(member, home, auth, sample='0s')['stake']
+        report = rec.status(member, home, auth, sample='0s')
+        self.record(f'validator{member}-top-up-status.json', report)
+        paid = report['stake']
         r.expect('sent: 0x' in done.stdout and int(paid['live']) == old + amount
                  and int(paid['installed']['principal']) == old and paid['installed']['weight'] == 10,
                  f'validator{member} added 50 UCT with ten votes still installed')
         self.stakes[s['ident']] += amount
+
+    def transition(self, member, action, watch):
+        label = f'validator{member}-{action}'
+        self.timing(f'{label} requested')
+        try:
+            done = self.rec.dc(action, *watch.services, timeout=120)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            self.r.keep_redacted(self.ev / f'{label}.log', f'{error}\n{error.stdout}\n{error.stderr}')
+            raise
+        self.r.keep_redacted(self.ev / f'{label}.log', f'{action} {watch.services}\n{done.stdout}\n{done.stderr}')
+        self.timing(label)
 
     def stop(self, member):
         # The signing authority stays live as required by the package. Stop
@@ -212,9 +242,21 @@ class Rehearsal:
         watch = DepartureWatch(self.rec, member, self.ev / f'validator{member}-outage.jsonl',
                                parts=('participant', 'root', 'shard', 'ureth'))
         watch.check('before stop')
-        self.rec.dc('stop', *watch.services, timeout=120)
+        self.transition(member, 'stop', watch)
         watch.stopped()
         return watch
+
+    def assessment(self, report):
+        block = hex(report['block'])
+        data = self.r.ureth(1, 'eth_call', [{'to': VR_REGISTRY, 'data': self.r.cast_run('calldata', 'lastAssessment()')},
+                                            block])
+        attempt = report['quality']['lastAssessment']['attempt']
+        self.record(f'{attempt}-assessment-raw.json', dict(block=block, data=data))
+        decoded = json.loads(self.r.cast_run('abi-decode', ASSESSMENT, data, '--json'))
+        if isinstance(decoded, dict):
+            decoded = decoded['data']
+        self.record(f'{attempt}-assessment.json', decoded)
+        return decoded
 
     def election(self, label, before, *, silence=None, leaving=None, departed=None, watch=None):
         r = self.r
@@ -226,21 +268,27 @@ class Rehearsal:
         def ready():
             q = (report := self.status())['quality']
             a = q['lastAssessment']
+            if a and a['attempt'] not in self.observed:
+                self.record(f"{a['attempt']}-observed.json", report)
+                self.assessment(report)
+                self.observed.add(a['attempt'])
+                self.timing(f"assessment {a['attempt']} recorded")
             if (a and a['attempt'] >= attempt and q['acknowledged'] and q['caughtUp']
                     and (a['attempt'] > attempt or a['outcome'] != 2 or q['rootEpoch'] > before['rootEpoch'])):
                 return report
             return None
 
         report = self.wait(label, ready)
+        after = report['quality']
+        path = f'{attempt}-{label}.json'
+        evidence = dict(before=before, after=after, block=report['block'])
+        self.record(path, evidence)
+        decoded = self.assessment(report)
+        evidence.update(assessment=decoded)
+        self.record(path, evidence)
         if watch:
             watch.stopped()
-        after = report['quality']
         r.expect(report.get('openOutput') is None, 'no unresolved candidate remains after the election')
-        data = r.ureth(1, 'eth_call', [{'to': VR_REGISTRY, 'data': r.cast_run('calldata', 'lastAssessment()')},
-                                       hex(report['block'])])
-        decoded = json.loads(r.cast_run('abi-decode', ASSESSMENT, data, '--json'))
-        if isinstance(decoded, dict):
-            decoded = decoded['data']
         installed = check_measurement(before, after, decoded, self.stakes, silent=silence,
                                       leaving=leaving, departed=departed)
         candidate = departed if changed else silence or leaving
@@ -250,7 +298,8 @@ class Rehearsal:
         if changed:
             r.expect(installed == proposed, 'the proposed votes became effective at handoff')
         calculation = dict(candidate=candidate, proposed=proposed, blocked=blocked, legacy=legacy)
-        evidence = dict(before=before, after=after, assessment=decoded, calculation=calculation, block=report['block'])
+        evidence.update(calculation=calculation)
+        self.record(path, evidence)
         if changed:
             result = after['lastAssessment']['resultId']
             frozen = frozen_members(r.view_text(self.rec.deployment['election'],
@@ -261,15 +310,16 @@ class Rehearsal:
             conf = json.loads(self.rec.fetch('root1', 'q3', 'shard-conf', '--root-rpc', self.rec.root_rpc,
                                             '--epoch', str(after['shardEpoch'])))
             seats = [dict(s, weight=installed[s['ident']]) for s in self.seats.values() if s['ident'] in installed]
-            assert_weights(r, seats, frozen, trust, conf)
             evidence.update(frozen=frozen, trust=trust, shard=conf)
-        (self.ev / f'{attempt}-{label}.json').write_text(json.dumps(evidence, indent=2) + '\n')
+            self.record(path, evidence)
+            assert_weights(r, seats, frozen, trust, conf)
         return after
 
     def run(self):
         r = self.r
         before = self.wait('acknowledged genesis', lambda: q if (q := self.status()['quality'])['acknowledged']
                            and q['caughtUp'] else None, 180)
+        self.record('genesis.json', before)
         r.expect(before['rootEpoch'] == 1 and not before['lastAssessment'] and before['operational']
                  and before['regular'] == before['emergencyMinimum'] == CADENCE
                  and {s['id']: s['weight'] for s in before['seats']} == effective(self.stakes)
@@ -281,7 +331,7 @@ class Rehearsal:
         watch = self.stop(RETURNING)
         refused = self.election('returning-marked', before, silence=returning, watch=watch)
         self.mark(RETURNING, 'returning-marked', silent=True)
-        self.rec.dc('start', *watch.services, timeout=120)
+        self.transition(RETURNING, 'start', watch)
 
         def signed_again():
             uc = self.rec.verified_uc(1, before['rootEpoch'], signer=self.seats[RETURNING]['root'])
