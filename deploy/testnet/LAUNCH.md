@@ -2,10 +2,11 @@
 
 Owner supplies five Foundation addresses and decides when to go live. Operators do the rest. Use Bash with `set -euo pipefail` from the package checkout. Keep the old network live. Stop on any failure.
 
-**1. Prepare.** Follow [build checks](README.md#build-artifacts-on-linux) and [governed genesis](../../docs/operations/testnet/OPERATOR.md#5a-governed-proof-of-stake). Use clean pinned sources, free ports and subnets, fresh public `GEN`, private `PRE` and `KEYS`. Set `OLD` and the authenticated `OLD_PIN`. Verify [prior history and retired keys](README.md#retired-root-keys-1297) into a fresh `PRIOR` directory. Record the printed chain ID as `CHAIN`.
+**1. Prepare.** Follow [build checks](README.md#build-artifacts-on-linux) and [governed genesis](../../docs/operations/testnet/OPERATOR.md#5a-governed-proof-of-stake). Use clean pinned sources, free ports and subnets, fresh public `GEN`, private `PRE` and `KEYS`. Keep Go, Forge and Cast on the host PATH. Check the compiler and test the same PATH under sudo before the pre-pass. Set `OLD` and the authenticated `OLD_PIN`. Verify [prior history and retired keys](README.md#retired-root-keys-1297) into a fresh `PRIOR` directory. Record the printed chain ID as `CHAIN`.
 
 ```bash
 umask 022
+sudo env PATH="$PATH" bash -c 'command -v go forge cast'
 go build -o build/tn-keygen ./deploy/testnet/keygen
 go build -C "$BFT" -o build/b1genesis ./scripts/b1genesis
 make -C "$BFT" build
@@ -13,16 +14,16 @@ sudo python3 deploy/testnet/root_keys.py "$OLD" --public --ubft "$BFT/build/ubft
 HISTORY="$PRIOR/history-keys.json"
 RETIRED="$PRIOR/retired-root-keys.json"
 ARGS=(--vr-pos --utb --bridge-receipt-rule --governed-genesis --quality-profile 1 --validators "$N" --quality-genesis-units "$UNITS" --governor-signers "$ADDRESSES" --governor-threshold 3 --public-rpc-url "$ORIGIN" --public-p2p-ip "$P2P" --port-offset "$OFFSET" --edge-subnet "$EDGE" --faucet-subnet "$FAUCET" --captcha-sitekey "$SITEKEY" --captcha-secret-file "$CAPTCHA" --prior-generation "$HISTORY" --prior-generation "$RETIRED" --pos-contracts "$CONTRACTS" --vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json --ubft "$BFT/build/ubft" --keygen "build/tn-keygen" --b1genesis "$BFT/build/b1genesis" --keys-dir "$KEYS")
-sudo -E python3 deploy/testnet/generate.py "${ARGS[@]}" --prepare-only --prepare-for "$GEN" --out "$PRE" --chain-id random
+sudo -E env PATH="$PATH" python3 deploy/testnet/generate.py "${ARGS[@]}" --prepare-only --prepare-for "$GEN" --out "$PRE" --chain-id random
 PIN=$(sudo jq -er .utb_genesis_id "$PRE/utb-pin.json")
 ```
 
-**2. Start.** Check the image allowlist and manifest against `PIN` and `CHAIN`. Verify [genesis and advancing certified heights](../../docs/operations/testnet/OPERATOR.md#5-verify-before-opening-to-the-public). Keep authorities running.
+**2. Start.** On newer Linux hosts build in the [Bookworm container in section 3b](../../docs/operations/testnet/OPERATOR.md#3-build-images-from-exact-revisions) with the same allowlist argument. Check the image allowlist and manifest against `PIN` and `CHAIN`. Verify [genesis and advancing certified heights](../../docs/operations/testnet/OPERATOR.md#5-verify-before-opening-to-the-public). Keep authorities running. A failed final pass consumes the pre-pass. Check for running authorities before cleanup. Use fresh keys and a new pre-pass and rebuild for the new pin.
 
 ```bash
 python3 deploy/testnet/build-images.py --bft-source "$BFT" --ureth-source "$URETH" --aggregator-go-source "$AGG" --checkpoint-voting-generation "$PIN"
 python3 deploy/testnet/check_release_cpu.py "$BFT" "$URETH"
-sudo -E python3 deploy/testnet/generate.py "${ARGS[@]}" --out "$GEN" --public-project-name --chain-id "$CHAIN" --checkpoint-voting-generation "$PIN"
+sudo -E env PATH="$PATH" python3 deploy/testnet/generate.py "${ARGS[@]}" --out "$GEN" --public-project-name --chain-id "$CHAIN" --checkpoint-voting-generation "$PIN"
 sudo python3 deploy/testnet/start_generation.py "$GEN" --public
 ```
 
@@ -30,8 +31,8 @@ sudo python3 deploy/testnet/start_generation.py "$GEN" --public
 
 ```bash
 python3 deploy/testnet/bridge/build-bridge-image.py --bft-source "$BFT" --contracts-source "$CONTRACTS" --nbp-source "$PLUGINS"
-go build -o /tmp/nb2-evidence ./scripts/nb2-evidence
-sudo python3 deploy/testnet/bridge/nb2/deploy_nb2.py "$GEN" --public --nb2-evidence /tmp/nb2-evidence
+go build -o build/nb2-evidence ./scripts/nb2-evidence
+sudo python3 deploy/testnet/bridge/nb2/deploy_nb2.py "$GEN" --public --nb2-evidence "$PWD/build/nb2-evidence"
 PUBLIC="$GEN/bridge/nb2/public"
 for suffix in "" -batches; do
   file="deploy/testnet/bridge/nb2/issuer-calibration$suffix-v1.json"
@@ -44,7 +45,7 @@ done
 **4. Stage.** Export in epoch one. Check both inventories. Stage [routes](README.md#one-public-host-name-staging) in an isolated TLS preview. Use fresh `EXPORT` and `WEB`.
 
 ```bash
-sudo python3 deploy/testnet/vr_release.py "$GEN" --public --out "$EXPORT" --ubft "$BFT/build/ubft" --ureth "$URETH/target/release/unicity-reth" --wallet-dir "$GEN/bridge/nb2/public" --validator-bundle-url "$ORIGIN/release" --validator-foundry-archive "$FOUNDRY_ARCHIVE"
+sudo -E env PATH="$PATH" python3 deploy/testnet/vr_release.py "$GEN" --public --out "$EXPORT" --ubft "$BFT/build/ubft" --ureth "$URETH/target/release/unicity-reth" --wallet-dir "$GEN/bridge/nb2/public" --validator-bundle-url "$ORIGIN/release" --validator-foundry-archive "$FOUNDRY_ARCHIVE"
 sudo python3 deploy/testnet/public_routes.py "$GEN" --hostname "$HOST" --out "$WEB" --web-root "$WEB" --release-source "$EXPORT"
 RELEASE="$WEB/release"
 DIGEST=$(sha256sum "$RELEASE/SHA256SUMS" | cut -d' ' -f1)
