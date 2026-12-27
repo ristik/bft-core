@@ -46,6 +46,11 @@ const (
 	// RootProposalIngressShare is each other root's own, on top of these bytes: a proposal of ordinary size that a member passes on (#1828)
 	// arrives whatever the others hold.
 	RootProposalIngressShare = 4 << 20
+	// A 125 KB proposal can require several flights at regional RTTs.
+	// Give it about 1.95 s, with a hard cap one second before the round timeout.
+	rootProposalGrace     = time.Second
+	rootProposalMinRate   = 128 << 10
+	rootProposalReadLimit = 2 * time.Second
 )
 
 // State answers (#1819). Only an answer of a root this node asked is read, one for each request. Every root has RootStateOwnBytes for its
@@ -70,6 +75,7 @@ const (
 // up. All must be cheap and safe for concurrent use. Until a gate is set, no proposal and no state answer is admitted.
 type RootConsensusGate interface {
 	KnownRoot(id peer.ID) bool
+	CurrentRoot(id peer.ID) bool
 	EligibleProposer(id peer.ID) bool
 	AwaitsState(id peer.ID) bool
 }
@@ -81,6 +87,11 @@ type rootGate struct {
 func (g *rootGate) knownRoot(id peer.ID) bool {
 	p := g.gate.Load()
 	return p != nil && (*p).KnownRoot(id)
+}
+
+func (g *rootGate) currentRoot(id peer.ID) bool {
+	p := g.gate.Load()
+	return p != nil && (*p).CurrentRoot(id)
 }
 
 func (g *rootGate) eligibleProposer(id peer.ID) bool {
@@ -149,6 +160,10 @@ func NewLibP2RootConsensusNetwork(self *Peer, capacity uint, sendTimeout time.Du
 			RevalidatePeer: n.rootGate.knownRoot,
 			MaxFrameSize:   abdrc.MaxProposalFrame,
 			Ingress:        proposalIngress,
+			PacePeer:       n.rootGate.currentRoot,
+			Grace:          rootProposalGrace,
+			MinRate:        rootProposalMinRate,
+			ReadLimit:      rootProposalReadLimit,
 		},
 		{
 			ProtocolID:   ProtocolRootVote,
