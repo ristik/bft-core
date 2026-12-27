@@ -90,15 +90,16 @@ class BlockInterval(unittest.TestCase):
             out=Path(tmp)/'tn-fixture';out.mkdir()
             return generate.topology(out,n,{'root':['r%d'%i for i in range(n)],'evm':['e%d'%i for i in range(n)]},self.images,'captcha',**kw)
     def test_root_evidence_journals(self):
-        for enabled in (True, False):
-            cfg = self.topo(4, **({} if enabled else {'evidence_journal': False}))
+        for options, budget in (({}, '1073741824'), ({'evidence_budget': 6442450944}, '6442450944'),
+                                ({'evidence_journal': False}, None)):
+            cfg = self.topo(4, **options)
             for name, service in cfg['services'].items():
                 args = service.get('entrypoint', [])
-                if enabled and name.startswith('root'):
+                if budget and name.startswith('root'):
                     self.assertIn(f'./validator{name[4:]}/root:/state', service['volumes'])
                     self.assertEqual(args.count('--evidence-journal'), 1)
                     self.assertEqual(args[args.index('--evidence-journal') + 1], '/state/evidence.db')
-                    self.assertEqual(args[args.index('--evidence-journal-budget-bytes') + 1], '1073741824')
+                    self.assertEqual(args[args.index('--evidence-journal-budget-bytes') + 1], budget)
                 else:
                     self.assertNotIn('--evidence-journal', args)
                     self.assertNotIn('--evidence-journal-budget-bytes', args)

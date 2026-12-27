@@ -1739,6 +1739,8 @@ class ValidatorContainer(unittest.TestCase):
                             root = validator.root_command(node, pins, 2)
                             self.assertEqual(root[root.index('--evidence-journal') + 1], home/'root/evidence.db')
                             self.assertEqual(root[root.index('--evidence-journal-budget-bytes') + 1], '1073741824')
+                            larger = validator.root_command(node, pins, 2, evidence_budget=6 << 30)
+                            self.assertEqual(larger[larger.index('--evidence-journal-budget-bytes') + 1], '6442450944')
                             disabled = validator.root_command(node, pins, 2, evidence_journal=False)
                             self.assertNotIn('--evidence-journal', disabled)
                             self.assertNotIn('--evidence-journal-budget-bytes', disabled)
