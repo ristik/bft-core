@@ -108,6 +108,13 @@ class SdkClients:
         self.sdk_agg_url = 'http://rpc:8545/aggregator'  # internal address of the public gateway
         return public
 
+    def sdk_epoch(self):
+        # A signed entry may be available before the roots start certifying in its epoch.
+        epochs = [self.root_epoch(i) for i in range(1, self.n + 1)]
+        self.expect(epochs[0] is not None and all(e == epochs[0] for e in epochs),
+                    'the original roots certify at one epoch', str(epochs))
+        return epochs[0]
+
     def pos_sdk_tokens(self):
         public = self.sdk_context()
         self.build_sdk_clients()
@@ -115,7 +122,9 @@ class SdkClients:
         out.mkdir(parents=True, exist_ok=True)
         work = self.gen / 'bridge' / 'sdk-tokens'
         work.mkdir(parents=True)
-        epoch, _, history = self.utb_history('sdk-tokens', self.sdk_pin, wait=True)
+        epoch = self.sdk_epoch()
+        tip, _, history = self.utb_history('sdk-tokens', self.sdk_pin, wait=True)
+        self.expect(tip >= epoch > self.utb_genesis_epoch(), 'the signed history covers the first handoff')
         served = self.served_ids(history)
         for lang in LANGS:
             store = work / lang
@@ -123,8 +132,9 @@ class SdkClients:
             if os.getuid() == 0:
                 os.chown(store, 10001, 10001)
             result = self.sdk_run(lang, 'cold', store, public, None, out, token='mint')
-            self.expect(result.get('commit') == self.sdk_pins()[lang]['commit']
-                        and result.get('tipEpoch') == result.get('mintEpoch') == result.get('transferEpoch') == epoch
+            self.expect('error' not in result and result.get('commit') == self.sdk_pins()[lang]['commit']
+                        and result.get('persisted') is True and result.get('flush', {}).get('status') == 'saved'
+                        and result.get('tipEpoch') == tip and result.get('mintEpoch') == result.get('transferEpoch') == epoch
                         and result.get('entryIds') == {str(e): v for e, v in served.items()}
                         and bool(result.get('token')), f'{lang} verified the transferred token at epoch {epoch}',
                         result.get('message', ''))
@@ -138,9 +148,10 @@ class SdkClients:
         images = self.build_sdk_clients()
 
         tip0, _, history0 = self.utb_history('sdk-clients-before', self.sdk_pin)
+        epoch = self.sdk_epoch()
         genesis = self.utb_genesis_epoch()
         min_tip = genesis + MIN_TIP_ABOVE_GENESIS
-        self.expect(int(tip0) >= min_tip, f'the roots serve a history to at least epoch {min_tip} (after the second handoff)', str(tip0))
+        self.expect(tip0 >= epoch >= min_tip, f'the roots certify at or beyond epoch {min_tip} and the history covers it', str(epoch))
         shutil.copy(history0, out / 'served-history-before.cbor')
         negatives = out / 'negatives'
         shutil.rmtree(negatives, ignore_errors=True)
@@ -154,7 +165,8 @@ class SdkClients:
             runs = {}
             prior = json.loads((previous / f'{lang}.json').read_text())
             self.expect(prior['commit'] == self.sdk_pins()[lang]['commit']
-                        and prior['transferEpoch'] < tip0 and prior['entryIds'][str(genesis)] == self.sdk_pin,
+                        and prior['mintEpoch'] == prior['transferEpoch'] < epoch
+                        and prior['entryIds'][str(genesis)] == self.sdk_pin,
                         f'{lang} has a token from this generation before the handoff')
             for mode, store in (('cold', 'cold'), ('warm', 'warm'), ('restart', 'cold')):
                 path = work / lang / store
@@ -170,7 +182,7 @@ class SdkClients:
         tip1, _, history1 = self.utb_history('sdk-clients-after', self.sdk_pin)
         shutil.copy(history1, out / 'served-history-after.cbor')
         served = self.served_ids(history1)
-        checks, failed = [], []
+        checks = []
         for lang in LANGS:
             checks.append({'ok': results[lang]['cold'].get('reverified') is True,
                            'what': f'{lang} reverified the earlier token with the extended history', 'detail': ''})
