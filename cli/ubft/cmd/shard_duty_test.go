@@ -159,6 +159,18 @@ func TestAShardNodesNoteSpeaksForItWhileItIsDown(t *testing.T) {
 			}, complete, time.Millisecond, log)
 			require.GreaterOrEqual(t, polls, 3)
 			require.ErrorIs(t, duty(down), ErrShardDutyUnknown, "interrupted before the node was ready")
+			// the stop lands in the same moment as the success: just before the last answers, whatever select took
+			for name, stopAt := range map[string]string{"with the ready answer": "ready", "while the journal is checked": "complete"} {
+				stopped, stop := context.WithCancel(ctx)
+				publishShardReplayed(stopped, client, note("journal-2"), func() bool {
+					if stopAt == "ready" {
+						stop()
+					}
+					return true
+				}, func() error { stop(); return nil }, time.Millisecond, log)
+				require.Error(t, stopped.Err())
+				require.ErrorIs(t, duty(down), ErrShardDutyUnknown, name)
+			}
 			publishShardReplayed(ctx, client, note("journal-2"), started, func() error { return errors.New("the restore is unfinished") }, time.Millisecond, log)
 			require.ErrorIs(t, duty(down), ErrShardDutyUnknown, "the journal holds an unfinished restore")
 			start("journal-2")

@@ -49,6 +49,8 @@ ENGINE = 'http://127.0.0.1:18553'
 RPC = 'http://127.0.0.1:18485'
 CHECKPOINT_DUTY = 'http://127.0.0.1:29453'
 CHECKPOINT_HEAD_LAG = 2
+BOND_UNIT = 100  # UCT, the default stake of a new identity (vr_genesis.POS_BOND_UNIT)
+VOTING_CEILING = 200  # UCT, the most stake that counts for voting (vr_genesis.QUALITY_MAX_VOTING_STAKE)
 UTB = ['--utb-genesis', RELEASE/'utb-genesis.cbor']
 MAX_RELEASE_FILE = 32 << 20
 FILES = frozenset({
@@ -59,9 +61,11 @@ FILES = frozenset({
 # #1297/#1309: shipped by a release made after the retired-root-key list existed (vr_release.py, root_keys.FILE). `ubft validator apply` and
 # `rotate` read release/retired-root-keys.json under the validator home (/data) by default, as the host package's do; a release without it
 # checks nothing.
-OPTIONAL_FILES = frozenset({'retired-root-keys.json', utb_protocol.MANIFEST})
-# Root startup and bootstrap invoke the same ubft path that bootstrap hashes.
+OPTIONAL_FILES = frozenset({'retired-root-keys.json', utb_protocol.MANIFEST, 'governed-genesis.json',
+                            'vr-input.json', 'vr-hook-measurement-fresh.json', 'funded-accounts.json'})
+# Invoke the same paths we hash.
 BINARIES = {'ubft': '/usr/local/bin/ubft', 'unicity-reth': '/usr/local/bin/unicity-reth'}
+BUILD_PINS = {'ubft': 'VALIDATOR_UBFT_SHA256', 'unicity-reth': 'VALIDATOR_UNICITY_RETH_SHA256'}
 
 
 AUTHORITY_LOST = (
@@ -114,9 +118,107 @@ def auth_flags(d=None):
     return ['--operator-socket', d/'operator.sock', '--operator-credential', d/'operator.cred']
 
 
-def command(*args, output=False, check=True, timeout=120):
-    return subprocess.run([str(arg) for arg in args], text=True, capture_output=output, check=check,
-                          timeout=timeout, stdin=subprocess.DEVNULL, cwd=HOME)
+# How long a step depends on the disk, the CPU and the size of the state is not known in advance. A limit on such a step is therefore the time
+# it always gets; past it, the step goes on for as long as it moves, and stops once nothing moved for min(limit, STALL) seconds (or its
+# process ended). Movement is at least 1 % of one CPU or 4 KiB/s of reads and writes over that window, or a new block height.
+STALL, POLL, REPORT = 300, 2, 60
+LOOK = 'look for errors in this log, check `ubft-validator status` and the disk (handbook, "Disk speed")'
+
+
+def usage(pids):
+    """CPU seconds, bytes read and bytes written by these processes so far (Linux; zero where /proc does not tell)."""
+    cpu = read = written = 0
+    for pid in pids:
+        try:
+            stat = Path(f'/proc/{pid}/stat').read_text().rsplit(') ', 1)[1].split()
+            cpu += (int(stat[11]) + int(stat[12])) / os.sysconf('SC_CLK_TCK')
+            io = dict(line.split(': ') for line in Path(f'/proc/{pid}/io').read_text().splitlines())
+            read += max(int(io['rchar']), int(io['read_bytes']))
+            written += max(int(io['wchar']), int(io['write_bytes']))
+        except (OSError, ValueError, IndexError, KeyError):
+            pass
+    return cpu, read, written
+
+
+class Progress:
+    """Watches the processes that do a step's work, and the values (block heights) that show how far it is."""
+
+    def __init__(self, procs=None, values=None):
+        self.procs, self.values = {} if procs is None else procs, values
+        self.window, self.mark, self.seen = STALL, None, None
+        self.moved = time.monotonic()
+
+    def idle(self):
+        """Seconds since something last moved."""
+        now = time.monotonic()
+        cpu, read, written = usage([p.pid for p in list(self.procs.values())])
+        value = self.values() if self.values else None
+        if (self.mark is None or cpu - self.mark[0] >= self.window / 100 or read + written - self.mark[1] >= self.window * 4096
+                or (value is not None and value != self.seen)):
+            self.mark, self.moved = (cpu, read + written), now
+            self.seen = self.seen if value is None else value
+        return now - self.moved
+
+    def check_alive(self):
+        for name, process in list(self.procs.items()):
+            if process.poll() is not None:
+                raise RuntimeError(f'{name} exited with status {process.returncode}')
+
+    def describe(self):
+        parts = [] if self.seen is None else [f'block {self.seen}']
+        if self.procs:
+            cpu, read, written = usage([p.pid for p in list(self.procs.values())])
+            parts.append(f'{", ".join(self.procs)} used {cpu:.0f} s CPU, read {read / 2**20:.0f} MiB, wrote {written / 2**20:.0f} MiB')
+        return ', '.join(parts)
+
+
+class Child:
+    def __init__(self, process):
+        self.pid, self.poll = process.pid, lambda: None    # communicate() reports the end of a command
+
+
+def command(*args, output=False, check=True, timeout=120, input_bytes=None, poll=False):
+    """Run a command. `timeout` is the time it always gets; past it, it is stopped only when it does nothing any more. A `poll` (a status
+    query, repeated or read by somebody waiting for it) is stopped at `timeout` whatever it does."""
+    args = [str(arg) for arg in args]
+    pipe = subprocess.PIPE if output else None
+    with subprocess.Popen(args, text=True, stdout=pipe, stderr=pipe, stdin=subprocess.DEVNULL, cwd=HOME) as process:
+        try:
+            progress = Progress({Path(args[0]).name: Child(process)})
+            if timeout is not None:
+                progress.window = min(timeout, STALL)
+            started = time.monotonic()
+            report = started + REPORT
+            while True:
+                try:
+                    out, err = process.communicate(timeout=POLL if timeout is None else max(0.01, min(POLL, timeout / 4)))
+                    break
+                except subprocess.TimeoutExpired:
+                    now = time.monotonic()
+                    idle = progress.idle()
+                    if timeout is not None and now - started >= timeout and (poll or idle >= progress.window):
+                        print(f'validator: stopping {" ".join(args[:3])} after {now - started:.0f} s', file=sys.stderr, flush=True)
+                        raise subprocess.TimeoutExpired(args, timeout) from None
+                    if now >= report:
+                        report = now + REPORT
+                        done = ''
+                        if input_bytes:
+                            read = usage([process.pid])[1]
+                            if 0 < read < input_bytes:
+                                left = (input_bytes - read) * (now - started) / read
+                                done = f', about {100 * read / input_bytes:.0f} % of the input read, roughly {left / 60:.0f} min of reading left'
+                            elif read >= input_bytes:
+                                done = ', input read, still processing (no estimate)'
+                        if timeout is not None and now - started >= timeout:
+                            done += f'; longer than the usual {timeout} s: {LOOK}'
+                        print(f'validator: {" ".join(Path(a).name for a in args[:3])} still working after {now - started:.0f} s: '
+                              f'{progress.describe()}{done}', file=sys.stderr, flush=True)
+        except BaseException:
+            process.kill()
+            raise
+    if check and process.returncode:
+        raise subprocess.CalledProcessError(process.returncode, args, out, err)
+    return subprocess.CompletedProcess(args, process.returncode, out, err)
 
 
 def ubft(*args, executable=None, **options):
@@ -194,6 +296,43 @@ def check_release_pins(release, pins):
         raise ValueError('UTB protocol config differs from the image pin')
 
 
+def check_cpu():
+    if os.uname().machine != 'x86_64':
+        raise ValueError('validator requires Linux amd64')
+    # Linux names for the x86-64-v2 extensions above the amd64 baseline.
+    required = {'cx16', 'lahf_lm', 'popcnt', 'pni', 'ssse3', 'sse4_1', 'sse4_2'}
+    flags = re.findall(r'^flags[ \t]*:(.*)$', Path('/proc/cpuinfo').read_text(), re.MULTILINE)
+    if not flags:
+        print('warning: no flags in /proc/cpuinfo, cannot verify x86-64-v2 support', file=sys.stderr)
+        return
+    missing = set()
+    for line in flags:
+        features = set(line.split())
+        missing.update(required - features)
+        # Portable blst selects the MULX path when CPUID advertises ADX.
+        if 'adx' in features and 'bmi2' not in features:
+            raise ValueError('CPU exposes ADX without BMI2. Enable BMI2 or mask ADX in the VM.')
+    if missing:
+        print(f'warning: below the supported x86-64-v2 minimum, missing CPU flags: {", ".join(sorted(missing))}', file=sys.stderr)
+
+
+def check_binaries(entries=None):
+    """Check explicit pins on every invocation and the remaining binaries during bootstrap."""
+    own = {}
+    for name, path in BINARIES.items():
+        key = BUILD_PINS[name]
+        if key in os.environ:
+            sha = os.environ[key]
+            if not re.fullmatch('[0-9a-fA-F]{64}', sha):
+                raise ValueError(f'{key} must contain exactly 64 hexadecimal digits')
+            if file_digest(path) != sha.lower():
+                raise ValueError(f'{name} differs from the operator build pinned by {key}')
+            own[name] = sha.lower()
+        elif entries is not None and file_digest(path) != entries[name]:
+            raise ValueError(f'{name} differs from the authenticated release')
+    return own
+
+
 def bootstrap(a, pins):
     sums = download(a.release_url + '/SHA256SUMS', 1 << 16)
     if digest(sums) != pins['sha256sums']:
@@ -210,9 +349,7 @@ def bootstrap(a, pins):
     release_files = FILES | (OPTIONAL_FILES & entries.keys()) | {name for name in entries if name.startswith('seed/')}
     if not (release_files | BINARIES.keys()) <= entries.keys() or 'seed/manifest.json' not in release_files:
         raise ValueError('release is missing a required file')
-    for name, path in BINARIES.items():
-        if file_digest(path) != entries[name]:
-            raise ValueError(f'{name} differs from the authenticated release')
+    check_binaries(entries)
     if RELEASE.exists():
         for name in release_files:
             if name in OPTIONAL_FILES and not (RELEASE/name).exists():
@@ -279,9 +416,16 @@ def rpc(url, method, params, *, evm=True, timeout=12):
     return result['result'] if evm else result
 
 
-def wait_for(description, read_value, limit=None):
-    end = None if limit is None else time.monotonic() + limit
-    while end is None or time.monotonic() < end:
+def wait_for(description, read_value, limit=None, *, progress=None, usual=None):
+    """Poll read_value until it returns a value. Without progress, `limit` is a deadline; with it, the time the wait always gets, after
+    which it lasts as long as something moves (STALL above), and it ends at once when a watched process has exited. `usual` is how long a
+    wait without a limit normally takes; past it (or the limit) the report says so."""
+    started = time.monotonic()
+    report = started + REPORT
+    usual = limit if usual is None else usual
+    if progress is not None and limit is not None:
+        progress.window = min(limit, STALL)
+    while True:
         try:
             value = read_value()
             if value:
@@ -290,8 +434,27 @@ def wait_for(description, read_value, limit=None):
             raise
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
+        if progress is not None:
+            progress.check_alive()
+        now = time.monotonic()
+        idle = None if progress is None else progress.idle()
+        if limit is not None and now - started >= limit and (idle is None or idle >= progress.window):
+            raise RuntimeError(f'timed out waiting for {description}' + ('' if idle is None else f': nothing moved for {idle:.0f} s'))
+        if now >= report:
+            report = now + REPORT
+            detail = progress.describe() if progress is not None else ''
+            late = f'; longer than the usual {usual} s: {LOOK}' if usual is not None and now - started >= usual else ''
+            print(f'validator: waiting for {description}, {now - started:.0f} s so far' + (f': {detail}' if detail else '') + late,
+                  file=sys.stderr, flush=True)
         time.sleep(2)
-    raise RuntimeError(f'timed out waiting for {description}')
+
+
+def local_height():
+    """The local execution client's finalized height, or None."""
+    try:
+        return int(rpc(EXECUTION, 'eth_getBlockByNumber', ['finalized', False], timeout=5)['number'], 16)
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
 
 
 def init(a, pins):
@@ -310,7 +473,7 @@ def init(a, pins):
                 'rootEpoch':a.root_epoch, 'shardEpoch':a.shard_epoch,
             }).encode())
         info = read(CONFIG)
-        print(f"Payee {info['payee']}. Fund 100 UCT plus gas. One faucet claim pays 200 UCT.")
+        print(f"Payee {info['payee']}. Fund the bond ({BOND_UNIT} UCT unless join --bond says more) plus gas. One faucet claim pays 200 UCT.")
 
 
 def init_identity(a):
@@ -394,9 +557,10 @@ def import_checkpoint(checkpoint, pin, limit):
         execution = [arg for arg in (RELEASE/'ureth-flags.txt').read_text().split() if arg.startswith('--unicity.')]
         started = time.monotonic()
         print(f"importing certified checkpoint at block {pin['height']}", flush=True)
+        size = sum(f.stat().st_size for f in [checkpoint/'state', *(checkpoint/'state').rglob('*')] if f.is_file())
         command(BINARIES['unicity-reth'], 'checkpoint-import', '--chain', RELEASE/'genesis.json', '--datadir', imported,
                 '--input', checkpoint/'state', '--trusted-hash', pin['blockHash'], '--admission', HOME/'seed-pin.admission.json',
-                '--max-input-bytes', limit, *execution, timeout=3600)
+                '--max-input-bytes', limit, *execution, timeout=3600, input_bytes=size)
         print(f'checkpoint state import completed in {time.monotonic() - started:.1f} s', flush=True)
     imported.rename(target)
     with directory(HOME) as parent:
@@ -556,7 +720,7 @@ def authority(*args, home=None, binary='ubft', **options):
 
 
 def authority_status(home=None):
-    return json.loads(authority('status', home=home, output=True, timeout=8).stdout)
+    return json.loads(authority('status', home=home, output=True, timeout=8, poll=True).stdout)
 
 
 def authority_lost(home=None):
@@ -616,8 +780,8 @@ def authority_process(a, pins):
             if checkpoint_start().exists() and read(CONFIG).get('id'):
                 raise ValueError('this checkpoint identity needs its surviving authority and signing history')
 
-            n = wait_for('the node’s verified initial authority scope', read_initial_authority_scope,
-                         limit=None if checkpoint_start().exists() else 360)
+            # no limit: the node writes the scope when its root is ready, and this container cannot tell how far it is
+            n = wait_for('the node’s verified initial authority scope', read_initial_authority_scope, usual=360)
         else:
             n = rec['scope']
         if pins.get('utb_protocol_config_id') is not None:
@@ -635,8 +799,8 @@ def authority_process(a, pins):
         doc = {'network':deployment['networkWord'], 'chainId':read(RELEASE/'manifest.json')['chain_id'],
                'registry':read(RELEASE/'deployment.json')['registry'],
                'authorized':[{**entry, 'rootNodeId':root['nodeId'], 'rootKey':root['sigKey']}]}
-        if checkpoint_start().exists() and utb_protocol.generation_rule(
-                read(RELEASE/'manifest.json').get('utb') or {}) == utb_protocol.SUCCESSOR_DERIVATION:
+        if checkpoint_start().exists() and utb_protocol.derived(utb_protocol.generation_rule(
+                read(RELEASE/'manifest.json').get('utb') or {})):
             utb_manifest = read(RELEASE/utb_protocol.MANIFEST)
             pos = read(RELEASE/'deployment.json')
             doc['authorized'] = []
@@ -650,11 +814,11 @@ def authority_process(a, pins):
             trust = d/'current-trust.json'
             if checkpoint_start().exists():
                 wait_for('the checkpoint shard’s verified incumbent trust epoch',
-                         lambda: checkpoint_authority_trust(n['rootEpoch'], trust), limit=300)
+                         lambda: checkpoint_authority_trust(n['rootEpoch'], trust), usual=300)
             else:
                 wait_for('the local root to verify the incumbent trust epoch',
                          lambda: ubft('q3', 'trust-base', '--root-rpc', ROOT, '--epoch', n['rootEpoch'],
-                                      '--out', trust, output=True).returncode == 0, limit=300)
+                                      '--out', trust, output=True).returncode == 0, usual=300)
         # A lost process must never be recreated with the old enrollment.
         write(d/'lifetime', b'fail-stop\n')
         args = ['handoff-ubft', 'signing-authority', 'run', '--home', d, '--authority-id', node,
@@ -696,7 +860,7 @@ def root_status():
 
 
 def registry_root_epoch():
-    result = ubft('validator', 'status', '--rpc', RPC, '--sample', 0, '--json', output=True, check=False, timeout=20)
+    result = ubft('validator', 'status', '--rpc', RPC, '--sample', 0, '--json', output=True, check=False, timeout=20, poll=True)
     return json.loads(result.stdout).get('rootEpoch') if result.stdout else None
 
 
@@ -735,7 +899,8 @@ def provision_scope(network, epoch):
     certified = json.loads(result.stdout)
     if not certified or certified['rootEpoch'] != epoch:
         return None
-    return {'rootEpoch': epoch, 'shardEpoch': network['shardEpoch'] or certified['shardEpoch'] + 1}
+    # a stored --shard-epoch the chain has passed can never be elected; the authority has one lifetime
+    return {'rootEpoch': epoch, 'shardEpoch': max(network['shardEpoch'] or 0, certified['shardEpoch'] + 1)}
 
 
 def recovery_scope():
@@ -787,8 +952,8 @@ def configure_authority(k):
     ident = ['--id', cfg['id']] if cfg.get('id') else []
     manifest = read(RELEASE/'manifest.json')
     transport = []
-    if checkpoint_start().exists() and utb_protocol.generation_rule(
-            manifest.get('utb') or {}) == utb_protocol.SUCCESSOR_DERIVATION:
+    if checkpoint_start().exists() and utb_protocol.derived(utb_protocol.generation_rule(
+            manifest.get('utb') or {})):
         transport = ['--evm-transport-keys', f'{evm_name(k)}/keys.json']
     ubft('validator', 'init', '--force', '--rpc', RPC, '--local-rpc', EXECUTION, '--shard-rpc', SHARD,
          '--chain-id', manifest['chain_id'], '--ports', ','.join(map(str, n['ports'])), *ident, *transport,
@@ -796,7 +961,7 @@ def configure_authority(k):
          '--evm-authority-node-info', f'{d.name}/node-info.json')
 
 
-def link_authority(*, limit=60, refresh_offer=None):
+def link_authority(*, limit=60, refresh_offer=None, progress=None, usual=None, hint=''):
     d = auth_dir()
 
     def linked():
@@ -807,7 +972,7 @@ def link_authority(*, limit=60, refresh_offer=None):
                 refresh_offer()
             return None
 
-    wait_for('the long-lived authority container', linked, limit=limit)
+    wait_for('the long-lived authority container' + hint, linked, limit=limit, progress=progress, usual=usual)
     stamp_authority(d)
     if not read(CONFIG).get('evmAuthority'):
         configure_authority(slot())
@@ -821,11 +986,15 @@ class RetiredCheckpointAuthority(Exception):
     """An excluded checkpoint validator must reopen its root as a fenced reader."""
 
 
+class ReturnedCheckpointAuthority(Exception):
+    """An excluded checkpoint validator was elected again with its key: the node restarts as a voter."""
+
+
 def ureth_command(n, k):
     """The execution client of slot k: its own data directory, key, listeners and JWT, then the release's chain-bound vector
     (ureth-flags.txt: the certified --unicity.* flags, the builder's gas limit and the persistence threshold the genesis ureths run with,
     #1321) unchanged, and the proof window the generation's ureths run (PROOF_WINDOW)."""
-    return ['unicity-reth', 'node', '--chain', RELEASE/'genesis.json', '--datadir', ureth_dir(k),
+    return [BINARIES['unicity-reth'], 'node', '--chain', RELEASE/'genesis.json', '--datadir', ureth_dir(k),
             '--p2p-secret-key', HOME/'ureth-key/p2p-secret', '--disable-discovery', '--addr', '127.0.0.1', '--port', n['ports'][2],
             '--ipcdisable', '--http', '--http.addr', '127.0.0.1', '--http.port', 18552, '--http.api', 'eth,net,debug',
             # the generation's bounded retention (#1321): the same proof window and the same pruning distances as the genesis ureths, never the
@@ -884,6 +1053,8 @@ def shard_command(n, pins, k, *, checkpoint_voter=False):
               ['--signing-authority-socket', d/'client.sock', '--signing-authority-credential', d/'client.cred']),
             '--target-block-interval', f'{interval}ms', *UTB, '--utb-genesis-id', pins['utb_genesis_id'],
             *utb_protocol.flag(pins.get('utb_protocol_config_id'))]
+    if params.get('validator_quality_profile'):
+        args += ['--quality-genesis-identities', RELEASE/'genesis-identities.json']
     if 'min_certified_block_interval' in params:
         flag = command('handoff-ubft', 'shard-conf', 'certified-block-interval-flag', conf, output=True).stdout.strip()
         if flag:
@@ -897,8 +1068,8 @@ def shard_command(n, pins, k, *, checkpoint_voter=False):
                 '--checkpoint-seed', HOME/'checkpoint-seed',
                 '--tip-uc', HOME/'seed-pin.uc.cbor', '--tip-tr', HOME/'seed-pin.tr.cbor', '--trust-body-id', pin['bodyId']]
     if active_file(k).exists():
-        return ['ubft', 'shard-node', 'run', *args]
-    return ['ubft', 'shard-node', 'restore', *args, '--tip-uc', HOME/'seed-pin.uc.cbor', '--tip-tr', HOME/'seed-pin.tr.cbor',
+        return [BINARIES['ubft'], 'shard-node', 'run', *args]
+    return [BINARIES['ubft'], 'shard-node', 'restore', *args, '--tip-uc', HOME/'seed-pin.uc.cbor', '--tip-tr', HOME/'seed-pin.tr.cbor',
             '--trust-body-id', read(HOME/'bootstrap.json')['body']]
 
 
@@ -916,6 +1087,9 @@ def run(a, pins):
         # A claim may have the transaction lock or an RPC in flight; its logs
         # and transaction recovery journal survive the short service outage.
         print('validator: checkpoint authority retired; restarting the node as a fenced reader', flush=True)
+        os.execv(sys.executable, [sys.executable, *sys.argv])
+    except ReturnedCheckpointAuthority:
+        print('validator: elected again with the same key; restarting the node as a voter', flush=True)
         os.execv(sys.executable, [sys.executable, *sys.argv])
 
 
@@ -988,6 +1162,13 @@ def checkpoint_scope(network):
             'nodeId': binding['nodeId'], 'member': binding['member'], 'sigKey': binding.get('sigKey'),
             'tipRootEpoch': tip.get('rootEpoch'), 'inputShardEpoch': tip.get('inputShardEpoch'),
             'authorityClient': status.get('authority')}
+
+
+def checkpoint_scope_or_none(network):
+    try:
+        return checkpoint_scope(network)
+    except (OSError, ValueError, KeyError):
+        return None
 
 
 def checkpoint_initial_scope(network):
@@ -1219,23 +1400,36 @@ def node(a, pins):
     def shutdown(*_):
         raise SystemExit(0)
 
+    def waiting(description, read_value, limit, values=None):
+        """A wait on the node's own services: it lasts while they work and ends when one exits. `values` (the block height) counts as
+        progress only where the wait is about catching up."""
+        return wait_for(description, read_value, limit, progress=Progress(procs, values))
+
     signal.signal(signal.SIGTERM, shutdown)
     signal.signal(signal.SIGINT, shutdown)
     try:
         if certified and not checkpoint_voter:
             start('ureth', ureth_command(n, k))
-            wait_for('execution', lambda: rpc(EXECUTION, 'eth_chainId', []), limit=50)
+            waiting('execution', lambda: rpc(EXECUTION, 'eth_chainId', []), 50)
             start('shard', shard_command(n, pins, k))
             return serve_checkpoint_follower(n, procs)
         private_rpc = ['--allow-private-http'] if pins.get('private_rehearsal') else []
         start('rpc', ['python3', '/opt/validator/validator_rpc.py', '--upstream', n['rpc'], '--listen-port', 18485,
                       *private_rpc])
         start('ureth', ureth_command(n, k))
-        wait_for('execution', lambda: rpc(EXECUTION, 'eth_chainId', []), limit=50)
+        waiting('execution', lambda: rpc(EXECUTION, 'eth_chainId', []), 50)
         if checkpoint_voter:
             start('shard', shard_command(n, pins, k))
-            ready = wait_for('the verified checkpoint to reach the certified head',
-                             lambda: checkpoint_scope(n), limit=3600)
+            started, shown = time.monotonic(), [None, 0.0]
+
+            def caught_up():
+                scope = checkpoint_scope_or_none(n)
+                if not scope and time.monotonic() >= shown[1]:
+                    shown[0] = follow_progress(n, started, shown[0])   # finalized/public head and ETA
+                    shown[1] = time.monotonic() + REPORT
+                return scope
+
+            ready = waiting('the verified checkpoint to reach the certified head', caught_up, 3600, values=local_height)
         root_args = root_command(n, pins, k)
         if checkpoint_voter:
             root_args[0] = 'handoff-ubft'
@@ -1246,18 +1440,28 @@ def node(a, pins):
         def serve_retired():
             if not signing_id:
                 raise ValueError('the retired checkpoint reader needs the original root store')
-            observed = wait_for('the installed departure history', lambda: checkpoint_scope(n), limit=120)
+            observed = waiting('the installed departure history', lambda: checkpoint_scope(n), 120)
             reader_args = [*root_args, '--checkpoint-stop-reader']
             hinted_install = observed['rootEpoch']
             next_check = time.monotonic() + 30
             install_deadline = time.monotonic() + 120
-            start('root', [*reader_args, '--install-handoff-epoch', hinted_install])
+
+            def install(args):
+                """Start the root on an install and watch it: a slow one is not restarted while it works."""
+                start('root', args)
+                watch = Progress({'root': procs['root']})
+                watch.window = 120
+                watch.idle()
+                return watch
+
+            watch = install([*reader_args, '--install-handoff-epoch', hinted_install])
 
             def refresh_reader():
-                nonlocal hinted_install, next_check, install_deadline
+                nonlocal hinted_install, next_check, install_deadline, watch
                 now = time.monotonic()
                 root_exit = procs['root'].poll()
-                if hinted_install is not None and (root_exit is not None or now >= install_deadline):
+                idle = watch.idle() if hinted_install is not None else 0
+                if hinted_install is not None and (root_exit is not None or (now >= install_deadline and idle >= watch.window)):
                     print(f'validator: retired reader install for epoch {hinted_install} failed; reopening the fenced reader', flush=True)
                     stop('root')
                     start('root', reader_args)
@@ -1278,19 +1482,29 @@ def node(a, pins):
                             return
                         hinted_install = None
                     scope = checkpoint_scope(n)
+                    if scope and scope.get('member'):
+                        # The authority decides from the same installed proofs whether this is its own key's return.
+                        try:
+                            synced = sync_checkpoint_authority(n)
+                        except RuntimeError as error:
+                            print(f'validator: elected, but the authority did not follow: {error}', flush=True)
+                            return
+                        if synced and not synced['retired']:
+                            raise ReturnedCheckpointAuthority()
+                        return
                     if not scope or scope.get('member') is not False or scope['rootEpoch'] <= view['activeEpoch']:
                         return
                 except (OSError, ValueError, subprocess.SubprocessError):
                     return
-                # The retired authority is permanently fenced. Install the
-                # follower shard's verified newer epoch in the same root store,
+                # The retired authority is fenced until it is elected again. Install
+                # the follower shard's verified newer epoch in the same root store,
                 # keeping execution, the shard follower and operator RPC up for
                 # the maturity wait and claim.
                 hinted_install = scope['rootEpoch']
                 install_deadline = now + 120
                 print(f'validator: catching up the fenced reader to epoch {hinted_install}', flush=True)
                 stop('root')
-                start('root', [*reader_args, '--install-handoff-epoch', hinted_install])
+                watch = install([*reader_args, '--install-handoff-epoch', hinted_install])
 
             return serve_checkpoint_follower(n, procs, refresh_root=refresh_reader)
 
@@ -1315,7 +1529,7 @@ def node(a, pins):
                             raise RetiredCheckpointAuthority()
                         return None
 
-                admitted = wait_for('the admitted shard and surviving authority', read_admission, limit=120)
+                admitted = waiting('the admitted shard and surviving authority', read_admission, 120)
                 print(f"Certified checkpoint ready at root epoch {admitted['rootEpoch']}, installed shard epoch {admitted['shardEpoch']}", flush=True)
                 if retirement.is_set():
                     raise RetiredCheckpointAuthority()
@@ -1326,16 +1540,25 @@ def node(a, pins):
             epoch = ready['rootEpoch'] if checkpoint_voter else n['rootEpoch']
             if epoch is None:
                 # The registry supplies a hint. The root verifies the activation from its pinned history.
-                epoch = wait_for('the current registry epoch', registry_root_epoch, limit=60)
+                epoch = waiting('the current registry epoch', registry_root_epoch, 60)
             install = ['--install-handoff-epoch', epoch] if epoch > 1 else []
             start('root', [*root_args, *install])
             def initial_scope():
                 if checkpoint_voter:
                     return checkpoint_initial_scope(n)
+                view = root_status()
+                if view and view['activeEpoch'] > epoch:
+                    # the scope is read at `epoch` only, so it can no longer come; the next start reads the current epoch
+                    stored = ''
+                    if n['rootEpoch'] is not None:
+                        # a stored --root-epoch would be read again by every later start
+                        write(HOME/'network.json', json.dumps({**n, 'rootEpoch': None}).encode())
+                        stored = ' (the stored --root-epoch is dropped)'
+                    raise RuntimeError(f'the local root is at epoch {view["activeEpoch"]}, past the epoch {epoch} this first start '
+                                       f'began with{stored}; starting over')
                 return provision_scope(n, epoch)
 
-            scope = wait_for('the locally verified initial root and shard scope', initial_scope,
-                             limit=3600 if checkpoint_voter else 300)
+            scope = waiting('the locally verified initial root and shard scope', initial_scope, 3600 if checkpoint_voter else 300)
             if checkpoint_voter and not signing_id:
                 def first_use_store():
                     status = root_status()
@@ -1345,18 +1568,21 @@ def node(a, pins):
                             return current
                     return None
 
-                signing_id = wait_for('the first-use follower’s bound signing store', first_use_store, limit=120)
+                signing_id = waiting('the first-use follower’s bound signing store', first_use_store, 120)
                 write(HOME/'checkpoint-root-signing-id', signing_id.encode())
                 root_args += ['--retained-signing-store', signing_id]
             write(HOME/'authority-scope.json', json.dumps(scope).encode())
+            # once the authority's lifetime has started, a lost one must not be started again
+            hint = '' if (d/'lifetime').exists() else ' (start the authority container if it is not running)'
             if checkpoint_voter:
-                link_authority(limit=3600, refresh_offer=lambda: refresh_checkpoint_offer(n))
+                link_authority(limit=None, refresh_offer=lambda: refresh_checkpoint_offer(n), progress=Progress(procs), usual=3600,
+                               hint=hint)
             else:
-                link_authority()
+                link_authority(limit=None, progress=Progress(procs), usual=60, hint=hint)
             stop('root')
         else:
             if checkpoint_voter:
-                wait_for('the surviving checkpoint authority', authority_status, limit=3600)
+                wait_for('the surviving checkpoint authority', authority_status, progress=Progress(procs), usual=3600)
                 require_checkpoint_signer_history()
             try:
                 link_authority()
@@ -1376,7 +1602,7 @@ def node(a, pins):
                     return None
                 return synced if synced['retired'] else checkpoint_duty_status(n, require_client=False)
 
-            prepared = wait_for('checkpoint readiness before starting validator duties', prepare_shard, limit=3600)
+            prepared = waiting('checkpoint readiness before starting validator duties', prepare_shard, 3600)
             if prepared.get('retired'):
                 return serve_retired()
             stop('shard')
@@ -1462,14 +1688,70 @@ def node(a, pins):
 
 def local_status(*extra):
     return command('handoff-ubft', 'validator', 'status', '--custody', read(RELEASE/'deployment.json')['custody'],
-                   '--json', *extra, output=True, check=False, timeout=25)
+                   '--json', *extra, output=True, check=False, timeout=25, poll=True)
 
 
-def show_status(_a, _pins):
+def governed_generation_status():
+    """The local release's pinned generation and build identities for operator status."""
+    raw = (RELEASE/'manifest.json').read_bytes()
+    manifest = json.loads(raw)
+    utb = manifest.get('utb') or {}
+    if utb_protocol.generation_rule(utb) != utb_protocol.GOVERNED_GENESIS:
+        return None
+    profile = (read(RELEASE/'full-shard-conf.json').get('partitionParams') or {}).get('validator_quality_profile')
+    if profile not in ('1', '2'):
+        raise ValueError('governed release has no valid quality profile')
+    deployment = read(RELEASE/'deployment.json')
+    return {'generation': manifest.get('generation'), 'manifestSha256': hashlib.sha256(raw).hexdigest(),
+            'profile': int(profile), 'protocolConfigId': utb['protocol_config_id'],
+            'genesisHash': manifest.get('genesis_hash'), 'utbGenesisId': utb.get('genesis_id'),
+            'sources': (manifest.get('artifacts') or {}).get('sources'),
+            'configSha256': manifest.get('config_sha256'),
+            'contractCodeHashes': {k: v for k, v in deployment.items() if k.endswith(('CodeHash', 'CodeHashes'))}}
+
+
+def append_governed_observations(report, generation):
+    if generation is None:
+        return
+    report['generation'] = generation
+    try:
+        report['rootProgress'] = root_status()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        report['rootProgress'] = None
+    try:
+        with urllib.request.urlopen(ROOT + '/api/v1/roundInfo', timeout=2) as response:
+            root = json.load(response)
+        report['rootCommitted'] = {'round': int(root['roundNumber']), 'epoch': int(root['epochNumber'])}
+    except (OSError, ValueError, KeyError, TypeError):
+        report['rootCommitted'] = None
+    try:
+        with urllib.request.urlopen(SHARD + '/api/v1/health', timeout=2) as response:
+            health = json.load(response)
+        report['shardProgress'] = {k: health.get(k) for k in ('lastUCRound', 'lastUCRootRound', 'lastSubmittedRound', 'voting', 'nonVotingReason')}
+        report['qualityPair'] = health.get('qualityPair')
+    except (OSError, ValueError):
+        report['shardProgress'] = None
+        report['qualityPair'] = None
+
+
+def show_status(a, _pins):
+    generation = governed_generation_status()
+    quality_args = ['--quality-profile', generation['profile']] if generation else []
     if checkpoint_start().exists() and (not CONFIG.exists() or checkpoint_status().get('followOnly')):
-        print(json.dumps(checkpoint_status(), indent=2))
+        report = checkpoint_status()
+        if generation:
+            try:
+                chain = ubft('validator', 'status', '--rpc', RPC, '--sample', 0, '--no-keys', '--json', *quality_args,
+                             output=True, check=False, timeout=20, poll=True)
+                chain = json.loads(chain.stdout) if chain.stdout else {}
+                report['quality'], report['nextStep'] = chain.get('quality'), chain.get('nextStep')
+            except (OSError, ValueError, subprocess.SubprocessError):
+                report['quality'] = None
+        container_step(report, a.operator_builds)
+        append_governed_observations(report, generation)
+        print(json.dumps(report, indent=2))
         return 0
-    result = local_status()
+    result = local_status('--root-rpc', ROOT, *quality_args)
     report = json.loads(result.stdout)
     try:
         info = authority_status()
@@ -1490,11 +1772,20 @@ def show_status(_a, _pins):
     report['lastSignedUC'] = None
     if report.get('member') and report.get('rootNodeId'):
         observed = command('handoff-ubft', 'validator', 'last-signed-uc', '--execution', EXECUTION,
-                           '--root-rpc', ROOT, '--signer', report['rootNodeId'], output=True, check=False)
+                           '--root-rpc', ROOT, '--signer', report['rootNodeId'], output=True, check=False, poll=True)
         if observed.returncode == 0:
             report['lastSignedUC'] = json.loads(observed.stdout)
+    container_step(report, a.operator_builds)
+    append_governed_observations(report, generation)
     print(json.dumps(report, indent=2))
     return result.returncode
+
+
+def container_step(report, operator_builds):
+    if operator_builds:
+        report['operatorBuildsSha256'] = operator_builds
+    if report.get('nextStep'):
+        report['nextStep'] = report['nextStep'].replace('ubft validator apply', 'ubft-validator join --yes')
 
 
 def journal(path, phase, **data):
@@ -1535,7 +1826,7 @@ def participate(halted, *, execution=RPC, root=ROOT, member=None, retirement=Non
             said['retired_epoch'] = epoch
             if remaining_member is False:
                 once('retired', f'authority handoff: the verified activation of root epoch {epoch} retired this '
-                     'authority: the identity left the committee and signs nothing more')
+                     'authority: the identity left the committee and signs nothing more; `status` says when it can return')
                 if retirement is not None:
                     retirement.set()
                 return
@@ -1633,6 +1924,19 @@ def incumbent(a, _pins):
                     root='http://127.0.0.1:8002', member=a.member_id)
 
 
+def bond_terms():
+    """(vote unit, minimum, voting ceiling) of a new stake in whole UCT, as the release's genesis plan states them; a release without one counts in
+    BOND_UNIT. The ceiling is None where the plan is not a governed one."""
+    plan = RELEASE/'vr-input.json'
+    plan = read(plan) if plan.exists() else {}
+    pos = plan.get('pos')
+    if not pos:
+        return BOND_UNIT, BOND_UNIT, None
+    # some packaged plans state no minimum: there it is one unit
+    ceiling = VOTING_CEILING if plan.get('qualityProfile') else None
+    return int(pos['bondUnit']) // 10**18, int(pos.get('minBond') or pos['bondUnit']) // 10**18, ceiling
+
+
 def join(a, pins):
     if not a.yes:
         raise ValueError('confirm the bond and gas payment with join --yes')
@@ -1642,20 +1946,35 @@ def join(a, pins):
         if not cfg.get('evmAuthority'):
             raise ValueError('start the authority and node containers before joining')
         active = active_file()
+        given = getattr(a, 'bond', None)
         if active.exists():
+            if given:
+                raise ValueError('--bond is for a new identity: this one keeps the stake it has')
+            found = local_status().stdout
+            if found and json.loads(found).get('nextStep'):
+                come_back(a, certified)
+            if (HOME/RETURNING).exists():
+                wait_return(certified)
             show_status(a, pins)
             return 0
+        if given:
+            unit, minimum, ceiling = bond_terms()
+            if given < minimum or given % unit:
+                raise ValueError(f'--bond is at least {minimum} UCT in steps of {unit} UCT')
+            if ceiling and given > ceiling:
+                print(f'Note: stake above {ceiling} UCT is accepted but does not count for voting.', flush=True)
         progress = HOME/'join.json'
         if not progress.exists():
             journal(progress, 'waiting-funding')
         phase = read(progress)['phase']
-
-        def ready_checkpoint():
-            if not sync_checkpoint_authority(read(HOME/'network.json')) or not live_checkpoint_duty():
-                return False
-            binding = HOME/'checkpoint-root-signing-id'
-            root = root_status()
-            return root and binding.is_file() and root.get('signingStoreId') == binding.read_text().strip()
+        # the chosen bond is kept, so that a repeated join without --bond goes on with it; from 'applying' on it may be on-chain
+        recorded = read(progress).get('bond')
+        if given and phase != 'waiting-funding' and given != (recorded or BOND_UNIT):
+            raise ValueError(f'this join already bonds {recorded or BOND_UNIT} UCT: --bond can no longer change it')
+        bond = given or recorded
+        chosen = {'bond': bond} if bond else {}
+        if chosen and phase in ('waiting-funding', 'applying'):
+            journal(progress, phase, **chosen)
 
         if certified and phase in ('waiting-funding', 'applying'):
             wait_for('the admitted checkpoint validator', ready_checkpoint, limit=360)
@@ -1664,9 +1983,9 @@ def join(a, pins):
                 if certified and not ready_checkpoint():
                     return False
                 value = rpc(RPC, 'eth_getBalance', [cfg['payee'], 'latest'])
-                return int(value, 16) >= 101 * 10**18 or read(CONFIG).get('id')
+                return int(value, 16) >= ((bond or BOND_UNIT) + 1) * 10**18 or read(CONFIG).get('id')
             wait_for('funding', funded)
-            journal(progress, 'applying')
+            journal(progress, 'applying', **chosen)
         if read(progress)['phase'] == 'applying':
             if certified:
                 wait_for('live checkpoint eligibility after funding', ready_checkpoint, limit=360)
@@ -1674,10 +1993,8 @@ def join(a, pins):
             # delegation possession, and admits the delegation before the first bond (the bond puts the identity in the election's live
             # index). Before, a bonded identity without its delegation was passed over by an election reserved between two runs, and that
             # election's handoff moved the shard epoch this authority was started for. A resumed run pins the same policy again (a no-op).
-            template = auth_dir()/'pos-policy-template.json'
-            write(template, json.dumps(pos_policy_template()).encode())
-            command('handoff-ubft', 'validator', 'apply', '--pin-pos-policy', template, timeout=900)
-            journal(progress, 'electing', id=read(CONFIG)['id'])
+            command(*apply_command(), *(['--bond', bond * 10**18] if bond else []), timeout=900)
+            journal(progress, 'electing', id=read(CONFIG)['id'], **chosen)
         ident = read(CONFIG)['id']
         info = read(auth_dir()/'node-info.json')
         conf = auth_dir()/'activated-shard.json'
@@ -1707,15 +2024,62 @@ def join(a, pins):
             return None
 
         target = wait_for('activated root epoch naming this authority', elected)
-        journal(progress, 'activation', id=ident, rootEpoch=target)
+        journal(progress, 'activation', id=ident, rootEpoch=target, **chosen)
         if not certified:
             if not authority_status()['enrollmentComplete']:
                 authority('complete-enrollment', '--shard-conf', conf)
             advance(target)
-        journal(progress, 'activated', id=ident, rootEpoch=target)
+        journal(progress, 'activated', id=ident, rootEpoch=target, **chosen)
         wait_for('committee membership', lambda: json.loads(local_status().stdout).get('member'))
         show_status(a, pins)
         return 0
+
+
+def ready_checkpoint():
+    """Whether this checkpoint volume can vote: its authority has the current scope, the shard node admits duty and the root node runs on the
+    signing store bound to this volume."""
+    if not sync_checkpoint_authority(read(HOME/'network.json')) or not live_checkpoint_duty():
+        return False
+    binding = HOME/'checkpoint-root-signing-id'
+    root = root_status()
+    return root and binding.is_file() and root.get('signingStoreId') == binding.read_text().strip()
+
+
+def apply_command():
+    template = auth_dir()/'pos-policy-template.json'
+    write(template, json.dumps(pos_policy_template()).encode())
+    return ['handoff-ubft', 'validator', 'apply', '--pin-pos-policy', template, '--root-rpc', ROOT]
+
+
+RETURNING = 'returning'     # a return was started, and the validator does not sign yet: a stopped join goes on waiting
+
+
+def come_back(a, certified):
+    """Apply again with the same identity and keys after a removal or a pause (#1741)."""
+    options = [*(['--resume-paused'] if getattr(a, 'resume_paused', False) else []), *(['--follower-until-elected'] if certified else [])]
+    with lock('.tx.lock', wait=True, waiting="validator: waiting for the node's election transaction to finish before applying"):
+        # before anything is sent, and kept when apply fails: its transactions can be mined all the same, and then no next step is left to
+        # tell the next join of the return
+        write(HOME/RETURNING, b'')
+        if command(*apply_command(), *options, check=False, timeout=900).returncode:
+            raise RuntimeError('the validator did not apply again; the reason is above')
+
+
+def wait_return(certified):
+    """Wait until the validator signs again. The node does the rest itself: it advances the authority through the activation that names it
+    again, and a checkpoint volume restarts as a voter."""
+    print('validator: waiting for the election. You can stop this command: the node goes on by itself.', flush=True)
+
+    def signs():
+        status = authority_status()
+        if status['retired'] or not status['sessionIssued'] or not json.loads(local_status().stdout)['member']:
+            return False
+        root = root_status()
+        if not root or root.get('follower') or root['activeEpoch'] != status['rootEpoch']:
+            return False
+        return ready_checkpoint() if certified else True
+    wait_for('election with the same authority', signs)
+    (HOME/RETURNING).unlink(missing_ok=True)
 
 
 def pos_policy_template():
@@ -1797,6 +2161,17 @@ def checked_recovery_view(scope, info, conf, *, check_registry=False):
     return view
 
 
+def refuse_waiting_period():
+    """A validator removed for poor service is elected at the earliest after its waiting period. A fresh authority is started for the next
+    shard epoch only, which the elections until then would use up, so none is prepared before (#1741)."""
+    report = json.loads(local_status().stdout or '{}')
+    offer = (report.get('quality') or {}).get('identityOffer') or {}
+    if offer.get('removals') and (report['progress'] < int(offer['eligibleProgress']) or report['ucTime'] < int(offer['eligibleTime'])):
+        raise ValueError(f'the identity was removed for poor service and can apply again from root progress {offer["eligibleProgress"]} and '
+                         f'certified time {offer["eligibleTime"]} (now {report["progress"]} and {report["ucTime"]}). Nothing was prepared or '
+                         'sent: run recover again after that')
+
+
 def prepare_recovery(a, pins, cfg):
     """Check the fail-stop evidence of the current slot's authority, then prepare a fresh slot: a new shard node key in an empty
     shard home (its UTB entry store loaded from the verified seed), and the scope its fresh authority starts at."""
@@ -1809,6 +2184,7 @@ def prepare_recovery(a, pins, cfg):
     if not authority_lost(old):
         raise ValueError(f'the authority in {old} still answers and holds its key: this is not an authority loss '
                          '(change keys with `ubft validator rotate`)')
+    refuse_waiting_period()
     recovery_election.wait_clear(lambda: recovery_blocking_result(cfg['id']), wait_for, recovery_status)
     n = next_slot()
     evm = evm_dir(n)
@@ -1923,10 +2299,9 @@ def check_stop():
 
     The answer is derived: `--trust-base` is the trust base this validator was installed with, and the tool verifies every later epoch's trust
     base from it, rung by rung (#1505). Without it the tool refuses rather than reading the certificate's trust from our own root endpoint."""
-    binary = 'handoff-ubft' if checkpoint_start().exists() else 'ubft'
-    if subprocess.run([binary, 'validator', 'exit', '--check-stop', '--root-rpc', ROOT, '--execution', EXECUTION,
-                       '--trust-base', str(RELEASE/'trust-base.json')], cwd=HOME, stdin=subprocess.DEVNULL,
-                      timeout=120, check=False).returncode != 0:
+    binary = 'handoff-ubft' if checkpoint_start().exists() else BINARIES['ubft']
+    if command(binary, 'validator', 'exit', '--check-stop', '--root-rpc', ROOT, '--execution', EXECUTION,
+               '--trust-base', RELEASE/'trust-base.json', check=False).returncode != 0:
         raise RuntimeError('keep the node and authority containers running, and repeat `ubft-validator exit --check-stop` later')
     print(STOP_CONTAINERS, flush=True)
 
@@ -1939,6 +2314,7 @@ def leave(a, _pins):
     if not a.yes:
         raise ValueError('confirm retirement with exit --yes, or claim after maturity with exit --claim --yes')
     action = 'claim' if a.claim else 'exit'
+    (HOME/RETURNING).unlink(missing_ok=True)
     logs = HOME/'exit-logs'
     logs.mkdir(mode=0o700, exist_ok=True)
     stamp = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
@@ -1947,7 +2323,7 @@ def leave(a, _pins):
     # after maturity on the public testnet met the exited node's own election transactions); each attempt keeps its own log
     with lock('.join.lock'), lock('.tx.lock', wait=True,
                                   waiting=f'validator: waiting for the node\'s election transaction to finish before the {action}'):
-        rc = stream(['ubft', 'validator', action], path, timeout=LEAVE_TIMEOUT)
+        rc = stream([BINARIES['ubft'], 'validator', action], path, timeout=LEAVE_TIMEOUT)
     if rc != 0:
         raise RuntimeError(f'ubft validator {action} ' + ('timed out' if rc == 'timeout' else f'exited with status {rc}') +
                            f'; its output is in {path}')
@@ -2010,6 +2386,8 @@ def main():
     p.add_argument('--root-epoch', type=int, help='override the initial root epoch hint')
     p.add_argument('--shard-epoch', type=int, help='override the successor shard epoch hint')
     p.add_argument('--yes', action='store_true')
+    p.add_argument('--bond', type=int, metavar='UCT', help=f'with join: the stake of a new identity, at least the minimum and in steps of the vote unit (default {BOND_UNIT})')
+    p.add_argument('--resume-paused', action='store_true', help='with join: apply again although this identity was paused on purpose')
     p.add_argument('--claim', action='store_true')
     p.add_argument('--check-stop', action='store_true', help='with exit: only check that the containers can be stopped')
     p.add_argument('--member-id', type=int)
@@ -2023,6 +2401,10 @@ def main():
         p.error('--seed-url selects checkpoint startup during init or follow')
     if a.new_checkpoint and (a.full_replay or a.action not in ('init', 'follow')):
         p.error('--new-checkpoint selects a snapshot during init or follow')
+    if (a.bond is not None or a.resume_paused) and a.action != 'join':
+        p.error('--bond and --resume-paused go with join')
+    if a.bond is not None and a.bond <= 0:
+        p.error('--bond is a positive number of UCT')
     if a.max_pin_age is not None and a.max_pin_age <= 0:
         p.error('--max-pin-age requires a positive number of days')
     if a.max_snapshot_age is not None and a.max_snapshot_age <= 0:
@@ -2050,6 +2432,11 @@ def main():
     if HOME.stat().st_mode & 0o077:
         p.error('/data must be private (0700)')
     try:
+        if a.action in ('init', 'follow', 'run', 'authority'):
+            check_cpu()
+        a.operator_builds = check_binaries()
+        for name, sha in a.operator_builds.items():
+            print(f'validator: using operator build of {name} (release checksum overridden), SHA-256 {sha}', file=sys.stderr)
         fn = {'follow':follow, 'init':init, 'authority':authority_process, 'run':run, 'join':join, 'status':show_status, 'exit':leave,
               'incumbent':incumbent, 'recover':recover}
         raise SystemExit(fn[a.action](a, pins) or 0)

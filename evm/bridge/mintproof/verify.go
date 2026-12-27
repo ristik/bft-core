@@ -14,6 +14,7 @@ import (
 	"github.com/ethereum/go-ethereum/trie"
 	"github.com/unicitynetwork/bft-go-base/types"
 
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
 )
@@ -78,6 +79,9 @@ func Verify(bundle []byte, trustBase types.RootTrustBase, expected ExpectedClaim
 	canonicalUC, err := types.Cbor.Marshal(&uc)
 	if err != nil || !bytes.Equal(canonicalUC, b.SubjectUC) || uc.InputRecord == nil || uc.UnicitySeal == nil || uc.GetRootEpoch() != trustBase.GetEpoch() || uc.UnicitySeal.NetworkID != b.Context.Network {
 		return ErrInvalid
+	}
+	if err := certification.CheckCertificateStructure(&uc); err != nil {
+		return fmt.Errorf("%w: subject UC: %v", ErrInvalid, err)
 	}
 	if err := uc.Verify(quorumweight.Checked(trustBase), stdcrypto.SHA256, b.Context.Partition, shard, b.Context.ShardConf[:]); err != nil {
 		return fmt.Errorf("%w: subject UC: %v", ErrInvalid, err)

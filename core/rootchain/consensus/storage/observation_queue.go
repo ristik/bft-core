@@ -283,7 +283,7 @@ func (db BoltDB) AckObservation(id ObservationID, prev [32]byte) error {
 	if err != nil {
 		return err
 	}
-	return db.updateReplica(func(_ *bbolt.Tx, meta metadataBucket) error {
+	return db.updateReplica(func(tx *bbolt.Tx, meta metadataBucket) error {
 		key := obsKey(id)
 		first, _ := meta.Cursor().Seek(keyObsPrefix)
 		if !bytes.Equal(first, key) {
@@ -292,6 +292,14 @@ func (db BoltDB) AckObservation(id ObservationID, prev [32]byte) error {
 		entry := meta.Get(key)
 		if entry == nil {
 			return errors.New("the acknowledged observation has no entry")
+		}
+		reach, err := observationReachTx(tx)
+		if err != nil {
+			return err
+		}
+		if reach.gated && posBefore(reach.epoch, reach.round, id.Epoch, id.Round) {
+			return fmt.Errorf("%w: observation (%d,%d) is past reconstructed history (%d,%d)",
+				ErrSuffixReplay, id.Epoch, id.Round, reach.epoch, reach.round)
 		}
 		if err := meta.Put(obsHistoryKey(id), entry); err != nil {
 			return err

@@ -53,6 +53,8 @@ func newTestGenesisBlock(t *testing.T, shardConf *types.PartitionDescriptionReco
 	si, err := storage.NewShardInfo(shardConf, hashAlgo)
 	require.NoError(t, err)
 
+	// the genesis block is committed by its own certificate, whose seal is the shard's first
+	si.Reference = drctypes.ShardReference{Round: genesisBlock.Round, Time: genesisBlock.Timestamp, Epoch: genesisBlock.Epoch}
 	psID := types.PartitionShardID{PartitionID: shardConf.PartitionID, ShardID: shardConf.ShardID.Key()}
 	executedBlock := &storage.ExecutedBlock{
 		BlockData: genesisBlock,
@@ -68,7 +70,7 @@ func newTestGenesisBlock(t *testing.T, shardConf *types.PartitionDescriptionReco
 	// the same QC accepts the genesis block and commits it, usually commit comes later
 	executedBlock.Qc, executedBlock.CommitQc, executedBlock.RootHash = commitQc, commitQc, commitQc.LedgerCommitInfo.Hash
 
-	crs, err := executedBlock.GenerateCertificates(commitQc, testlogger.New(t))
+	crs, err := executedBlock.GenerateCertificates(commitQc, executedBlock.ShardState.Changed, testlogger.New(t))
 	require.NoError(t, err)
 	require.Len(t, crs, 1)
 	require.NotNil(t, si.LastCR)

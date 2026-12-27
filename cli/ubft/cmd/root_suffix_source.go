@@ -80,7 +80,7 @@ func (s suffixObservationSource) SuffixObservations(ctx context.Context, fromEpo
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return out, err
+		return out, fmt.Errorf("%w: %w", consensus.ErrSuffixSourceUnreachable, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -142,8 +142,8 @@ func suffixSourcesOf(urls []string) ([]consensus.SuffixSource, error) {
 	return sources, nil
 }
 
-// checkSuffixSources is the startup check: a list that names nothing usable is refused, and an empty list is the default (a follower that
-// installs the heads it is carried to and reports the gap).
+// checkSuffixSources is the startup check: a list that names nothing usable is refused, and an empty list is the default (the other roots are
+// asked over the peer connections).
 func checkSuffixSources(urls []string) ([]consensus.SuffixSource, error) {
 	sources, err := suffixSourcesOf(urls)
 	if err != nil {

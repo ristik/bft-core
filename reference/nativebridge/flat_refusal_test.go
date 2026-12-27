@@ -116,7 +116,7 @@ func TestFlatPacketRefusalOrderAndRetry(t *testing.T) {
 	require.NoError(t, err)
 	refuse("wrong-known-opcode", wire, ErrFlatStep, "BadStep")
 
-	h := FlatHeader{Length: 4097}
+	h := FlatHeader{Length: 4097, Fresh: flatFresh}
 	wire, err = FlatRun.Calldata(append(append(h.appendTo(nil), 0, 1), flatU64(2)...))
 	require.NoError(t, err)
 	_, err = v.RunFlat(wire)

@@ -3,6 +3,7 @@ package storage
 import (
 	"bytes"
 	"crypto"
+	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
 	"maps"
 	"sort"
 	"testing"
@@ -83,6 +84,7 @@ func (f *viewFixture) weighted(pdr *types.PartitionDescriptionRecord, c *quorumw
 	f.t.Helper()
 	a, err := newRequestActivation(pdr, crypto.SHA256, quorumweight.PolicyEVMWeighted, c, rootEpoch, body, start, trHash, fxVersion)
 	require.NoError(f.t, err)
+	a.assignmentIdentities = identityfix.Seats(pdr)
 	return a
 }
 
@@ -95,7 +97,7 @@ func (f *viewFixture) shardAt(conf *types.PartitionDescriptionRecord, lastTR cer
 	for _, v := range conf.Validators {
 		unit.Validators = append(unit.Validators, &types.NodeInfo{NodeID: v.NodeID, SigKey: v.SigKey, Stake: 1})
 	}
-	si, err := NewShardInfo(&unit, crypto.SHA256)
+	si, err := NewShardInfo(&unit, crypto.SHA256, identityfix.Seats(&unit))
 	require.NoError(f.t, err)
 	h, err := conf.Hash(crypto.SHA256)
 	require.NoError(f.t, err)
@@ -106,6 +108,10 @@ func (f *viewFixture) shardAt(conf *types.PartitionDescriptionRecord, lastTR cer
 	require.NoError(f.t, herr)
 	lastTR.FeeHash, herr = si.feeHash(crypto.SHA256)
 	require.NoError(f.t, herr)
+	if si.AssignmentStart != 0 {
+		lastTR.Leader, err = si.selectLeader(lastTR.Round)
+		require.NoError(f.t, err)
+	}
 	si.TR = lastTR
 	ir := &types.InputRecord{Version: 1, RoundNumber: lastTR.Round, Epoch: lastTR.Epoch, PreviousHash: []byte{1}, Hash: si.RootHash, BlockHash: []byte{2},
 		SummaryValue: []byte{3}, Timestamp: fxTimestamp}
@@ -113,11 +119,14 @@ func (f *viewFixture) shardAt(conf *types.PartitionDescriptionRecord, lastTR cer
 	si.LastCR = &certification.CertificationResponse{Partition: conf.PartitionID, Shard: conf.ShardID, Technical: lastTR,
 		UC: types.UnicityCertificate{Version: 1, InputRecord: ir, UnicitySeal: &types.UnicitySeal{Version: 1, NetworkID: fxNetwork,
 			RootChainRoundNumber: fxUCRound, Timestamp: fxTimestamp, Hash: []byte{4}}}}
+	si.Reference = rctypes.ShardReference{Round: fxUCRound, Time: fxTimestamp}
 	return si
 }
 
 func (f *viewFixture) tr(epoch, round uint64, si *ShardInfo) certification.TechnicalRecord {
-	return certification.TechnicalRecord{Round: round, Epoch: epoch, Leader: f.id(0), StatHash: bytes.Clone(si.TR.StatHash), FeeHash: bytes.Clone(si.TR.FeeHash)}
+	leader, err := si.selectLeader(round)
+	require.NoError(f.t, err)
+	return certification.TechnicalRecord{Round: round, Epoch: epoch, Leader: leader, StatHash: bytes.Clone(si.TR.StatHash), FeeHash: bytes.Clone(si.TR.FeeHash)}
 }
 
 // scenario is the lagging-boundary fixture: weights (6,1,1,1) at epoch 0 and (1,6,1,1) at epoch 1 for the same four keys.
@@ -154,8 +163,9 @@ func newScenario(t *testing.T, w0, w1 []uint64, mk1 func(f *viewFixture, w []uin
 	base := f.shardAt(pdr0, certification.TechnicalRecord{Round: 5, Epoch: 0, Leader: f.id(0)})
 	base.TR = f.tr(0, 5, base)
 	s.parent = f.shardAt(pdr0, base.TR)
+	s.parent.LastCR = nil // a view never asks for the root's own certificate
 	var err error
-	s.succTR, err = successorTechnicalRecordWith(s.parent, pdr1, crypto.SHA256, resetMembers)
+	s.succTR, err = successorTechnicalRecordWith(s.parent, pdr1, crypto.SHA256, resetMembers, identityfix.Seats(pdr1))
 	require.NoError(t, err)
 	s.trHash, err = s.succTR.Hash()
 	require.NoError(t, err)
@@ -165,9 +175,9 @@ func newScenario(t *testing.T, w0, w1 []uint64, mk1 func(f *viewFixture, w []uin
 	return s
 }
 
-func (s *scenario) snapshot(parent *ShardInfo, pending *types.InputRecord) *RequestSnapshot {
+func (s *scenario) snapshot(parent *ShardInfo) *RequestSnapshot {
 	s.f.t.Helper()
-	snap, err := NewRequestSnapshot(fxNetwork, crypto.SHA256, parent, s.parentID, pending, s.anchor, s.succ)
+	snap, err := NewRequestSnapshot(fxNetwork, crypto.SHA256, parent, s.parentID, s.anchor, s.succ)
 	require.NoError(s.f.t, err)
 	return snap
 }
@@ -177,7 +187,7 @@ func (s *scenario) snapshot(parent *ShardInfo, pending *types.InputRecord) *Requ
 // acknowledgement is pending: epoch and configuration fixed, round and leader advancing, accumulators rolled once.
 func (s *scenario) installed(repeats int) *ShardInfo {
 	s.f.t.Helper()
-	next, switched, err := advanceShardConfigurationWith(s.parent, s.pdr1, crypto.SHA256, resetMembers)
+	next, switched, err := advanceShardConfigurationWith(s.parent, s.pdr1, crypto.SHA256, resetMembers, identityfix.Seats(s.pdr1))
 	require.NoError(s.f.t, err)
 	require.True(s.f.t, switched)
 	require.Equal(s.f.t, s.succTR, next.TR, "the installed record is the successor record H committed")
@@ -189,7 +199,7 @@ func (s *scenario) installed(repeats int) *ShardInfo {
 
 func (s *scenario) query(snap *RequestSnapshot, round uint64, epoch uint64, body []byte, p RequestPurpose) RequestQuery {
 	return RequestQuery{Network: fxNetwork, Partition: 1, Shard: types.ShardID{}, RootEpoch: epoch, RootRound: round, RootBodyID: body, Version: fxVersion,
-		ParentID: s.parentID, PrevUCDigest: snap.parent.ucDigest, Purpose: p}
+		ParentID: s.parentID, RefDigest: snap.parent.refDigest, Purpose: p}
 }
 
 // request is a block certification request of node idx (signing with key keyIdx) built on the view's expected record.
@@ -224,7 +234,7 @@ const t2Rounds = 6
 // deliberately behind the activation throughout.
 func TestRetainedKeyWeightChangeAcrossTheBoundary(t *testing.T) {
 	s := newScenario(t, []uint64{6, 1, 1, 1}, []uint64{1, 6, 1, 1}, nil)
-	snap := s.snapshot(s.parent, nil)
+	snap := s.snapshot(s.parent)
 
 	// before A*: the old assignment, W=9 Q=5, key 0 weighs 6 and certifies alone
 	old := s.mustResolve(snap, fxActivate-1, 3, fxBody0, PurposeCertify)
@@ -273,7 +283,7 @@ func rotateAndRetire(f *viewFixture, w []uint64) []*types.NodeInfo {
 
 func TestRotatedAndRetiredKeysAreRefusedUnderTheSuccessorOnly(t *testing.T) {
 	s := newScenario(t, []uint64{1, 1, 1, 1}, []uint64{1, 2, 1, 1}, rotateAndRetire)
-	snap := s.snapshot(s.parent, nil)
+	snap := s.snapshot(s.parent)
 	old := s.mustResolve(snap, fxActivate-1, 3, fxBody0, PurposeCertify)
 	nw := s.mustResolve(snap, fxActivate, 4, fxBody1, PurposeCertify)
 
@@ -303,7 +313,7 @@ func TestRotatedAndRetiredKeysAreRefusedUnderTheSuccessorOnly(t *testing.T) {
 
 func TestCollectionMayResolveTheSuccessorButNeverCertifies(t *testing.T) {
 	s := newScenario(t, []uint64{6, 1, 1, 1}, []uint64{1, 6, 1, 1}, nil)
-	snap := s.snapshot(s.parent, nil)
+	snap := s.snapshot(s.parent)
 
 	col := s.mustResolve(snap, fxActivate-3, 4, fxBody1, PurposeCollect)
 	require.True(t, col.CollectionOnly())
@@ -327,7 +337,7 @@ func TestCollectionMayResolveTheSuccessorButNeverCertifies(t *testing.T) {
 // The supplied identities never select anything: each one that differs from the resolved one is refused alone.
 func TestResolverRefusesEachInconsistentIdentityByItself(t *testing.T) {
 	s := newScenario(t, []uint64{6, 1, 1, 1}, []uint64{1, 6, 1, 1}, nil)
-	snap := s.snapshot(s.parent, nil)
+	snap := s.snapshot(s.parent)
 	base := s.query(snap, fxActivate, 4, fxBody1, PurposeExecute)
 	_, err := ResolveRequestContext(base, snap)
 	require.NoError(t, err)
@@ -338,7 +348,7 @@ func TestResolverRefusesEachInconsistentIdentityByItself(t *testing.T) {
 		"root epoch":   func(q *RequestQuery) { q.RootEpoch = 9 },
 		"version":      func(q *RequestQuery) { q.Version = fxVersion + 1 },
 		"parent":       func(q *RequestQuery) { q.ParentID = flip(q.ParentID) },
-		"previous UC":  func(q *RequestQuery) { q.PrevUCDigest = flip(q.PrevUCDigest) },
+		"reference":    func(q *RequestQuery) { q.RefDigest = flip(q.RefDigest) },
 		"network":      func(q *RequestQuery) { q.Network++ },
 		"partition":    func(q *RequestQuery) { q.Partition++ },
 		"empty body":   func(q *RequestQuery) { q.RootBodyID = nil },
@@ -358,7 +368,7 @@ func TestResolverRefusesEachInconsistentIdentityByItself(t *testing.T) {
 func TestSnapshotRefusesMissingOrInconsistentHistory(t *testing.T) {
 	s := newScenario(t, []uint64{6, 1, 1, 1}, []uint64{1, 6, 1, 1}, nil)
 	mk := func(parent *ShardInfo, id []byte, chain ...*RequestActivation) error {
-		_, err := NewRequestSnapshot(fxNetwork, crypto.SHA256, parent, id, nil, chain...)
+		_, err := NewRequestSnapshot(fxNetwork, crypto.SHA256, parent, id, chain...)
 		return err
 	}
 	require.NoError(t, mk(s.parent, s.parentID, s.anchor, s.succ))
@@ -367,9 +377,9 @@ func TestSnapshotRefusesMissingOrInconsistentHistory(t *testing.T) {
 	require.ErrorIs(t, mk(s.parent, nil, s.anchor), ErrAssignmentHistory)
 	require.ErrorIs(t, mk(s.parent, s.parentID), ErrAssignmentHistory)
 	require.ErrorIs(t, mk(s.parent, s.parentID, s.succ), ErrAssignmentHistory, "history must begin at a trusted anchor")
-	noUC := *s.parent
-	noUC.LastCR = nil
-	require.ErrorIs(t, mk(&noUC, s.parentID, s.anchor, s.succ), ErrAssignmentHistory)
+	never := *s.parent
+	never.Reference = rctypes.ShardReference{}
+	require.ErrorIs(t, mk(&never, s.parentID, s.anchor, s.succ), ErrAssignmentHistory)
 	// the parent runs an epoch the history does not know
 	ahead := *s.parent
 	ahead.TR.Epoch = 2
@@ -393,7 +403,7 @@ func TestSuccessorTechnicalRecordMustBeTheCommittedOne(t *testing.T) {
 	s := newScenario(t, []uint64{6, 1, 1, 1}, []uint64{1, 6, 1, 1}, nil)
 	bad := *s.succ
 	bad.trHash = bytes.Repeat([]byte{7}, 32)
-	snap, err := NewRequestSnapshot(fxNetwork, crypto.SHA256, s.parent, s.parentID, nil, s.anchor, &bad)
+	snap, err := NewRequestSnapshot(fxNetwork, crypto.SHA256, s.parent, s.parentID, s.anchor, &bad)
 	require.NoError(t, err)
 	_, err = s.resolve(snap, fxActivate, 4, fxBody1, PurposeExecute)
 	require.ErrorIs(t, err, quorumweight.ErrRequestContext)
@@ -404,7 +414,7 @@ func TestSuccessorTechnicalRecordMustBeTheCommittedOne(t *testing.T) {
 	// an installed parent is judged by its own epoch, configuration and commitments, not by the immutable digest of the record it
 	// installed: a digest that no longer matches the (moved) record is not what is compared once installed
 	inst := s.installed(0)
-	snap2, err := NewRequestSnapshot(fxNetwork, crypto.SHA256, inst, s.parentID, nil, s.anchor, &bad)
+	snap2, err := NewRequestSnapshot(fxNetwork, crypto.SHA256, inst, s.parentID, s.anchor, &bad)
 	require.NoError(t, err)
 	v, err := s.resolve(snap2, fxActivate, 4, fxBody1, PurposeExecute)
 	require.NoError(t, err)
@@ -421,7 +431,7 @@ func TestSuccessorTechnicalRecordMustBeTheCommittedOne(t *testing.T) {
 // first successor UC.
 func TestDelayedFirstSuccessorBlockAndRestartAtActivation(t *testing.T) {
 	s := newScenario(t, []uint64{6, 1, 1, 1}, []uint64{1, 6, 1, 1}, nil)
-	snap := s.snapshot(s.parent, nil)
+	snap := s.snapshot(s.parent)
 	atA := s.mustResolve(snap, fxActivate, 4, fxBody1, PurposeExecute)
 	late := s.mustResolve(snap, fxActivate+7, 4, fxBody1, PurposeExecute)
 	require.Equal(t, atA.ExpectedTR(), late.ExpectedTR())
@@ -432,36 +442,35 @@ func TestDelayedFirstSuccessorBlockAndRestartAtActivation(t *testing.T) {
 
 	// restart: new objects from the same committed data
 	again := newScenario(t, []uint64{6, 1, 1, 1}, []uint64{1, 6, 1, 1}, nil) // fresh random keys: a different network, so keys differ
-	require.NotEqual(t, atA.AssignmentKey(), again.mustResolve(again.snapshot(again.parent, nil), fxActivate, 4, fxBody1, PurposeExecute).AssignmentKey())
-	rebuilt, err := NewRequestSnapshot(fxNetwork, crypto.SHA256, s.parent, s.parentID, nil, s.anchor, s.succ)
+	require.NotEqual(t, atA.AssignmentKey(), again.mustResolve(again.snapshot(again.parent), fxActivate, 4, fxBody1, PurposeExecute).AssignmentKey())
+	rebuilt, err := NewRequestSnapshot(fxNetwork, crypto.SHA256, s.parent, s.parentID, s.anchor, s.succ)
 	require.NoError(t, err)
 	r := s.mustResolve(rebuilt, fxActivate+7, 4, fxBody1, PurposeExecute)
 	require.Equal(t, late.ViewKey(), r.ViewKey())
 
 	// the executing state that already installed the assignment (record advanced, last certified record still old)
-	exec := s.mustResolve(s.snapshot(s.installed(0), nil), fxActivate+7, 4, fxBody1, PurposeExecute)
+	exec := s.mustResolve(s.snapshot(s.installed(0)), fxActivate+7, 4, fxBody1, PurposeExecute)
 	require.Equal(t, late.ExpectedTR(), exec.ExpectedTR())
 	require.Equal(t, late.AssignmentKey(), exec.AssignmentKey())
 
 	// after the first successor UC the last certified record is the successor's
 	done := s.f.shardAt(s.pdr1, s.succTR)
-	done.LastCR.UC.UnicitySeal.RootChainRoundNumber = fxActivate + 1
-	post := s.mustResolve(s.snapshot(done, nil), fxActivate+9, 4, fxBody1, PurposeExecute)
+	done.Reference.Round = fxActivate + 1
+	post := s.mustResolve(s.snapshot(done), fxActivate+9, 4, fxBody1, PurposeExecute)
 	require.Equal(t, s.succTR.Epoch, post.ExpectedTR().Epoch)
 	require.Equal(t, s.succTR.Round, post.ExpectedTR().Round)
-	// a parent that is neither epoch's neighbour of the assignment in force is stale
+	// a parent of an epoch the history does not hold is refused
 	far := s.f.shardAt(s.pdr0, certification.TechnicalRecord{Round: 5, Epoch: 0, Leader: s.f.id(0)})
-	far.LastCR.Technical.Epoch = 5
-	far.TR.Epoch = 0
-	_, err = s.resolve(s.snapshot(far, nil), fxActivate+9, 4, fxBody1, PurposeExecute)
-	require.ErrorIs(t, err, ErrStaleRequestContext)
+	far.TR.Epoch = 5
+	_, err = NewRequestSnapshot(fxNetwork, crypto.SHA256, far, s.parentID, s.anchor, s.succ)
+	require.ErrorIs(t, err, ErrAssignmentHistory)
 }
 
 // Replay targets the verified historical parent: before the boundary the old assignment, after it the new one, and a replayed
 // old proof never becomes eligible now.
 func TestReplayBeforeAndAfterTheBoundary(t *testing.T) {
 	s := newScenario(t, []uint64{6, 1, 1, 1}, []uint64{1, 6, 1, 1}, nil)
-	snap := s.snapshot(s.parent, nil)
+	snap := s.snapshot(s.parent)
 	before := s.mustResolve(snap, fxActivate-2, 3, fxBody0, PurposeReplay)
 	require.EqualValues(t, 0, before.ExpectedTR().Epoch)
 	proof := quorumProof(s.request(before, 0, 0, 1))
@@ -469,8 +478,8 @@ func TestReplayBeforeAndAfterTheBoundary(t *testing.T) {
 	require.NoError(t, err, "history replays under its own context")
 
 	done := s.f.shardAt(s.pdr1, s.succTR)
-	done.LastCR.UC.UnicitySeal.RootChainRoundNumber = fxActivate + 1
-	snap2 := s.snapshot(done, nil)
+	done.Reference.Round = fxActivate + 1
+	snap2 := s.snapshot(done)
 	after := s.mustResolve(snap2, fxActivate+4, 4, fxBody1, PurposeReplay)
 	require.EqualValues(t, 1, after.ExpectedTR().Epoch)
 	_, err = after.VerifyIRChangeReq(proof, t2Rounds)
@@ -482,30 +491,27 @@ func TestReplayBeforeAndAfterTheBoundary(t *testing.T) {
 
 func TestPendingChangeIsPartOfTheSnapshotAndTheViewKey(t *testing.T) {
 	s := newScenario(t, []uint64{1, 1, 1, 1}, []uint64{1, 1, 1, 1}, nil)
-	free := s.mustResolve(s.snapshot(s.parent, nil), fxActivate-1, 3, fxBody0, PurposeCertify)
+	free := s.mustResolve(s.snapshot(s.parent), fxActivate-1, 3, fxBody0, PurposeCertify)
 	req := quorumProof(s.request(free, 0, 0, 1), s.request(free, 1, 1, 1), s.request(free, 2, 2, 1))
 	res, err := free.VerifyIRChangeReq(req, t2Rounds)
 	require.NoError(t, err)
 
-	same := res.IR
-	busy := s.mustResolve(s.snapshot(s.parent, same), fxActivate-1, 3, fxBody0, PurposeCertify)
+	require.NotNil(t, res.IR)
+
+	changed := *s.parent
+	changed.Reference.Inherited = true
+	busy := s.mustResolve(s.snapshot(&changed), fxActivate-1, 3, fxBody0, PurposeCertify)
 	require.NotEqual(t, free.ViewKey(), busy.ViewKey())
-	_, err = busy.VerifyIRChangeReq(req, t2Rounds)
-	require.ErrorIs(t, err, ErrDuplicateChangeReq)
-	other := *same
-	other.Hash = []byte{0xEE}
-	other.BlockHash = []byte{0xEF}
-	pending := s.mustResolve(s.snapshot(s.parent, &other), fxActivate-1, 3, fxBody0, PurposeCertify)
-	_, err = pending.VerifyIRChangeReq(req, t2Rounds)
-	require.ErrorIs(t, err, ErrPendingChange, "retention keeps a request behind another pending change: the sentinel is what says so")
-	require.NotErrorIs(t, err, ErrDuplicateChangeReq)
+	for _, r := range []*rctypes.IRChangeReq{req, {Partition: 1, CertReason: rctypes.T2Timeout}} {
+		_, err = busy.VerifyIRChangeReq(r, t2Rounds)
+		require.ErrorIs(t, err, ErrPendingChange, "retention keeps a request behind a pending change: the sentinel is what says so")
+	}
 }
 
 // Every field the view returns is a copy, and every input the snapshot took is copied on entry.
 func TestViewAndSnapshotOwnTheirData(t *testing.T) {
 	s := newScenario(t, []uint64{6, 1, 1, 1}, []uint64{1, 6, 1, 1}, nil)
-	pending := &types.InputRecord{Version: 1, Hash: []byte{1}, PreviousHash: []byte{2}, BlockHash: []byte{3}, SummaryValue: []byte{4}}
-	snap := s.snapshot(s.parent, pending)
+	snap := s.snapshot(s.parent)
 	view := s.mustResolve(snap, fxActivate, 4, fxBody1, PurposeExecute)
 	key, akey, tr, prev := view.ViewKey(), view.AssignmentKey(), view.ExpectedTR(), view.PreviousStateHash()
 	req := s.request(view, 1, 1, 1)
@@ -513,9 +519,9 @@ func TestViewAndSnapshotOwnTheirData(t *testing.T) {
 
 	// inputs mutated after the snapshot was built
 	s.parent.RootHash[0] ^= 0xFF
-	s.parent.LastCR.UC.UnicitySeal.Timestamp++
+	s.parent.Reference.Time++
+	s.parent.IR.BlockHash[0] ^= 0xFF
 	s.parent.TR.StatHash[0] ^= 0xFF
-	pending.Hash[0] ^= 0xFF
 	s.pdr1.Validators[1].SigKey[0] ^= 0xFF
 	s.pdr1.Validators[1].Stake = 99
 	s.pdr1.T2Timeout = time.Hour
@@ -530,10 +536,6 @@ func TestViewAndSnapshotOwnTheirData(t *testing.T) {
 	require.NoError(t, err)
 	pdr.Validators[0].Stake = 77
 	pdr.Validators[0].SigKey[0] ^= 0xFF
-	uc, err := view.PreviousUC()
-	require.NoError(t, err)
-	uc.UnicitySeal.Timestamp = 5
-	uc.InputRecord.Hash[0] ^= 0xFF
 	ids := view.Context().NodeIDs()
 	ids[0] = "x"
 
@@ -555,7 +557,7 @@ func TestViewAndSnapshotOwnTheirData(t *testing.T) {
 
 func TestProofForARoundBeforeThePreviousUCIsStale(t *testing.T) {
 	s := newScenario(t, []uint64{1, 1, 1, 1}, []uint64{1, 1, 1, 1}, nil)
-	snap := s.snapshot(s.parent, nil)
+	snap := s.snapshot(s.parent)
 	v := s.mustResolve(snap, fxUCRound-1, 3, fxBody0, PurposeCertify)
 	_, err := v.VerifyIRChangeReq(quorumProof(s.request(v, 0, 0, 1), s.request(v, 1, 1, 1), s.request(v, 2, 2, 1)), t2Rounds)
 	require.ErrorIs(t, err, ErrStaleRequestContext)
@@ -563,7 +565,7 @@ func TestProofForARoundBeforeThePreviousUCIsStale(t *testing.T) {
 
 func TestProofOfAnotherShardIsNotJudgedUnderThisView(t *testing.T) {
 	s := newScenario(t, []uint64{1, 1, 1, 1}, []uint64{1, 1, 1, 1}, nil)
-	v := s.mustResolve(s.snapshot(s.parent, nil), fxActivate-1, 3, fxBody0, PurposeCertify)
+	v := s.mustResolve(s.snapshot(s.parent), fxActivate-1, 3, fxBody0, PurposeCertify)
 	other := quorumProof(s.request(v, 0, 0, 1))
 	other.Partition = 2
 	_, err := v.VerifyIRChangeReq(other, t2Rounds)
@@ -581,14 +583,10 @@ func TestProofOfAnotherShardIsNotJudgedUnderThisView(t *testing.T) {
 func TestKeysBindEveryComponent(t *testing.T) {
 	s := newScenario(t, []uint64{1, 1, 1, 1}, []uint64{1, 1, 1, 1}, nil)
 	round := uint64(fxActivate - 1)
-	base := s.mustResolve(s.snapshot(s.parent, nil), round, 3, fxBody0, PurposeCertify)
+	base := s.mustResolve(s.snapshot(s.parent), round, 3, fxBody0, PurposeCertify)
 
 	variant := func(mutate func(p *ShardInfo), parentID []byte, anchor *RequestActivation) *RequestRoundView {
 		p := *s.parent
-		cr := *s.parent.LastCR
-		seal := *cr.UC.UnicitySeal
-		cr.UC.UnicitySeal = &seal
-		p.LastCR = &cr
 		p.RootHash = bytes.Clone(p.RootHash)
 		if mutate != nil {
 			mutate(&p)
@@ -601,7 +599,7 @@ func TestKeysBindEveryComponent(t *testing.T) {
 		if anchor != nil {
 			a = anchor
 		}
-		snap, err := NewRequestSnapshot(fxNetwork, crypto.SHA256, &p, id, nil, a, s.succ)
+		snap, err := NewRequestSnapshot(fxNetwork, crypto.SHA256, &p, id, a, s.succ)
 		require.NoError(t, err)
 		q := s.query(snap, round, 3, fxBody0, PurposeCertify)
 		q.ParentID = id
@@ -620,13 +618,16 @@ func TestKeysBindEveryComponent(t *testing.T) {
 	require.NoError(t, err)
 
 	for name, v := range map[string]*RequestRoundView{
-		"parent block":   variant(nil, bytes.Repeat([]byte{0x11}, 32), nil),
-		"previous UC":    variant(func(p *ShardInfo) { p.LastCR.UC.UnicitySeal.Hash = []byte{0x77} }, nil, nil),
-		"state hash":     variant(func(p *ShardInfo) { p.RootHash[0] ^= 1 }, nil, nil),
-		"technical rec.": variant(func(p *ShardInfo) { p.LastCR.Technical.Leader = "other" }, nil, nil),
-		"version":        variant(nil, nil, otherVersion),
-		"root body":      variant(nil, nil, otherBody),
-		"root epoch":     variant(nil, nil, otherRootEpoch),
+		"parent block":    variant(nil, bytes.Repeat([]byte{0x11}, 32), nil),
+		"reference round": variant(func(p *ShardInfo) { p.Reference.Round++ }, nil, nil),
+		"reference time":  variant(func(p *ShardInfo) { p.Reference.Time++ }, nil, nil),
+		"reference epoch": variant(func(p *ShardInfo) { p.Reference.Epoch++ }, nil, nil),
+		"pending":         variant(func(p *ShardInfo) { p.Reference.Inherited = true }, nil, nil),
+		"state hash":      variant(func(p *ShardInfo) { p.RootHash[0] ^= 1 }, nil, nil),
+		"technical rec.":  variant(func(p *ShardInfo) { p.TR.Leader = "other" }, nil, nil),
+		"version":         variant(nil, nil, otherVersion),
+		"root body":       variant(nil, nil, otherBody),
+		"root epoch":      variant(nil, nil, otherRootEpoch),
 	} {
 		require.NotEqual(t, base.ViewKey(), v.ViewKey(), name)
 	}
@@ -651,7 +652,7 @@ func couplingOf(t *testing.T, s *scenario) *quorumweight.Coupling {
 // tests), and a wrong signature or a request of another shard.
 func TestRequestAdmissionChecksEachContinuityField(t *testing.T) {
 	s := newScenario(t, []uint64{1, 1, 1, 1}, []uint64{1, 1, 1, 1}, nil)
-	v := s.mustResolve(s.snapshot(s.parent, nil), fxActivate-1, 3, fxBody0, PurposeCertify)
+	v := s.mustResolve(s.snapshot(s.parent), fxActivate-1, 3, fxBody0, PurposeCertify)
 	require.NoError(t, v.ValidRequest(s.request(v, 0, 0, 1)))
 	for name, mut := range map[string]func(r *certification.BlockCertificationRequest){
 		"round":      func(r *certification.BlockCertificationRequest) { r.InputRecord.RoundNumber++ },
@@ -672,10 +673,10 @@ func TestHistoryMustBeginAtAnAnchorAndATimeoutProofOfAnotherShardIsRefused(t *te
 	s := newScenario(t, []uint64{1, 1, 1, 1}, []uint64{1, 1, 1, 1}, nil)
 	late := *s.anchor
 	late.start = 5
-	_, err := NewRequestSnapshot(fxNetwork, crypto.SHA256, s.parent, s.parentID, nil, &late, s.succ)
+	_, err := NewRequestSnapshot(fxNetwork, crypto.SHA256, s.parent, s.parentID, &late, s.succ)
 	require.ErrorIs(t, err, ErrAssignmentHistory)
 
-	v := s.mustResolve(s.snapshot(s.parent, nil), fxUCRound+t2Rounds, 3, fxBody0, PurposeTimeout)
+	v := s.mustResolve(s.snapshot(s.parent), fxUCRound+t2Rounds, 3, fxBody0, PurposeTimeout)
 	_, err = v.VerifyIRChangeReq(&rctypes.IRChangeReq{Partition: 1, CertReason: rctypes.T2Timeout}, t2Rounds)
 	require.NoError(t, err)
 	_, err = v.VerifyIRChangeReq(&rctypes.IRChangeReq{Partition: 2, CertReason: rctypes.T2Timeout}, t2Rounds)
@@ -685,32 +686,13 @@ func TestHistoryMustBeginAtAnAnchorAndATimeoutProofOfAnotherShardIsRefused(t *te
 // The snapshot's network is bound to its authenticated history and previous UC, never asserted beside them.
 func TestSnapshotNetworkMustMatchTheAuthenticatedHistory(t *testing.T) {
 	s := newScenario(t, []uint64{1, 1, 1, 1}, []uint64{1, 1, 1, 1}, nil)
-	_, err := NewRequestSnapshot(fxNetwork, crypto.SHA256, s.parent, s.parentID, nil, s.anchor, s.succ)
+	_, err := NewRequestSnapshot(fxNetwork, crypto.SHA256, s.parent, s.parentID, s.anchor, s.succ)
 	require.NoError(t, err, "control")
 
 	// only the network argument changes
-	snap, err := NewRequestSnapshot(fxNetwork+1, crypto.SHA256, s.parent, s.parentID, nil, s.anchor, s.succ)
+	snap, err := NewRequestSnapshot(fxNetwork+1, crypto.SHA256, s.parent, s.parentID, s.anchor, s.succ)
 	require.ErrorIs(t, err, quorumweight.ErrRequestContext)
 	require.Nil(t, snap)
-
-	// only the previous UC's network changes
-	other := *s.parent
-	lastCR := *s.parent.LastCR
-	seal := *lastCR.UC.UnicitySeal
-	seal.NetworkID++
-	lastCR.UC.UnicitySeal = &seal
-	other.LastCR = &lastCR
-	snap, err = NewRequestSnapshot(fxNetwork, crypto.SHA256, &other, s.parentID, nil, s.anchor, s.succ)
-	require.ErrorIs(t, err, quorumweight.ErrRequestContext)
-	require.Nil(t, snap)
-
-	// an unsealed previous UC has no network to bind
-	unsealed := *s.parent
-	noSeal := *s.parent.LastCR
-	noSeal.UC.UnicitySeal = nil
-	unsealed.LastCR = &noSeal
-	_, err = NewRequestSnapshot(fxNetwork, crypto.SHA256, &unsealed, s.parentID, nil, s.anchor, s.succ)
-	require.ErrorIs(t, err, quorumweight.ErrRequestContext)
 
 	// only an activation's network changes
 	foreign := *s.pdr0
@@ -721,7 +703,7 @@ func TestSnapshotNetworkMustMatchTheAuthenticatedHistory(t *testing.T) {
 	a.pdr, a.confHash = &foreign, h
 	bound := *s.parent // its configuration hash is the foreign one's, so no other check can refuse
 	bound.ShardConfHash = h
-	_, err = NewRequestSnapshot(fxNetwork, crypto.SHA256, &bound, s.parentID, nil, &a)
+	_, err = NewRequestSnapshot(fxNetwork, crypto.SHA256, &bound, s.parentID, &a)
 	require.ErrorIs(t, err, quorumweight.ErrRequestContext)
 }
 
@@ -729,16 +711,15 @@ func TestSnapshotNetworkMustMatchTheAuthenticatedHistory(t *testing.T) {
 // historical (non-boundary) view, a boundary view and a fresh resolution.
 func TestViewOwnsCertifiedTechnicalRecords(t *testing.T) {
 	s := newScenario(t, []uint64{1, 1, 1, 1}, []uint64{1, 1, 1, 1}, nil)
-	snap := s.snapshot(s.parent, nil)
+	snap := s.snapshot(s.parent)
 	hist := s.mustResolve(snap, fxActivate-1, 3, fxBody0, PurposeCertify)
 	key, tr := hist.ViewKey(), hist.ExpectedTR()
 	wantStat := bytes.Clone(tr.StatHash)
 	boundary := s.mustResolve(snap, fxActivate, 4, fxBody1, PurposeExecute)
 	bKey, bTR := boundary.ViewKey(), boundary.ExpectedTR()
 
-	// TR and LastCR.Technical share their backing arrays in this fixture, so each is changed exactly once
-	s.parent.LastCR.Technical.StatHash[0] ^= 0xFF
-	s.parent.LastCR.Technical.FeeHash[0] ^= 0xFF
+	s.parent.TR.StatHash[0] ^= 0xFF
+	s.parent.TR.FeeHash[0] ^= 0xFF
 	require.Equal(t, tr, hist.ExpectedTR(), "the historical view does not alias the caller's record")
 	require.Equal(t, key, hist.ViewKey())
 	require.Equal(t, bTR, boundary.ExpectedTR())
@@ -751,7 +732,7 @@ func TestViewOwnsCertifiedTechnicalRecords(t *testing.T) {
 	// the executing state that already installed the assignment: its record is the view's expected one
 	installed := *s.installed(0)
 	installed.TR = cloneTR(installed.TR)
-	isnap := s.snapshot(&installed, nil)
+	isnap := s.snapshot(&installed)
 	inst := s.mustResolve(isnap, fxActivate, 4, fxBody1, PurposeExecute)
 	instKey, instTR := inst.ViewKey(), inst.ExpectedTR()
 	installed.TR.StatHash[0] ^= 0xFF
@@ -770,7 +751,7 @@ func TestViewOwnsCertifiedTechnicalRecords(t *testing.T) {
 // identities, and leaves the unknown-signer and bad-signature identities separate.
 func TestViewAdmissionSentinels(t *testing.T) {
 	s := newScenario(t, []uint64{1, 1, 1, 1}, []uint64{1, 1, 1, 1}, nil)
-	v := s.mustResolve(s.snapshot(s.parent, nil), fxActivate-1, 3, fxBody0, PurposeCertify)
+	v := s.mustResolve(s.snapshot(s.parent), fxActivate-1, 3, fxBody0, PurposeCertify)
 	require.NoError(t, v.ValidRequest(s.request(v, 0, 0, 1)), "control")
 
 	t.Run("nil request", func(t *testing.T) {
@@ -863,7 +844,7 @@ func TestExpectedTRPendingAckRepeatUC(t *testing.T) {
 	var seenLeaders = map[string]bool{}
 	for repeats := 0; repeats <= 4; repeats++ {
 		inst := s.installed(repeats)
-		snap := s.snapshot(inst, nil)
+		snap := s.snapshot(inst)
 		for _, purpose := range []RequestPurpose{PurposeCollect, PurposeCertify, PurposeExecute, PurposeTimeout, PurposeReplay} {
 			round := uint64(fxActivate + 7)
 			v := s.mustResolve(snap, round, 4, fxBody1, purpose)
@@ -891,7 +872,7 @@ func TestExpectedTRPendingAckRepeatUC(t *testing.T) {
 		prev = v
 
 		// restart: the same parent rebuilt into new objects with an empty cache is the same view
-		again, err := NewRequestViewCache().Resolve(s.query(snap, fxActivate+7, 4, fxBody1, PurposeCertify), s.snapshot(s.installed(repeats), nil))
+		again, err := NewRequestViewCache().Resolve(s.query(snap, fxActivate+7, 4, fxBody1, PurposeCertify), s.snapshot(s.installed(repeats)))
 		require.NoError(t, err)
 		require.Equal(t, v.ViewKey(), again.ViewKey())
 	}
@@ -909,13 +890,13 @@ func TestExpectedTRInstalledParentRefusals(t *testing.T) {
 	}{
 		"a one-byte stat hash mismatch":              {func(si *ShardInfo) { si.TR.StatHash = flip(si.TR.StatHash) }, quorumweight.ErrRequestContext},
 		"a one-byte fee hash mismatch":               {func(si *ShardInfo) { si.TR.FeeHash = flip(si.TR.FeeHash) }, quorumweight.ErrRequestContext},
-		"a regressed round":                          {func(si *ShardInfo) { si.TR.Round = si.LastCR.Technical.Round }, quorumweight.ErrRequestContext},
+		"a regressed round":                          {func(si *ShardInfo) { si.TR.Round = si.IR.RoundNumber }, quorumweight.ErrRequestContext},
 		"accumulators that moved without the record": {func(si *ShardInfo) { si.Stat.Blocks++ }, quorumweight.ErrRequestContext},
 	} {
 		t.Run(name, func(t *testing.T) {
 			inst := s.installed(2)
 			tc.mutate(inst)
-			snap, err := NewRequestSnapshot(fxNetwork, crypto.SHA256, inst, s.parentID, nil, s.anchor, s.succ)
+			snap, err := NewRequestSnapshot(fxNetwork, crypto.SHA256, inst, s.parentID, s.anchor, s.succ)
 			require.NoError(t, err)
 			cache := NewRequestViewCache()
 			v, err := cache.Resolve(s.query(snap, fxActivate+7, 4, fxBody1, PurposeExecute), snap)
@@ -924,7 +905,7 @@ func TestExpectedTRInstalledParentRefusals(t *testing.T) {
 			require.Zero(t, cache.Len(), "a refusal populates nothing")
 
 			// with a good view already cached, the refusal does not disturb it
-			good := s.snapshot(s.installed(2), nil)
+			good := s.snapshot(s.installed(2))
 			_, err = cache.Resolve(s.query(good, fxActivate+7, 4, fxBody1, PurposeExecute), good)
 			require.NoError(t, err)
 			_, err = cache.Resolve(s.query(snap, fxActivate+7, 4, fxBody1, PurposeExecute), snap)
@@ -935,7 +916,7 @@ func TestExpectedTRInstalledParentRefusals(t *testing.T) {
 
 	// the epoch and configuration of the installed record, judged by expectedTR itself (the snapshot constructor already ties the
 	// parent's configuration to the epoch it is in)
-	snap := s.snapshot(s.installed(1), nil)
+	snap := s.snapshot(s.installed(1))
 	_, err := expectedTR(snap, 1)
 	require.NoError(t, err, "control")
 	for name, epoch := range map[string]uint64{"an unrelated epoch": 7, "a future epoch": 2} {
@@ -943,9 +924,9 @@ func TestExpectedTRInstalledParentRefusals(t *testing.T) {
 		stale.parent.tr.Epoch = epoch
 		_, err := expectedTR(&stale, 1)
 		require.ErrorIs(t, err, ErrStaleRequestContext, name)
-		snap = s.snapshot(s.installed(1), nil)
+		snap = s.snapshot(s.installed(1))
 	}
-	other := s.snapshot(s.installed(1), nil)
+	other := s.snapshot(s.installed(1))
 	other.parent.confHash = flip(other.parent.confHash)
 	_, err = expectedTR(other, 1)
 	require.ErrorIs(t, err, quorumweight.ErrRequestContext, "a configuration other than the selected assignment's")
@@ -978,7 +959,7 @@ func TestContinuationKeepsAnUnchangedUnitShardResolvableAcrossRootIntervals(t *t
 	c2 := continuationOf(t, c1, 5, fxBody2, fxActivate+10)
 	s := &scenario{f: f, pdr0: pdr, anchor: anchor, succ: c1, parentID: bytes.Repeat([]byte{0x9D}, 32)}
 	s.parent = f.shardAt(pdr, f.tr(0, 5, f.shardAt(pdr, certification.TechnicalRecord{Round: 5, Leader: f.id(0)})))
-	snap, err := NewRequestSnapshot(fxNetwork, crypto.SHA256, s.parent, s.parentID, nil, anchor, c1, c2)
+	snap, err := NewRequestSnapshot(fxNetwork, crypto.SHA256, s.parent, s.parentID, anchor, c1, c2)
 	require.NoError(t, err)
 
 	type interval struct {
@@ -988,7 +969,7 @@ func TestContinuationKeepsAnUnchangedUnitShardResolvableAcrossRootIntervals(t *t
 	var keys [][]byte
 	for _, iv := range []interval{{fxActivate - 1, 3, fxBody0}, {fxActivate, 4, fxBody1}, {fxActivate + 4, 4, fxBody1}, {fxActivate + 10, 5, fxBody2}, {fxActivate + 15, 5, fxBody2}} {
 		// every root interval begins with the recertification of the shard: its requests build on that certificate (#1036)
-		ivSnap, err := NewRequestSnapshot(fxNetwork, crypto.SHA256, withRootEpoch(s.parent, iv.epoch), s.parentID, nil, anchor, c1, c2)
+		ivSnap, err := NewRequestSnapshot(fxNetwork, crypto.SHA256, withRootEpoch(s.parent, iv.epoch), s.parentID, anchor, c1, c2)
 		require.NoError(t, err)
 		for _, purpose := range []RequestPurpose{PurposeCertify, PurposeExecute, PurposeTimeout} {
 			v := s.mustResolve(ivSnap, iv.round, iv.epoch, iv.body, purpose)
@@ -1039,7 +1020,7 @@ func TestContinuationKeepsAWeightedAssignmentAndTheInstalledParentRule(t *testin
 	s := newScenario(t, []uint64{1, 1, 1, 1}, []uint64{6, 1, 1, 1}, nil)
 	cont := continuationOf(t, s.succ, 5, fxBody2, fxActivate+10)
 	inst := withRootEpoch(s.installed(3), 5) // recertified by the first block of root epoch 5 (#1036)
-	snap, err := NewRequestSnapshot(fxNetwork, crypto.SHA256, inst, s.parentID, nil, s.anchor, s.succ, cont)
+	snap, err := NewRequestSnapshot(fxNetwork, crypto.SHA256, inst, s.parentID, s.anchor, s.succ, cont)
 	require.NoError(t, err)
 
 	for _, round := range []uint64{fxActivate + 12, fxActivate + 30} {
@@ -1062,7 +1043,7 @@ func TestContinuationKeepsAWeightedAssignmentAndTheInstalledParentRule(t *testin
 	// the tampered installed parent is still refused through a continuation
 	bad := s.installed(3)
 	bad.TR.FeeHash = append([]byte{bad.TR.FeeHash[0] ^ 1}, bad.TR.FeeHash[1:]...)
-	badSnap, err := NewRequestSnapshot(fxNetwork, crypto.SHA256, bad, s.parentID, nil, s.anchor, s.succ, cont)
+	badSnap, err := NewRequestSnapshot(fxNetwork, crypto.SHA256, bad, s.parentID, s.anchor, s.succ, cont)
 	require.NoError(t, err)
 	_, err = s.resolve(badSnap, fxActivate+12, 5, fxBody2, PurposeExecute)
 	require.ErrorIs(t, err, quorumweight.ErrRequestContext)
@@ -1074,34 +1055,30 @@ func TestContinuationKeepsAWeightedAssignmentAndTheInstalledParentRule(t *testin
 	wrong := *s.succ
 	wrong.trHash = bytes.Repeat([]byte{7}, 32)
 	wrongCont := continuationOf(t, &wrong, 5, fxBody2, fxActivate+10)
-	badPre, err := NewRequestSnapshot(fxNetwork, crypto.SHA256, s.parent, s.parentID, nil, s.anchor, &wrong, wrongCont)
+	badPre, err := NewRequestSnapshot(fxNetwork, crypto.SHA256, s.parent, s.parentID, s.anchor, &wrong, wrongCont)
 	require.NoError(t, err)
 	_, err = s.resolve(badPre, fxActivate+12, 5, fxBody2, PurposeExecute)
 	require.ErrorIs(t, err, quorumweight.ErrRequestContext, "the original commitment, not a copy of a wrong one")
 }
 
-// withRootEpoch is a copy of the shard state whose last certificate was issued in the given root epoch.
+// withRootEpoch is a copy of the shard state whose last record was certified in the given root epoch.
 func withRootEpoch(si *ShardInfo, epoch uint64) *ShardInfo {
 	cp := *si
-	cr := *si.LastCR
-	seal := *cr.UC.UnicitySeal
-	seal.Epoch = epoch
-	cr.UC.UnicitySeal = &seal
-	cp.LastCR = &cr
+	cp.Reference.Epoch = epoch
 	return &cp
 }
 
 // NewRequestSnapshotMust is NewRequestSnapshot in the fixture network, failing the test on error.
 func NewRequestSnapshotMust(t *testing.T, parent *ShardInfo, parentID []byte, chain ...*RequestActivation) *RequestSnapshot {
 	t.Helper()
-	snap, err := NewRequestSnapshot(fxNetwork, crypto.SHA256, parent, parentID, nil, chain...)
+	snap, err := NewRequestSnapshot(fxNetwork, crypto.SHA256, parent, parentID, chain...)
 	require.NoError(t, err)
 	return snap
 }
 
 func (s *scenario) snapshotWith(parent *ShardInfo, chain ...*RequestActivation) *RequestSnapshot {
 	s.f.t.Helper()
-	snap, err := NewRequestSnapshot(fxNetwork, crypto.SHA256, parent, s.parentID, nil, chain...)
+	snap, err := NewRequestSnapshot(fxNetwork, crypto.SHA256, parent, s.parentID, chain...)
 	require.NoError(s.f.t, err)
 	return snap
 }
@@ -1112,7 +1089,7 @@ func TestSnapshotRefusesAMalformedContinuationChain(t *testing.T) {
 	s := newScenario(t, []uint64{1, 1, 1, 1}, []uint64{6, 1, 1, 1}, nil)
 	mk := func() *RequestActivation { return continuationOf(t, s.succ, 5, fxBody2, fxActivate+10) }
 	build := func(chain ...*RequestActivation) error {
-		_, err := NewRequestSnapshot(fxNetwork, crypto.SHA256, s.installed(1), s.parentID, nil, chain...)
+		_, err := NewRequestSnapshot(fxNetwork, crypto.SHA256, s.installed(1), s.parentID, chain...)
 		return err
 	}
 	require.NoError(t, build(s.anchor, s.succ, mk()), "control")
@@ -1156,7 +1133,7 @@ func TestExpectedTRAfterExecutedRequestsInTheInstalledState(t *testing.T) {
 	require.NotZero(t, inst.Stat.Blocks)
 
 	resolve := func(si *ShardInfo) (*RequestRoundView, error) {
-		snap, err := NewRequestSnapshot(fxNetwork, crypto.SHA256, si, s.parentID, nil, s.anchor, s.succ)
+		snap, err := NewRequestSnapshot(fxNetwork, crypto.SHA256, si, s.parentID, s.anchor, s.succ)
 		require.NoError(t, err)
 		return s.resolve(snap, fxActivate+9, 4, fxBody1, PurposeExecute)
 	}

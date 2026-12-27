@@ -177,6 +177,43 @@ class LivenessWatchTest(unittest.TestCase):
         idle = self.evaluate(later, stalled, STALL + 45)
         self.assertEqual('ok', idle['checks']['journal.1.frontier']['state'])
 
+    def test_installed_votes_drive_quorum(self):
+        def quorum(previous=None, elapsed=0):
+            return watch.evaluate(self.snapshot, previous or {}, self.now + elapsed, 5, STALL, 5, 75,
+                                  EXPECTED, weighted=True)
+
+        self.snapshot['5'] = copy.deepcopy(self.snapshot['4'])
+        self.assertEqual('degraded', quorum()['checks']['root.quorum']['state'])
+        for i, votes in enumerate((9999, 9999, 9999, 5000, 4999), 1):
+            pod = self.snapshot[str(i)]
+            set_metric(pod, 'root_metrics', 'unicity_root_committee_size', 5)
+            set_metric(pod, 'root_metrics', 'unicity_root_committee_seat', i)
+            set_metric(pod, 'root_metrics', 'unicity_root_vote_weight', votes)
+            set_metric(pod, 'root_metrics', 'unicity_root_quorum_threshold', 26665)
+        initial = quorum()
+        for i in ('1', '2'):
+            bump_metric(self.snapshot[i], 'root_metrics', 'unicity_root_round')
+        for i in ('3', '4', '5'):
+            for metric in ('unicity_root_round', 'unicity_root_committed_round'):
+                bump_metric(self.snapshot[i], 'root_metrics', metric)
+        result = quorum(initial, STALL)['checks']['root.quorum']
+        self.assertEqual('stalled', result['state'])
+        self.assertEqual(19998, result['value']['progressing'])
+        for i in ('4', '5'):
+            self.snapshot[i] = {}
+        result = quorum()['checks']['root.quorum']
+        self.assertEqual('ok', result['state'])
+        self.assertEqual(29997, result['value']['reachable'])
+        pod = self.snapshot['1']
+        for field, bad, correct in [('committee_seat', 2, 1), ('quorum_threshold', 4, 26665)]:
+            set_metric(pod, 'root_metrics', 'unicity_root_' + field, bad)
+            self.assertEqual('degraded', quorum()['checks']['root.quorum']['state'])
+            set_metric(pod, 'root_metrics', 'unicity_root_' + field, correct)
+        bump_metric(pod, 'root_metrics', 'unicity_root_epoch')
+        result = quorum()['checks']['root.quorum']
+        self.assertEqual('stalled', result['state'])
+        self.assertEqual(9999, result['value']['reachable'])
+
     def test_root_quorum_lost_when_two_roots_are_unreachable(self):
         first = self.evaluate()
         next_snapshot = self.advancing()

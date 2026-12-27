@@ -250,8 +250,8 @@ func TestRecoveryStagingRetainsPendingFreezeForH(t *testing.T) {
 	wrongTarget, wrongInfo := *target, *target.VoteInfo
 	wrongInfo.CurrentRootHash = bytes.Repeat([]byte{1}, len(root))
 	wrongTarget.VoteInfo = &wrongInfo
-	require.ErrorContains(t, local.StageRecoveryResponse(state, &wrongTarget, StagedEvidence{}, configure), "recovery target does not match its QC")
-	require.NoError(t, local.StageRecoveryResponse(state, target, StagedEvidence{}, configure))
+	require.ErrorContains(t, local.StageReplay(&RecoveryReplay{State: state}, &wrongTarget, StagedEvidence{}, configure), "recovery target does not match its QC")
+	require.NoError(t, local.StageReplay(&RecoveryReplay{State: state}, target, StagedEvidence{}, configure))
 	id := h.first.freeze.NextBodyID
 	raw, err := db.HandoffCandidate(id)
 	require.NoError(t, err)

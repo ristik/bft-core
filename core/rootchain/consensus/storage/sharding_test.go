@@ -146,6 +146,8 @@ func Test_ShardInfo_ValidRequest(t *testing.T) {
 			Round:  si.LastCR.UC.InputRecord.RoundNumber + 1,
 			Leader: "1111",
 		}))
+	si.TR = si.LastCR.Technical
+	si.Reference = rctypes.ShardReference{Round: 1, Time: si.LastCR.UC.UnicitySeal.Timestamp}
 
 	// return BCR which is valid next request for "si" above (but not signed)
 	validBCR := func() *certification.BlockCertificationRequest {
@@ -604,10 +606,10 @@ func Test_shardStates_nextBlock(t *testing.T) {
 	})
 }
 
-func Test_ShardInfo_selectLeader(t *testing.T) {
+func TestAggregatorLeaderRule(t *testing.T) {
 	signer, _ := testsig.CreateSignerAndVerifier(t)
 	pdr := types.PartitionDescriptionRecord{
-		PartitionID: 8,
+		PartitionID: 9, PartitionTypeID: 9,
 	}
 	irEpoch1 := types.InputRecord{
 		RoundNumber: 100,
@@ -636,7 +638,8 @@ func Test_ShardInfo_selectLeader(t *testing.T) {
 			},
 			nodeIDs: []string{"A", "B", "C"},
 		}
-		expectedLeaderID := si.selectLeader(irEpoch1.RoundNumber)
+		expectedLeaderID, err := si.selectLeader(irEpoch1.RoundNumber)
+		require.NoError(t, err)
 		require.Equal(t, "B", expectedLeaderID)
 	})
 }
@@ -646,9 +649,16 @@ type mockOrchestration struct {
 	shardConfig  func(partitionID types.PartitionID, shardID types.ShardID, rootRound uint64) (*types.PartitionDescriptionRecord, error)
 	// identities, when set, is the acknowledged incumbent baseline (the genesis committee of the shard).
 	identities func() ([]assignment.Identity, [32]byte)
+	// past, when set, is the configuration and committee of an earlier shard epoch.
+	past func(epoch uint64) (*types.PartitionDescriptionRecord, []assignment.Identity)
 }
 
-func (mo mockOrchestration) AcknowledgedIdentities(types.PartitionID, types.ShardID, uint64) ([]assignment.Identity, [32]byte, error) {
+func (mo mockOrchestration) AcknowledgedIdentities(_ types.PartitionID, _ types.ShardID, epoch uint64) ([]assignment.Identity, [32]byte, error) {
+	if mo.past != nil {
+		if conf, ids := mo.past(epoch); conf != nil {
+			return ids, [32]byte{}, nil
+		}
+	}
 	if mo.identities == nil {
 		return nil, [32]byte{}, ErrLifecycle
 	}
@@ -661,7 +671,11 @@ func (mo mockOrchestration) DerivedChain(types.PartitionID, types.ShardID, uint6
 	return nil, nil
 }
 
-func (mo mockOrchestration) ShardConfigByEpoch(types.PartitionID, types.ShardID, uint64) (*types.PartitionDescriptionRecord, error) {
+func (mo mockOrchestration) ShardConfigByEpoch(_ types.PartitionID, _ types.ShardID, epoch uint64) (*types.PartitionDescriptionRecord, error) {
+	if mo.past != nil {
+		conf, _ := mo.past(epoch)
+		return conf, nil
+	}
 	return nil, nil
 }
 

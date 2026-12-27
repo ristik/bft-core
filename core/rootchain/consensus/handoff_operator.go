@@ -41,8 +41,8 @@ var (
 	// ErrPrepareLapsed refuses an endorsement for a Prepare whose freeze has lapsed: that attempt is dead, and only a plan for the
 	// NEXT attempt can still be endorsed (the operator re-plans; it waits for that Prepare like for any other).
 	ErrPrepareLapsed = errors.New("root handoff: the Prepare's freeze has lapsed")
-	// ErrEndorseAfterFreeze refuses an endorsement once the handoff is already frozen (Freeze ordered) or committed: nothing is left to
-	// endorse, and waiting for a Prepare would never end.
+	// ErrEndorseAfterFreeze refuses an endorsement once the handoff is already frozen (Freeze ordered), committed or installed: nothing is
+	// left to endorse, and waiting for a Prepare would never end.
 	ErrEndorseAfterFreeze    = errors.New("root handoff: the handoff is already frozen or committed")
 	ErrHandoffAbortTarget    = errors.New("root handoff abort: target does not match authenticated control state")
 	ErrHandoffAbortSignature = errors.New("root handoff abort: invalid old-validator signature")
@@ -302,20 +302,25 @@ type pendingHandoff struct {
 }
 
 func (x *ConsensusManager) handoffPredecessor() ([]byte, error) {
-	if x.params.NetworkProfileVersion != storage.ProfileHandoff || x.recoveryHistory == nil {
-		return nil, fmt.Errorf("%w: this root does not run the handoff profile with a trust history", ErrHandoffApproval)
-	}
 	current := x.trustBase.Load()
 	if current == nil {
 		return nil, fmt.Errorf("%w: no installed trust base", ErrHandoffApproval)
 	}
-	if x.q3 != nil && current.Epoch > 1 {
-		if entry, ok := x.q3.Activated(current.Epoch); ok { // a verified activation's identity is its V3 body's, from the Q3 history
+	return x.handoffBodyID(current.Epoch)
+}
+
+// handoffBodyID is the identity of the body of an installed epoch, as a plan for its successor names it.
+func (x *ConsensusManager) handoffBodyID(epoch uint64) ([]byte, error) {
+	if x.params.NetworkProfileVersion != storage.ProfileHandoff || x.recoveryHistory == nil {
+		return nil, fmt.Errorf("%w: this root does not run the handoff profile with a trust history", ErrHandoffApproval)
+	}
+	if x.q3 != nil && epoch > 1 {
+		if entry, ok := x.q3.Activated(epoch); ok { // a verified activation's identity is its V3 body's, from the Q3 history
 			id := entry.BodyID()
 			return bytes.Clone(id[:]), nil
 		}
 	}
-	prior, err := x.recoveryHistory.ByEpoch(current.Epoch)
+	prior, err := x.recoveryHistory.ByEpoch(epoch)
 	if err != nil {
 		return nil, err
 	}
@@ -323,7 +328,7 @@ func (x *ConsensusManager) handoffPredecessor() ([]byte, error) {
 		return bytes.Clone(prior.BodyID[:]), nil
 	}
 	if prior.V1 == nil {
-		return nil, fmt.Errorf("%w: the trust history holds neither a V1 nor a V2 body for epoch %d", ErrHandoffApproval, current.Epoch)
+		return nil, fmt.Errorf("%w: the trust history holds neither a V1 nor a V2 body for epoch %d", ErrHandoffApproval, epoch)
 	}
 	return prior.V1.Hash(crypto.SHA256)
 }
@@ -1027,18 +1032,60 @@ func (x *ConsensusManager) validateHandoffApproval(msg *abdrc.HandoffApprovalMsg
 // committed state, and the plan may name no other parent.
 func (x *ConsensusManager) EndorseHandoff(ctx context.Context, plan abdrc.HandoffApprovalMsg) error {
 	// an operator entry point runs in one published consensus context, never during an in-process epoch switch (#1086)
-	return x.operator(func() error { return x.opEndorseHandoff(ctx, plan) })
+	return x.operator(func() error { return x.opEndorseHandoff(ctx, plan, nil) })
 }
 
-func (x *ConsensusManager) opEndorseHandoff(ctx context.Context, plan abdrc.HandoffApprovalMsg) error {
+// RecoveryEndorsement is the existing signed approval together with the
+// authenticated incumbent body. It is returned only to the local operator.
+// The successor plan commits to the body's identity, including its weights.
+type RecoveryEndorsement struct {
+	IncumbentBody  []byte `json:"incumbentBody"`
+	Signer         string `json:"signer"`
+	FrozenParent   []byte `json:"frozenParent"`
+	Signature      []byte `json:"signature"`
+	AbortSignature []byte `json:"abortSignature"`
+}
+
+// EndorseRecovery returns evidence of the same endorsement the ordinary
+// operator method disseminates. The incumbent body and signing both come
+// from one published, authenticated epoch under the operator barrier.
+func (x *ConsensusManager) EndorseRecovery(ctx context.Context, plan abdrc.HandoffApprovalMsg) (RecoveryEndorsement, error) {
+	var receipt RecoveryEndorsement
+	err := x.operator(func() error { return x.opEndorseHandoff(ctx, plan, &receipt) })
+	if err != nil {
+		return RecoveryEndorsement{}, err
+	}
+	return receipt, nil
+}
+
+func (x *ConsensusManager) opEndorseHandoff(ctx context.Context, plan abdrc.HandoffApprovalMsg, receipt *RecoveryEndorsement) error {
 	state, err := x.blockStore().GetState()
 	if err != nil {
 		return ErrHandoffApproval
 	}
-	return x.endorseHandoffAtState(ctx, plan, state)
+	return x.endorseHandoffAtStateWithReceipt(ctx, plan, state, receipt)
 }
 
 func (x *ConsensusManager) endorseHandoffAtState(ctx context.Context, plan abdrc.HandoffApprovalMsg, state *abdrc.StateMsg) error {
+	return x.endorseHandoffAtStateWithReceipt(ctx, plan, state, nil)
+}
+
+func (x *ConsensusManager) endorseHandoffAtStateWithReceipt(ctx context.Context, plan abdrc.HandoffApprovalMsg, state *abdrc.StateMsg, receipt *RecoveryEndorsement) error {
+	// Asked first: after the switch the committed state is the new epoch's and says nothing about the plan that led to it.
+	if epoch, installed := x.installedPlanEpoch(plan); installed {
+		return fmt.Errorf("%w: this plan's epoch %d is already installed", ErrEndorseAfterFreeze, epoch)
+	}
+	if receipt != nil {
+		old := x.trustBase.Load()
+		if _, recovery := isRecoveryPlan(plan); !recovery || x.q3 == nil || old == nil {
+			return ErrHandoffApproval
+		}
+		entry, ok := x.q3.Activated(old.Epoch)
+		if !ok || x.q3.Admit(old.Epoch) != nil {
+			return fmt.Errorf("%w: recovery needs an installed V3 incumbent", ErrHandoffApproval)
+		}
+		receipt.IncumbentBody = entry.BodyEncoding()
+	}
 	if plan.Signer != "" || len(plan.Signature) != 0 || len(plan.AbortSignature) != 0 {
 		return ErrHandoffApproval
 	}
@@ -1143,7 +1190,36 @@ func (x *ConsensusManager) endorseHandoffAtState(ctx context.Context, plan abdrc
 			x.log.WarnContext(ctx, "could not disseminate root handoff endorsement", "validator", validator.String(), "error", err)
 		}
 	}
+	if receipt != nil {
+		receipt.Signer = plan.Signer
+		receipt.FrozenParent = plan.FrozenParent
+		receipt.Signature = plan.Signature
+		receipt.AbortSignature = plan.AbortSignature
+	}
 	return nil
+}
+
+// installedPlanEpoch reports whether plan is the one that led to the installed epoch: its body is that epoch's body, and its attempt and
+// candidate are the ones the body's change record binds. It only explains a refusal; a plan for the installed epoch is never endorsed.
+func (x *ConsensusManager) installedPlanEpoch(plan abdrc.HandoffApprovalMsg) (uint64, bool) {
+	current := x.trustBase.Load()
+	if current == nil || current.Epoch < 2 {
+		return 0, false
+	}
+	body, err := x.decodePlanBody(plan.Body)
+	if err != nil || body.epoch != current.Epoch {
+		return 0, false
+	}
+	installed, err := x.handoffBodyID(current.Epoch)
+	if err != nil || !bytes.Equal(body.id[:], installed) {
+		return 0, false
+	}
+	predecessor, err := x.handoffBodyID(current.Epoch - 1)
+	if err != nil || !bytes.Equal(body.changeRecordHash,
+		handoffstate.D4CandidateContextHash(body.network, predecessor, plan.Attempt, plan.Candidate, body.earliest)) {
+		return 0, false
+	}
+	return current.Epoch, true
 }
 
 // verifyEndorsedAssignmentInstalled is the signer's own decision: the candidate
@@ -1364,11 +1440,17 @@ func (x *ConsensusManager) handoffRecordsForRoundCtx(ctx context.Context, round 
 			}
 		}
 	}
+	// The commit record waits for the chain to show the commit of the frozen EVM block. This root may know that commit from a certificate the
+	// branch does not carry; a root that does not know it refuses the record, and if its vote is needed no block is certified while the roots
+	// ahead keep proposing it (#1772). An ordinary block brings the commit about, on every root.
+	if control.Phase == "endorsed" && !x.frozenParentShown(parent, parentQC, control.FrozenParent) {
+		return nil, nil
+	}
 	// H of an endorsed parent, from whatever source it is built (an operator plan, a verified view certificate, the retained candidate or the
 	// authenticated state alone), executes only on a root holding the candidate the Freeze bound: the leader's own trial included. A leader
 	// that recovered past the Freeze fetches it (and the successor body) first, in every round it leads until it holds them (#1381 review).
 	if control.Phase == "endorsed" {
-		evidenceErr := x.ensureHandoffEvidence(ctx, x.blockStore(), control, func() []peer.ID { return x.evidencePeersOf(parent.BlockData) })
+		evidenceErr := x.ensureHandoffEvidence(ctx, x.blockStore(), control, func() []peer.ID { return x.evidencePeersOf(parent.BlockData) }, x.witnessFetchBudget())
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -1392,19 +1474,13 @@ func (x *ConsensusManager) handoffRecordsForRoundCtx(ctx context.Context, round 
 	// ... except an exact recovery of its committed, unacknowledged primary (#1221), which follows the handoff path below
 	if x.vr != nil && len(control.VR) != 0 {
 		if control.Phase == "endorsed" {
-			// the retained candidate of the committed Freeze tells a recovery from an ordinary primary; it is read once, and an error is the caller's
+			// only an exact recovery takes these steps on such a chain; its retained candidate is read once, and an error is the caller's
 			raw, err := x.committedRecoveryPreimage(control)
 			if err != nil {
 				return nil, fmt.Errorf("%w: the retained candidate of the committed Freeze: %w", ErrHandoffApproval, err)
 			}
 			if raw == nil {
-				if x.vrRecordsForRound != nil {
-					records, err := x.vrRecordsForRound(round, parent, parentQC)
-					if err != nil || len(records) != 0 {
-						return records, err
-					}
-				}
-				// no verified view certificate (a restart, a leader change): H from the authenticated endorsed state (#1381 review)
+				// nothing retained (a restart, a leader change): the Commit from the authenticated endorsed state (#1381 review)
 				return x.authenticatedCommit(round, parent, control)
 			}
 			return x.vrRecoveryCommit(round, parent, control, raw)
@@ -1568,6 +1644,16 @@ func (x *ConsensusManager) readyHandoffAbort(target abdrc.HandoffAbortTarget) (m
 		signatures[signer] = bytes.Clone(signature)
 	}
 	return signatures, true
+}
+
+// frozenParentShown reports whether the chain up to parent, with the certificate for it that the next block carries, shows the commit of the
+// frozen EVM block. A parent that does not hold the frozen block is not judged here: frozenParentLoss names that case.
+func (x *ConsensusManager) frozenParentShown(parent *storage.ExecutedBlock, parentQC *rctypes.QuorumCert, frozen []byte) bool {
+	key, err := x.blockStore().CertifiedEVMShardAt(parent.GetRound(), frozen)
+	if err != nil {
+		return true
+	}
+	return !parent.ShardState.States[key].Reference.Next(parentQC).Inherited
 }
 
 // frozenParentLoss names why a prepared or endorsed handoff can no longer proceed on its frozen parent, or returns "" when it

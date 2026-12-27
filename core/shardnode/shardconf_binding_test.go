@@ -41,6 +41,8 @@ type silentNet struct{ ch chan any }
 func (n silentNet) Send(context.Context, any, ...peer.ID) error { return nil }
 func (n silentNet) ReceivedChannel() <-chan any                 { return n.ch }
 
+func (silentNet) Delivered(any) {}
+
 // confBindingFixture builds two shard configurations for the SAME partition and shard, differing
 // only in a field every certificate commits to, and a genuinely signed certificate under each.
 type confBindingFixture struct {

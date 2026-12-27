@@ -16,13 +16,11 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/leader"
-	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 )
 
-// withoutHistory is a node's own selector, which from a round on answers HistoryUnavailable, as a node does whose committed state does not
-// cover the cutoffs the others' states cover. It stands in for that state: the manager is what these tests judge, not how a node falls behind.
-// Lifted (from = 0), it answers as the real selector again.
+// withoutHistory injects a local lookup failure from a chosen round.
+// Setting from to zero restores the real selector.
 type withoutHistory struct {
 	Leader
 	from atomic.Uint64
@@ -30,7 +28,7 @@ type withoutHistory struct {
 
 func (w *withoutHistory) GetLeaderForRound(round uint64) (peer.ID, error) {
 	if from := w.from.Load(); from != 0 && round >= from {
-		return "", drctypes.ErrHistoryUnavailable
+		return "", errBrokenLeader
 	}
 	return w.Leader.GetLeaderForRound(round)
 }
@@ -94,8 +92,8 @@ func liveRoundsCertify(t *testing.T, c *q4bLive, watch, minority string, until u
 	}
 	rounds := map[uint64]seen{}
 	look := func(r uint64) seen {
-		l, err1 := m.leaderSelector.GetLeaderForRound(r)
-		n, err2 := m.leaderSelector.GetLeaderForRound(r + 1)
+		l, err1 := m.proposalLeader(r, m.blockStore().GetHighQc())
+		n, err2 := m.leaderAfter(r)
 		return seen{l, n, err1 == nil && err2 == nil}
 	}
 	last := c.state(watch).Round
@@ -153,12 +151,11 @@ func requireServing(t *testing.T, c *q4bLive, name string, hash []byte) {
 
 // #886 gate 4, a minority without history: one of four equal members cannot name any leader from a round on, while the others' committed state
 // can. Three phases:
-//  1. it hears nothing from the others (every message to it is dropped), so missing history is all it has: it times its round out at once (B1),
+//  1. it hears nothing from the others (every message to it is dropped), so missing history is all it has: it uses the normal timer,
 //     enters no state recovery, latches no fault and keeps serving (B2); a request it takes is retained, not forwarded (it knows no next leader)
 //     and not dropped. Its timeouts alone weigh no more than f: the others go on committing by QC.
 //  2. it hears them again, still without history: their proposals carry QCs of blocks it never executed, authenticated evidence of missing
-//     certified state, so it may enter real state recovery (the design's "others supply a QC/state-recovery trigger"). It still times every
-//     round out at once, and still forces no TC: the others commit on.
+//     certified state, so it may enter real state recovery (the design's "others supply a QC/state-recovery trigger"). It still forces no TC: the others commit on.
 //  3. its history is back: it names the others' leaders, votes and commits with them, and a request it takes certifies. (The one it retained
 //     in phase 1 is not required to: the shard's T2 repeats meanwhile made that proof stale, and the verifier drops a stale request; a shard
 //     resubmits under its new certificate, as this does.)
@@ -206,7 +203,7 @@ func testMinorityWithoutHistoryFollowsTheQuorum(t *testing.T) {
 	gap.from.Store(c.state(minority).Round)
 	checked := liveRoundsCertify(t, c, watch, minority, from+window)
 	_, err := c.nodes[c.idx(minority)].r.manager.leaderSelector.GetLeaderForRound(c.state(minority).Round)
-	require.ErrorIs(t, err, drctypes.ErrHistoryUnavailable, "premise: the minority has no leader for its round")
+	require.ErrorIs(t, err, errBrokenLeader, "premise: the minority has no leader for its round")
 	require.Positive(t, tally.count(c.id(minority)), "B1: the minority times its round out")
 	t.Logf("phase 1: %d rounds, %d with a live leader and collector all certified, %d commits at %s; the minority timed out %d rounds", c.state(watch).Round-from, checked,
 		len(c.commitsSince(c.idx(watch), mark)), watch, tally.count(c.id(minority)))
@@ -227,7 +224,7 @@ func testMinorityWithoutHistoryFollowsTheQuorum(t *testing.T) {
 	t.Logf("phase 2: %d rounds, %d with a live leader and collector all certified, %d commits at %s; the minority timed out %d more rounds (the others: %d, %d, %d in all); in recovery now: %v",
 		c.state(watch).Round-from, checked, len(c.commitsSince(c.idx(watch), mark)), watch, timeouts, tally.count(c.id(quorum[0])), tally.count(c.id(quorum[1])), tally.count(c.id(quorum[2])),
 		c.nodes[c.idx(minority)].r.manager.recovery.InRecovery())
-	require.GreaterOrEqual(t, timeouts, window/4, "B1: it times out the rounds it now hears of")
+	require.Positive(t, checked, "live rounds were certified while the minority heard the quorum")
 	requireNoFault(t, c, minority)
 
 	// 3: history back
@@ -248,15 +245,8 @@ func testMinorityWithoutHistoryFollowsTheQuorum(t *testing.T) {
 	requireNoFault(t, c, minority)
 }
 
-// #886 gate 4, weighted timeout escalation in a live (3,2,2,2,2) committee, quorum 8 and f = 3, with the B1 timeouts of members without history:
-//   - weight 3 (the heavy member) without history is at most f: the others, weight 8, still commit by QC, and its timeouts do not move them to
-//     the timeout state (it may recover state from their QCs, which is authenticated evidence, not its missing history);
-//   - weight 5 (the heavy member and one light) is more than f: no QC is possible (6 < 8), and their immediate timeouts escalate the others,
-//     which time out at once instead of after T, so the rounds advance by TC at certificate speed with nothing committed.
-//
-// Counting votes instead of weight would get both wrong: one member is at most f by count, and two of five are more. T is 5 s, so a round at
-// certificate speed is far from a round that waits for the timer even on a loaded machine.
-// Two five-root clusters for about four minutes (the second needs the rescue after the window): set BFT_GATE4_WEIGHTED=1.
+// Inject a missing selector at and above the fault threshold. The former
+// leaves quorum. The latter can advance on TCs after normal deadlines only.
 func TestWeightedTimeoutEscalationOfMembersWithoutHistory(t *testing.T) {
 	if os.Getenv("BFT_GATE4_WEIGHTED") == "" {
 		t.Skip("set BFT_GATE4_WEIGHTED=1: two five-root clusters, about four minutes")
@@ -301,7 +291,7 @@ func TestWeightedTimeoutEscalationOfMembersWithoutHistory(t *testing.T) {
 			t.Logf("%s without history: %d rounds in %s (%s a round), %d commits, %d rounds with a live leader and collector checked", tc.without, c.state(watch).Round-from,
 				elapsed.Round(time.Millisecond), elapsed/time.Duration(max(1, c.state(watch).Round-from)), commits, checked)
 			if c.weight(tc.without...) > 3 {
-				require.Less(t, elapsed, window*timeout, "weight over f escalates: the rounds end at certificate speed, not after T each")
+				require.GreaterOrEqual(t, elapsed, (window-2)*timeout, "no early timeouts on a lookup error")
 				require.EqualValues(t, head, c.state(watch).Committed, "and no QC: nothing commits")
 			}
 			if c.weight(tc.without...) <= 3 {

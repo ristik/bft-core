@@ -74,10 +74,20 @@ func initConsensusManager(t *testing.T, rootNet RootNet, opts ...Option) (*Conse
 // initConsensusManagerOver is initConsensusManager with the root's database wrapped by store (nil: the database itself).
 func initConsensusManagerOver(t *testing.T, rootNet RootNet, store func(storage.BoltDB) PersistentStore, opts ...Option) (*ConsensusManager, *testutils.TestNode, []*testutils.TestNode) {
 	rootNode := testutils.NewTestNode(t)
-	shardNodes, shardNodeInfos := testutils.CreateTestNodes(t, 3)
-	trustBase := trustbase.NewTrustBaseFromSigners(t, map[string]abcrypto.Signer{
+	cm, shardNodes := initConsensusManagerFor(t, rootNode, nil, rootNet, store, opts...)
+	return cm, rootNode, shardNodes
+}
+
+// initConsensusManagerFor is initConsensusManagerOver for a given root node, in a committee that also has the other roots.
+func initConsensusManagerFor(t *testing.T, rootNode *testutils.TestNode, others []*testutils.TestNode, rootNet RootNet, store func(storage.BoltDB) PersistentStore, opts ...Option) (*ConsensusManager, []*testutils.TestNode) {
+	rootSigners := map[string]abcrypto.Signer{
 		rootNode.PeerConf.ID.String(): rootNode.Signer,
-	})
+	}
+	for _, n := range others {
+		rootSigners[n.PeerConf.ID.String()] = n.Signer
+	}
+	shardNodes, shardNodeInfos := testutils.CreateTestNodes(t, 3)
+	trustBase := trustbase.NewTrustBaseFromSigners(t, rootSigners)
 	observe := testobservability.Default(t)
 
 	shardConf := &types.PartitionDescriptionRecord{
@@ -94,9 +104,6 @@ func initConsensusManagerOver(t *testing.T, rootNet RootNet, store func(storage.
 		EpochStart:      1,
 	}
 
-	rootSigners := map[string]abcrypto.Signer{
-		rootNode.PeerConf.ID.String(): rootNode.Signer,
-	}
 	rootDB, orchestration := createStorage(t, shardConf, rootSigners, observe)
 	rcDB := rootDB
 	if store != nil {
@@ -119,7 +126,7 @@ func initConsensusManagerOver(t *testing.T, rootNet RootNet, store func(storage.
 	)
 	require.NoError(t, err)
 
-	return cm, rootNode, shardNodes
+	return cm, shardNodes
 }
 
 func TestRecoveryProfile2ManagerRequiresHistoryAndRoutesVerification(t *testing.T) {
@@ -328,7 +335,7 @@ func TestIRChangeRequestFromRootValidator_RootTimeout(t *testing.T) {
 	// advance round with timeout
 	mockNet.WaitReceive(t, lastProposalMsg)
 	lastVoteMsg = testutils.MockAwaitMessage[*abdrc.VoteMsg](t, mockNet, network.ProtocolRootVote)
-	// Avoid waiting for the default LocalTimeout (10s), and
+	// Avoid waiting for the default LocalTimeout, and
 	// simulate local timeout by calling the method -> race/hack accessing from different go routines not safe
 	cm.onLocalTimeout(ctx)
 	lastTimeoutMsg := testutils.MockAwaitMessage[*abdrc.TimeoutMsg](t, mockNet, network.ProtocolRootTimeout)
@@ -348,7 +355,7 @@ func TestIRChangeRequestFromRootValidator_RootTimeout(t *testing.T) {
 	// no changes in round 5, but...
 	require.True(t, lastProposalMsg.Block.Payload.IsEmpty())
 	// changes from round 3 are still in progress (uncommitted), since nothing gets committed with a timeout cert
-	require.Equal(t, irChReqMsg.IrChangeReq.Requests[0].InputRecord, cm.blockStore().IsChangeInProgress(cm.blockStore().GetHighQc().GetRound(), partitionID, shardID))
+	require.Equal(t, irChReqMsg.IrChangeReq.Requests[0].InputRecord, pendingChange(t, cm.blockStore(), cm.blockStore().GetHighQc(), partitionID, shardID))
 
 	// advance round
 	mockNet.WaitReceive(t, lastProposalMsg)
@@ -396,7 +403,7 @@ func TestIRChangeRequestFromRootValidator_RootTimeout(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.Equal(t, partitionID, result.UnicityTreeCertificate.Partition)
-	require.Nil(t, cm.blockStore().IsChangeInProgress(cm.blockStore().GetHighQc().GetRound(), partitionID, shardID))
+	require.Nil(t, pendingChange(t, cm.blockStore(), cm.blockStore().GetHighQc(), partitionID, shardID))
 
 	// verify certificates have been updated when recovery query is sent
 	mockNet.WaitReceive(t, getStateMsg)
@@ -761,20 +768,6 @@ func Test_ConsensusManager_onVoteMsg(t *testing.T) {
 		require.EqualError(t, err, `have received vote weight 1 but no proposal, entering recovery`)
 		require.Equal(t, vote, cms[0].voteBuffer[vote.Author], "expected vote to be buffered")
 	})
-	/* todo - need a way to mock storage
-	t.Run("not the leader of the (next) round", func(t *testing.T) {
-		const votedRound = 10
-		cms, _, _ := createConsensusManagers(t, 2, []*genesis.PartitionRecord{partitionRecord})
-		cms[0].leaderSelector = constLeader{leader: cms[1].id, nodes: cms[1].leaderSelector.GetNodes()} // make sure this CM won't be the leader
-		cms[0].pacemaker.Reset(context.Background(), votedRound-1, nil, nil)
-		defer cms[0].pacemaker.Stop()
-
-		vote := makeVoteMsg(t, cms, votedRound)
-		err := cms[0].onVoteMsg(context.Background(), vote)
-		require.EqualError(t, err, fmt.Sprintf("validator is not the leader for round %d", votedRound+1))
-		require.Empty(t, cms[0].voteBuffer)
-	})
-	*/
 }
 
 func Test_ConsensusManager_handleRootNetMsg(t *testing.T) {
@@ -1421,6 +1414,17 @@ func Test_ConsensusManager_IsShardValidator(t *testing.T) {
 	for _, n := range shardNodes {
 		require.True(t, cm.IsShardValidator(partitionID, shardID, n.PeerConf.ID.String()), "a member of the installed configuration")
 	}
+	all, err := cm.ShardValidators()
+	require.NoError(t, err)
+	require.Len(t, all, len(shardNodes))
+	for _, n := range shardNodes {
+		require.Contains(t, all, n.PeerConf.ID.String())
+	}
+	cm.q3StagedEVM.Store(&stagedEVMMembers{epoch: cm.trustBase.Load().Epoch + 1, ids: map[string]struct{}{"next": {}}})
+	all, err = cm.ShardValidators()
+	require.NoError(t, err)
+	require.Contains(t, all, "next", "of the staged assignment")
+	require.Len(t, all, len(shardNodes)+1)
 	require.False(t, cm.IsShardValidator(partitionID, shardID, rootNode.PeerConf.ID.String()), "a root is not a member of the shard")
 	require.False(t, cm.IsShardValidator(partitionID, shardID, testutils.NewTestNode(t).PeerConf.ID.String()), "a stranger")
 	require.False(t, cm.IsShardValidator(partitionID+1, shardID, shardNodes[0].PeerConf.ID.String()), "an unknown shard has no members")
@@ -1469,15 +1473,8 @@ func TestIsShardValidatorFollowsAWeightedAssignmentsInstall(t *testing.T) {
 	require.NoError(t, err)
 	weighted := executed.ShardState.States[key]
 	require.Nil(t, weighted.RequestContext(), "a weighted configuration has no unit request context")
-	committed, err := r.manager.ShardInfo(q3fixture.PartitionID, types.ShardID{})
-	require.NoError(t, err)
-	var root *storage.ExecutedBlock // the committed root: the block whose state the manager's ShardInfo is
-	for round := uint64(0); round <= anchor.Slot && root == nil; round++ {
-		if b, err := r.manager.blockStore().Block(round); err == nil && b.ShardState.States[key] == committed {
-			root = b
-		}
-	}
-	require.NotNil(t, root, "the committed root block")
+	require.Equal(t, anchor.Slot, r.manager.blockStore().CommittedRound())
+	root := parent // the committed root: the manager's ShardInfo is derived from its state
 	root.ShardState.States[key] = weighted
 
 	for id := range now {
@@ -1520,16 +1517,14 @@ func Test_ConsensusManager_tcForCertifiedBlock(t *testing.T) {
 
 	// B3 is still in the tree, ie the shard has change in progress and peers can recover to the round
 	require.EqualValues(t, 3, bs.GetHighQc().GetRound())
-	require.NotNil(t, bs.IsChangeInProgress(3, partitionID, shardID))
+	require.NotNil(t, pendingChange(t, bs, qc3, partitionID, shardID))
 	state, err := bs.GetState()
 	require.NoError(t, err)
 	require.NoError(t, state.CanRecoverToRound(3))
 
 	// as leader the node does not propose the change again and the proposal is accepted
 	require.NoError(t, cm.irReqBuffer.Add(4, req, cm.irReqVerifier))
-	payload := cm.irReqBuffer.GeneratePayload(5, nil, func(partition types.PartitionID, shard types.ShardID) *types.InputRecord {
-		return bs.IsChangeInProgress(3, partition, shard)
-	})
+	payload := payloadOn(t, cm, 5, qc3)
 	require.Empty(t, payload.Requests)
 	_, err = bs.Add(&drctypes.BlockData{Round: 5, Payload: payload, Qc: qc3}, cm.irReqVerifier)
 	require.NoError(t, err)
@@ -1549,11 +1544,6 @@ func Test_ConsensusManager_changeInTimeoutBlock(t *testing.T) {
 		CertReason: drctypes.Quorum,
 		Requests:   buildBlockCertificationRequest(t, shardNodes[0:2], bs.ShardInfo(partitionID, shardID).LastCR),
 	}
-	inProgress := func(branch uint64) InProgressFn {
-		return func(partition types.PartitionID, shard types.ShardID) *types.InputRecord {
-			return bs.IsChangeInProgress(branch, partition, shard)
-		}
-	}
 	// B1 (root) --> B2 --> B3, B3 changes the shard and the round gets TC
 	rh2, err := bs.Add(&drctypes.BlockData{Round: 2, Payload: &drctypes.Payload{}, Qc: bs.GetHighQc()}, cm.irReqVerifier)
 	require.NoError(t, err)
@@ -1566,23 +1556,25 @@ func Test_ConsensusManager_changeInTimeoutBlock(t *testing.T) {
 	require.EqualValues(t, 2, bs.GetHighQc().GetRound())
 
 	// the shard has not timed out yet but the change in B3 is not the reason
-	tmo, err := cm.t2Timeouts.GetT2Timeouts(4, 2)
+	parents, err := bs.RequestParents(2, qc2)
+	require.NoError(t, err)
+	tmo, err := cm.t2Timeouts.GetT2Timeouts(4, parents)
 	require.NoError(t, err)
 	require.Empty(t, tmo)
-	require.Nil(t, bs.IsChangeInProgress(2, partitionID, shardID))
+	require.Nil(t, pendingChange(t, bs, qc2, partitionID, shardID))
 
 	// leader of the round 4 extends B2 and can propose the change again
 	require.NoError(t, cm.irReqBuffer.Add(4, req, cm.irReqVerifier))
-	payload := cm.irReqBuffer.GeneratePayload(4, nil, inProgress(2))
+	payload := payloadOn(t, cm, 4, qc2)
 	require.Equal(t, []*drctypes.IRChangeReq{req}, payload.Requests)
 	// block which extends B3 (ie leader has QC for the round 3) can't contain the change...
 	qc3 := testQC(3, 2, rh3)
 	_, err = bs.Add(&drctypes.BlockData{Round: 4, Payload: payload, Qc: qc3}, cm.irReqVerifier)
-	require.ErrorIs(t, err, ErrDuplicateChangeReq)
+	require.ErrorIs(t, err, storage.ErrPendingChange)
 	// ...but the one which extends B2 can
 	rh4, err := bs.Add(&drctypes.BlockData{Round: 4, Payload: payload, Qc: qc2}, cm.irReqVerifier)
 	require.NoError(t, err)
-	require.NotNil(t, bs.IsChangeInProgress(4, partitionID, shardID))
+	require.NotNil(t, changeOnBranch(bs, 4, partitionID, shardID))
 
 	// a peer can recover from the state with both branches (what onStateResponse does with the state message)
 	state, err := bs.GetState()
@@ -1611,7 +1603,7 @@ func Test_ConsensusManager_changeInTimeoutBlock(t *testing.T) {
 		require.NoError(t, err, "adding block of the round %d", block.GetRound())
 	}
 	for _, round := range []uint64{3, 4} {
-		require.NotNil(t, peerStore.IsChangeInProgress(round, partitionID, shardID))
+		require.NotNil(t, changeOnBranch(peerStore, round, partitionID, shardID))
 	}
 
 	// B2 --> B3
@@ -1621,7 +1613,7 @@ func Test_ConsensusManager_changeInTimeoutBlock(t *testing.T) {
 	require.NoError(t, err)
 	// late copy of the request is buffered but not proposed again in this branch
 	require.NoError(t, cm.irReqBuffer.Add(5, req, cm.irReqVerifier))
-	payload = cm.irReqBuffer.GeneratePayload(5, nil, inProgress(4))
+	payload = payloadOn(t, cm, 5, qc4)
 	require.Empty(t, payload.Requests)
 	rh5, err := bs.Add(&drctypes.BlockData{Round: 5, Payload: payload, Qc: qc4}, cm.irReqVerifier)
 	require.NoError(t, err)
@@ -1682,9 +1674,7 @@ func Test_ConsensusManager_changeInCertifiedBlockOfOtherBranch(t *testing.T) {
 	require.NoError(t, err)
 
 	// leader of the round 6 proposes the buffered request on QC(5) and the block is accepted
-	payload := cm.irReqBuffer.GeneratePayload(6, nil, func(p types.PartitionID, s types.ShardID) *types.InputRecord {
-		return bs.IsChangeInProgress(bs.GetHighQc().GetRound(), p, s)
-	})
+	payload := payloadOn(t, cm, 6, bs.GetHighQc())
 	require.Equal(t, []*drctypes.IRChangeReq{req}, payload.Requests)
 	_, err = bs.Add(&drctypes.BlockData{Round: 6, Payload: payload, Qc: qc5}, cm.irReqVerifier)
 	require.NoError(t, err)
@@ -1707,9 +1697,10 @@ would be rejected by all the validators and the round would time out.
 func Test_ConsensusManager_staleRequestAfterCommit(t *testing.T) {
 	mockNet := testnetwork.NewRootMockNetwork()
 	cm, rootNode, shardNodes := initConsensusManager(t, mockNet)
-	ctx, ctxCancel := context.WithCancel(context.Background())
-	defer ctxCancel()
-	go func() { require.ErrorIs(t, cm.Run(ctx), context.Canceled) }()
+	ctx := t.Context()
+	done := make(chan error, 1)
+	go func() { done <- cm.Run(ctx) }()
+	t.Cleanup(func() { require.ErrorIs(t, <-done, context.Canceled) })
 
 	si, err := cm.ShardInfo(partitionID, shardID)
 	require.NoError(t, err)
@@ -1821,9 +1812,7 @@ func Test_ConsensusManager_staleRequestInBuffer(t *testing.T) {
 			nextReq := &drctypes.IRChangeReq{Partition: partitionID, Shard: shardID, CertReason: drctypes.Quorum, Requests: bcrs}
 			require.NoError(t, cm.irReqBuffer.Add(4, nextReq, cm.irReqVerifier))
 
-			payload := cm.irReqBuffer.GeneratePayload(4, nil, func(p types.PartitionID, s types.ShardID) *types.InputRecord {
-				return bs.IsChangeInProgress(bs.GetHighQc().GetRound(), p, s)
-			})
+			payload := payloadOn(t, cm, 4, bs.GetHighQc())
 			require.Equal(t, []*drctypes.IRChangeReq{nextReq}, payload.Requests)
 			_, err = bs.Add(&drctypes.BlockData{Round: 4, Payload: payload, Qc: qc3}, cm.irReqVerifier)
 			require.NoError(t, err)
@@ -1844,6 +1833,11 @@ otherwise the high QC of the node stays behind.
 */
 // returns stopped CM with the tree above, its state, QC(4), the id of the node and its network
 func recoveryTreeSetup(t *testing.T) (*ConsensusManager, *abdrc.StateMsg, *drctypes.QuorumCert, string, *testnetwork.MockNet) {
+	return recoveryTree(t, true)
+}
+
+// recoveryTree is the tree of recoveryTreeSetup; without certified it ends with the vote for B4: there is no QC(4) and the node is in round 4.
+func recoveryTree(t *testing.T, certified bool) (*ConsensusManager, *abdrc.StateMsg, *drctypes.QuorumCert, string, *testnetwork.MockNet) {
 	mockNet := testnetwork.NewRootMockNetwork()
 	cm, rootNode, _ := initConsensusManager(t, mockNet)
 	ctx, ctxCancel := context.WithCancel(context.Background())
@@ -1867,6 +1861,14 @@ func recoveryTreeSetup(t *testing.T) (*ConsensusManager, *abdrc.StateMsg, *drcty
 	require.EqualValues(t, 2, prop.Block.Qc.GetRound())
 	mockNet.WaitReceive(t, prop)
 	vote = testutils.MockAwaitMessage[*abdrc.VoteMsg](t, mockNet, network.ProtocolRootVote)
+	if !certified {
+		ctxCancel()
+		<-done
+		require.EqualValues(t, 2, cm.blockStore().GetHighQc().GetRound())
+		state, err := cm.blockStore().GetState()
+		require.NoError(t, err)
+		return cm, state, nil, rootNode.PeerConf.ID.String(), mockNet
+	}
 	mockNet.WaitReceive(t, vote)
 	// QC(4), proposal 5 is not delivered so B4 has no child
 	prop = testutils.MockAwaitMessage[*abdrc.ProposalMsg](t, mockNet, network.ProtocolRootProposal)
@@ -1940,6 +1942,38 @@ func Test_ConsensusManager_recoveryRestoresHighQc(t *testing.T) {
 	})
 }
 
+// pendingChange is the shard's last record when a block that extends the block of qc, and carries qc, sees its change as not certified yet.
+func pendingChange(t *testing.T, bs *storage.BlockStore, qc *drctypes.QuorumCert, partition types.PartitionID, shard types.ShardID) *types.InputRecord {
+	t.Helper()
+	parents, err := bs.RequestParents(qc.GetRound(), qc)
+	require.NoError(t, err)
+	if si, _ := parents.Shard(partition, shard); si != nil && si.Reference.Inherited {
+		return si.IR
+	}
+	return nil
+}
+
+// changeOnBranch is the shard's last record when the branch ending with the block of round changed it and does not show the change certified.
+func changeOnBranch(bs *storage.BlockStore, round uint64, partition types.PartitionID, shard types.ShardID) *types.InputRecord {
+	block, err := bs.Block(round)
+	if err != nil {
+		return nil
+	}
+	si := block.ShardState.States[types.PartitionShardID{PartitionID: partition, ShardID: shard.Key()}]
+	if si == nil || !si.Reference.Own && !si.Reference.Inherited {
+		return nil
+	}
+	return si.IR
+}
+
+// payloadOn is the payload the leader of round proposes on the block of qc from its buffered requests.
+func payloadOn(t *testing.T, cm *ConsensusManager, round uint64, qc *drctypes.QuorumCert) *drctypes.Payload {
+	t.Helper()
+	parents, err := cm.blockStore().RequestParents(qc.GetRound(), qc)
+	require.NoError(t, err)
+	return cm.irReqBuffer.GeneratePayload(nil, func(r *drctypes.IRChangeReq) error { return cm.requestStillValid(round, parents, r) })
+}
+
 func testQC(round, parent uint64, rootHash []byte) *drctypes.QuorumCert {
 	return &drctypes.QuorumCert{
 		VoteInfo:         &drctypes.RoundInfo{RoundNumber: round, ParentRoundNumber: parent, CurrentRootHash: rootHash},
@@ -1955,16 +1989,17 @@ state is left as it was.
 func Test_ConsensusManager_recoveryTipMustBeTheProposedBlock(t *testing.T) {
 	// recovers from the state of the setup (tip: block of round 4) triggered by the proposal of the block of round 4
 	recoverWith := func(t *testing.T, votedRound uint64, withTC bool, change func(state *abdrc.StateMsg, tip *drctypes.BlockData)) (*ConsensusManager, error, []testnetwork.PeerMessage, *drctypes.BlockData) {
-		cm, state, _, _, mockNet := recoveryTreeSetup(t)
-		require.NotEmpty(t, state.Pending)
-		tip := state.Pending[len(state.Pending)-1]
-		require.EqualValues(t, 4, tip.Round)
-		// the honest proposal is the block as it is before any change
-		raw, err := types.Cbor.Marshal(tip)
+		// the node has no certificate for round 4: with one it is past that round, and the proposal is stale
+		cm, held, _, _, mockNet := recoveryTree(t, false)
+		require.NotEmpty(t, held.Pending)
+		honest := held.Pending[len(held.Pending)-1]
+		require.EqualValues(t, 4, honest.Round)
+		// the reply comes over the network: a change to it does not reach the node's own blocks, nor the honest proposal
+		raw, err := types.Cbor.Marshal(held)
 		require.NoError(t, err)
-		honest := &drctypes.BlockData{}
-		require.NoError(t, types.Cbor.Unmarshal(raw, honest))
-		change(state, tip)
+		state := &abdrc.StateMsg{}
+		require.NoError(t, types.Cbor.Unmarshal(raw, state))
+		change(state, state.Pending[len(state.Pending)-1])
 		tc, err := cm.blockStore().GetLastTC()
 		require.NoError(t, err)
 
@@ -1981,6 +2016,7 @@ func Test_ConsensusManager_recoveryTipMustBeTheProposedBlock(t *testing.T) {
 		}()
 		// the durable vote state is monotonic: the node is set to the state it had before the vote of the setup
 		cm.safety.storage = &votedRoundStorage{SafetyStorage: cm.safety.storage, round: votedRound}
+		cm.pacemaker.Reset(ctx, cm.blockStore().GetHighQc().GetRound(), nil, nil) // it has not seen TC(3) either
 		mockNet.ResetSentMessages(network.ProtocolRootVote)
 		// round 4 extends QC(2), the proposal carries TC(3)
 		prop := &abdrc.ProposalMsg{Block: honest}

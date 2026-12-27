@@ -8,7 +8,6 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -88,31 +87,6 @@ func TestFrontierProxyKeepsTheHandoffStoreCapabilities(t *testing.T) {
 	require.True(t, ok)
 }
 
-// Every handoff retention method of the real store is forwarded by the proxy: a method added to the store and not to the proxy is
-// invisible to the asserting callers, which then behave as on a store without it.
-func TestFrontierProxyForwardsEveryHandoffMethodOfTheStore(t *testing.T) {
-	real, proxy := reflect.TypeOf(storage.BoltDB{}), reflect.TypeOf(&frontierPersistentStore{})
-	for i := 0; i < real.NumMethod(); i++ {
-		name := real.Method(i).Name
-		if !strings.Contains(name, "Handoff") && !strings.Contains(name, "NetworkProfile") && !forwardedByAssertion(name) {
-			continue
-		}
-		_, ok := proxy.MethodByName(name)
-		require.Truef(t, ok, "frontierPersistentStore does not forward %s", name)
-	}
-}
-
-// forwardedByAssertion names the methods the consensus code reaches through an interface assertion on the store (`x.(interface{ M(...) })`):
-// the observation queue, the replay export the archive and the suffix backfill read, and the atomic staging of a reconstruction.
-func forwardedByAssertion(name string) bool {
-	switch name {
-	case "PendingObservations", "AckObservation", "ObservationHistory", "StageSuffixReplay", "SuffixReplay", "ObservationCursor",
-		"PeekSigningState", "PeekSigningSummary":
-		return true
-	}
-	return false
-}
-
 // The retained signing state is read through an assertion on the store: without the forwarding the start's gate took a healthy root for one whose
 // state cannot be read and held it for ever (found by the revision-4 profile gate: no readiness within 30 s).
 func TestFrontierProxyForwardsTheRetainedSigningState(t *testing.T) {
@@ -154,18 +128,56 @@ func TestFrontierProxyForwardsTheRetainedSigningState(t *testing.T) {
 	require.ErrorIs(t, err, storage.ErrCorruptDecision, "the frontier adapter must forward the startup audit")
 }
 
-// A forwarder is only a forwarder if its signature is the one it forwards. An assertion of the shape `x.(interface{ M(epoch, round) })` fails
-// silently on a store wrapped by this proxy when the proxy's M takes the arguments the real store took two commits ago: the capability then
-// looks absent at runtime, and every caller reports it as unavailability (the suffix backfill as ErrNoAtomicObservationCommit, the export as
-// "the store retains no observation history"). Comparing the signatures catches the drift at test time instead (review #1591b P2-3).
-func TestFrontierProxySignaturesMatchTheStoreItForwards(t *testing.T) {
-	real, proxy := reflect.TypeOf(storage.BoltDB{}), reflect.TypeOf(&frontierPersistentStore{})
+// Compare the entire concrete method set, including pointer receivers. The
+// root owns the raw database for startup, offline custody, import, monitoring
+// and close. Only the individually audited operations below are confined to
+// that owner. Every new exported method must be forwarded or accounted for.
+func TestFrontierProxyForwardsStoreCapabilities(t *testing.T) {
+	ownerOnly := map[string]string{
+		"BackfillCutCertificates":   "root evidence observer uses raw store",
+		"CutCertificateEvents":      "root evidence observer uses raw store",
+		"CutCertificateSource":      "root evidence observer uses raw store",
+		"VisitCutCertificates":      "root evidence observer uses raw store",
+		"BindSigningFaults":         "signing fault log uses raw store",
+		"BindSigningRule":           "checked before wrapping",
+		"CheckReplayFormat":         "checked before wrapping",
+		"CheckpointFollowerEntry":   "checked before wrapping",
+		"SignerTransferred":         "checked before wrapping",
+		"SigningFaultBinding":       "signing fault log uses raw store",
+		"SigningStoreID":            "custody and monitoring use raw store",
+		"FenceSignerTransfer":       "offline signer custody",
+		"RecordSignerPackage":       "offline signer custody",
+		"SignerPackage":             "offline signer custody",
+		"ScrubSigningDecisions":     "offline signing maintenance",
+		"MarkCheckpointFollower":    "offline checkpoint import",
+		"MarkCheckpointImport":      "offline checkpoint import",
+		"FinishCheckpointImport":    "offline checkpoint import",
+		"StageObservations":         "offline checkpoint import; live staging uses StageSuffixReplay",
+		"CutPage":                   "offline cut inspection",
+		"CutPageContext":            "offline cut inspection",
+		"ReadCommittedRoot":         "offline progress command",
+		"Close":                     "raw store owner closes database",
+		"Decision":                  "diagnostic convenience method; consensus uses SignedDecision",
+		"LastWriteTx":               "diagnostic transaction ID",
+		"RecordCheckpointReplayGap": "live replay records gaps atomically with the commit",
+	}
+	real, proxy := reflect.TypeOf((*storage.BoltDB)(nil)), reflect.TypeOf((*frontierPersistentStore)(nil))
+	value := reflect.TypeOf(storage.BoltDB{}) // startup passes the store by value
 	for i := 0; i < real.NumMethod(); i++ {
-		m, ok := proxy.MethodByName(real.Method(i).Name)
-		if !ok {
+		method := real.Method(i)
+		if reason, ok := ownerOnly[method.Name]; ok {
+			t.Logf("%s: %s", method.Name, reason)
+			delete(ownerOnly, method.Name)
 			continue
 		}
-		mine := real.Method(i).Type
+		_, ok := value.MethodByName(method.Name)
+		require.Truef(t, ok, "storage.BoltDB value does not implement live method %s", method.Name)
+		m, ok := proxy.MethodByName(method.Name)
+		if !ok {
+			t.Errorf("frontierPersistentStore does not forward %s", method.Name)
+			continue
+		}
+		mine := method.Type
 		require.Equalf(t, mine.IsVariadic(), m.Type.IsVariadic(), "frontierPersistentStore.%s variadic", m.Name)
 		require.Equalf(t, mine.NumIn(), m.Type.NumIn(), "frontierPersistentStore.%s argument count", m.Name)
 		for a := 1; a < mine.NumIn(); a++ {
@@ -176,6 +188,7 @@ func TestFrontierProxySignaturesMatchTheStoreItForwards(t *testing.T) {
 			require.Equalf(t, mine.Out(r), m.Type.Out(r), "frontierPersistentStore.%s result %d", m.Name, r)
 		}
 	}
+	require.Empty(t, ownerOnly, "remove obsolete exclusions")
 }
 
 // A store without the capability behaves as the asserting callers behave when their assertion fails.
@@ -362,4 +375,61 @@ func TestFrontierProxyServesTheRetainedObservationHistory(t *testing.T) {
 	exported, err := history.ObservationHistory(1, 1, 1, 1, 8)
 	require.NoError(t, err)
 	require.Equal(t, []storage.ObservationInput{in}, exported, "the proxy serves what the store retained")
+}
+
+// In addition to comparing signatures, exercise replay state through the same
+// value-form BoltDB used in root startup. Pointer-only read/write methods used
+// to disappear even before wrapping.
+func TestFrontierProxyPreservesReplayState(t *testing.T) {
+	db, err := storage.NewBoltStorage(filepath.Join(t.TempDir(), "replay.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	proxy := &frontierPersistentStore{PersistentStore: db, sampler: &frontierSampler{}, reader: db}
+
+	// A commit that jumps from round 41 to 60 records the gap and keeps the observation at its top.
+	block := func(round uint64) *storage.ExecutedBlock {
+		qc := &drctypes.QuorumCert{VoteInfo: &drctypes.RoundInfo{Epoch: 1, RoundNumber: round - 1, ParentRoundNumber: round - 2},
+			LedgerCommitInfo: &types.UnicitySeal{Version: 1}}
+		return &storage.ExecutedBlock{BlockData: &drctypes.BlockData{Epoch: 1, Round: round, Qc: qc}, CommitQc: qc,
+			ShardState: storage.ShardStates{States: map[types.PartitionShardID]*storage.ShardInfo{}}, HashAlgo: crypto.SHA256}
+	}
+	head := storage.ObservationInput{RootEpoch: 1, RootRound: 60, ParentRound: 59, RootUCTime: 1000,
+		BlockHash: [32]byte{3}, StateRoot: [32]byte{4}, ShardRound: 5}
+	require.NoError(t, db.WriteBlock(block(41), true))
+	require.NoError(t, proxy.CommitBlockReplay(block(60), 41, []storage.ObservationInput{head}))
+	gap, err := db.ReadCheckpointReplayGap()
+	require.NoError(t, err)
+	require.NotNil(t, gap)
+	require.EqualValues(t, 41, gap.Below)
+	require.EqualValues(t, 60, gap.Round)
+	got, err := proxy.ReadCheckpointReplayGap()
+	require.NoError(t, err)
+	require.Equal(t, gap, got)
+	gotHead, err := proxy.ReadReplayGapHead()
+	require.NoError(t, err)
+	require.Equal(t, &head, gotHead)
+
+	tail := storage.UnverifiedReplay{FromEpoch: 1, FromRound: 61, ToEpoch: 1, ToRound: 62}
+	require.NoError(t, proxy.MarkFrozenTail(tail))
+	tails, err := proxy.FrozenTails()
+	require.NoError(t, err)
+	require.Equal(t, []storage.UnverifiedReplay{tail}, tails)
+	require.False(t, proxy.ReplayLegacy())
+	require.NoError(t, proxy.MarkUnverifiedReplay(tail))
+	withheld, ok, err := proxy.UnverifiedReplay()
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, tail, withheld)
+
+	in := []storage.ObservationInput{{RootEpoch: 1, RootRound: 42, ParentRound: 41, RootUCTime: 1001,
+		BlockHash: [32]byte{1}, StateRoot: [32]byte{2}, ShardRound: 4}}
+	_, err = proxy.StageSuffixReplay(1, 41, 1, 42, in)
+	require.NoError(t, err)
+	run, err := db.SuffixReplay()
+	require.NoError(t, err)
+	require.NotNil(t, run)
+	require.NoError(t, proxy.DiscardSuffixRun(false))
+	run, err = db.SuffixReplay()
+	require.NoError(t, err)
+	require.Nil(t, run)
 }

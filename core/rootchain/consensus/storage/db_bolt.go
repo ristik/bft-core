@@ -294,18 +294,24 @@ func (db BoltDB) HandoffBundle(epoch uint64) ([]byte, error) {
 Implementation of persistent storage for the BlockTree and SafetyModule using bbolt database.
 */
 type BoltDB struct {
-	db           *bbolt.DB
-	signing      *bbolt.DB
-	boundary     *bbolt.DB
-	chainSession bool
-	batchSigning bool
-	replica      *replicaLifecycle
+	// Set on a private value copy for one recovery root transaction.
+	recoveryBranch []*ExecutedBlock
+	db             *bbolt.DB
+	signing        *bbolt.DB
+	boundary       *bbolt.DB
+	chainSession   bool
+	batchSigning   bool
+	replica        *replicaLifecycle
 	// boundaryPrepared lets crash tests stop at the durable transaction's commit.
 	boundaryPrepared func(*bbolt.Tx)
 	// historyReclaimed lets crash tests interrupt before the replica commit.
 	historyReclaimed func(*bbolt.Tx)
 	// lastTC remembers the round of the stored TC for the bytes it was decoded from (LastTCRound); copies of the store share it
 	lastTC *lastTCMemo
+	// voteBlocks are the blocks the next recorded vote keeps; copies of the store share them
+	voteBlocks *stagedVoteBlocks
+	// roundTC is the timeout certificate the next recorded signature keeps; copies of the store share it
+	roundTC *stagedRoundTC
 }
 
 // lastTCMemo is the round of the TC whose stored encoding is raw. It is a cache of a pure function of raw, so it can never be stale: a
@@ -359,7 +365,7 @@ func newBoltStorage(file string, retainedSigningID []byte, opts ...BoltOption) (
 		}
 	}
 
-	db.lastTC = &lastTCMemo{}
+	db.lastTC, db.voteBlocks, db.roundTC = &lastTCMemo{}, newStagedVoteBlocks(), &stagedRoundTC{}
 	db.db, err = bbolt.Open(file, 0600, options)
 	if err != nil {
 		return db, fmt.Errorf("open database: %w", err)
@@ -540,7 +546,7 @@ func (db BoltDB) WriteBlock(block *ExecutedBlock, root bool) error {
 			return write(tx)
 		})
 	}
-	return db.writeReplicaBlock(binary.BigEndian.AppendUint64(nil, block.GetRound()), write)
+	return db.writeReplicaBlock(block, write)
 }
 
 // WriteRootReplay writes the root and the replay position in one transaction: a crash leaves either both or neither, so a restart can never
@@ -554,17 +560,17 @@ func (db BoltDB) WriteRootReplay(block *ExecutedBlock, below uint64) error {
 		if err := retainQualityPairs(meta, block); err != nil {
 			return err
 		}
-		return writeRootReplayTx(tx, block, data, below)
+		return writeRootReplayTx(tx, meta, block, data, below)
 	})
 }
 
-func writeRootReplayTx(tx *bbolt.Tx, block *ExecutedBlock, data []byte, below uint64) error {
+func writeRootReplayTx(tx *bbolt.Tx, meta metadataBucket, block *ExecutedBlock, data []byte, below uint64) error {
 	// Read the previous epoch before writeBlockTx prunes the head at below.
 	belowEpoch := rootBlockEpochTx(tx, below)
 	if err := writeBlockTx(tx, block, data, true); err != nil {
 		return err
 	}
-	return mergeReplayGapTx(tx, belowEpoch, below, block.GetRound())
+	return mergeReplayGapTx(tx, meta, belowEpoch, below, block.GetRound())
 }
 
 // writeBlockTx is WriteBlock inside an open transaction, with the block already serialized.
@@ -573,6 +579,17 @@ func writeBlockTx(tx *bbolt.Tx, block *ExecutedBlock, data []byte, root bool) er
 	b := tx.Bucket(bucketBlocks)
 	if b == nil {
 		return errNoBlocksBucket
+	}
+	if len(block.witnesses) != 0 {
+		var meta metadataBucket = tx.Bucket(bucketMetadata)
+		if changes := tx.Bucket(bucketBoundaryChanges); changes != nil {
+			meta = trackedMetadata{Bucket: tx.Bucket(bucketMetadata), changes: changes}
+		}
+		for hash, raw := range block.witnesses {
+			if err := putWitness(meta, hash, raw); err != nil {
+				return err
+			}
+		}
 	}
 	if err := b.Put(key, data); err != nil {
 		return fmt.Errorf("storing block: %w", err)
@@ -902,6 +919,9 @@ func (db BoltDB) SetHighestVotedRound(round uint64) error {
 		if err != nil {
 			return err
 		}
+		if err := db.keepRoundTC(b, round, hVR); err != nil {
+			return err
+		}
 		return writeUint64(b, keyHighestVoted, max(round, hVR))
 	})
 }
@@ -912,7 +932,7 @@ func (db BoltDB) GetHighestQcRound() (uint64, error) {
 }
 
 func (db BoltDB) SetHighestQcRound(qcRound, votedRound uint64) error {
-	return db.updateSigning(func(tx *bbolt.Tx) error {
+	err := db.updateSigning(func(tx *bbolt.Tx) error {
 		b := tx.Bucket(bucketSafety)
 		if b == nil {
 			return errNoSafetyBucket
@@ -925,6 +945,12 @@ func (db BoltDB) SetHighestQcRound(qcRound, votedRound uint64) error {
 		if err != nil {
 			return err
 		}
+		if err := db.keepVoteBlocks(tx, votedRound); err != nil {
+			return err
+		}
+		if err := db.keepRoundTC(b, votedRound, hVR); err != nil {
+			return err
+		}
 		/* should we return error when attempting to set earlier round? ie
 		if hQC < qcRound {
 			return fmt.Errorf("attempt to reset QC round back - stored %d, proposed new %d", hQC, qcRound)
@@ -935,6 +961,10 @@ func (db BoltDB) SetHighestQcRound(qcRound, votedRound uint64) error {
 		}
 		return writeUint64(b, keyHighestVoted, max(votedRound, hVR))
 	})
+	if err == nil {
+		db.voteBlocks.release()
+	}
+	return err
 }
 
 // InstallEpochAnchorSafety crosses one epoch at a time. An old or skipped
@@ -977,8 +1007,18 @@ func installEpochAnchorSafetyTx(tx *bbolt.Tx, a *rctypes.EpochAnchor) error {
 	if err := writeUint64(safety, keyHighestQc, a.Slot); err != nil {
 		return err
 	}
+	if err := safety.Delete(keyRoundTC); err != nil {
+		return err
+	}
 	if err := tx.Bucket(bucketVotes).Delete(keyVote); err != nil {
 		return err
+	}
+	for _, name := range [][]byte{bucketVoteBlocks, bucketVoteWitnesses} {
+		if tx.Bucket(name) != nil {
+			if err := tx.DeleteBucket(name); err != nil {
+				return err
+			}
+		}
 	}
 	if certs := tx.Bucket(bucketCertificates); certs != nil {
 		return certs.Delete(keyTimeoutCert)
@@ -1096,7 +1136,7 @@ func (db BoltDB) installEpochAnchorRootWithFault(block *ExecutedBlock, a *rctype
 				return err
 			}
 		}
-		return oweAnchorTx(tx, owed, installed == nil, a.Epoch)
+		return oweAnchorTx(tx, meta, owed, installed == nil, a.Epoch)
 	})
 }
 

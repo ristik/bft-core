@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/zkverifier"
 	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
 	"github.com/unicitynetwork/bft-core/evm/registry/projection"
@@ -240,6 +241,8 @@ func engineAPIGenesis(flags *engineAPIGenesisFlags, changed func(string) bool, o
 		if shardConf.PartitionParams == nil {
 			shardConf.PartitionParams = map[string]string{}
 		}
+		// The full coupled configuration takes its IDs from the committee file.
+		delete(shardConf.PartitionParams, storage.EVMStakingIDsParam)
 		shardConf.PartitionParams[epochtrust.CouplingParam] = "true"
 	}
 

@@ -95,6 +95,7 @@ func TestSuccessorCertifiedParentThroughContinuationsWithRepeatedTimeouts(t *tes
 	c2 := continuationOf(t, c1, 6, fxBody3, fxActivate+20)
 
 	parent := s.f.shardAt(s.pdr1, certification.TechnicalRecord{Round: 7, Epoch: 1, Leader: s.f.id(0)})
+	parent.LastCR = nil
 	feesBefore, prevBefore, confBefore := maps.Clone(parent.Fees), bytes.Clone(parent.PrevEpochFees), bytes.Clone(parent.ShardConfHash)
 	for repeats := 0; repeats <= 3; repeats++ {
 		cur := *parent
@@ -104,7 +105,7 @@ func TestSuccessorCertifiedParentThroughContinuationsWithRepeatedTimeouts(t *tes
 		}
 		snap := s.snapshotWith(withRootEpoch(&cur, 6), s.anchor, s.succ, c1, c2) // recertified in root epoch 6 (#1036)
 		v := s.mustResolve(snap, fxActivate+25, 6, fxBody3, PurposeExecute)
-		require.Equal(t, parent.LastCR.Technical, v.ExpectedTR(), "repeats %d: the certified record, whatever the execution TR advanced to", repeats)
+		require.Equal(t, cur.TR, v.ExpectedTR(), "repeats %d: the parent's record", repeats)
 		require.EqualValues(t, 7+uint64(repeats), cur.TR.Round, "the execution TR advanced by the real timeouts")
 		require.EqualValues(t, 1, v.ExpectedTR().Epoch)
 		require.Equal(t, feesBefore, cur.Fees, "no fee roll")

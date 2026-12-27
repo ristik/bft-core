@@ -6,9 +6,11 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.etcd.io/bbolt"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -176,9 +178,36 @@ func TestVRDutyAccountsForTheCommittedState(t *testing.T) {
 	require.Equal(t, DutyReconstructed, got.State)
 	require.Contains(t, got.Detail, "no validator-registry source")
 
+	// without a registry the duty is still what reports the rounds a jump passed over: open until they are replayed and consumed
+	gap := &CheckpointReplayGap{BelowEpoch: 2, Below: 40, RoundEpoch: 2, Round: 44, Gaps: 1}
+	for _, backfill := range []*SuffixBackfillStatus{nil, {FromEpoch: 2, From: 41, ToEpoch: 2, To: 44, ReplayedEpoch: 2, Replayed: 44}} {
+		got = VRDuty(nil, &VRObservation{Gap: gap, Backfill: backfill})
+		require.Equal(t, DutyBackfilling, got.State)
+		require.Equal(t, &DutyRange{FromEpoch: 2, From: 41, ToEpoch: 2, To: 44}, got.Missing)
+		require.Contains(t, got.Detail, "reached over unexecuted blocks")
+	}
+	got = VRDuty(nil, &VRObservation{Gap: gap, Backfill: &SuffixBackfillStatus{FromEpoch: 2, From: 41, ToEpoch: 2, To: 44, ConsumedEpoch: 2, Consumed: 44}})
+	require.Equal(t, DutyReconstructed, got.State, got.Detail)
+	require.Nil(t, got.Missing)
+
 	got = VRDuty([]byte{0xff}, nil)
 	require.Equal(t, DutyMissing, got.State)
 	require.Contains(t, got.Detail, "does not decode")
+}
+
+// A gap record that cannot be read is not the absence of a gap: the report fails, and with it the voting gate.
+func TestDutiesFailOnAnUnreadableReplayGap(t *testing.T) {
+	db, store := epochGapStore(t, 2, 41, 60)
+	root := mockExecutedBlock(60, 59)
+	root.ShardState.Control = &handoffstate.ControlState{Network: 5, Epoch: 2, Phase: "idle"}
+	store.orchestration = mockOrchestration{shardConfigs: func(uint64) (map[types.PartitionShardID]*types.PartitionDescriptionRecord, error) { return nil, nil }}
+	withTree(store, &BlockTree{root: newNode(&root)})
+	report, err := store.Duties(nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, DutyBackfilling, report.Duties[1].State)
+	require.NoError(t, db.db.Update(func(tx *bbolt.Tx) error { return tx.Bucket(bucketSafety).Put(replayPositionKey, []byte{0xff}) }))
+	_, err = store.Duties(nil, nil)
+	require.ErrorContains(t, err, "checkpoint replay position")
 }
 
 func vrBackoffOf() backoff.HandoffBackoff {
@@ -567,4 +596,105 @@ func TestVRDutyAcceptsABoundViewWithNoDerivableIntent(t *testing.T) {
 	got = VRDuty(staged, &VRObservation{NoIntent: true})
 	require.Equal(t, DutyMissing, got.State, "a staged primary always needs its verified publication")
 	require.Contains(t, got.Detail, "the staged result's first certified publication is not established")
+}
+
+func TestRegistryDutyVerifiesBothSidesOfCursor(t *testing.T) {
+	src := rootrecords.NewState(1, 10)
+	facts := CustodyFacts{Present: true, Layout: CustodyLayoutRegistry, StateRoot: [32]byte{1}, BlockHash: [32]byte{2}}
+	var log []rootrecords.Record
+	for id := uint64(1); id <= 3; id++ {
+		next, r, err := src.HolderRetire(1, id, 1, [32]byte{byte(id)}, 0, 10+id, 100+id)
+		require.NoError(t, err)
+		src = next
+		log = append(log, *r)
+		facts.Retired = append(facts.Retired, CustodyRetirement{CustodyKey: CustodyKey{Holder: 1, ID: id, Generation: 1}})
+	}
+	records := RecordsDuty(src.Bytes(), log)
+	require.Equal(t, DutyReconstructed, records.State)
+	registry := &registryDutyHead{block: facts.BlockHash, read: func(i uint64, _ int) ([]rootrecords.Record, error) {
+		if i >= uint64(len(log)) {
+			return nil, nil
+		}
+		return log[i : i+1], nil // short pages, including when several records remain
+	}}
+	root := facts.StateRoot
+	check := func(proof *CustodyFacts) DutyStatus {
+		return custodyDutyAt(src.Bytes(), records, proof, root, true, registry)
+	}
+	for i := range log {
+		d := check(&facts)
+		require.Equal(t, DutyPending, d.State, d.Detail)
+		require.Equal(t, &DutyRange{From: uint64(i), To: 2}, d.Pending)
+		require.Nil(t, d.Missing)
+		facts.RecordCursor++
+		facts.RecordTip = log[i].ID
+		facts.Retired[i].Retired = true
+	}
+	require.Equal(t, DutyReconstructed, check(&facts).State)
+	facts.RecordCursor, facts.RecordTip = 1, log[0].ID
+	facts.Retired[1].Retired, facts.Retired[2].Retired = false, false
+	require.Equal(t, DutyMissing, check(nil).State)
+	require.Equal(t, DutyMissing, CustodyDutyAt(src.Bytes(), records, &facts, root, true).State)
+	require.Equal(t, DutyMissing, custodyDutyAt(src.Bytes(), records, &facts, root, false, registry).State)
+	for name, damage := range map[string]func(*CustodyFacts){
+		"unverified":                       func(f *CustodyFacts) { f.Present = false },
+		"wrong layout":                     func(f *CustodyFacts) { f.Layout = CustodyLayoutP85 },
+		"previous state":                   func(f *CustodyFacts) { f.StateRoot[1]++ },
+		"previous block at same state":     func(f *CustodyFacts) { f.BlockHash[1]++ },
+		"missing tip":                      func(f *CustodyFacts) { f.RecordTip = [32]byte{} },
+		"wrong tip":                        func(f *CustodyFacts) { f.RecordTip[0]++ },
+		"nonempty tip at zero":             func(f *CustodyFacts) { f.RecordCursor = 0 },
+		"ahead":                            func(f *CustodyFacts) { f.RecordCursor = 4 },
+		"missing unapplied key":            func(f *CustodyFacts) { f.Retired = f.Retired[:2] },
+		"missing effect in applied prefix": func(f *CustodyFacts) { f.Retired[0].Retired = false },
+		"premature effect":                 func(f *CustodyFacts) { f.Retired[2].Retired = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := facts
+			f.Retired = append([]CustodyRetirement(nil), facts.Retired...)
+			damage(&f)
+			require.Equal(t, DutyMissing, check(&f).State)
+		})
+	}
+	// The records duty may have cached the committed tip. The interval
+	// required for pending application must still be present and intact.
+	for i := range log {
+		log[i].ID[0]++
+		require.Equal(t, DutyMissing, check(&facts).State)
+		log[i].ID[0]--
+	}
+	records.State = DutyBackfilling
+	require.Equal(t, DutyMissing, check(&facts).State)
+	records.State = DutyReconstructed
+	log = log[:2]
+	require.Equal(t, DutyMissing, check(&facts).State)
+}
+
+func TestRegistryClosureStillNeedsProofAndReservation(t *testing.T) {
+	src := rootrecords.NewState(2, 10)
+	src.Awaiting = []rootrecords.Awaiting{{Epoch: 1, HRound: 8}}
+	data := make([]byte, 192)
+	data[63] = 8
+	src, closure, err := src.Close(1, data, 11, 101)
+	require.NoError(t, err)
+	proof := &CustodyFacts{Present: true, Layout: CustodyLayoutRegistry, StateRoot: [32]byte{1}, BlockHash: [32]byte{2}}
+	reg := &registryDutyHead{block: proof.BlockHash, read: func(uint64, int) ([]rootrecords.Record, error) {
+		return []rootrecords.Record{closure}, nil
+	}}
+	check := func(facts *CustodyFacts) DutyStatus {
+		raw := src.Bytes()
+		return custodyDutyAt(raw, RecordsDuty(raw, []rootrecords.Record{closure}), facts, proof.StateRoot, true, reg)
+	}
+	require.Equal(t, DutyMissing, check(nil).State, "a closure alone requires a cursor proof")
+	require.Equal(t, DutyPending, check(proof).State)
+	closure.ClosedEpoch++
+	require.Equal(t, DutyMissing, check(proof).State, "closed epoch is outside the record ID")
+	closure.ClosedEpoch--
+	body := [32]byte{7}
+	src.Pending = []rootrecords.PendingH{{BodyID: body, RootEpoch: 2}}
+	require.Equal(t, DutyMissing, check(proof).State)
+	proof.Pending = []CustodyPending{{BodyID: body, Reserved: true, SessionOpen: true}}
+	require.Equal(t, DutyPending, check(proof).State)
+	proof.Pending[0].Acked = true
+	require.Equal(t, DutyMissing, check(proof).State)
 }

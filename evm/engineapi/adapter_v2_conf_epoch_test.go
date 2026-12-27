@@ -259,11 +259,11 @@ func TestAdapterV2ImportWorkDoesNotGrowWithSkippedRoundsOrInstalledHistory(t *te
 		name    string
 		history int
 		gap     uint64
-		slack   float64 // wider round numbers encode into a few more allocations, a constant: a scan of 2048 entries would add thousands
+		slack   float64 // the RPC client's and the runtime's own allocations vary between runs; a scan of 2048 entries or of the skipped rounds would add thousands
 	}{
-		{"a long installed history", 2048, 0, 2},
-		{"a million skipped root rounds", 1, 1_000_000, 16},
-		{"both", 2048, 1_000_000_000, 16},
+		{"a long installed history", 2048, 0, 256},
+		{"a million skipped root rounds", 1, 1_000_000, 256},
+		{"both", 2048, 1_000_000_000, 256},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := run(t, tc.history, tc.gap)

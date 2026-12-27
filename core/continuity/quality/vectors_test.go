@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"flag"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -14,7 +15,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/continuity"
-	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -23,8 +23,8 @@ const vectorDir = "../testdata/validator_quality"
 type fixtureSeat struct{ ID, Weight string }
 type fixtureBinding struct{ ID, RootNodeID, RootKey, EVMNodeID, EVMKey string }
 type fixtureEvent struct {
-	Kind, RootEpoch, ShardEpoch, Round, Leader, MissedLeader, EVMLeader, Resolution string
-	Voters                                                                          []string
+	Kind, RootEpoch, ShardEpoch, Round, Leader, MissedLeader, NextLeader, EVMLeader, Resolution string
+	Voters                                                                                      []string
 }
 type fixtureAuth struct {
 	SealRound, RootEpoch, AuthorizedEpoch, AuthorizedRound, Origin string
@@ -46,9 +46,11 @@ type fixtureExpectation struct {
 	Stage, Error                                                                                                                                                string
 	AssignmentPreimage, AssignmentDigest, Service, LeaderDigest, Previous, Current, PreviousHash, CurrentHash, Pair, StatHash, TR, TRHash, RestoredLeaderDigest string
 	Evidence                                                                                                                                                    struct {
-		Profile, RootEpoch, ShardEpoch, ObservationRound, AssignmentDigest, N, Samples, CollectorWeight string
-		Rows                                                                                            []struct{ Inclusions, LowerNum, LowerDen, UpperNum, UpperDen, RootTurns, RootSuccesses, NextCollectorWeight, EVMTurns, EVMSuccesses string }
+		Profile, RootEpoch, ShardEpoch, ObservationRound, AssignmentDigest, N, Samples, CollectorWeight, Counted string
+		Rows                                                                                                     []struct{ Inclusions, LowerNum, LowerDen, UpperNum, UpperDen, RootTurns, RootSuccesses, NextCollectorWeight, EVMTurns, EVMSuccesses string }
 	}
+	// What the election makes of the evidence. The contracts and the execution client check it in full.
+	Assessment struct{ Mode, Healthy, Poor, Silent, Unmeasured string }
 }
 type vector struct {
 	Input  json.RawMessage
@@ -89,7 +91,7 @@ func loadCorpus(t *testing.T) []vector {
 		return b
 	}
 	source, vectors, manifest := read("cases.json"), read("vectors.json"), read("manifest.json")
-	require.Equal(t, "0xd900241b75d79593e885f2b3427b0e8246d1823282fde791fdaf141c44d9f4bc", hashString(manifest))
+	require.Equal(t, "0xab0a13f3110e362848aeb9c1b736f546a95afdeac5613e883c30f631b4fa928c", hashString(manifest))
 	var m struct{ Schema, Paper, ModelCommit, SourceSha256, VectorsSha256, Count string }
 	require.NoError(t, json.Unmarshal(manifest, &m))
 	require.Equal(t, "validator-quality/1", m.Schema)
@@ -205,7 +207,7 @@ func replayFixture(t *testing.T, f fixtureInput) replayed {
 			oldCounters := r.pair.Current().Counters
 			newEpoch, newShard := number(t, e.RootEpoch), number(t, e.ShardEpoch)
 			changed := newShard != r.current.ShardEpoch
-			r.state, err = r.state.Reset(profile, newEpoch, old)
+			r.state, err = r.state.Reset(profile, newEpoch, old, false)
 			require.NoError(t, err)
 			r.pair, err = r.pair.ResetSummary(r.state.Summary(newShard, 0))
 			require.NoError(t, err)
@@ -237,15 +239,40 @@ func replayFixture(t *testing.T, f fixtureInput) replayed {
 	return r
 }
 
+var healthOutput = flag.String("fixture-health-output", "", "write final validator health for the shared fixture generator")
+
+// TestGenerateFixtureHealth supplies just the leader health bytes. The Python
+// model still derives the measurements and encodes the rest of the service.
+func TestGenerateFixtureHealth(t *testing.T) {
+	if *healthOutput == "" {
+		t.Skip("only used by validator_quality/generate.py")
+	}
+	raw, err := os.ReadFile(filepath.Join(vectorDir, "cases.json"))
+	require.NoError(t, err)
+	var source struct{ Cases []fixtureInput }
+	require.NoError(t, json.Unmarshal(raw, &source))
+	health := make(map[string]string, len(source.Cases))
+	for _, f := range source.Cases {
+		if f.ID == "codec-cross-role-node" {
+			continue // Invalid assignment: no service state to replay.
+		}
+		r := replayFixture(t, f)
+		health[f.ID] = hex.EncodeToString(r.state.encodeHealth())
+	}
+	data, err := json.Marshal(health)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(*healthOutput, data, 0600))
+}
+
 func applyFixtureEvent(t *testing.T, r *replayed, e fixtureEvent) {
 	t.Helper()
 	epoch := number(t, e.RootEpoch)
-	require.NoError(t, r.state.ApplyOrdinary(OrdinaryChild{ParentRound: r.lastRound, ChildRound: number(t, e.Round), ParentEpoch: r.state.rootEpoch, ChildEpoch: epoch, ParentOrdinary: r.ordinary, Leader: number(t, e.Leader), MissedLeader: number(t, e.MissedLeader), ParentVoters: intStrings(t, e.Voters)}))
-	require.NoError(t, r.state.ApplyEVMResolution(Resolution(e.Resolution), number(t, e.EVMLeader)))
+	require.NoError(t, r.state.ApplyOrdinary(OrdinaryChild{ParentRound: r.lastRound, ChildRound: number(t, e.Round), ParentEpoch: r.state.rootEpoch, ChildEpoch: epoch, ParentOrdinary: r.ordinary, Leader: number(t, e.Leader), MissedLeader: number(t, e.MissedLeader), NextCollector: number(t, e.NextLeader), ParentVoters: intStrings(t, e.Voters)}))
+	require.NoError(t, r.state.ApplyEVMResolution(Resolution(e.Resolution), number(t, e.EVMLeader), number(t, e.EVMLeader)))
 	r.lastRound, r.ordinary = number(t, e.Round), true
 }
 
-func nativeTR(t *testing.T, f fixtureInput, stat [32]byte) []byte {
+func nativeTR(t *testing.T, f fixtureInput, stat [32]byte, encode func(TechnicalRecord) ([]byte, error)) []byte {
 	t.Helper()
 	var leader string
 	for _, b := range f.Bindings {
@@ -253,13 +280,17 @@ func nativeTR(t *testing.T, f fixtureInput, stat [32]byte) []byte {
 			leader = b.EVMNodeID
 		}
 	}
-	tr := certification.TechnicalRecord{Round: number(t, f.Authorization.AuthorizedRound), Epoch: number(t, f.Authorization.AuthorizedEpoch), Leader: leader, StatHash: stat[:], FeeHash: make([]byte, 32)}
-	raw, err := types.Cbor.Marshal(tr)
+	tr := TechnicalRecord{Round: number(t, f.Authorization.AuthorizedRound), Epoch: number(t, f.Authorization.AuthorizedEpoch), Leader: leader, StatHash: stat}
+	raw, err := encode(tr)
 	require.NoError(t, err)
 	return raw
 }
 
-func TestSharedQualityVectors(t *testing.T) {
+// RunSharedQualityVectors uses the actual certification TR encoder supplied by
+// the external test package, while retaining access to the private replay state.
+// copyRecord decodes and encodes a record as the root node stores and transfers it.
+func RunSharedQualityVectors(t *testing.T, encodeTR func(TechnicalRecord) ([]byte, error), copyRecord func([]byte) ([]byte, error)) {
+	t.Helper()
 	for _, v := range loadCorpus(t) {
 		var f fixtureInput
 		require.NoError(t, json.Unmarshal(v.Input, &f))
@@ -292,7 +323,7 @@ func TestSharedQualityVectors(t *testing.T) {
 			frame := binary.BigEndian.AppendUint16(nil, uint16(len(a)))
 			frame = append(frame, a...)
 			frame = append(frame, b...)
-			tr := nativeTR(t, f, sha256.Sum256(frame[2:]))
+			tr := nativeTR(t, f, sha256.Sum256(frame[2:]), encodeTR)
 			// A witness override must leave the UC and origin commitments intact.
 			trHash := sha256.Sum256(tr)
 			if f.Authorization.TR != nil {
@@ -344,7 +375,18 @@ func TestSharedQualityVectors(t *testing.T) {
 			digest, err = restored.LeaderDigest(unhexFixture(t, f.Context.Scheduler))
 			require.NoError(t, err)
 			require.Equal(t, ex.RestoredLeaderDigest, "0x"+hex.EncodeToString(digest[:]))
+			longest := false
+			for _, record := range [][]byte{a, b} {
+				stored, err := copyRecord(record)
+				require.NoError(t, err)
+				require.Equal(t, record, stored)
+				longest = longest || len(record) == MaxRecordBytes
+			}
+			require.Equal(t, strings.HasSuffix(f.ID, "-16-random"), longest)
 			s := pair.Current().Summary
+			healthy, _ := s.serving(r.state.assignment)
+			require.Equal(t, number(t, ex.Assessment.Healthy), uint64(healthy))
+			require.Equal(t, ex.Assessment.Mode == "Hold", 2*r.state.assignment.maskWeights()(healthy) <= r.state.assignment.total && s.Counted == 0)
 			ev := ex.Evidence
 			require.Equal(t, number(t, ev.Profile), uint64(s.Profile))
 			require.Equal(t, number(t, ev.RootEpoch), s.RootEpoch)
@@ -352,6 +394,7 @@ func TestSharedQualityVectors(t *testing.T) {
 			require.Equal(t, number(t, ev.ObservationRound), s.ObservationRound)
 			require.Equal(t, number(t, ev.Samples), uint64(s.Samples))
 			require.Equal(t, number(t, ev.CollectorWeight), s.CollectorWeight)
+			require.Equal(t, number(t, ev.Counted), uint64(s.Counted))
 			require.Len(t, s.Rows, len(ev.Rows))
 			for i, w := range ev.Rows {
 				row := s.Rows[i]

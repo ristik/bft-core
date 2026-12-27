@@ -138,7 +138,10 @@ func ValidateIdentityProjection(ids []Identity, root []epochtrust.RootMember, su
 		byRoot[m.NodeID] = m
 	}
 	byEVM := make(map[string]*types.NodeInfo, len(succ.Validators))
-	for _, v := range succ.Validators {
+	for i, v := range succ.Validators {
+		if v == nil { // whatever the caller validated before
+			return fmt.Errorf("%w: EVM validator %d is missing", ErrIdentity, i)
+		}
 		byEVM[v.NodeID] = v
 	}
 	bound := make(map[[2]string]bool, len(bindings))

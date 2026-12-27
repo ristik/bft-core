@@ -40,6 +40,8 @@ func (n *node) client(t *testing.T) *rpc.Client {
 		switch req.Method {
 		case "eth_getTransactionCount":
 			resp["result"] = "0x0"
+		case "eth_blockNumber":
+			resp["result"] = "0x1"
 		case "eth_getBlockByNumber":
 			resp["result"] = map[string]any{"baseFeePerGas": "0x7"}
 		case "eth_estimateGas":
@@ -56,7 +58,7 @@ func (n *node) client(t *testing.T) *rpc.Client {
 			}
 		default: // eth_getTransactionReceipt
 			if n.hasMined {
-				resp["result"] = map[string]any{"status": "0x1"}
+				resp["result"] = map[string]any{"status": "0x1", "blockNumber": "0x1"}
 			} else {
 				resp["result"] = nil
 			}

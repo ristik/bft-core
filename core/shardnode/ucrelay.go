@@ -223,6 +223,10 @@ func FetchHeldPair(ctx context.Context, host StreamOpener, id peer.ID) (*types.U
 	if types.Cbor.Unmarshal(pair.UC, &uc) != nil || types.Cbor.Unmarshal(pair.Technical, &tr) != nil {
 		return nil, nil, ErrUCRelay
 	}
+	// the answer goes on into the client's loop like a root's response, which the network checks the same way after decoding
+	if err := certification.CheckCertificateStructure(&uc); err != nil {
+		return nil, nil, fmt.Errorf("%w: %v", ErrUCRelay, err)
+	}
 	return &uc, &tr, nil
 }
 
@@ -348,6 +352,18 @@ func (c *BFTClient) relayStart(ctx context.Context) {
 					return // the role ended (or was re-published) while this peer answered: nothing is queued
 				}
 				cr := &certification.CertificationResponse{Partition: c.partitionID, Shard: c.shardID, UC: *uc, Technical: *tr}
+				if c.opts.QualityVerifier != nil {
+					// A relay supplies a known native authorization, not a deficient
+					// V4 message. Authenticate before requesting its historical pair.
+					if _, err := c.verifyNativeCertificationAuthorization(batch, cr); err != nil || c.opts.QualityLookup == nil {
+						return
+					}
+					raw, err := c.opts.QualityLookup(batch, uc, tr)
+					if err != nil || c.opts.QualityVerifier(batch, uc, tr, raw) != nil {
+						return
+					}
+					cr.QualityPair = raw
+				}
 				select {
 				case r.results <- relayedPair{cr: cr, token: token, batch: batchID}:
 				default: // the loop has two queued already: this one would add nothing

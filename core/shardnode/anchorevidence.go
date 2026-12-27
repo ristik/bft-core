@@ -244,7 +244,9 @@ func verifyContinuity(ctx context.Context, ev AnchorEvidence, c AnchorEvidenceCo
 	// recovery context is a different question from the delivery context, and re-checking it here
 	// costs one signature verification and closes the case where the two differ.
 	authenticate := func(uc *types.UnicityCertificate) error {
-		if uc == nil || uc.InputRecord == nil {
+		// every part read below before the certificate is verified must be there (the partition is in the unicity tree certificate), and
+		// the shard it names is compared and printed, so it must be of a real size
+		if uc == nil || uc.InputRecord == nil || uc.UnicityTreeCertificate == nil || certification.CheckCertificateStructure(uc) != nil {
 			return ErrEvidenceMalformed
 		}
 		// The context checks come FIRST and are their own refusal. uc.Verify would also reject a

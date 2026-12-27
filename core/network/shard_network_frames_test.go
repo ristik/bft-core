@@ -23,8 +23,9 @@ func TestShardReceiveProtocolsCarryTheirFrameLimits(t *testing.T) {
 	require.EqualValues(t, certification.MaxCertificationResponseV1Frame, limits[ProtocolUnicityCertificates], "#956: the legacy frame is bounded too")
 	require.EqualValues(t, certification.MaxCertificationResponseV2Frame, limits[ProtocolUnicityCertificatesV2])
 	require.EqualValues(t, certification.MaxCertificationResponseV3Frame, limits[ProtocolUnicityCertificatesV3])
+	require.EqualValues(t, certification.MaxCertificationResponseV4Frame, limits[ProtocolUnicityCertificatesV4])
 	require.Greater(t, limits[ProtocolUnicityCertificatesV3], limits[ProtocolUnicityCertificatesV2], "V3 also carries the attached entries")
-	require.Len(t, limits, 3)
+	require.Len(t, limits, 4)
 }
 
 // #952, send side: the network serializer refuses a V3 response above the frame limit the shards enforce on receive, so it is never written to a stream.

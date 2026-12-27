@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -18,6 +20,7 @@ import (
 )
 
 type retryRPC struct {
+	head           func() (uint64, error) // the node's head; nil: ahead of every block
 	t              *testing.T
 	sent           []*types.Transaction
 	nonceReads     int
@@ -63,6 +66,13 @@ func (s *retryRPC) CallContext(ctx context.Context, result any, method string, a
 				r.BlockHash = ethcommon.BigToHash(new(big.Int).SetUint64(uint64(r.BlockNumber) + 1))
 				*result.(**Receipt) = r
 			}
+		}
+	case "eth_blockNumber": // the head has every mined block (see AwaitHead)
+		*result.(*hexutil.Uint64) = 1 << 62
+		if s.head != nil {
+			head, err := s.head()
+			*result.(*hexutil.Uint64) = hexutil.Uint64(head)
+			return err
 		}
 	case "eth_getBlockByNumber":
 		tag := args[0].(string)
@@ -221,6 +231,39 @@ func TestReceiptTimeoutReplacementKeepsNonceAndHonorsCap(t *testing.T) {
 	require.Equal(t, big.NewInt(9), replacement.GasTipCap())
 	require.Equal(t, big.NewInt(18), replacement.GasFeeCap())
 	require.Equal(t, 1, rpc.nonceReads)
+}
+
+// stalledRPC answers nothing for one block tag's nonce or for a method, until the caller gives up.
+type stalledRPC struct{ at string }
+
+func (r stalledRPC) CallContext(ctx context.Context, result any, method string, args ...any) error {
+	if method == r.at || slices.Contains(args, any(r.at)) {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	if n, ok := result.(*hexutil.Uint64); ok && args[1] == "pending" {
+		*n = 8
+	} else if ok && r.at != "never mined" {
+		*n = 8
+	}
+	return nil
+}
+
+// Wait bounds the whole wait for earlier transactions, also when the node stops answering.
+func TestWaitSentEndsAtItsWait(t *testing.T) {
+	for _, at := range []string{"pending", "latest", "eth_getTransactionReceipt", "never mined"} {
+		s, p, _ := retrySender(t)
+		s, err := s.WithJournal(t.TempDir())
+		require.NoError(t, err)
+		_, _, err = s.Send(t.Context(), p)
+		require.ErrorContains(t, err, "was not mined")
+		s.RPC = stalledRPC{at}
+		start := time.Now()
+		err = s.WaitSent(t.Context(), io.Discard)
+		require.ErrorContains(t, err, "within 10ms, or the node did not answer", at)
+		require.Less(t, time.Since(start), 5*time.Second, at)
+		s.CloseJournal()
+	}
 }
 
 func TestMinedOriginalWinsBeforeReplacementOrReplanning(t *testing.T) {
@@ -542,6 +585,27 @@ func TestResolveIsolatesAnArchiveFailureFromAnActiveAttempt(t *testing.T) {
 			require.Error(t, s.checkConsumed(old.Tx), "the unreadable archive's operation stays fenced")
 		})
 	}
+}
+
+func TestResolveRebroadcastRevertsAlreadyFinal(t *testing.T) {
+	s, plan, rpc := retrySender(t)
+	s, err := s.WithJournal(t.TempDir())
+	require.NoError(t, err)
+	defer s.CloseJournal()
+	rpc.finalizedNonce = 7
+	rpc.sendErr = errors.New("connection lost")
+	_, _, err = s.Send(t.Context(), plan)
+	require.ErrorIs(t, err, rpc.sendErr)
+	rpc.sendErr = nil
+	rpc.receipt = func(ethcommon.Hash) *Receipt {
+		if len(rpc.sent) == 2 {
+			return &Receipt{Status: 0, BlockNumber: 75}
+		}
+		return nil
+	}
+	_, err = s.ResolveJournal(t.Context())
+	require.ErrorContains(t, err, "reverted in block 75")
+	require.Nil(t, s.journal.pending)
 }
 
 func TestResolveRetainsRevertedAttemptUntilFinality(t *testing.T) {

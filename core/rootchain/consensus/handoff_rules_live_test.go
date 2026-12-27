@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -41,6 +42,7 @@ import (
 // rulesRoot is one live root of epoch 1 with the V3 rules.
 type rulesRoot struct {
 	node                          *testutils.TestNode
+	path                          string // of db
 	db                            storage.BoltDB
 	orch                          *partitions.Orchestration
 	trustDB, historyDB, journalDB *memorydb.MemoryDB
@@ -63,6 +65,8 @@ type rulesCluster struct {
 	tuple q3format.ProtocolConfig // the chain's protocol, pinned at the genesis
 	roots []*rulesRoot
 	fault atomic.Pointer[leaderFault]
+	// blockTime, when set before run, returns the time a leader proposes its block with, given the honest one
+	blockTime func(leader peer.ID, block *rctypes.BlockData) uint64
 	// fromGenesis starts every root on its genesis state instead of the round-40 certified seed: the whole root chain is then executed from
 	// genesis (a genesis-replay reference), which a differential against a checkpoint-started follower is judged on
 	fromGenesis bool
@@ -74,6 +78,17 @@ type rulesCluster struct {
 	importUnfinished bool
 	// beforeEndorse, when set, runs in handoff after the plan's Prepare is committed and before the roots endorse it
 	beforeEndorse func(abdrc.HandoffApprovalMsg)
+	// rootSeats is the number of roots (four unless set before they open)
+	rootSeats int
+	// shardSeats is the number of the shard's validators (one unless set before the roots open), shardNodes are all of them
+	shardSeats int
+	shardNodes []*testutils.TestNode
+	// shardT2 and localTimeout, when set before the roots open, replace the shard's hour and the roots' four seconds
+	shardT2, localTimeout time.Duration
+	// certificate, when set before the roots run, gets every certificate a root hands out for its shards
+	certificate func(*rulesRoot, *certification.CertificationResponse)
+	// gated, when set, is a root whose voting gate is closed: handoff requires it to refuse its endorsement, and the others to be the quorum
+	gated *rulesRoot
 }
 
 // leaderFault changes the record of one kind in the proposal of the first leader that orders it. Every later proposal is left alone: one
@@ -97,6 +112,16 @@ type leaderNet struct {
 func (n *leaderNet) Send(ctx context.Context, msg any, to ...peer.ID) error {
 	f := n.c.fault.Load()
 	p, ok := msg.(*abdrc.ProposalMsg)
+	if ok && n.c.blockTime != nil {
+		if time := n.c.blockTime(n.id, p.Block); time != p.Block.Timestamp {
+			changed, block := *p, *p.Block
+			block.Timestamp, changed.Block = time, &block
+			if err := changed.Sign(n.signer); err != nil {
+				return err
+			}
+			msg, p = &changed, &changed
+		}
+	}
 	if f == nil || !ok || len(p.Block.Payload.HandoffRecords) == 0 {
 		return n.skewedConn.Send(ctx, msg, to...)
 	}
@@ -152,10 +177,14 @@ func newGenesisRulesClusterOf(t *testing.T, tuple func(uint64, [32]byte) q3forma
 }
 
 func newRulesClusterWith(t *testing.T, tuple func(uint64, [32]byte) q3format.ProtocolConfig, shardParams map[string]string,
-	fromGenesis bool,
+	fromGenesis bool, set ...func(*rulesCluster),
 ) *rulesCluster {
 	t.Helper()
-	nodes, infos := testutils.CreateTestNodes(t, 4)
+	c := &rulesCluster{t: t, net: newSkewedNet(t), fromGenesis: fromGenesis, rootSeats: 4, shardSeats: 1, shardT2: time.Hour, localTimeout: 4 * time.Second}
+	for _, f := range set {
+		f(c)
+	}
+	nodes, infos := testutils.CreateTestNodes(t, c.rootSeats)
 	signers := make(map[string]abcrypto.Signer, len(nodes))
 	for _, n := range nodes {
 		signers[n.PeerConf.ID.String()] = n.Signer
@@ -165,14 +194,15 @@ func newRulesClusterWith(t *testing.T, tuple func(uint64, [32]byte) q3format.Pro
 	for id, s := range signers {
 		require.NoError(t, old.Sign(id, s))
 	}
-	shardSigners, shardNodes := testutils.CreateTestNodes(t, 1)
-	c := &rulesCluster{t: t, net: newSkewedNet(t), old: old, fromGenesis: fromGenesis, shard: shardSigners[0]}
+	c.old = old
+	shardSigners, shardNodes := testutils.CreateTestNodes(t, c.shardSeats)
+	c.shard, c.shardNodes = shardSigners[0], shardSigners
 	c.tuple, err = q3format.ConfigOf(old, tuple)
 	require.NoError(t, err)
 	for _, n := range nodes {
 		dir := t.TempDir()
-		r := &rulesRoot{node: n, trustDB: memorydb.New(), historyDB: memorydb.New(), journalDB: memorydb.New(), utbDB: memorydb.New()}
-		r.db, err = storage.NewBoltStorage(filepath.Join(dir, "root.db"), storage.WithNoSync())
+		r := &rulesRoot{node: n, path: filepath.Join(dir, "root.db"), trustDB: memorydb.New(), historyDB: memorydb.New(), journalDB: memorydb.New(), utbDB: memorydb.New()}
+		r.db, err = storage.NewBoltStorage(r.path, storage.WithNoSync())
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = r.db.Close() })
 		r.orch, err = partitions.NewOrchestration(5, filepath.Join(dir, "orchestration.db"), testobservability.Default(t).Logger(), partitions.WithNoSync())
@@ -180,8 +210,10 @@ func newRulesClusterWith(t *testing.T, tuple func(uint64, [32]byte) q3format.Pro
 		t.Cleanup(func() { _ = r.orch.Close() })
 		c.roots = append(c.roots, r)
 		c.open(r)
-		require.NoError(t, r.orch.InitGenesisShardConfigs(&types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 8, PartitionTypeID: 8,
-			TypeIDLen: 8, UnitIDLen: 256, EpochStart: 1, T2Timeout: time.Hour, Validators: shardNodes, PartitionParams: shardParams}))
+		conf := &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 8, PartitionTypeID: 8,
+			TypeIDLen: 8, UnitIDLen: 256, EpochStart: 1, T2Timeout: c.shardT2, Validators: shardNodes, PartitionParams: maps.Clone(shardParams)}
+		require.NoError(t, storage.AssignIndependentEVMIDs(conf))
+		require.NoError(t, r.orch.InitGenesisShardConfigs(conf))
 	}
 	if c.fromGenesis {
 		// the chain's base is the genesis state plus the EVM shard's first certified block, a fixture because the harness runs no shard
@@ -237,7 +269,7 @@ func (c *rulesCluster) open(r *rulesRoot) {
 	params := *NewConsensusParams()
 	params.NetworkProfileVersion = storage.ProfileHandoff
 	// longer than most stalls of a loaded machine
-	params.BlockRate, params.LocalTimeout = 60*time.Millisecond, 4*time.Second
+	params.BlockRate, params.LocalTimeout = 60*time.Millisecond, c.localTimeout
 	// this root's own evidence of the committed activation, as the root node wires it
 	own := func(_ context.Context, epoch uint64) (q3active.Bundle, error) {
 		link, head, candidate, err := r.cm.Q3ActivationEvidence(epoch)
@@ -293,7 +325,10 @@ func (c *rulesCluster) runRoot(r *rulesRoot) {
 			select {
 			case <-ctx.Done():
 				return
-			case <-cm.certResultCh:
+			case cr := <-cm.certResultCh:
+				if c.certificate != nil {
+					c.certificate(r, cr)
+				}
 			}
 		}
 	}()
@@ -498,6 +533,22 @@ func planned(first abdrc.HandoffApprovalMsg, replan func() abdrc.HandoffApproval
 // whose chain already froze the plan without its endorsement is fine (nothing is left for it to endorse), provided a quorum of the roots
 // endorsed; any other refusal is the error.
 func (c *rulesCluster) handoffAttempt(plan abdrc.HandoffApprovalMsg) error {
+	if c.gated != nil {
+		// The closed gate leaves exactly three voters. Once one has
+		// committed Prepare, keep its next vote in flight until we have
+		// observed the refusal and the three genuine endorsements. Otherwise
+		// the incumbents can spend the entire Freeze window while the
+		// checkpoint follower processes the same Prepare.
+		first := c.roots[0]
+		release := c.net.holdVotes(c.t, func(from peer.ID, _ *abdrc.VoteMsg) bool {
+			if from != first.node.PeerConf.ID {
+				return false
+			}
+			_, _, control := first.head()
+			return control.Phase == "prepared" && control.Attempt == plan.Attempt
+		})
+		defer release()
+	}
 	for _, r := range c.roots {
 		if err := r.cm.AcceptHandoffIntent(plan); err != nil {
 			return err
@@ -506,18 +557,32 @@ func (c *rulesCluster) handoffAttempt(plan abdrc.HandoffApprovalMsg) error {
 	if c.beforeEndorse != nil {
 		c.beforeEndorse(plan)
 	}
-	errs := make([]error, len(c.roots))
+	endorse := func(r *rulesRoot) error {
+		for deadline := time.Now().Add(60 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			err := r.cm.EndorseHandoff(context.Background(), plan)
+			// a root that is switching epochs refuses every operator call until the successor is published
+			if !errors.Is(err, ErrEndorseBeforePrepare) && !errors.Is(err, ErrSwitching) || time.Now().After(deadline) {
+				return err
+			}
+		}
+	}
+	endorsers := c.roots
+	if c.gated != nil {
+		// asked before the others endorse, so that no Freeze can come before its answer
+		if err := endorse(c.gated); errors.Is(err, ErrPrepareLapsed) {
+			return err
+		} else if !errors.Is(err, ErrCheckpointVotingClosed) {
+			return fmt.Errorf("handoff: the root with the closed voting gate did not refuse attempt %d for it: %v", plan.Attempt, err)
+		}
+		endorsers = slices.DeleteFunc(slices.Clone(c.roots), func(r *rulesRoot) bool { return r == c.gated })
+	}
+	errs := make([]error, len(endorsers))
 	var wg sync.WaitGroup
-	for i, r := range c.roots {
+	for i, r := range endorsers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for deadline := time.Now().Add(60 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-				errs[i] = r.cm.EndorseHandoff(context.Background(), plan)
-				if !errors.Is(errs[i], ErrEndorseBeforePrepare) || time.Now().After(deadline) {
-					return
-				}
-			}
+			errs[i] = endorse(r)
 		}()
 	}
 	wg.Wait()
@@ -576,6 +641,50 @@ func TestHandoffReplansALapsedPrepare(t *testing.T) {
 		require.ErrorContains(t, err, fmt.Sprintf("gave up after %d attempts", handoffAttempts))
 		require.EqualValues(t, 1, c.roots[0].cm.InstalledRootEpoch())
 	})
+}
+
+// An operator whose handover succeeded may reach a root that has already installed the new epoch: a quorum endorses, and the fourth root is
+// asked only after its own switch. It answers that the plan's epoch is installed, both before and after the new epoch has committed blocks of
+// its own. Any other plan is still refused as before.
+func TestEndorseAfterTheRootSwitched(t *testing.T) {
+	c := newRulesClusterOf(t, q3format.Q3ConfigCheckpointConsent)
+	c.run()
+	plan := c.plan(nil)
+	otherBody := c.plan(func(b *q3format.BodyV3) { b.EarliestActivation++ })
+	for _, r := range c.roots {
+		require.NoError(t, r.cm.AcceptHandoffIntent(plan))
+	}
+	for _, r := range c.roots[:3] {
+		require.Eventually(t, func() bool {
+			err := r.cm.EndorseHandoff(context.Background(), plan)
+			if errors.Is(err, ErrEndorseBeforePrepare) {
+				return false
+			}
+			require.NoError(t, err)
+			return true
+		}, 60*time.Second, 20*time.Millisecond)
+	}
+	late := c.roots[3]
+	require.Eventually(t, func() bool { return late.cm.InstalledRootEpoch() == 2 }, 60*time.Second, 20*time.Millisecond)
+
+	otherAttempt := plan
+	otherAttempt.Attempt++
+	otherCandidate := plan
+	otherCandidate.Candidate = bytes.Repeat([]byte{1}, len(plan.Candidate))
+	check := func() {
+		err := late.cm.EndorseHandoff(context.Background(), plan)
+		require.ErrorIs(t, err, ErrEndorseAfterFreeze)
+		require.NotErrorIs(t, err, ErrHandoffApproval)
+		require.ErrorContains(t, err, "this plan's epoch 2 is already installed")
+		for name, other := range map[string]abdrc.HandoffApprovalMsg{"body": otherBody, "attempt": otherAttempt, "candidate": otherCandidate} {
+			err := late.cm.EndorseHandoff(context.Background(), other)
+			require.ErrorIs(t, err, ErrHandoffApproval, name)
+			require.NotErrorIs(t, err, ErrEndorseAfterFreeze, name)
+		}
+	}
+	check()
+	require.True(t, c.commits(2, 3, 60*time.Second))
+	check()
 }
 
 // planV2 is the operators' plan of a version 2 successor body: the same four keys, unit weights.
@@ -667,9 +776,34 @@ func requireSuccessorEntries(t *testing.T, c *rulesCluster, amended bool) {
 func TestLiveRevision4RecoveryFromACheckpointPastPrepare(t *testing.T) {
 	c := newRulesClusterOf(t, q3format.Q3ConfigDerived)
 	lagging, holder := c.roots[3], c.roots[0]
+	// A second recovery can race the switch. Ordinary state responses
+	// cannot cross epochs. Give the late root the same authenticated
+	// activation source as a live follower, and serve the Freeze bytes
+	// by hash if it still catches up in the old epoch.
+	lagging.cm.switcher.(*Q3EpochSwitch).Fetch = c.activationFromPeers()
+	lagging.cm.witnesses = func(ctx context.Context, hash [32]byte, ids []peer.ID, limit int) ([]byte, error) {
+		for _, r := range c.roots[:3] {
+			if slices.Contains(ids, r.node.PeerConf.ID) {
+				if data, err := r.cm.blockStore().Witness(hash); err == nil && len(data) <= limit {
+					return data, nil
+				}
+			}
+		}
+		return nil, storage.ErrWitnessUnavailable
+	}
 	id := lagging.node.PeerConf.ID
 	var online atomic.Bool
 	c.net.setFilter(func(_, to peer.ID, _ any) bool { return to == id && !online.Load() })
+	// Preserve the post-Prepare checkpoint until the late root has
+	// installed it. The original three voters are all needed until then.
+	release := c.net.holdVotes(t, func(from peer.ID, _ *abdrc.VoteMsg) bool {
+		if from != holder.node.PeerConf.ID {
+			return false
+		}
+		_, round, control := holder.head()
+		return control.Phase == "prepared" && round > control.OrderedRound
+	})
+	defer release()
 	plan := c.plan(nil)
 	body, err := q3format.DecodeBody(plan.Body)
 	require.NoError(t, err)
@@ -717,6 +851,7 @@ func TestLiveRevision4RecoveryFromACheckpointPastPrepare(t *testing.T) {
 		_, round, control := lagging.head()
 		return round >= state.CommittedHead.GetRound() && control.Phase == "prepared" && bytes.Equal(control.RecordBytes, state.CommittedHead.Control.RecordBytes)
 	}, 15*time.Second, 20*time.Millisecond, "the lagging root installs the peer's post-Prepare checkpoint")
+	release()
 	for _, r := range c.roots {
 		require.NoError(t, r.cm.EndorseHandoff(t.Context(), plan))
 	}
@@ -960,7 +1095,7 @@ func TestTheFreezeOfAnOlderChainIsTheOlderDecodersDomain(t *testing.T) {
 		name  string
 		tuple func(uint64, [32]byte) q3format.ProtocolConfig
 	}{
-		{"revision 2", q3format.Q3Config}, {"revision 3, vote codec 3", q3format.Q3ConfigUTB}, {"revision 3, vote codec 4", q3format.Q3ConfigUTBFinal},
+		{"revision 2", q3format.Q3Config}, {"revision 3, vote codec 4", q3format.Q3ConfigUTBFinal},
 		{"revision 4", q3format.Q3ConfigDerived},
 	}
 	for _, pin := range tuples {

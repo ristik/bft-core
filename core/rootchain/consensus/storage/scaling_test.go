@@ -132,7 +132,7 @@ func timeSpread(samples int, fn func()) (median, lo, hi float64) {
 // dispatchBytes marshals every response as the V2 frame the sender would write and returns the total
 // and the size of one frame: measured over real responses, not computed from one frame.
 func dispatchBytes(t testing.TB, blk *ExecutedBlock, view []byte) (total, first int) {
-	crs, _, _, err := blk.ShardState.certificationResponsesWithViews(crypto.SHA256)
+	crs, _, _, err := blk.ShardState.certificationResponsesWithViews(crypto.SHA256, blk.ShardState.Changed)
 	require.NoError(t, err)
 	for i, cr := range crs {
 		cr.UC.UnicitySeal = msSeal(blk.RootHash, 4)
@@ -227,7 +227,7 @@ func Test_ScalingChangedShards(t *testing.T) {
 			blk := msBlock(t, msIRs[0], bits, changed...)
 			var encodes atomic.Int64
 			blk.ShardState.viewEncodeHook = func(types.PartitionID) { encodes.Add(1) }
-			crs, _, viewErrs, err := blk.ShardState.certificationResponsesWithViews(crypto.SHA256)
+			crs, _, viewErrs, err := blk.ShardState.certificationResponsesWithViews(crypto.SHA256, blk.ShardState.Changed)
 			require.NoError(t, err)
 			require.Empty(t, viewErrs)
 			require.Len(t, crs, k)
@@ -239,7 +239,9 @@ func Test_ScalingChangedShards(t *testing.T) {
 			}
 			require.Len(t, distinct, 1)
 			total, _ := dispatchBytes(t, blk, nil)
-			c := costOf(func() { _, _, _, _ = blk.ShardState.certificationResponsesWithViews(crypto.SHA256) })
+			c := costOf(func() {
+				_, _, _, _ = blk.ShardState.certificationResponsesWithViews(crypto.SHA256, blk.ShardState.Changed)
+			})
 			fmt.Fprintf(&sb, "| %d | %d | %d | %d | %.0f | %.0f | %d |\n", k, len(crs), encodes.Load(), len(distinct), c.allocs, c.bytes, total)
 			ks = append(ks, float64(k))
 			allocs = append(allocs, c.allocs)

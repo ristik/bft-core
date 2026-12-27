@@ -26,3 +26,10 @@ func (a *EpochAnchor) IsValid() error {
 	}
 	return nil
 }
+
+// Matches compares all four fields of an installed anchor. An absent anchor
+// never authorizes a successor, even if the other anchor is absent too.
+func (a *EpochAnchor) Matches(b *EpochAnchor) bool {
+	return a != nil && b != nil && a.Epoch == b.Epoch && a.Slot == b.Slot &&
+		bytes.Equal(a.GenesisID, b.GenesisID) && bytes.Equal(a.StateRoot, b.StateRoot)
+}

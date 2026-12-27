@@ -68,3 +68,25 @@ func TestTheRecordsFeedRefusesAnUnverifiableOrUnopenableStore(t *testing.T) {
 	_, err := openRecordCuts(t.TempDir() + "/missing-dir/journal.db")
 	require.Error(t, err)
 }
+
+type identifiedDialer struct {
+	dialRecorder
+	self libp2ppeer.ID
+}
+
+func (d *identifiedDialer) ID() libp2ppeer.ID { return d.self }
+
+func TestRecordsFeedSpreadsFirstRequestsByIdentity(t *testing.T) {
+	roots := []libp2ppeer.AddrInfo{{ID: "a"}, {ID: "b"}, {ID: "c"}, {ID: "d"}}
+	first := map[libp2ppeer.ID]bool{}
+	for _, id := range []libp2ppeer.ID{"shard-a", "shard-b", "shard-c", "shard-d"} {
+		d := &identifiedDialer{self: id}
+		cfg := &b1paired.Config{}
+		require.NoError(t, attachRecordsFeed(cfg, d, roots, newRootFreeRole(false, nil), nil, nil))
+		_, err := cfg.Records.Cursor(t.Context(), observation.RootOriginV2{RootRound: 3, UnicityTreeRoot: make([]byte, 32)})
+		require.Error(t, err)
+		require.ElementsMatch(t, []libp2ppeer.ID{"a", "b", "c", "d"}, d.dialled)
+		first[d.dialled[0]] = true
+	}
+	require.Greater(t, len(first), 1)
+}

@@ -27,8 +27,21 @@ type broadcastDisseminator struct {
 }
 
 type broadcastRound struct {
-	ready chan struct{}
-	block shardnode.Block
+	ready     chan struct{}
+	block     shardnode.Block
+	publisher string
+}
+
+// publishedBy is a disseminator as the validator nodeID uses it: what it publishes carries its identity, as over the network.
+type publishedBy struct {
+	shardnode.Disseminator
+	nodeID string
+}
+
+type publisherKey struct{}
+
+func (d publishedBy) Publish(ctx context.Context, round uint64, b shardnode.Block) error {
+	return d.Disseminator.Publish(context.WithValue(ctx, publisherKey{}, d.nodeID), round, b)
 }
 
 func newBroadcastDisseminator() *broadcastDisseminator {
@@ -46,7 +59,7 @@ func (d *broadcastDisseminator) entryFor(round uint64) *broadcastRound {
 	return e
 }
 
-func (d *broadcastDisseminator) Publish(_ context.Context, round uint64, b shardnode.Block) error {
+func (d *broadcastDisseminator) Publish(ctx context.Context, round uint64, b shardnode.Block) error {
 	e := d.entryFor(round)
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -56,19 +69,24 @@ func (d *broadcastDisseminator) Publish(_ context.Context, round uint64, b shard
 		// once; ignore a duplicate rather than panic on a closed channel.
 	default:
 		e.block = b
+		e.publisher, _ = ctx.Value(publisherKey{}).(string)
 		close(e.ready)
 	}
 	return nil
 }
 
-func (d *broadcastDisseminator) Await(ctx context.Context, round uint64) (shardnode.Block, error) {
+// Await returns the block only if the asked leader published it: a wait for anybody else's block gets nothing.
+func (d *broadcastDisseminator) Await(ctx context.Context, round uint64, leader string) (shardnode.Block, error) {
 	e := d.entryFor(round)
 	select {
 	case <-e.ready:
-		return e.block, nil
+		if e.publisher == leader {
+			return e.block, nil
+		}
+		<-ctx.Done()
 	case <-ctx.Done():
-		return shardnode.Block{}, fmt.Errorf("awaiting round %d: %w", round, ctx.Err())
 	}
+	return shardnode.Block{}, fmt.Errorf("awaiting round %d: %w", round, ctx.Err())
 }
 
 // determinismValidator is one in-process replica in the harness: its own
@@ -95,7 +113,7 @@ func newDeterminismValidator(t *testing.T, disseminator shardnode.Disseminator) 
 
 	exec := executortest.New()
 	sub := &recordingSubmitter{}
-	r := shardnode.NewRound(nodeID, types.PartitionID(8), types.ShardID{}, exec, disseminator, signer, sub, nil)
+	r := shardnode.NewRound(nodeID, types.PartitionID(8), types.ShardID{}, exec, publishedBy{disseminator, nodeID}, signer, sub, nil)
 	return &determinismValidator{nodeID: nodeID, exec: exec, round: r, sub: sub}
 }
 

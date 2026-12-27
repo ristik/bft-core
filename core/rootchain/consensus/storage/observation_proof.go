@@ -6,6 +6,8 @@ import (
 	"fmt"
 
 	basetypes "github.com/unicitynetwork/bft-go-base/types"
+
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 )
 
 // Per-round inclusion of a duty replay (PR 3 prerequisite, closing the limit of review #1581 P2-1; the contiguity design's shard binding). An
@@ -104,6 +106,9 @@ func verifyObservationInclusion(o ObservationInput, target ObservationProofTarge
 	}
 	if err := uc.UnicityTreeCertificate.IsValid(target.Partition); err != nil {
 		return fmt.Errorf("%w: the path is not of partition %s: %v", ErrObservationProof, target.Partition, err)
+	}
+	if err := certification.CheckCertificateStructure(uc); err != nil {
+		return fmt.Errorf("%w: observation (%d,%d): %v", ErrObservationProof, o.RootEpoch, o.RootRound, err)
 	}
 	if err := uc.ShardTreeCertificate.IsValid(target.Shard); err != nil {
 		return fmt.Errorf("%w: the path is not of shard %s: %v", ErrObservationProof, target.Shard, err)

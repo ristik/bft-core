@@ -75,7 +75,7 @@ func viewVerdict(err error) retainedVerdict {
 	switch {
 	case err == nil:
 		return retainedValid
-	case errors.Is(err, storage.ErrDuplicateChangeReq), errors.Is(err, storage.ErrPendingChange), errors.Is(err, storage.ErrRequestNotActive):
+	case errors.Is(err, storage.ErrPendingChange), errors.Is(err, storage.ErrRequestNotActive):
 		return retainedUnknown
 	}
 	return retainedRefused
@@ -98,7 +98,7 @@ func (x *ConsensusManager) retainRequest(ctx context.Context, req *drctypes.IRCh
 		}
 	}
 	msg := &abdrc.IrChangeReqMsg{Author: x.id.String(), IrChangeReq: req}
-	if err := x.safety.Sign(x.trustBase.Load().Epoch, msg); err != nil {
+	if err := x.safety.signRetained(x.trustBase.Load().Epoch, msg, verdict); err != nil {
 		return fmt.Errorf("failed to sign IR change request from partition %s: %w", req.Partition, err)
 	}
 	entry := &retainedRequest{msg: msg}
@@ -128,13 +128,7 @@ func sameRequest(a, b *drctypes.IRChangeReq) bool {
 }
 
 // forwardRetained is the round-change half of retention: drop what the verifier says is stale, send the rest toward the known next leader.
-// With the next leader unknown nothing can be sent, so nothing is judged: an unknown-leader round must stay cheap (#886), and the first round
-// with a known next leader judges every entry against the state of that round before it sends or buffers any. An unusable copy stays longer but
-// is not used, and a fresh request still replaces it, retainRequest judging the old one.
 func (x *ConsensusManager) forwardRetained(ctx context.Context) {
-	if _, err := x.leaderAfter(x.pacemaker.GetCurrentRound()); errors.Is(err, drctypes.ErrHistoryUnavailable) {
-		return
-	}
 	for key, entry := range x.retained {
 		verdict, err := x.judgeRetained(entry.msg.IrChangeReq)
 		if verdict == retainedRefused {
@@ -154,15 +148,13 @@ func (x *ConsensusManager) sendRetained(ctx context.Context, key types.Partition
 	}
 	next, err := x.leaderAfter(round)
 	if err != nil {
-		if !errors.Is(err, drctypes.ErrHistoryUnavailable) {
-			x.log.WarnContext(ctx, "no next leader for a retained IR change request", logger.Error(err))
-		}
+		x.log.WarnContext(ctx, "no next leader for a retained IR change request", logger.Error(err))
 		return
 	}
 	entry.sentAt = round
 	req := entry.msg.IrChangeReq
 	if next == x.id {
-		if err := x.bufferIRChange(req); err != nil && !errors.Is(err, ErrDuplicateChangeReq) {
+		if err := x.bufferIRChange(req); err != nil {
 			x.log.DebugContext(ctx, "retained IR change request not buffered", logger.Shard(req.Partition, req.Shard), logger.Error(err))
 		}
 		return

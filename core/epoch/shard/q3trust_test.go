@@ -2,6 +2,8 @@ package q3shard
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -9,8 +11,10 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
+	"github.com/unicitynetwork/bft-core/core/weightvalidation"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3process"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 func TestQ3TrustStoreServesAV3EpochOnlyOnceTheJournalCompletedItAndFollowsTheHistory(t *testing.T) {
@@ -26,6 +30,11 @@ func TestQ3TrustStoreServesAV3EpochOnlyOnceTheJournalCompletedItAndFollowsTheHis
 	tb, err := s.GetByEpoch(ctx, 1)
 	require.NoError(t, err, "the pinned genesis epoch")
 	require.EqualValues(t, 1, tb.Epoch)
+	mode, err := weightvalidation.ModeFor(s, 1)
+	require.NoError(t, err)
+	require.Equal(t, weightvalidation.ModeUnit, mode)
+	_, err = weightvalidation.ModeFor(s, epoch)
+	require.ErrorIs(t, err, q3format.ErrUnknownEpoch)
 	_, err = s.GetByEpoch(ctx, epoch)
 	require.ErrorIs(t, err, q3format.ErrUnknownEpoch, "an epoch the verified history does not hold is refused")
 	require.False(t, s.IsV2Epoch(epoch))
@@ -44,6 +53,9 @@ func TestQ3TrustStoreServesAV3EpochOnlyOnceTheJournalCompletedItAndFollowsTheHis
 	}
 	require.EqualValues(t, 9, total, "the verified history's exact weights")
 	require.EqualValues(t, 7, got.QuorumThreshold)
+	mode, err = weightvalidation.ModeFor(s, epoch)
+	require.NoError(t, err)
+	require.Equal(t, weightvalidation.ModeWeighted, mode)
 	require.True(t, s.IsV2Epoch(epoch), "a V3 epoch keeps the proof-aware admission gate closed like a V2 one")
 	id, err := s.BodyID(epoch)
 	require.NoError(t, err)
@@ -78,6 +90,11 @@ func TestTheInstallVerifiesFromTheHistoryBeforeTheJournalAdmitsTheEpoch(t *testi
 	p.Root.OnInstall = func(e q3format.Entry) {
 		_, during = s.Verified().GetByEpoch(ctx, e.Epoch())
 		_, served = s.GetByEpoch(ctx, e.Epoch())
+		mode, err := weightvalidation.ModeFor(s.Verified(), e.Epoch())
+		require.NoError(t, err)
+		require.Equal(t, weightvalidation.ModeWeighted, mode)
+		_, err = weightvalidation.ModeFor(s, e.Epoch())
+		require.ErrorIs(t, err, q3active.ErrNotActive)
 	}
 	require.NoError(t, rt.Recover(ctx))
 	require.NoError(t, rt.Activate(ctx, p.Bundle()))
@@ -92,4 +109,24 @@ func TestTheInstallVerifiesFromTheHistoryBeforeTheJournalAdmitsTheEpoch(t *testi
 	require.EqualValues(t, 1, genesis.Epoch)
 	_, err = s.Verified().GetByEpoch(ctx, epoch+1)
 	require.ErrorIs(t, err, q3format.ErrUnknownEpoch, "an epoch the history does not hold")
+}
+
+func TestGovernedGenesisTrustStorePreservesWeightedRecordMode(t *testing.T) {
+	f := q3fixture.New(t, q3fixture.Options{Governed: true, Assignment: true, Weights: []uint64{2, 2, 2, 2}})
+	rt, err := q3active.New(q3active.Config{DB: memorydb.New(), Genesis: f.Old, Protocol: f.Protocol()})
+	require.NoError(t, err)
+	base, err := shardnode.NewHistoricalTrustBaseStore(t.Context(), memorydb.New(), f.Old, [32]byte{1}, true)
+	require.NoError(t, err)
+	s := NewQ3TrustStore(t.Context(), base, rt)
+	validators := slices.Clone(f.ShardConf.Validators)
+	slices.SortFunc(validators, func(a, b *types.NodeInfo) int { return strings.Compare(a.NodeID, b.NodeID) })
+	require.Error(t, weightvalidation.EVMSet(validators, weightvalidation.ModeUnit))
+	for _, lookup := range []shardnode.TrustBaseStore{s, s.Verified()} {
+		mode, err := weightvalidation.ModeFor(lookup, 1)
+		require.NoError(t, err)
+		require.Equal(t, weightvalidation.ModeWeighted, mode)
+		require.NoError(t, weightvalidation.EVMSet(validators, mode))
+		_, err = weightvalidation.ModeFor(lookup, 2)
+		require.ErrorIs(t, err, q3format.ErrUnknownEpoch)
+	}
 }

@@ -191,6 +191,17 @@ func TestValidatorApplyWithStandingConsentThroughTheAuthority(t *testing.T) {
 		require.Equal(t, vrclient.CustodyStandingABI.Methods["registerStanding"].ID, selector(c.Sent[2]))
 		require.Equal(t, evmNode.NodeID, c.Identities[id].Current.EvmNodeID)
 		require.Equal(t, 1, len(c.Pos.Delegations))
+		c.Pos.Quality = map[uint64]*vrfake.Quality{}
+	})
+
+	// #1741: removed for poor service, it returns under the same key, which the authority alone holds
+	chain.RemoveForPoorService(id, 0, 0)
+	out, err = runValidator(t, home, "apply")
+	require.NoError(t, err, out)
+	chain.With(func(c *vrfake.Chain) {
+		require.Len(t, c.Sent, 7, out)
+		require.EqualValues(t, 2, c.StandingStates[id].FirstEligible)
+		require.True(t, c.Pos.Quality[id].Applied)
 	})
 }
 
@@ -456,7 +467,7 @@ func TestApplyKeepsTheJournaledOfferUntilTheConsentChecksOut(t *testing.T) {
 	require.NoError(t, err, before)
 	require.Contains(t, before, "offerStandingBinding")
 	out, err = runValidator(t, home, "apply")
-	require.ErrorContains(t, err, "the current offer (version 1) is paused", out)
+	require.ErrorContains(t, err, "add --resume-paused", out)
 	require.Equal(t, 2, chain.Sends())
 	after, err := runValidator(t, home, "tx", "status")
 	require.NoError(t, err, after)

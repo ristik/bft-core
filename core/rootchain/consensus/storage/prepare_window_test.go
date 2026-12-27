@@ -22,7 +22,8 @@ func TestPrepareFreezeWindowArithmetic(t *testing.T) {
 		want              uint64
 	}{
 		{"testnet", time.Second, time.Second, 24},
-		{"mainnet", 10 * time.Second, time.Second, 30},
+		{"governed mainnet", 8 * time.Second, time.Second, 24},
+		{"ten seconds", 10 * time.Second, time.Second, 30},
 		{"round up", 10*time.Second + 1, time.Second, 31},
 		{"faster nominal rounds", 10 * time.Second, 500 * time.Millisecond, 60},
 		{"at maximum", 40 * time.Second, time.Second, MaxPrepareFreezeRounds},

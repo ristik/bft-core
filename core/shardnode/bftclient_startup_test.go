@@ -50,6 +50,8 @@ func (n *lateRootNet) Send(_ context.Context, msg any, _ ...peer.ID) error {
 
 func (n *lateRootNet) ReceivedChannel() <-chan any { return n.received }
 
+func (*lateRootNet) Delivered(any) {}
+
 func (n *lateRootNet) becomeReady() {
 	n.mu.Lock()
 	n.ready, n.readyAt = true, time.Now()

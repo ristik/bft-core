@@ -55,3 +55,20 @@ func TestB1RefusesMissingOrChangedSuccessorConfiguration(t *testing.T) {
 		require.ErrorIs(t, err, q3format.ErrConfig)
 	}
 }
+
+func TestGovernedGenesisProjectsPinnedSigningConfig(t *testing.T) {
+	f := q3fixture.New(t, q3fixture.Options{})
+	cfg, err := q3format.ConfigOf(f.Old, q3format.Q3ConfigGovernedGenesis)
+	require.NoError(t, err)
+	h, err := q3format.NewHistoryWithProtocol(f.Old, cfg)
+	require.NoError(t, err)
+	v := h.Tip()
+	got, err := entry(h, v)
+	require.NoError(t, err)
+	require.Equal(t, cfg.Identity(), got.SigningConfigHash)
+	require.Equal(t, cfg.SigningScheme, got.SigningScheme)
+	e := metadata(v)
+	e.SigningScheme = 1
+	_, err = makeEntry(h, e, v.Projection(), q3format.ProtocolConfig{}, false)
+	require.ErrorIs(t, err, q3format.ErrConfig)
+}

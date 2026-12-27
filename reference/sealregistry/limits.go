@@ -34,9 +34,14 @@ type Limits struct {
 	BatchSigs  uint64
 	CertSteps  uint64
 	PerUCItems bool // the CBOR item budget is per UC occurrence instead of summed over the call
+	MaxFlags   byte // the highest header flags accepted: 0 before the fresh flag, FlagFresh with it
 }
 
 var Standard = Limits{CallBytes: MaxCallBytes, Claims: MaxClaims, BatchSigs: MaxBatchSigs, CertSteps: MaxCertSteps}
+
+// WithFresh is Standard for a builtin that knows the fresh flag (docs/design/nb2-fresh-seals-block-history.md section 2), the one
+// bridge protocol 11 calls. A request with flags 0 means the same under both.
+var WithFresh = Limits{CallBytes: MaxCallBytes, Claims: MaxClaims, BatchSigs: MaxBatchSigs, CertSteps: MaxCertSteps, MaxFlags: FlagFresh}
 
 // CERT_BATCH_V2 schedule (contract section 5). Every term depends on the request only, never on registry contents or warmth.
 const (

@@ -17,13 +17,23 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
+func TestWitnessFetchBudget(t *testing.T) {
+	cm := &ConsensusManager{}
+	require.Equal(t, 1500*time.Millisecond, cm.witnessFetchBudget())
+	cm.params = NewConsensusParams()
+	require.Equal(t, 1500*time.Millisecond, cm.witnessFetchBudget())
+	cm.params.LocalTimeout = time.Second
+	require.Equal(t, 500*time.Millisecond, cm.witnessFetchBudget())
+}
+
 func TestValidateTargetBlockInterval(t *testing.T) {
-	lt := 10 * time.Second
+	lt := NewConsensusParams().LocalTimeout
+	require.Equal(t, 3*time.Second, lt)
 	require.NoError(t, ValidateTargetBlockInterval(DefaultTargetBlockInterval, lt))
 	require.NoError(t, ValidateTargetBlockInterval(100*time.Millisecond, lt))
 	require.ErrorIs(t, ValidateTargetBlockInterval(99*time.Millisecond, lt), ErrTargetBlockInterval)
-	require.NoError(t, ValidateTargetBlockInterval(5*time.Second-time.Millisecond, lt))
-	require.ErrorIs(t, ValidateTargetBlockInterval(5*time.Second, lt), ErrTargetBlockInterval, "strictly below LocalTimeout/2")
+	require.NoError(t, ValidateTargetBlockInterval(1499*time.Millisecond, lt))
+	require.ErrorIs(t, ValidateTargetBlockInterval(1500*time.Millisecond, lt), ErrTargetBlockInterval, "strictly below LocalTimeout/2")
 	require.ErrorIs(t, ValidateTargetBlockInterval(0, lt), ErrTargetBlockInterval)
 }
 
@@ -44,10 +54,30 @@ func TestTargetBlockIntervalIsRejectedBeforeThePacemaker(t *testing.T) {
 func TestMixedTargetBlockIntervalsAgree(t *testing.T) {
 	var n atomic.Int32
 	targets := []time.Duration{100 * time.Millisecond, 300 * time.Millisecond, 100 * time.Millisecond, 300 * time.Millisecond}
+	checkLocalClocks(t, func() Option {
+		return WithTargetBlockInterval(targets[int(n.Add(1)-1)%len(targets)])
+	}, func(pm *Pacemaker) time.Duration { return pm.minRoundLen })
+}
+
+// Two nodes still use the old build's deadline. A different local wait must
+// leave block validity and the committed root unchanged.
+func TestMixedLocalTimeoutsAgree(t *testing.T) {
+	var n atomic.Int32
+	checkLocalClocks(t, func() Option {
+		params := NewConsensusParams()
+		if n.Add(1)%2 == 0 {
+			params.LocalTimeout = 10 * time.Second
+		}
+		return WithConsensusParams(*params)
+	}, func(pm *Pacemaker) time.Duration { return pm.maxRoundLen })
+}
+
+func checkLocalClocks(t *testing.T, option func() Option, clock func(*Pacemaker) time.Duration) {
+	t.Helper()
 	var mu sync.Mutex
 	var recs []*committedRecorder
 	cms, _ := createConsensusManagersWithOptions(t, 4, nil, func(*types.RootTrustBaseV1) []Option {
-		return []Option{WithTargetBlockInterval(targets[int(n.Add(1)-1)%len(targets)])}
+		return []Option{option()}
 	}, func(s PersistentStore) PersistentStore {
 		r := &committedRecorder{PersistentStore: s, mu: &mu, roots: map[uint64][]byte{}}
 		recs = append(recs, r)
@@ -55,9 +85,9 @@ func TestMixedTargetBlockIntervalsAgree(t *testing.T) {
 	})
 	seen := map[time.Duration]bool{}
 	for _, cm := range cms {
-		seen[cm.pacemaker.minRoundLen] = true
+		seen[clock(cm.pacemaker)] = true
 	}
-	require.Len(t, seen, 2, "the nodes run different targets")
+	require.Len(t, seen, 2, "the nodes run different local clocks")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
@@ -99,7 +129,7 @@ func TestMixedTargetBlockIntervalsAgree(t *testing.T) {
 		}
 	}
 	require.Positive(t, compared, "the nodes committed common rounds")
-	t.Logf("compared %d block root hashes across mixed targets", compared)
+	t.Logf("compared %d block root hashes across mixed local clocks", compared)
 }
 
 // committedRecorder records the root hash of every block a node writes as its committed root.

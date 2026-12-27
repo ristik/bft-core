@@ -391,6 +391,7 @@ func runSignerSetTx(ctx context.Context, w io.Writer, s vrclient.Sender, dryRun 
 		}
 		return nil, nil
 	}
+	st.receiptOnly = true
 	return runStepsAs(ctx, ErrGovernance, w, s, dryRun, []step{st}, after)
 }
 

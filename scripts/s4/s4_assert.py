@@ -59,15 +59,14 @@ def num(v):
 
 # ---- pure rules (unit-tested) -------------------------------------------------------------------------------------------------------------------------
 
-def expected_settlement(policy, lots, case_budget_total=None):
+def expected_settlement(policy, lots, frozen_principal):
     """The debits, bounties and treasury credits StakeCustody.applyPenalty produces for the lots in ascending order.
 
     policy: dict(penaltyBps, lifetimeCapBps, bountyBps, bountyCap); lots: list of dict(initial, remaining, penalized, capBps) in the exposure's order.
-    budget = floor(sum(initial) * penaltyBps / 10000); per lot debit = min(budget left, initial*capBps/10000 - penalized); the bounty is the increment of
+    budget = floor(frozen principal * penaltyBps / 10000); per lot debit = min(budget left, initial*capBps/10000 - penalized); the bounty is the increment of
     min(cumulative debit * bountyBps / 10000, bountyCap); the treasury gets the rest of the debit.
     """
-    total = sum(l["initial"] for l in lots)
-    budget = total * policy["penaltyBps"] // BPS if case_budget_total is None else case_budget_total
+    budget = frozen_principal * policy["penaltyBps"] // BPS
     left, cum, paid_bounty, rows = budget, 0, 0, []
     for l in lots:
         cap_room = l["initial"] * l["capBps"] // BPS - l["penalized"]
@@ -151,8 +150,8 @@ def cmd_journals(a):
 
 LOT_SIG = "lots(uint256)(uint64,uint64,uint128,uint128,uint128,uint8,uint16,uint32,uint64,uint64,uint64,uint64,uint64)"
 LOT_FIELDS = ["id", "generation", "initial", "remaining", "penalized", "category", "capBps", "refCount", "holdRetirement", "timeFloor", "holdUntil", "evidenceUntil", "timeUntil"]
-POLICY_SIG = "policyTerms(bytes32)(uint16,uint16,uint16,uint128,uint64,uint64,uint64,uint64,uint64,uint64)"
-POLICY_FIELDS = ["penaltyBps", "lifetimeCapBps", "bountyBps", "bountyCap", "evidenceWindow", "suffixEvidenceWindow", "holdNormal", "holdSuffix", "holdRetirement", "timeFloor"]
+POLICY_SIG = "policyTerms(bytes32)(uint16,uint16,uint16,uint128,uint64,uint64,uint64,uint64,uint64,uint64,uint128)"
+POLICY_FIELDS = ["penaltyBps", "lifetimeCapBps", "bountyBps", "bountyCap", "evidenceWindow", "suffixEvidenceWindow", "holdNormal", "holdSuffix", "holdRetirement", "timeFloor", "minTopUp"]
 RELEASE_SIG = "releaseState(uint256)(bool,uint32,bool,uint64,uint64,uint64,uint32)"
 RELEASE_FIELDS = ["released", "references", "retirementImported", "roundUntil", "evidenceUntil", "timeUntil", "holds"]
 
@@ -182,6 +181,7 @@ def cmd_snapshot(a):
     lots_ids = [num(x) for x in c(a.custody, "exposureLots(bytes32)(uint256[])", a.exposure)[0]]
     other = [int(x) for x in a.other_lot]
     snap = {"block": block, "exposure": a.exposure, "assignment": assignment, "id": num(exp[1]), "lots": {}, "reporter": a.reporter}
+    snap["frozenPrincipal"] = num(c(a.custody, "assignmentPrincipal(bytes32,uint64)(uint256)", assignment, snap["id"])[0])
     snap["policy"] = tuple_of(c(a.custody, POLICY_SIG, assignment), POLICY_FIELDS)
     for lid in lots_ids + other:
         lot = tuple_of(c(a.custody, LOT_SIG, lid), LOT_FIELDS)
@@ -236,10 +236,10 @@ def cmd_effects(a):
     if not admitted.get("offenceSeen"):
         fail("offenceSeen is false after the admission")
     ok("EvidenceAccepted: offenceSeen is true, the case exists (reporter %s)" % admitted["case"]["reporter"])
-    exp = expected_settlement(pol, lots)
+    exp = expected_settlement(pol, lots, before["frozenPrincipal"])
     if admitted["case"]["budget"] != exp["budget"]:
-        fail("the case budget %d is not floor(sum(initial) * penaltyBps / 10000) = %d" % (admitted["case"]["budget"], exp["budget"]))
-    ok("the case budget %d equals the independent arithmetic: floor(%d * %d / 10000)" % (exp["budget"], sum(l["initial"] for l in lots), pol["penaltyBps"]))
+        fail("the case budget %d is not floor(frozen principal * penaltyBps / 10000) = %d" % (admitted["case"]["budget"], exp["budget"]))
+    ok("the case budget %d equals the independent arithmetic: floor(%d * %d / 10000)" % (exp["budget"], before["frozenPrincipal"], pol["penaltyBps"]))
     for i in ids:
         lot_a = admitted["lots"][i]
         if lot_a["holds"] != 1 or lot_a["pendingHolds"] != 1:

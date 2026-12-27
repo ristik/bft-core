@@ -109,7 +109,7 @@ func msCertify(t testing.TB, blk *ExecutedBlock, signers int) []*certification.C
 	qc := fxCommitQc(blk)
 	qc.LedgerCommitInfo = msSeal(blk.RootHash, signers)
 	qc.Signatures = qc.LedgerCommitInfo.Signatures // GenerateCertificates copies the QC's signatures
-	crs, err := blk.GenerateCertificates(qc, logger.New(t))
+	crs, err := blk.GenerateCertificates(qc, blk.ShardState.Changed, logger.New(t))
 	require.NoError(t, err)
 	for _, cr := range crs {
 		require.Len(t, cr.UC.UnicitySeal.Signatures, signers)
@@ -133,7 +133,8 @@ func baselineCertificationResponses(ss ShardStates, algo crypto.Hash) ([]*certif
 		return nil, nil, err
 	}
 	crs := make([]*certification.CertificationResponse, 0, len(ss.Changed))
-	for psID, si := range ss.changedShards() {
+	for psID := range ss.Changed {
+		si := ss.States[psID]
 		stCert, err := shardTrees[psID.PartitionID].Certificate(si.ShardID)
 		if err != nil {
 			return nil, nil, err
@@ -248,7 +249,7 @@ func BenchmarkCertificationResponses(b *testing.B) {
 			b.Run(ir.name+"/"+sh.name+"/withView", func(b *testing.B) {
 				b.ReportAllocs()
 				for b.Loop() {
-					if _, _, _, err := blk.ShardState.certificationResponsesWithViews(crypto.SHA256); err != nil {
+					if _, _, _, err := blk.ShardState.certificationResponsesWithViews(crypto.SHA256, blk.ShardState.Changed); err != nil {
 						b.Fatal(err)
 					}
 				}
@@ -289,7 +290,7 @@ func BenchmarkGenerateCertificates(b *testing.B) {
 		b.Run(sh.name, func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				if _, err := blk.GenerateCertificates(qc, logger.New(b)); err != nil {
+				if _, err := blk.GenerateCertificates(qc, blk.ShardState.Changed, logger.New(b)); err != nil {
 					b.Fatal(err)
 				}
 			}

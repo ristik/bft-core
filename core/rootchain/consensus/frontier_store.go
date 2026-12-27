@@ -3,11 +3,15 @@ package consensus
 import (
 	"errors"
 	"fmt"
+	"log/slog"
+	"math"
 
+	"github.com/unicitynetwork/bft-core/core/continuity/quality"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/signerjournal"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 // frontierPersistentStore is installed only with the sampler. Both safety and
@@ -61,6 +65,7 @@ var _ interface {
 	storage.RecordStore
 	storage.CutStore
 	storage.BlockCommitter
+	storage.RecoveryBranchStore
 	storage.ObservationHistorySource
 	unverifiedReplayStore
 	replayProofStore
@@ -70,6 +75,8 @@ var _ interface {
 	storage.HandoffReplayCommitter
 	storage.FreezeEvidenceStore
 	storage.LastTCRounder
+	storage.VoteBlockStore
+	storage.RoundCertStore
 	DecisionStorage
 	RoundsDecisionStorage
 	journalMirror
@@ -114,6 +121,41 @@ func (s *frontierPersistentStore) LastTCRound() (uint64, bool, error) {
 		return 0, false, err
 	}
 	return tc.GetRound(), true, nil
+}
+
+// The blocks kept with the votes. A store without them keeps none.
+func (s *frontierPersistentStore) StageVoteBlocks(branch storage.VoteBranch, lock uint64, log *slog.Logger) error {
+	if store, ok := s.PersistentStore.(storage.VoteBlockStore); ok {
+		return store.StageVoteBlocks(branch, lock, log)
+	}
+	return nil
+}
+
+func (s *frontierPersistentStore) VoteBlocks(epoch uint64) (map[uint64]*drctypes.BlockData, error) {
+	if store, ok := s.PersistentStore.(storage.VoteBlockStore); ok {
+		return store.VoteBlocks(epoch)
+	}
+	return nil, nil
+}
+
+func (s *frontierPersistentStore) SyncedRound() (uint64, error) {
+	if store, ok := s.PersistentStore.(storage.VoteBlockStore); ok {
+		return store.SyncedRound()
+	}
+	return math.MaxUint64, nil // nothing to keep
+}
+
+func (s *frontierPersistentStore) StageRoundTC(tc *drctypes.TimeoutCert) {
+	if store, ok := s.PersistentStore.(storage.RoundCertStore); ok {
+		store.StageRoundTC(tc)
+	}
+}
+
+func (s *frontierPersistentStore) RoundTC() (*drctypes.TimeoutCert, error) {
+	if store, ok := s.PersistentStore.(storage.RoundCertStore); ok {
+		return store.RoundTC()
+	}
+	return nil, nil
 }
 
 func (s *frontierPersistentStore) fault(err error) error {
@@ -256,6 +298,25 @@ func (s *frontierPersistentStore) CommitBlock(block *storage.ExecutedBlock, recs
 	return s.WriteBlock(block, true)
 }
 
+// Keep the sampler on the temporary replay handle without changing the live store.
+func (s *frontierPersistentStore) WithRecoveryBranch(branch []*storage.ExecutedBlock) storage.PersistentStore {
+	keeper, ok := s.PersistentStore.(storage.RecoveryBranchStore)
+	if !ok {
+		return nil
+	}
+	store, ok := keeper.WithRecoveryBranch(branch).(PersistentStore)
+	if !ok {
+		return nil
+	}
+	replay := *s
+	replay.PersistentStore = store
+	return &replay
+}
+
+func (s *frontierPersistentStore) WriteRootReplay(block *storage.ExecutedBlock, below uint64) error {
+	return s.fault(s.PersistentStore.WriteRootReplay(block, below))
+}
+
 // CommitBlockReplay preserves the atomic head and replay obligation through
 // the frontier wrapper used by production roots.
 func (s *frontierPersistentStore) CommitBlockReplay(block *storage.ExecutedBlock, below uint64, obs []storage.ObservationInput) error {
@@ -341,6 +402,15 @@ func (s *frontierPersistentStore) Witness(hash [32]byte) ([]byte, error) {
 		return nil, storage.ErrNoWitnessStore
 	}
 	return store.Witness(hash)
+}
+
+func (s *frontierPersistentStore) HasReplicaWitness(hash [32]byte) (bool, error) {
+	if db, ok := s.PersistentStore.(interface {
+		HasReplicaWitness([32]byte) (bool, error)
+	}); ok {
+		return db.HasReplicaWitness(hash)
+	}
+	return s.HasWitness(hash)
 }
 
 func (s *frontierPersistentStore) HasWitness(hash [32]byte) (bool, error) {
@@ -642,4 +712,65 @@ func (s *frontierPersistentStore) ReadReplayProofGap() (*storage.ReplayProofGap,
 		return r.ReadReplayProofGap()
 	}
 	return nil, errors.New("the persistent store keeps no replay record")
+}
+
+// QualityPair serves the exact retained preimage used by quality restoration
+// and by the shard's certification response fetcher.
+func (s *frontierPersistentStore) QualityPair(network types.NetworkID, partition types.PartitionID, shard types.ShardID, hash [32]byte) ([]byte, error) {
+	if store, ok := s.PersistentStore.(interface {
+		QualityPair(types.NetworkID, types.PartitionID, types.ShardID, [32]byte) ([]byte, error)
+	}); ok {
+		return store.QualityPair(network, partition, shard, hash)
+	}
+	return nil, quality.ErrMissing
+}
+
+func (s *frontierPersistentStore) ReadCheckpointReplayGap() (*storage.CheckpointReplayGap, error) {
+	if store, ok := s.PersistentStore.(interface {
+		ReadCheckpointReplayGap() (*storage.CheckpointReplayGap, error)
+	}); ok {
+		return store.ReadCheckpointReplayGap()
+	}
+	return nil, nil
+}
+
+func (s *frontierPersistentStore) ReadReplayGapHead() (*storage.ObservationInput, error) {
+	if store, ok := s.PersistentStore.(interface {
+		ReadReplayGapHead() (*storage.ObservationInput, error)
+	}); ok {
+		return store.ReadReplayGapHead()
+	}
+	return nil, nil
+}
+
+func (s *frontierPersistentStore) DiscardSuffixRun(pending bool) error {
+	if store, ok := s.PersistentStore.(interface{ DiscardSuffixRun(bool) error }); ok {
+		return store.DiscardSuffixRun(pending)
+	}
+	return nil
+}
+
+func (s *frontierPersistentStore) MarkFrozenTail(tail storage.UnverifiedReplay) error {
+	if store, ok := s.PersistentStore.(interface {
+		MarkFrozenTail(storage.UnverifiedReplay) error
+	}); ok {
+		return s.fault(store.MarkFrozenTail(tail))
+	}
+	return errors.New("the persistent store keeps no replay record")
+}
+
+func (s *frontierPersistentStore) FrozenTails() ([]storage.UnverifiedReplay, error) {
+	if store, ok := s.PersistentStore.(interface {
+		FrozenTails() ([]storage.UnverifiedReplay, error)
+	}); ok {
+		return store.FrozenTails()
+	}
+	return nil, nil
+}
+
+func (s *frontierPersistentStore) ReplayLegacy() bool {
+	if store, ok := s.PersistentStore.(interface{ ReplayLegacy() bool }); ok {
+		return store.ReplayLegacy()
+	}
+	return false
 }

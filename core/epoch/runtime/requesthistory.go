@@ -47,10 +47,11 @@ type AnchorSource func(partition types.PartitionID, shard types.ShardID) (*types
 // RequestHistoryConfig names everything a request history is built from. Nothing in it selects a policy: the weighted request
 // context of an activation comes from the verified history's entry and its committed candidate alone.
 type RequestHistoryConfig struct {
-	Candidates CandidateSource
-	Anchor     AnchorSource
-	HashAlg    crypto.Hash
-	Network    uint64
+	Candidates        CandidateSource
+	GenesisIdentities func(types.PartitionID, types.ShardID, uint64) ([]assignment.Identity, [32]byte, error)
+	Anchor            AnchorSource
+	HashAlg           crypto.Hash
+	Network           uint64
 	// Version is the certified request protocol version the contexts are labelled with.
 	Version uint64
 }
@@ -225,8 +226,27 @@ func (h *RequestHistory) anchor(hist *q3format.History, partition types.Partitio
 	}
 	if !added {
 		genesisID := genesis.BodyID()
-		if anchor, err = storage.NewRequestAnchor(pdr, h.cfg.HashAlg, genesis.Epoch(), genesisID[:], h.cfg.Version); err != nil {
+		profile, err := assignment.QualityProfile(pdr)
+		if err != nil {
 			return nil, nil, err
+		}
+		if hist.Protocol().GovernedGenesis() && profile != 0 {
+			if h.cfg.GenesisIdentities == nil {
+				return nil, nil, ErrRequestHistory
+			}
+			ids, _, err := h.cfg.GenesisIdentities(partition, shard, pdr.Epoch)
+			if err != nil {
+				return nil, nil, errors.Join(ErrRequestHistory, err)
+			}
+			anchor, err = storage.NewGovernedRequestAnchor(pdr, h.cfg.HashAlg, genesis.Projection(), genesisID[:], ids, h.cfg.Version)
+			if err != nil {
+				return nil, nil, err
+			}
+		} else {
+			anchor, err = storage.NewRequestAnchor(pdr, h.cfg.HashAlg, genesis.Epoch(), genesisID[:], h.cfg.Version)
+			if err != nil {
+				return nil, nil, err
+			}
 		}
 	}
 	chain, err := storage.NewRequestChain(h.cfg.Network, anchor)

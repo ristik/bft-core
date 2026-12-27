@@ -1,4 +1,4 @@
-# The public Rust SDK's trust-base acceptance client: the SDK fork at the pinned commit (pins.json) as a path dependency, built from source with the SDK's own Cargo.lock.
+# The public Rust SDK's trust-base acceptance client: the upstream SDK at the pinned commit (pins.json) as a path dependency, built from source with the SDK's own Cargo.lock.
 # docker build --build-arg SDK_REPO=... --build-arg SDK_COMMIT=... -f rust/Dockerfile rust
 FROM rust:1.90-bookworm@sha256:3914072ca0c3b8aad871db9169a651ccfce30cf58303e5d6f2db16d1d8a7e58f
 ARG SDK_REPO

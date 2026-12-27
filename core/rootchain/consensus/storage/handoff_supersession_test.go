@@ -128,7 +128,7 @@ func (s *supersession) addEpoch2(t *testing.T, store *BlockStore, round uint64, 
 		payload.HandoffRecords = records
 	}
 	_, err := store.Add(&rctypes.BlockData{Version: 3, Round: round, Epoch: 2, Payload: payload,
-		Qc: &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: round - 1, Epoch: 2, CurrentRootHash: parent.RootHash}}}, nil)
+		Qc: certOfBlock(parent)}, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -157,7 +157,7 @@ func TestSupersessionReplacesAnUnacknowledgedAssignmentOnTheSameParent(t *testin
 	frozen := mustBlock(t, p.store, sup.built.freeze.OrderedRound).ShardState.States[p.f.shard]
 	activated, err := trust.Activate(p.f.succ, sup.built.freeze.ActivationRound)
 	require.NoError(t, err)
-	tr, err := successorTechnicalRecord(frozen, activated, crypto.SHA256)
+	tr, err := successorTechnicalRecord(frozen, activated, crypto.SHA256, p.f.recovery.lc.Identities)
 	require.NoError(t, err)
 	require.EqualValues(t, 2, tr.Epoch, "each replacement advances the installed shard epoch exactly once")
 	commit := sup.built.freeze
@@ -241,14 +241,15 @@ func TestSupersessionEvidenceIsolatedMutations(t *testing.T) {
 		require.NoError(t, err)
 		// Acknowledge the pending assignment first: IR now carries the shard epoch
 		// and names the acknowledgement block as the certified parent.
-		prior := mustBlock(t, p.store, p.first.genesis.Start)
+		p.f.addSuccessorBlock(t, p.store, p.first.genesis.Start+1, nil) // its child is the first that sees the activation certified
+		prior := mustBlock(t, p.store, p.first.genesis.Start+1)
 		pending := prior.ShardState.States[p.f.shard]
 		ackBlock := bytes.Repeat([]byte{0x77}, 32)
 		ack := &types.InputRecord{Version: 1, RoundNumber: pending.TR.Round, Epoch: pending.TR.Epoch,
 			BlockHash: ackBlock, Hash: bytes.Repeat([]byte{0x78}, 32)}
 		_, err = p.store.Add(&rctypes.BlockData{Version: 3, Round: prior.GetRound() + 1, Epoch: 2, Timestamp: 1_000,
 			Payload: &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{{Partition: 8}}},
-			Qc:      &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: prior.GetRound(), Epoch: 2, CurrentRootHash: prior.RootHash}}},
+			Qc:      certOf(t, p.store, prior.GetRound())},
 			mockIRVerifier{verify: func(uint64, *rctypes.IRChangeReq) (*types.InputRecord, error) { return ack, nil }})
 		require.NoError(t, err)
 		p.f.parent = ackBlock

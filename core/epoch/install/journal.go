@@ -21,6 +21,7 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb"
+	"github.com/unicitynetwork/bft-core/core/steptrace"
 	bfttypes "github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -329,9 +330,14 @@ func (j *Journal) check(d *stageDisk, committed q3format.Claim) error {
 // only way an activation begins. Calling it again for the same record and bundle resumes; for any other bundle or record of an
 // epoch already journaled it refuses. The returned error is nil only after the completion marker is durable.
 func (j *Journal) Install(ctx context.Context, committed q3format.Claim, bundle []byte) error {
+	trace := steptrace.From(ctx)
+	endLock := trace.Phase("installJournalLock")
 	j.mu.Lock()
+	endLock()
 	defer j.mu.Unlock()
+	endStage := trace.Phase("installStage")
 	st, err := j.stage(committed, bundle)
+	endStage()
 	if err != nil {
 		return err
 	}
@@ -393,18 +399,31 @@ func (j *Journal) finish(ctx context.Context, st *state) error {
 		if st.steps[i] {
 			continue
 		}
-		if err := j.cfg.Components[s].Install(ctx, a); err != nil {
+		name := s.String()
+		endStep := steptrace.From(ctx).Phase("install" + strings.ToUpper(name[:1]) + name[1:])
+		err := j.cfg.Components[s].Install(ctx, a)
+		endStep()
+		if err != nil {
 			return fmt.Errorf("q3install: install %s: %w", s, err)
 		}
-		if err := j.cfg.DB.Write(key(a.Claim.Epoch, "step/"+strconv.Itoa(int(s))), bytes.Clone(a.ID[:])); err != nil {
+		endMark := steptrace.From(ctx).Phase("installJournalStore")
+		err = j.cfg.DB.Write(key(a.Claim.Epoch, "step/"+strconv.Itoa(int(s))), bytes.Clone(a.ID[:]))
+		endMark()
+		if err != nil {
 			return err
 		}
 		st.steps[i] = true
 	}
-	if err := j.verifyAll(ctx, a); err != nil {
+	endVerify := steptrace.From(ctx).Phase("installVerify")
+	err := j.verifyAll(ctx, a)
+	endVerify()
+	if err != nil {
 		return err
 	}
-	if err := j.cfg.DB.Write(key(a.Claim.Epoch, "done"), bytes.Clone(a.ID[:])); err != nil {
+	endDone := steptrace.From(ctx).Phase("installJournalStore")
+	err = j.cfg.DB.Write(key(a.Claim.Epoch, "done"), bytes.Clone(a.ID[:]))
+	endDone()
+	if err != nil {
 		return err
 	}
 	st.done = true

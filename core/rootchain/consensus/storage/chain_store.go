@@ -151,6 +151,27 @@ func (db BoltDB) updateReplica(update func(*bbolt.Tx, metadataBucket) error) err
 	return db.updateReplicaAndProject(update, false, false)
 }
 
+// WithRecoveryBranch returns a copy scoped to the atomic replay write.
+func (db BoltDB) WithRecoveryBranch(branch []*ExecutedBlock) PersistentStore {
+	db.recoveryBranch = branch
+	return db
+}
+
+// Keep the branch in both the active replica and the durable image. A
+// crash can reopen either one before the first replayed Add.
+func (db BoltDB) writeRecoveryBranch(tx *bbolt.Tx) error {
+	for _, b := range db.recoveryBranch {
+		data, err := types.Cbor.Marshal(b)
+		if err != nil {
+			return err
+		}
+		if err = writeBlockTx(tx, b, data, false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (db BoltDB) updateReplicaAndProject(update func(*bbolt.Tx, metadataBucket) error, boundary, committed bool) error {
 	return db.updateChain(func(current *bbolt.Tx) error {
 		meta := current.Bucket(bucketMetadata)
@@ -158,7 +179,13 @@ func (db BoltDB) updateReplicaAndProject(update func(*bbolt.Tx, metadataBucket) 
 			return errors.New("metadata bucket not found")
 		}
 		if db.boundary == nil {
-			return update(current, meta)
+			if err := update(current, meta); err != nil {
+				return err
+			}
+			if boundary {
+				return db.writeRecoveryBranch(current)
+			}
+			return nil
 		}
 		changes, err := current.CreateBucketIfNotExists(bucketBoundaryChanges)
 		if err != nil {
@@ -166,19 +193,33 @@ func (db BoltDB) updateReplicaAndProject(update func(*bbolt.Tx, metadataBucket) 
 		}
 		// Close the durable read transaction before opening a durable writer.
 		// The replica lifecycle exclusion keeps these views consistent.
+		var synced uint64
 		if err := db.boundary.View(func(durable *bbolt.Tx) error {
 			b := durable.Bucket(bucketMetadata)
 			if b == nil {
 				return errors.New("durable metadata bucket not found")
 			}
+			if synced, err = firstBlockRound(durable); err != nil {
+				return err
+			}
 			return update(current, trackedMetadata{Bucket: meta, changes: changes, durable: b})
 		}); err != nil {
 			return err
+		}
+		if boundary {
+			if err := db.writeRecoveryBranch(current); err != nil {
+				return err
+			}
 		}
 		due, err := historyBoundaryDue(meta)
 		if err != nil {
 			return err
 		}
+		head, err := firstBlockRound(current)
+		if err != nil {
+			return err
+		}
+		due = due || committed && head > synced && (head-synced >= maxUnsyncedRounds || db.voteBlocks.isFull(synced))
 		if boundary || due || (committed && meta.Get(keyAnchorRecovery) != nil) {
 			return db.projectChangedRoot(current)
 		}
@@ -302,7 +343,13 @@ func (db *BoltDB) startChainSession() error {
 				return err
 			}
 			if block.CommitQc != nil || isEpochAnchorRoot(&block) {
-				if block.BlockData.Anchor != nil {
+				// A clean stop can leave the head past the synced one. The
+				// votes of this session build on the head it starts from.
+				synced, err := db.SyncedRound()
+				if err != nil {
+					return err
+				}
+				if block.BlockData.Anchor != nil || block.GetRound() != synced {
 					return db.projectChangedRoot(tx)
 				}
 				break
@@ -566,14 +613,18 @@ func (db BoltDB) updateCommittedReplica(update func(*bbolt.Tx, metadataBucket) e
 	return db.updateReplicaAndProject(update, boundary, true)
 }
 
-// An exact-quorum peer can only serve a head that recovery has to refuse
-// while the validator's committed root is the anchor's first successor.
-// Retain the local blocks and QCs needed to restart through that window.
-func (db BoltDB) writeReplicaBlock(key []byte, write func(*bbolt.Tx) error) error {
+// Retain the local blocks and QCs needed to restart through the first
+// successor. A peer can replay that head only from the installed anchor.
+func (db BoltDB) writeReplicaBlock(block *ExecutedBlock, write func(*bbolt.Tx) error) error {
 	if db.boundary == nil {
 		return db.updateChain(write)
 	}
 	return db.updateChain(func(tx *bbolt.Tx) error {
+		if len(block.witnesses) != 0 {
+			if _, err := tx.CreateBucketIfNotExists(bucketBoundaryChanges); err != nil {
+				return err
+			}
+		}
 		if err := write(tx); err != nil {
 			return err
 		}
@@ -581,7 +632,12 @@ func (db BoltDB) writeReplicaBlock(key []byte, write func(*bbolt.Tx) error) erro
 			return nil
 		}
 		return db.recordBoundary(tx, func(durable *bbolt.Tx) error {
-			return copyBoundaryValue(tx, durable, bucketBlocks, key)
+			for hash := range block.witnesses {
+				if err := copyBoundaryValue(tx, durable, bucketMetadata, witnessKey(hash)); err != nil {
+					return err
+				}
+			}
+			return copyBoundaryValue(tx, durable, bucketBlocks, binary.BigEndian.AppendUint64(nil, block.GetRound()))
 		})
 	})
 }
@@ -590,6 +646,9 @@ func (db BoltDB) projectChangedRoot(current *bbolt.Tx) error {
 	changes := current.Bucket(bucketBoundaryChanges)
 	if err := db.recordBoundary(current, func(durable *bbolt.Tx) error {
 		if err := copyCommittedRoot(current, durable); err != nil {
+			return err
+		}
+		if err := db.writeRecoveryBranch(durable); err != nil {
 			return err
 		}
 		if changes != nil {

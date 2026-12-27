@@ -167,6 +167,9 @@ func (s *RecoverySource) fetchVerifiedChain(ctx context.Context, q archive.Reque
 		var out []verifiedRecord
 		for _, c := range chain {
 			entry, verifyErr := s.decodeEntry(ctx, c.Request, c.Record)
+			if verifyErr == nil {
+				verifyErr = checkSuppliedScores(c.Record, entry)
+			}
 			if verifyErr != nil {
 				if len(out) == 0 {
 					err = verifyErr
@@ -252,6 +255,9 @@ func (s *RecoverySource) fetchVerifiedRecord(ctx context.Context, q archive.Requ
 			var entry shardnode.JournalFetchEntry
 			entry, err = s.decodeEntry(ctx, q, rec)
 			if err == nil {
+				err = checkSuppliedScores(rec, entry)
+			}
+			if err == nil {
 				return entry, rec, false, nil
 			}
 		}
@@ -267,18 +273,27 @@ func (s *RecoverySource) fetchVerifiedRecord(ctx context.Context, q archive.Requ
 	return shardnode.JournalFetchEntry{}, nil, false, fmt.Errorf("all archive copies failed verification or retrieval: %w", errors.Join(failures...))
 }
 
+// checkSuppliedScores refuses a remote record whose score data is not what its certificates commit to (decodeRestorePairs drops such data), so
+// that it is not stored here and the next source is asked. A record without score data is fine.
+func checkSuppliedScores(rec *archive.Record, entry shardnode.JournalFetchEntry) error {
+	for key, kept := range map[string][]byte{archive.OriginalQualityPairKey: entry.AuthorizingTR.QualityPair, archive.ResultingQualityPairKey: entry.ResultingTR.QualityPair} {
+		if len(rec.Extensions[key]) != 0 && len(kept) == 0 {
+			return fmt.Errorf("%w: %s does not match its certificate", ErrBinding, key)
+		}
+	}
+	return nil
+}
+
 func (s *RecoverySource) decodeEntry(ctx context.Context, q archive.Request, rec *archive.Record) (shardnode.JournalFetchEntry, error) {
-	var original, resulting types.UnicityCertificate
-	var originalTR, resultingTR certification.TechnicalRecord
-	if rec == nil || types.Cbor.Unmarshal(rec.OriginalUC, &original) != nil || types.Cbor.Unmarshal(rec.OriginalTR, &originalTR) != nil ||
-		types.Cbor.Unmarshal(rec.ResultingUC, &resulting) != nil || types.Cbor.Unmarshal(rec.ResultingTR, &resultingTR) != nil || original.InputRecord == nil || resulting.InputRecord == nil {
+	original, originalTR, resulting, resultingTR, err := decodeRestorePairs(rec)
+	if err != nil || original.InputRecord == nil {
 		return shardnode.JournalFetchEntry{}, ErrBinding
 	}
 	var header gethtypes.Header
 	if rlp.DecodeBytes(rec.Header, &header) != nil || header.Number == nil || header.Hash() != q.BlockHash {
 		return shardnode.JournalFetchEntry{}, ErrBinding
 	}
-	fr := frontierRecordForRecovery(q, &header, &resulting)
+	fr := frontierRecordForRecovery(q, &header, resulting)
 	if err := (CertifiedBinding{Context: s.Context, Subject: s.Subject}).VerifyCertified(fr, rec); err != nil {
 		return shardnode.JournalFetchEntry{}, fmt.Errorf("certified binding: %w", err)
 	}
@@ -287,5 +302,39 @@ func (s *RecoverySource) decodeEntry(ctx context.Context, q archive.Request, rec
 		return shardnode.JournalFetchEntry{}, fmt.Errorf("archive body/header mismatch: %v", err)
 	}
 	return shardnode.JournalFetchEntry{Block: block, ParentState: bytes.Clone(original.InputRecord.Hash), Round: originalTR.Round,
-		AuthorizingUC: &original, AuthorizingTR: &originalTR, ResultingUC: &resulting, ResultingTR: &resultingTR}, nil
+		AuthorizingUC: original, AuthorizingTR: originalTR, ResultingUC: resulting, ResultingTR: resultingTR}, nil
+}
+
+// RetainTerminalCandidate restores the archived body for a verified handoff
+// terminal. Use the same quality extensions as suffix recovery. The journal
+// authenticates each certificate under its own issuing committee.
+func RetainTerminalCandidate(ctx context.Context, writer interface {
+	PutHistoricalCertifiedJournalCandidate(context.Context, configuredprogress.Context, configuredprogress.JournalLimits, configuredprogress.JournalCandidate, *types.UnicityCertificate, *certification.TechnicalRecord) error
+}, c configuredprogress.Context, limits configuredprogress.JournalLimits, q archive.Request, record *archive.Record, terminal *types.UnicityCertificate) error {
+	if terminal == nil || terminal.InputRecord == nil {
+		return configuredprogress.ErrUntrusted
+	}
+	originalUC, originalTR, resultingUC, resultingTR, err := decodeRestorePairs(record)
+	if err != nil {
+		return fmt.Errorf("%w: archived handoff terminal body has invalid certificate binding", configuredprogress.ErrUntrusted)
+	}
+	block, blockErr := engineapi.BlockFromArchive(q, record, originalUC.GetRootRoundNumber(), terminal.InputRecord.RoundNumber)
+	if blockErr != nil {
+		return fmt.Errorf("verifying archived handoff terminal body %x: %w", q.BlockHash, blockErr)
+	}
+	if block.Number == 0 || !bytes.Equal(block.Hash, terminal.InputRecord.BlockHash) || !bytes.Equal(block.StateRoot, terminal.InputRecord.Hash) {
+		return fmt.Errorf("%w: archived handoff terminal body differs from its verified certificate",
+			configuredprogress.ErrUntrusted)
+	}
+	candidate := configuredprogress.JournalCandidate{
+		Round: terminal.InputRecord.RoundNumber, Number: block.Number, ParentNumber: block.Number - 1,
+		Hash: bytes.Clone(block.Hash), StateRoot: bytes.Clone(block.StateRoot), ParentHash: bytes.Clone(block.ParentHash),
+		ParentState: bytes.Clone(terminal.InputRecord.PreviousHash),
+		Raw:         bytes.Clone(block.Raw), BlockSize: block.BlockSize, StateSize: block.StateSize,
+		AuthorizingUC: originalUC, AuthorizingTR: originalTR,
+	}
+	if err := writer.PutHistoricalCertifiedJournalCandidate(ctx, c, limits, candidate, resultingUC, resultingTR); err != nil {
+		return fmt.Errorf("retaining verified archived handoff terminal body %x: %w", q.BlockHash, err)
+	}
+	return nil
 }

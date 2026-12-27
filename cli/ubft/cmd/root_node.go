@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/evm/registry/rootgenesis"
 	"io"
 	"log/slog"
@@ -41,6 +42,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/frontiertransport"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/suffixfeed"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
 	"github.com/unicitynetwork/bft-core/core/rootchain/signerjournal"
@@ -52,6 +54,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/trustbase/profile"
 	"github.com/unicitynetwork/bft-core/core/trustbase/query"
 	"github.com/unicitynetwork/bft-core/core/trustbase/store"
+	"github.com/unicitynetwork/bft-core/core/weightvalidation"
 	"github.com/unicitynetwork/bft-core/evm/pos/witness"
 	vrschedule "github.com/unicitynetwork/bft-core/evm/registry/schedule"
 	"github.com/unicitynetwork/bft-core/monitoring"
@@ -109,7 +112,7 @@ type (
 		RecordsPublicReads     bool
 		CheckpointWitnessPeers []string
 		// CheckpointSuffixSources are operator RPC URLs of roots of the same chain that serve the duty replay export: a checkpoint follower
-		// reconstructs the rounds a peer's commit QC carried it over from them (--checkpoint-suffix-source)
+		// reconstructs the rounds a peer's commit QC carried it over from these addresses, if any, and from the other roots (--checkpoint-suffix-source)
 		CheckpointSuffixSources []string
 		Q3Lane                  bool // the Q3 acceptance lane: a verified Q3 history, the install journal and the V3 handoff pipeline
 		Q3JournalDBFile         string
@@ -214,7 +217,8 @@ func rootNodeRunCmd(baseFlags *baseFlags) *cobra.Command {
 	cmd.Flags().StringVar(&flags.OrchestrationDBFile, "orchestration-db", "",
 		fmt.Sprintf("path to the orchestration database (default: %s)", filepath.Join("$UBFT_HOME", orchestrationDBFileName)))
 	cmd.Flags().BoolVar(&flags.HandoffProfile, "profile-3", false, "run the version-3 root handoff network profile (the execution rule with root-applied shard-configuration transitions; a store or peer of profile 2 is refused)")
-	cmd.Flags().Uint64Var(&flags.InstallHandoffEpoch, "install-handoff-epoch", 0, "fetch and verify this successor epoch before starting profile-2 consensus")
+	cmd.Flags().Uint64Var(&flags.InstallHandoffEpoch, "install-handoff-epoch", 0, "fetch and verify this successor epoch before starting profile-2 consensus. "+
+		"One-time: once the epoch is installed the flag has no effect and can be removed")
 	cmd.Flags().DurationVar(&flags.InstallHandoffWait, "install-handoff-wait", installWaitDefault, "with --install-handoff-epoch: how long to keep asking the root peers "+
 		"for an epoch this root has not committed itself (a peer serves it once it has committed it); 0 asks once. "+
 		"With trust-base entries signed after the final handoff, a voter of the installed epoch asks once and goes on in that epoch")
@@ -226,10 +230,10 @@ func rootNodeRunCmd(baseFlags *baseFlags) *cobra.Command {
 	cmd.Flags().BoolVar(&flags.RecordsPublicReads, "records-public-reads", true, "serve the retained source-log records (never the cuts) to any peer, under a bounded public budget: a root "+
 		"that is not a member of this root's committees (one that catches up several epochs behind) completes its checkpoints' record prefixes from it (--profile-3)")
 	cmd.Flags().StringSliceVar(&flags.CheckpointWitnessPeers, "checkpoint-witness-peer", nil,
-		"additional transport peer IDs allowed to fetch root witnesses for checkpoint following")
+		"additional transport peer IDs allowed to fetch root witnesses for checkpoint following; they also have a place of their own when they ask for the rounds they missed")
 	cmd.Flags().StringSliceVar(&flags.CheckpointSuffixSources, "checkpoint-suffix-source", nil,
-		"operator RPC URL of a root of the same chain (repeatable): a checkpoint follower reconstructs the duty observations of the rounds a peer's "+
-			"commit QC carried it over from the first source that can prove them, instead of reporting them as a gap")
+		"operator RPC URL of a root of the same chain (repeatable), rarely needed: a checkpoint-started root gets the rounds it missed from the other "+
+			"roots over its peer connections, and asks these addresses before them")
 	cmd.Flags().BoolVar(&flags.CheckpointPair, "checkpoint-pair", false, "the paired shard starts from a checkpoint and must report live eligibility for readiness")
 	cmd.Flags().BoolVar(&flags.CheckpointStopReader, "checkpoint-stop-reader", false, "serve safe-stop evidence on a retained checkpoint pair with all signing held")
 	cmd.Flags().StringVar(&flags.RetainedSigningStore, "retained-signing-store", "", "existing root signing-store identity; opens only its original, bound store")
@@ -274,6 +278,28 @@ func rootNodeRunCmd(baseFlags *baseFlags) *cobra.Command {
 	return cmd
 }
 
+// checkSingleCommittee refuses a root without the handoff profile that is given, or already holds, the trust base of an epoch after the first.
+// It runs before any given trust base is stored: a refused start must not leave one behind that also refuses the corrected start.
+func checkSingleCommittee(store *trustbase.TrustBaseStore, given []*types.RootTrustBaseV1, dbPath string) error {
+	const firstEpoch = 1 // the store takes a later epoch only after the one before it
+	_, err := store.GetByEpoch(firstEpoch + 1)
+	if err == nil {
+		return fmt.Errorf("%w: %s holds the trust base of epoch %d. If an earlier start only stored it and the committee never changed, "+
+			"delete this file and start again with --trust-base naming only the trust base of epoch %d",
+			consensus.ErrScheduledTrustBase, dbPath, firstEpoch+1, firstEpoch)
+	}
+	if !errors.Is(err, trustbase.ErrNotFound) {
+		return fmt.Errorf("reading the stored trust bases: %w", err)
+	}
+	for _, tb := range given {
+		if tb.Epoch > firstEpoch {
+			return fmt.Errorf("%w: --trust-base names a trust base of epoch %d, give only the one of epoch %d; nothing was stored",
+				consensus.ErrScheduledTrustBase, tb.Epoch, firstEpoch)
+		}
+	}
+	return nil
+}
+
 func getBootStrapNodes(bootNodesStr []string) ([]peer.AddrInfo, error) {
 	bootNodes := make([]peer.AddrInfo, len(bootNodesStr))
 	for i, str := range bootNodesStr {
@@ -288,7 +314,7 @@ func getBootStrapNodes(bootNodesStr []string) ([]peer.AddrInfo, error) {
 
 func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 	// the command checks the flag at entry (an explicit 0 is refused there); a zero value here only comes from a unit test that drives
-	// this function directly without the command, and keeps the genesis-derived BlockRate/2
+	// this function directly without the command, and keeps the configured BlockRate/2
 	if flags.TargetBlockInterval != 0 {
 		if err := consensus.ValidateTargetBlockInterval(flags.TargetBlockInterval, consensus.NewConsensusParams().LocalTimeout); err != nil {
 			return err
@@ -357,12 +383,16 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 	}
 	checkpointFollower := checkpointEntry != ([32]byte{})
 	var keyConf *KeyConf
+	var suffixSources []consensus.SuffixSource
 	if checkpointFollower {
 		if !flags.HandoffProfile || !flags.Q3Lane || !flags.InProcessSwitch || flags.UTBGenesisFile == "" {
 			return errors.New("checkpoint follower requires profile 3, Q3, in-process epoch switching and UTB genesis")
 		}
 		if !flags.SignerCustody && (flags.VRMemberEVMKeys != "" || flags.VRShardRPC != "" || !flags.VRMemberAuthority.empty()) {
 			return consensus.ErrCheckpointSigningDisabled
+		}
+		if suffixSources, err = checkSuffixSources(flags.CheckpointSuffixSources); err != nil {
+			return err
 		}
 		// with signer custody the consensus key is in the home's key fence, never in keys.json: either way only the transport key is read here
 		keyConf, err = readTransportKeyConf(flags.PathWithDefault(flags.KeyConfFile, keyConfFileName))
@@ -383,6 +413,9 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 		if err := requireCustodyStore(filepath.Dir(flags.PathWithDefault("", signerjournal.FileName)), rootStore,
 			flags.PathWithDefault(flags.RootDBFile, rootDBFileName)); err != nil {
 			return fmt.Errorf("signer custody: %w", err)
+		}
+		if err := requireRegistryChain(rootStore); err != nil {
+			return err
 		}
 	}
 
@@ -460,6 +493,11 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 		return err
 	}
 
+	if !flags.HandoffProfile {
+		if err := checkSingleCommittee(trustBaseStore, trustBases, flags.PathWithDefault(flags.TrustBaseDBFile, trustBaseDBFileName)); err != nil {
+			return err
+		}
+	}
 	for _, trustBase := range trustBases {
 		if err := trustBaseStore.Store(trustBase); err != nil {
 			if !errors.Is(err, trustbase.ErrAlreadyExists) {
@@ -496,6 +534,12 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 	if err != nil {
 		return err
 	}
+	if err := checkGenesisQualityProfile(protocol, shardConfs...); err != nil {
+		return err
+	}
+	if protocol.GovernedGenesis() {
+		orchestration.EnableGovernedGenesis()
+	}
 	if protocol.Derived() {
 		for _, conf := range shardConfs {
 			if err := storage.ValidatePrepareFreezeCadence(conf); err != nil {
@@ -509,10 +553,9 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 	if flags.PosGenesisIdentitiesFile != "" && (flags.PosDeploymentFile == "" || flags.GenesisIdentitiesFile != "") {
 		return fmt.Errorf("%w: --pos-genesis-identities needs --pos-deployment and excludes --genesis-identities", ErrPosDeployment)
 	}
-	if file := cmpOr(flags.GenesisIdentitiesFile, flags.PosGenesisIdentitiesFile); file != "" {
-		if err := seedGenesisIdentities(orchestration, trustBase, shardConfs, file); err != nil {
-			return fmt.Errorf("recording the genesis committee identities: %w", err)
-		}
+	file := cmpOr(flags.GenesisIdentitiesFile, flags.PosGenesisIdentitiesFile)
+	if err := seedGenesisIdentities(orchestration, trustBase, shardConfs, file); err != nil {
+		return fmt.Errorf("recording the genesis committee identities: %w", err)
 	}
 
 	var signer abcrypto.Signer
@@ -548,7 +591,11 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 		options = append(options, consensus.WithVRAutoRecovery(flags.VRRecoveryAfter))
 	}
 	if protocol.Derived() && flags.PosDeploymentFile != "" {
-		return fmt.Errorf("%w: revision 4 requires --vr-deployment for standing consent; standalone --pos-deployment is unsupported", ErrPosDeployment)
+		return fmt.Errorf("%w: a network with successor derivation requires --vr-deployment for standing consent; standalone --pos-deployment is unsupported", ErrPosDeployment)
+	}
+	if !protocol.Derived() && flags.VRDeploymentFile != "" {
+		// the binaries of the older revisions order a registry handoff in three blocks, this one in one block: the two would split the network
+		return fmt.Errorf("%w: a validator registry requires protocol revision %d, this network is of revision %d", ErrVRGenesis, requiredRevision, protocol.Revision)
 	}
 	if flags.UTBGenesisFile != "" { // the first voting epoch is a UTB epoch whether or not a verified Q3 history later takes over the answers
 		trustBaseStore.EnableUTBProfile()
@@ -626,11 +673,18 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 	// startup. A trust base outside its fixed profile cannot serve it: say so and run
 	// without, so replacement shard validators stay unready rather than the root failing.
 	frontierServing := false
+	frontierMode := weightvalidation.ModeUnit
+	if q3rt != nil {
+		frontierMode, err = q3rt.Mode(trustBase.GetEpoch())
+		if err != nil {
+			return fmt.Errorf("frontier validation mode of epoch %d: %w", trustBase.GetEpoch(), err)
+		}
+	}
 	if checkpointFollower && flags.SignerCustody {
 		log.Info("checkpoint follower with signer custody: it signs only through the checkpoint-voting gate", "entryId", hex.EncodeToString(checkpointEntry[:]))
 	} else if checkpointFollower {
 		log.Info("signing disabled for checkpoint follower", "entryId", hex.EncodeToString(checkpointEntry[:]))
-	} else if profileErr := consensus.ValidateFrontierProfile(trustBase); profileErr != nil {
+	} else if profileErr := consensus.ValidateFrontierProfileMode(trustBase, frontierMode); profileErr != nil {
 		log.Warn("root frontier service disabled: the trust base is outside the bootstrap-freshness profile", "error", profileErr)
 	} else if signerErr := consensus.ValidateFrontierSigner(trustBase, nodeID.String(), signer); signerErr != nil {
 		// A root that joined at a successor epoch is not in the first trust base the service is pinned to.
@@ -638,6 +692,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 	} else {
 		frontierServing = true
 		samplerCfg := consensus.DefaultFrontierSamplerConfig(trustBase)
+		samplerCfg.Mode = frontierMode
 		// the QCs the sampler accepts as covering evidence are of this epoch's wire form (a UTB deployment's first epoch is already scheme 2)
 		if samplerCfg.Signing, err = trustBaseStore.SigningConfig(trustBase.GetEpoch()); err != nil {
 			return fmt.Errorf("frontier sampler signing configuration of epoch %d: %w", trustBase.GetEpoch(), err)
@@ -648,9 +703,8 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 	if flags.HandoffProfile || flags.PosDeploymentFile != "" || flags.VRDeploymentFile != "" {
 		// the witnesses of a block's controls, and the successor body and candidate a handoff's H needs (bft-core#1381), are fetched by hash
 		// from the other root nodes before the block is executed: every profile-3 deployment admits assignment Freezes
-		options = append(options, consensus.WithWitnessFetcher(func(ctx context.Context, hash [32]byte, peers []peer.ID, maxBytes int) ([]byte, error) {
-			return poswitness.Fetch(ctx, poswitness.FromLibp2p(host), peers, hash, maxBytes)
-		}))
+		fetcher := poswitness.NewFetcher(poswitness.FromLibp2p(host))
+		options = append(options, consensus.WithWitnessFetcher(fetcher.Fetch))
 	}
 	if flags.EvidenceJournalFile != "" {
 		evidenceDB, dbErr := boltdb.New(flags.EvidenceJournalFile)
@@ -730,20 +784,11 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 		gate.Release(holdRetainedState) // a root without a signing history signs nothing to hold
 	}
 	if checkpointFollower {
-		// A jump's rounds are reconstructed from the first source that can prove them; without a source the follower installs the head it was
-		// carried to and the duty stays backfilling on the gap, as before.
-		suffixSources, err := checkSuffixSources(flags.CheckpointSuffixSources)
-		if err != nil {
-			return err
-		}
-		if len(suffixSources) > 0 {
-			cm.SetSuffixSources(suffixSources...)
-			log.Info("checkpoint follower reconstructs the rounds a jump passes over", "sources", flags.CheckpointSuffixSources)
-		}
+		cm.SetSuffixSources(suffixSources...)
 		// The duties the boundary's state proves (PR 2): reconstructed, backfilling or missing per observer, at the start position.
 		log.Info("checkpoint follower duties", "summary", cm.CheckpointDuties().Summary(), "report", cm.CheckpointDuties())
 	}
-	registerRootMonitoring(ctx, flags, log, host, cm, rootStore)
+	rootPeers := registerRootMonitoring(ctx, flags, log, host, cm, rootStore)
 	// received proposals are admitted from, and prioritized for, the roots the manager names (#1113); the manager sets this itself on an
 	// unwrapped network, a wrapped one (q4shim) is set here
 	libp2pNet.SetRootConsensusGate(cm)
@@ -768,6 +813,12 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 		// every profile-3 root serves what the others fetch by hash: control witnesses and a handoff's successor body and candidate (#1381)
 		stopWitnesses := serveWitnesses(host, cm, checkpointWitnessPeers...)
 		defer stopWitnesses()
+		feed, err := suffixfeed.NewServer(cm.CheckpointObservations, rootsAnd(cm, checkpointWitnessPeers), obs)
+		if err != nil {
+			return err
+		}
+		host.RegisterProtocolHandler(suffixfeed.ProtocolID, feed.Handler)
+		defer host.RemoveProtocolHandler(suffixfeed.ProtocolID)
 	}
 	// VT-05b: the VR handoff root side of a VR-mode root (observer, intent, the staged protocol, the leader path), after its VR services
 	// a root with signer custody signs its handoff statements only through the custody's typed operations (the coordinator sets them)
@@ -806,6 +857,10 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 		cm.SetRecordFetcher(fetcher)
 		if checkpointFollower {
 			cm.SetCheckpointActivationPeers(fetcher.bootstrap)
+			// the rounds a jump passes over are reconstructed from the first root that can prove them
+			cm.SetSuffixPeers(func() []consensus.SuffixSource {
+				return suffixfeed.Sources(host, fetcher.roots(), fetcher.committees())
+			})
 		}
 	}
 	if err = checkVRHandoffWired(cm.VRServices(), vrHandoffOn); err != nil {
@@ -859,8 +914,13 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 		if !flags.HandoffProfile || flags.InstallHandoffEpoch < 2 {
 			return fmt.Errorf("install-handoff-epoch requires profile 2 and epoch >= 2")
 		}
-		if flags.InstallHandoffEpoch < cm.InstalledRootEpoch() {
-			return fmt.Errorf("requested handoff epoch %d is older than installed epoch %d", flags.InstallHandoffEpoch, cm.InstalledRootEpoch())
+		installed := cm.InstalledRootEpoch()
+		verified := installed // without a Q3 history the store's own epoch is the only record
+		if q3rt != nil {
+			verified = q3rt.ActiveEpoch()
+		}
+		if err := checkInstallFulfilled(log, flags.InstallHandoffEpoch, installed, verified); err != nil {
+			return err
 		}
 		peers, err := getBootStrapNodes(flags.BootstrapAddresses)
 		if err != nil {
@@ -919,9 +979,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 		}
 		// PR 2: a root that does not hold the commit itself (a joiner, a follower, a member that lagged) asks a root peer for the bundle, as
 		// its install restart does; the manager authenticates it against this root's own history before anything is staged
-		epochSwitch.Fetch = func(ctx context.Context, from peer.ID, epoch uint64) (q3active.Bundle, error) {
-			return q3delivery.Request(ctx, host, from, epoch)
-		}
+		epochSwitch.Fetch = q3delivery.NewFetcher(host, log)
 		networkID := uint64(trustBase.GetNetworkID())
 		epochSwitch.After = func(ctx context.Context, epoch uint64) error {
 			if err := selectRootQ3RequestHistory(q3rt, cm, orchestration, networkID); err != nil {
@@ -943,6 +1001,10 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 		}
 	}
 
+	validators := rootchain.NewShardValidators(cm.ShardValidators)
+	go validators.Follow(ctx)
+	libp2pPartitionNet.SetShardValidators(validators.Known)
+
 	node, err := rootchain.New(
 		host,
 		partitionNet,
@@ -952,6 +1014,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 	if err != nil {
 		return fmt.Errorf("failed initiate root node: %w", err)
 	}
+	defer serveRootQualityDelivery(host, node, cm, shardConfs)()
 	if utbEntries != nil { // the UTB profile answers on the version 2 certificate protocol with the finalized signed entries
 		offers := rootchain.NewStoreOffers(utbEntries)
 		if flags.UTBCaptureUCResp != "" {
@@ -960,6 +1023,11 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 				return tapErr
 			}
 			offers.SetTap(tap)
+			qualityTap, tapErr := rootchain.NewQualityResponseCapture(flags.UTBCaptureUCResp)
+			if tapErr != nil {
+				return tapErr
+			}
+			offers.SetQualityTap(qualityTap)
 		}
 		node.SetEntryOffers(offers)
 	}
@@ -988,13 +1056,14 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 		}
 		if !flags.CheckpointStopReader {
 			mux.HandleFunc("PUT /api/v1/configurations", configurationsHandler(flags.HandoffProfile, orchestration.AddShardConfig))
-			mux.HandleFunc("PUT /api/v1/trustbases", trustBasesPutHandler(flags.HandoffProfile, trustBaseStore.Store))
+			mux.HandleFunc("PUT /api/v1/trustbases", trustBasesPutHandler)
 		}
 		mux.HandleFunc("GET /api/v1/trustbases", getTrustBaseHandler(trustBaseStore, obs))
 		if trustBaseServer != nil {
 			mux.HandleFunc("POST "+rootUTBHistoryPath, rootUTBHistoryHandler(trustBaseServer))
 		}
 		mux.HandleFunc("GET /api/v1/roundInfo", getRoundInfoHandler(cm.GetStatusState, obs))
+		mux.HandleFunc("GET "+peersPath, peersHandler(rootPeers, host.DialDirect))
 		// The duty reconstruction's report is served by every root, not only a checkpoint-started one: an incumbent's report is what a
 		// follower's is compared with, and it is derived from the same committed state on both sides.
 		mux.HandleFunc("POST /api/v1/checkpoint/status", q3Endpoint(func(context.Context, json.RawMessage) (any, error) {
@@ -1186,35 +1255,10 @@ func parseUint64WithDefault(q url.Values, key string, defaultValue uint64) (uint
 	return v, nil
 }
 
-// trustBasesPutHandler serves PUT /api/v1/trustbases. Under the unified (handoff) profile it refuses every write before it reads the body and is
-// not given the store's append at all: trust bases after genesis come only from the verified transition installer, so a valid-looking future epoch
-// cannot be pre-stored through the operator interface.
-func trustBasesPutHandler(handoffProfile bool, add func(types.RootTrustBase) error) http.HandlerFunc {
-	if handoffProfile {
-		return func(w http.ResponseWriter, _ *http.Request) {
-			http.Error(w, "trust bases change only through a committed root handoff", http.StatusForbidden)
-		}
-	}
-	return putTrustBaseHandler(add)
-}
-
-func putTrustBaseHandler(addTrustBaseFn func(trustBase types.RootTrustBase) error) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		trustBase, err := parseTrustBase(r.Body)
-		if err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			fmt.Fprintf(w, "parsing request body: %v", err)
-			return
-		}
-
-		if err := addTrustBaseFn(trustBase); err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			fmt.Fprintf(w, "registering trust base: %v", err)
-			return
-		}
-
-		w.WriteHeader(http.StatusOK)
-	}
+// trustBasesPutHandler serves PUT /api/v1/trustbases. It refuses every write before it reads the body: trust bases after genesis come only from the
+// verified transition installer, so a valid-looking future epoch cannot be pre-stored through the operator interface.
+func trustBasesPutHandler(w http.ResponseWriter, _ *http.Request) {
+	http.Error(w, "trust bases change only through a committed root handoff", http.StatusForbidden)
 }
 
 // configurationsHandler serves PUT /api/v1/configurations. Under the unified (handoff) profile it refuses every write:
@@ -1237,6 +1281,10 @@ func putShardConfigHandler(addShardConfFn func(shardConf *types.PartitionDescrip
 			return
 		}
 
+		if err := storage.ValidateEVMStakingIDs(shardConf, nil); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		if err := addShardConfFn(shardConf); err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			fmt.Fprintf(w, "registering shard conf: %v", err)
@@ -1245,15 +1293,6 @@ func putShardConfigHandler(addShardConfFn func(shardConf *types.PartitionDescrip
 
 		w.WriteHeader(http.StatusOK)
 	}
-}
-
-func parseTrustBase(r io.ReadCloser) (types.RootTrustBase, error) {
-	defer r.Close()
-	var trustBase *types.RootTrustBaseV1
-	if err := json.NewDecoder(r).Decode(&trustBase); err != nil {
-		return nil, fmt.Errorf("decoding trust base json: %w", err)
-	}
-	return trustBase, nil
 }
 
 func parseShardConf(r io.ReadCloser) (*types.PartitionDescriptionRecord, error) {
@@ -1319,6 +1358,13 @@ func getRoundInfoHandler(getState func() (*abdrc.StateMsg, error), obs Observabi
 // must already be on: they are the only thing refusing a local EVM entry that differs from the stored genesis one (a
 // wrong-key file would otherwise silently replace the history every derived assignment extends).
 func loadShardConfs(orchestration *partitions.Orchestration, handoffProfile bool, shardConfs []*types.PartitionDescriptionRecord) error {
+	for _, conf := range shardConfs {
+		if !epochtrust.CouplingRequired(conf) {
+			if err := storage.ValidateEVMStakingIDs(conf, nil); err != nil {
+				return err
+			}
+		}
+	}
 	if handoffProfile {
 		orchestration.EnableHandoffProfile()
 		// Atomically: into an empty orchestration the genesis set; afterwards only an identical reload.
@@ -1411,11 +1457,19 @@ type witnessRoot interface {
 
 // serveWitnesses serves installed roots and staged successors that need to follow the current epoch before they can join.
 func serveWitnesses(host *network.Peer, cm witnessRoot, followers ...peer.ID) func() {
-	server := poswitness.NewServer(cm, func(id peer.ID) bool {
-		return slices.Contains(cm.Validators(), id) || cm.IsStagedRoot(id.String()) || slices.Contains(followers, id)
-	})
+	server := poswitness.NewServer(cm, rootsAnd(cm, followers))
 	host.RegisterProtocolHandler(poswitness.ProtocolID, server.Handler)
 	return func() { host.RemoveProtocolHandler(poswitness.ProtocolID) }
+}
+
+// rootsAnd accepts the installed and the staged roots, and followers.
+func rootsAnd(cm interface {
+	Validators() peer.IDSlice
+	IsStagedRoot(string) bool
+}, followers []peer.ID) func(peer.ID) bool {
+	return func(id peer.ID) bool {
+		return slices.Contains(cm.Validators(), id) || cm.IsStagedRoot(id.String()) || slices.Contains(followers, id)
+	}
 }
 
 // rootRecordFetcher fetches the source-log records a checkpoint commits and this root lacks (storage.BlockStore.SetRecordFetcher). Its
@@ -1444,7 +1498,13 @@ type rootRecordFetcher struct {
 	bootstrap, mirrors []peer.ID
 }
 
-func (f *rootRecordFetcher) remote() recordsfeed.P2PRemote {
+// roots are the roots this one knows now: the installed committee, the newest one it has verified, and the bootstrap peers.
+func (f *rootRecordFetcher) roots() []peer.ID {
+	return recordSources(f.host.ID(), f.committees(), f.bootstrap)
+}
+
+// committees are the members of the installed committee and of the newest one this root has verified.
+func (f *rootRecordFetcher) committees() []peer.ID {
 	var newest []peer.ID
 	if f.newest != nil {
 		if tb, err := f.newest(); err == nil && tb != nil {
@@ -1455,7 +1515,11 @@ func (f *rootRecordFetcher) remote() recordsfeed.P2PRemote {
 			}
 		}
 	}
-	return recordsfeed.P2PRemote{Opener: recordsfeed.FromLibp2p(f.host), Roots: recordSources(f.host.ID(), f.cm.Validators(), newest, f.bootstrap, f.mirrors)}
+	return recordSources(f.host.ID(), f.cm.Validators(), newest)
+}
+
+func (f *rootRecordFetcher) remote() recordsfeed.P2PRemote {
+	return recordsfeed.P2PRemote{Opener: recordsfeed.FromLibp2p(f.host), Roots: recordSources(f.host.ID(), f.roots(), f.mirrors)}
 }
 
 // recordSources is the fetch order of rootRecordFetcher: every list in turn, without self and without a repeat.

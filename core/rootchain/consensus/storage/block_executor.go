@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"sort"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
@@ -46,12 +47,13 @@ type (
 		// successorOutput is the output the final check derived for a block that orders H (never serialized: the store stages it when the
 		// block is added, successor_output.go)
 		successorOutput []byte
+		witnesses       Witnesses // transient, consumed by the block write
 	}
 
 	IRChangeReqVerifier interface {
-		// VerifyIRChangeReq verifies the change request for the block of the "round" which
-		// extends the block of the "parentRound".
-		VerifyIRChangeReq(round, parentRound uint64, irChReq *rctypes.IRChangeReq) (*types.InputRecord, error)
+		// VerifyIRChangeReq verifies the change request for the block of the "round" against parent, the shard's state that block is
+		// executed on, with the reference the block derives.
+		VerifyIRChangeReq(round uint64, parent *ShardInfo, irChReq *rctypes.IRChangeReq) (*types.InputRecord, error)
 	}
 )
 
@@ -132,6 +134,9 @@ func newRootBlock(block *abdrc.CommittedBlock, hash crypto.Hash, orchestration O
 		if d.IR == nil {
 			return nil, fmt.Errorf("recovered shard %s - %s: input record is missing", d.Partition, d.Shard)
 		}
+		if d.Reference == nil {
+			return nil, fmt.Errorf("recovered shard %s - %s: %w: it is missing", d.Partition, d.Shard, rctypes.ErrShardReference)
+		}
 		// These operational fields are derived from the input record and
 		// configuration even when the checkpoint uses an anchor instead of QCs.
 		if err := validateRecoveredFields(d, shardConf); err != nil {
@@ -139,17 +144,19 @@ func newRootBlock(block *abdrc.CommittedBlock, hash crypto.Hash, orchestration O
 		}
 
 		si := &ShardInfo{
-			PartitionID:   d.Partition,
-			ShardID:       d.Shard,
-			T2Timeout:     d.T2Timeout,
-			ShardConfHash: d.ShardConfHash,
-			RootHash:      d.RootHash,
-			PrevEpochStat: d.PrevEpochStat,
-			Stat:          d.Stat,
-			PrevEpochFees: d.PrevEpochFees,
-			Fees:          d.Fees,
-			IR:            d.IR,
-			TR:            d.IRTR,
+			PartitionID:     d.Partition,
+			ShardID:         d.Shard,
+			T2Timeout:       d.T2Timeout,
+			ShardConfHash:   d.ShardConfHash,
+			RootHash:        d.RootHash,
+			PrevEpochStat:   d.PrevEpochStat,
+			Stat:            d.Stat,
+			PrevEpochFees:   d.PrevEpochFees,
+			Fees:            d.Fees,
+			IR:              d.IR,
+			TR:              d.IRTR,
+			AssignmentStart: d.AssignmentStart,
+			Reference:       *d.Reference,
 			// The head carries no partition parameters: they are the local configuration's, whose hash was checked against the head's above.
 			// Without them a verifier with no request history takes the shard for one without a proof and accepts any proof (#941).
 			PartitionParams: maps.Clone(shardConf.PartitionParams),
@@ -160,6 +167,9 @@ func newRootBlock(block *abdrc.CommittedBlock, hash crypto.Hash, orchestration O
 			}
 		}
 		if d.UC != nil {
+			if d.TR == nil {
+				return nil, fmt.Errorf("recovered shard %s - %s: a certificate without its technical record", d.Partition, d.Shard)
+			}
 			si.LastCR = &certification.CertificationResponse{
 				Partition:   d.Partition,
 				Shard:       d.Shard,
@@ -174,6 +184,9 @@ func newRootBlock(block *abdrc.CommittedBlock, hash crypto.Hash, orchestration O
 		}
 		if err := si.resetTrustBase(shardConf, crypto.SHA256, shardConfHash); err != nil {
 			return nil, fmt.Errorf("initializing shard trustbase: %w", err)
+		}
+		if err := si.restoreEVMOrder(shardConf, orchestration); err != nil {
+			return nil, fmt.Errorf("restoring EVM leader order: %w", err)
 		}
 		shardState.States[shardKey] = si
 	}
@@ -210,6 +223,18 @@ func newRootBlock(block *abdrc.CommittedBlock, hash crypto.Hash, orchestration O
 	}, nil
 }
 
+// EarliestChildTime is the earliest time of a block on x: x's own time, and one second more for the first block of a root epoch.
+//
+// The activation certifies the shards again. After a root-only handoff the new certificate differs from the old one only in the seal, and a
+// shard's request names only the seal's time. If the two shared a second, a request signed on the old certificate would still be certified: an
+// EVM block without the handoff's acknowledgement, after which the EVM cannot produce another block.
+func (x *ExecutedBlock) EarliestChildTime() uint64 {
+	if isEpochAnchorRoot(x) && x.BlockData.Timestamp != math.MaxUint64 {
+		return x.BlockData.Timestamp + 1
+	}
+	return x.BlockData.Timestamp
+}
+
 func (x *ExecutedBlock) Extend(newBlock *rctypes.BlockData, verifier IRChangeReqVerifier, orchestration Orchestration, hash crypto.Hash, log *slog.Logger, leaders ...LeaderInputs) (*ExecutedBlock, error) {
 	var inputs LeaderInputs
 	if len(leaders) > 0 {
@@ -226,6 +251,10 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 	}
 	if x.ShardState.Control != nil && newBlock.Epoch != x.BlockData.Epoch {
 		return nil, ErrNetworkProfile
+	}
+	// Every root installs the epoch with the time of the final handoff record (ErrHandoffSuffixTime), so all of them judge this alike.
+	if bootstrapChild && derivedRules(authority) && newBlock.Timestamp < x.EarliestChildTime() {
+		return nil, fmt.Errorf("%w: block %d has the time %d, the previous epoch ended at %d", ErrEpochStartTime, newBlock.Round, newBlock.Timestamp, x.BlockData.Timestamp)
 	}
 	if !bootstrapChild && x.ShardState.Control != nil && x.ShardState.Control.Phase == "committed" {
 		if newBlock.Payload == nil || !newBlock.Payload.IsEmpty() || newBlock.Payload.Version != rctypes.VersionHandoff {
@@ -275,7 +304,7 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 		if x.GetRound()+1 != record.ActivationRound || newBlock.Round < record.ActivationRound {
 			return nil, errors.Join(ErrControlCheckpoint, ErrActivationBoundary)
 		}
-		states, err := activateEVMAssignment(parentState.States, shardConfs, record, record.ActivationRound, hash, derivedShards)
+		states, err := activateEVMAssignment(parentState.States, shardConfs, record, record.ActivationRound, hash, derivedShards, orchestration)
 		if err != nil {
 			return nil, err
 		}
@@ -292,6 +321,13 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 	for key, activated := range nextShardState.States {
 		if previous := x.ShardState.States[key]; bootstrapChild && previous != nil && !bytes.Equal(previous.ShardConfHash, activated.ShardConfHash) {
 			switched[key] = struct{}{}
+		}
+	}
+	for key, si := range nextShardState.States {
+		// the certificate this block carries, and nothing this root holds besides it, says what is certified before the block
+		si.Reference = rctypes.ShardReference{}
+		if parent := x.ShardState.States[key]; parent != nil {
+			si.Reference = parent.Reference.Next(newBlock.Qc)
 		}
 	}
 	if bootstrapChild {
@@ -332,6 +368,7 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 	if pos.on || vr.on {
 		latestRoot, latestBlock, latestEVMOK = certifiedEVM(nextShardState, shardConfs)
 	}
+	var ordered candidateSource // with the successor of this block's own registry handoff
 	// Apply the ordered control record before shard requests. A freeze takes
 	// effect in its own block, for leaders and for every voter replaying it.
 	if nextShardState.Control != nil {
@@ -353,8 +390,9 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 			}
 			recordAuthority := authority
 			if vr.on && authority != nil {
-				// a VR chain judges Freeze v5 itself and admits only the exact-recovery V3 companion besides it
-				recordAuthority = &vrFreezeAuthority{handoffAuthority: authority, vr: &vr, svc: services.Registry, parent: bytes.Clone(nextShardState.Control.FrozenParent),
+				// a VR chain judges the handoff of a registry result itself and admits only an exact recovery besides it
+				recordAuthority = &vrFreezeAuthority{handoffAuthority: authority, vr: &vr, svc: services.Registry,
+					evm: soleEVM(nextShardState, shardConfs), controls: newBlock.Payload.PosControls,
 					query: VRIntentQuery{Control: nextShardState.Control, Backoff: vr.state.Backoff, Epoch: newBlock.Epoch, Round: newBlock.Round,
 						LatestEVMRoot: latestRoot, LatestEVMBlock: latestBlock, LatestEVMOK: latestEVMOK,
 						Root: vrRootFacts(nextShardState, shardConfs, orchestration, services.Registry, nextShardState.Control.Network, newBlock.Epoch, authority)}}
@@ -364,6 +402,17 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 			})
 			if err != nil {
 				return nil, err
+			}
+			registry := control.Phase == "committed" && len(companion) != 0
+			if registry {
+				record, err := decodeOrderedRecord(newBlock.Payload.HandoffRecords[0])
+				if err != nil {
+					return nil, err
+				}
+				if ordered, err = x.orderRegistryHandoff(&vr, &pos, services.Registry, record, newBlock, nextShardState, shardConfs, orchestration, authority,
+					candidates, hash); err != nil {
+					return nil, errors.Join(ErrRegistryHandoff, err)
+				}
 			}
 			if control.Phase == "prepared" {
 				// PR: a Prepare of the stored attempt (VR mode; a no-op on a P85 chain)
@@ -395,12 +444,12 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 					}
 				}
 				if derivedRules(authority) {
-					if err := x.admitPrepare(&vr, &pos, services, newBlock, companion, key, nextShardState.States, shardConfs, orchestration, authority); err != nil {
+					if err := admitPrepare(&pos, companion, key, nextShardState.States, shardConfs, orchestration, authority); err != nil {
 						return nil, errors.Join(ErrHandoffRecord, ErrPrepareSuccessor, err)
 					}
 				}
 			}
-			if control.Phase == "endorsed" || control.Phase == "committed" {
+			if !registry && (control.Phase == "endorsed" || control.Phase == "committed") {
 				if derivedRules(authority) {
 					if control.Phase == "endorsed" {
 						digest := sha256.Sum256(companion)
@@ -420,20 +469,7 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 						return nil, errors.Join(ErrHandoffRecord, err)
 					}
 				}
-				if len(companion) != 0 && control.Phase == "endorsed" && vr.fv5 != nil {
-					// a primary Freeze v5: registry-mode admission, the FZ transition and the staged Boundary
-					record, err := decodeOrderedRecord(newBlock.Payload.HandoffRecords[0])
-					if err != nil {
-						return nil, err
-					}
-					if err := x.admitV5(&vr, &pos, services.Registry, record, newBlock, nextShardState.States[frozen], shardConfs[frozen], nextShardState.States,
-						shardConfs, orchestration, authority, frozen); err != nil {
-						return nil, err
-					}
-					// a Freeze v5 binds the canonical candidate v6: its digest, not its v5 view's, is the assignment evidence of H (#1381)
-					digest := sha256.Sum256(vr.fv5.Candidate)
-					control.CandidateDigest = digest[:]
-				} else if len(companion) != 0 && control.Phase == "endorsed" {
+				if len(companion) != 0 && control.Phase == "endorsed" {
 					if err := verifyFreezeAssignment(companion, nextShardState.States[frozen], shardConfs[frozen], orchestration, authority.CurrentRoot(), nextShardState.States, shardConfs, services, v3RulesOf(authority)); err != nil {
 						return nil, err
 					}
@@ -492,12 +528,8 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 				// this root executed and retained on another branch, which never got a certificate, must not change what the same Abort
 				// does here (#1177 review, astra 1).
 				if aborted, derr := decodeOrderedRecord(newBlock.Payload.HandoffRecords[0]); derr == nil && aborted.Kind == "abort" {
-					if vr.on {
-						// VR: from the staged primary alone; a pre-Freeze Abort and a recovery Abort never close R
-						if err := pos.abortVR(&vr, aborted, newBlock.Round, newBlock.Timestamp); err != nil {
-							return nil, err
-						}
-					} else if nextShardState.Control.Phase == "endorsed" {
+					// on a VR chain only an exact recovery can be aborted, which closes no result
+					if !vr.on && nextShardState.Control.Phase == "endorsed" {
 						// P85: the primary result the endorsed state recorded at the Freeze, never a retained candidate (#1177 review r2)
 						if err := pos.closeAborted(nextShardState.Control.PrimaryResult, newBlock.Round, newBlock.Timestamp); err != nil {
 							return nil, err
@@ -535,17 +567,23 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 		if quality != nil && quality.key == shardKey && quality.reset {
 			return nil, ErrShardSwitching
 		}
+		// a change the chain does not show committed yet: decided before any record of the shard is read
+		if si.Reference.Inherited {
+			return nil, fmt.Errorf("verifying change request: %w: shard %s", ErrPendingChange, shardKey)
+		}
+		if !si.Reference.Known() {
+			return nil, fmt.Errorf("verifying change request: shard %s: %w", shardKey, errNoCertifiedRecord)
+		}
 		// a committed assignment handoff waits for this shard's certified acknowledgement: its IR epoch catches up with the installed one
 		awaiting := pos.pendingAck() && si.TR.Epoch != si.IR.Epoch
 
-		// the activation freshness rule, on every branch: no shard request of this root epoch is certified on a certificate of an earlier
-		// one (si.LastCR is the committed certificate, propagated to every descendant). A timeout carries no request and is not one.
-		if len(irChReq.Requests) > 0 {
-			if err := si.FreshInRootEpoch(newBlock.Epoch); err != nil {
-				return nil, fmt.Errorf("verifying change request: %w", err)
-			}
+		// the activation freshness rule, on every branch: nothing of this root epoch is certified on a certificate of an earlier one, neither
+		// a shard request nor a timeout, whose wait would otherwise count the rounds of the closed epoch
+		if err := si.FreshInRootEpoch(newBlock.Epoch); err != nil {
+			return nil, fmt.Errorf("verifying change request: %w", err)
 		}
 
+		t2 := si.T2Timeout
 		if vv := viewDispatch(verifier); vv != nil {
 			// View-aware branch: the request is judged under the view resolved from the state this block executes on and the
 			// committed history, so the committed anchor lagging behind the activation cannot select another assignment.
@@ -553,7 +591,7 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 			if err != nil {
 				return nil, fmt.Errorf("hashing parent block: %w", err)
 			}
-			view, err := resolveExecutionView(vv, si, parentID, x.GetRound(), newBlock.Round, hash)
+			view, err := resolveExecutionView(vv, si, parentID, newBlock.Round, hash)
 			if err != nil {
 				return nil, fmt.Errorf("resolving request context: %w", err)
 			}
@@ -568,19 +606,26 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 			if !bytes.Equal(res.ViewKey, view.ViewKey()) {
 				return nil, fmt.Errorf("%w: verifier judged another view than the one resolved", quorumweight.ErrRequestContext)
 			}
+			t2 = view.T2Timeout()
 			si.IR = res.IR
 		} else {
-			// The verifier judges the request against the last COMMITTED shard state, which in and just after the activation block is
-			// still the pre-activation anchor (old trust base). Every signer must also belong to the configuration ACTIVE for this
-			// block, the state executed here; a retired key's request is ignored, identically on every root, like a request for a
-			// removed shard. It depends on block content only, so proposal and validation cannot disagree.
+			// Every signer must belong to the configuration ACTIVE for this block, the state executed here; a retired key's request is
+			// ignored, identically on every root, like a request for a removed shard. It depends on block content only, so proposal and
+			// validation cannot disagree.
 			if member, memberErr := requestSignersAreActive(si, irChReq); !member {
 				log.Info(fmt.Sprintf("ignoring a request of shard %s signed outside its active configuration: %v", shardKey, memberErr))
 				continue
 			}
-			if si.IR, err = verifier.VerifyIRChangeReq(newBlock.Round, x.GetRound(), irChReq); err != nil {
+			if si.IR, err = verifier.VerifyIRChangeReq(newBlock.Round, si, irChReq); err != nil {
 				return nil, fmt.Errorf("verifying change request: %w", err)
 			}
+		}
+
+		// Both verifiers check round age. Live execution and replay also
+		// require elapsed time on this exact parent, before scoring or advancing.
+		if irChReq.CertReason == rctypes.T2Timeout && !si.Reference.T2TimeElapsed(x.BlockData.Timestamp, t2) {
+			return nil, fmt.Errorf("%w: shard %s T2 %s has not elapsed from reference %d at parent time %d",
+				rctypes.ErrInvalidRequest, shardKey, t2, si.Reference.Time, x.BlockData.Timestamp)
 		}
 
 		if awaiting && si.IR.Epoch == si.TR.Epoch {
@@ -613,6 +658,14 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 		}
 		if err = si.nextRound(req); err != nil {
 			return nil, fmt.Errorf("updating shard info for the next round: %w", err)
+		}
+		if quality != nil && quality.key == shardKey {
+			if err = si.authorizeEVMLeader(quality.state); err != nil {
+				return nil, fmt.Errorf("selecting the next EVM leader: %w", err)
+			}
+			if owner, err := si.selectLeader(si.TR.Round); err == nil && owner != si.TR.Leader {
+				log.Info(fmt.Sprintf("EVM round %d: validator %s is passed over, %s leads", si.TR.Round, owner, si.TR.Leader))
+			}
 		}
 
 		nextShardState.Changed[shardKey] = struct{}{}
@@ -666,6 +719,9 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 			return nil, err
 		}
 	}
+	for key, si := range nextShardState.States {
+		_, si.Reference.Own = nextShardState.Changed[key]
+	}
 	ut, _, err := nextShardState.UnicityTree(hash)
 	if err != nil {
 		return nil, fmt.Errorf("creating UnicityTree: %w", err)
@@ -679,9 +735,12 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 	}
 	// Ruling 5 (#1511): the block that orders H is judged once more at its end, over its final state, by installing the successor epoch
 	// without writing and executing its first block. Nothing can be aborted after H, so an epoch that cannot start is refused here.
-	if derivedRules(authority) && !bootstrapChild && x.ShardState.Control != nil && x.ShardState.Control.Phase == "endorsed" &&
+	if derivedRules(authority) && !bootstrapChild && x.ShardState.Control != nil &&
 		nextShardState.Control != nil && nextShardState.Control.Phase == "committed" {
-		boundary, err := checkSuccessorBoundary(executed, orchestration, hash, log, authority, candidates, services, leaders)
+		if ordered == nil {
+			ordered = candidates
+		}
+		boundary, err := checkSuccessorBoundary(executed, orchestration, hash, log, authority, ordered, services, leaders)
 		if err != nil {
 			return nil, errors.Join(ErrHandoffRecord, ErrSuccessorBoundary, err)
 		}
@@ -1086,9 +1145,20 @@ func frozenShard(state ShardStates, configs map[types.PartitionShardID]*types.Pa
 	return selected, nil
 }
 
-func (x *ExecutedBlock) GenerateCertificates(commitQc *rctypes.QuorumCert, logs ...*slog.Logger) ([]*certification.CertificationResponse, error) {
-	log := loggerOr(logs, nil)
-	crs, rootHash, viewErrs, err := x.ShardState.certificationResponsesWithViews(x.HashAlgo)
+// GenerateCertificates generates the certificates of the given shards for the block, sealed by commitQc, and sets each as the shard's LastCR.
+func (x *ExecutedBlock) GenerateCertificates(commitQc *rctypes.QuorumCert, shards ShardSet, logs ...*slog.Logger) ([]*certification.CertificationResponse, error) {
+	crs, err := x.certificates(commitQc, shards, loggerOr(logs, nil))
+	if err != nil {
+		return nil, err
+	}
+	for _, cr := range crs {
+		x.ShardState.States[types.PartitionShardID{PartitionID: cr.Partition, ShardID: cr.Shard.Key()}].LastCR = cr
+	}
+	return crs, nil
+}
+
+func (x *ExecutedBlock) certificates(commitQc *rctypes.QuorumCert, shards ShardSet, log *slog.Logger) ([]*certification.CertificationResponse, error) {
+	crs, rootHash, viewErrs, err := x.ShardState.certificationResponsesWithViews(x.HashAlgo, shards)
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate root hash: %w", err)
 	}
@@ -1140,7 +1210,6 @@ func (x *ExecutedBlock) GenerateCertificates(commitQc *rctypes.QuorumCert, logs 
 			}
 			cr.QualityPair = pair.Bytes()
 		}
-		shard.LastCR = cr
 	}
 	return crs, nil
 }
@@ -1166,15 +1235,24 @@ func designatesNoEVM(state ShardStates, configs map[types.PartitionShardID]*type
 	return err == nil && !found
 }
 
+// soleEVM is the state of the designated EVM shard, nil when there is none.
+func soleEVM(state ShardStates, configs map[types.PartitionShardID]*types.PartitionDescriptionRecord) *ShardInfo {
+	key, found, err := frozenEVMShard(state, configs)
+	if err != nil || !found {
+		return nil
+	}
+	return state.States[key]
+}
+
 // certifiedEVM is the EVM state a block's certifications have not yet touched: the state root the designated EVM shard's input record
 // carries and the hash of the block it certified (nil when that round was quiet: a quiet input record carries no block hash). It is the P
 // a Retirement or RejectResult in the next block must name, and the one derivation both the executor and the proposer use.
 func certifiedEVM(state ShardStates, configs map[types.PartitionShardID]*types.PartitionDescriptionRecord) (root [32]byte, block []byte, ok bool) {
-	key, found, err := frozenEVMShard(state, configs)
-	if err != nil || !found || state.States[key] == nil || state.States[key].IR == nil || len(state.States[key].IR.Hash) != 32 {
+	evm := soleEVM(state, configs)
+	if evm == nil || evm.IR == nil || len(evm.IR.Hash) != 32 {
 		return root, nil, false
 	}
-	ir := state.States[key].IR
+	ir := evm.IR
 	copy(root[:], ir.Hash)
 	if len(ir.BlockHash) == 32 {
 		block = bytes.Clone(ir.BlockHash)

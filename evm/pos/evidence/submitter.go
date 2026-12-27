@@ -260,6 +260,7 @@ type policyTerms struct {
 	HoldSuffix           uint64
 	HoldRetirement       uint64
 	TimeFloor            uint64
+	MinTopUp             *big.Int
 }
 
 type caseView struct {

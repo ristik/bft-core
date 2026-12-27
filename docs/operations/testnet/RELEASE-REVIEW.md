@@ -31,7 +31,7 @@ Each row: the check, where to look, and what a pass is. Record `PASS`, `FAIL` (w
 
 | # | check | where / how | pass |
 |---|---|---|---|
-| 1 | The pinned sources are the built ones | `build-images.py` refuses a pin mismatch or a dirty tree; compare its output and `images.json` with section 0 | revisions equal; no local patch |
+| 1 | The release binaries match the pins and run on Nehalem | Compare the build log and `images.json` with section 0. Check the output of `check_release_cpu.py` from [the same operator build](OPERATOR.md#3-build-images-from-exact-revisions). | Exact revisions, clean sources and `Nehalem passed` for all five binaries, including genesis and KZG. |
 | 2 | Genesis and trust base are the ceremony's | `manifest.json` `genesis_hash`, `network/trust-base.json`; `generate.py` ran from the pinned revision | block-zero hash equals the manifest on every validator (`rehearse.py` `identity` does this); `sha256sum network/trust-base.json` equals its entry in `manifest.json` `config_sha256` (section 0) |
 | 3 | Files the containers read are not writable by them where they should not be | `ls -ln` of the generation: `network/` read-only mounts (`:ro` in `compose.yaml`), per-validator state owned by UID 10001 only | no state directory is shared between two validators |
 | 4 | The authorities cannot be restarted by accident | `compose.yaml` `authority*` has `restart: "no"`; the handoff and restore procedures keep them live | as stated |
@@ -103,6 +103,7 @@ A row whose artifact changed is refreshed or its limit is written down in the re
 TN-1 release review record
 Reviewer role: release reviewer            Date (UTC):
 Release: bft-core <rev>   ureth <rev>   aggregator-go <rev>   mongo <image digest>   generation <name>
+CPU check: <attach check_release_cpu.py output and images.json from this build>
 Image IDs: <per image>     manifest chain_id/genesis_hash: <values>
 Environment: <host or runner; kernel, Docker version, cores, memory, disk>
 

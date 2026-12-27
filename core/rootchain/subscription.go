@@ -1,6 +1,7 @@
 package rootchain
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"log/slog"
@@ -10,6 +11,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 
 	"github.com/unicitynetwork/bft-core/core/logger"
+	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/observability"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -33,8 +35,10 @@ type Subscriptions struct {
 
 	// offers, when set, makes every response a version 3 response with the entries chosen for its recipient; offerSender sends such a message (it
 	// travels on the combined protocol only: a peer that cannot receive it is not sent the response without the entries)
-	offers      EntryOffers
-	offerSender func(ctx context.Context, msg any, receivers ...peer.ID) error
+	offers        EntryOffers
+	offerSender   func(ctx context.Context, msg any, receivers ...peer.ID) error
+	qualityScope  func(types.PartitionID, types.ShardID) bool
+	qualityLookup func(network.QualityPairKey) ([]byte, error)
 
 	log *slog.Logger
 
@@ -100,10 +104,17 @@ func (s *Subscriptions) Send(ctx context.Context, cr *certification.Certificatio
 		s.log.DebugContext(ctx, fmt.Sprintf("sending CertificationResponse, %d receivers, R_next: %d, IR Hash: %X, Block Hash: %X",
 			len(recipients), cr.Technical.Round, cr.UC.InputRecord.Hash, cr.UC.InputRecord.BlockHash), logger.Shard(cr.Partition, cr.Shard))
 		if len(recipients) > 0 {
-			if s.offers != nil && s.offerSender != nil {
+			governed := s.qualityScope != nil && s.qualityScope(cr.Partition, cr.Shard)
+			prepared, err := prepareResponseQuality(cr, governed, s.qualityLookup)
+			if err != nil {
+				s.log.WarnContext(ctx, "refusing certification result without its committed quality preimage", logger.Error(err), logger.Shard(cr.Partition, cr.Shard))
+				return
+			}
+			cr := prepared
+			if (s.offers != nil || governed) && s.offerSender != nil {
 				// the entries differ per recipient (what it was already offered), so each gets its own message
 				for _, r := range recipients {
-					msg, sent := withOffers(s.offers, r, cr)
+					msg, sent := withOffers(s.offers, r, cr, governed)
 					if err := s.offerSender(ctx, msg, r); err != nil {
 						s.log.WarnContext(ctx, "sending certification result", logger.Error(err), logger.Shard(cr.Partition, cr.Shard))
 					} else if sent != nil {
@@ -148,8 +159,40 @@ func (s *Subscriptions) Wait() { s.sending.Wait() }
 // withOffers is the message to send to one recipient: the response itself, or the version 3 response with the entries chosen for it, and the function that
 // records the offer once the send succeeded. The attachments are chosen from the UC's own signer epoch, so a repeated old UC is never described as signed
 // by a newer committee.
-func withOffers(offers EntryOffers, recipient peer.ID, cr *certification.CertificationResponse) (any, func()) {
+// prepareResponseQuality resolves the exact immutable preimage under the
+// returned UC/TR scope, including a last-good response from a retired epoch.
+// A missing or conflicting committed value refuses publication.
+func prepareResponseQuality(cr *certification.CertificationResponse, governed bool, lookup func(network.QualityPairKey) ([]byte, error)) (*certification.CertificationResponse, error) {
+	if !governed {
+		if len(cr.QualityPair) != 0 {
+			return nil, certification.ErrResponseV4
+		}
+		return cr, nil
+	}
+	if lookup == nil || cr.UC.UnicitySeal == nil || len(cr.UC.TRHash) != 32 {
+		return nil, certification.ErrResponseV4
+	}
+	key := network.QualityPairKey{Network: cr.UC.UnicitySeal.NetworkID, Partition: cr.Partition, Shard: cr.Shard, TRHash: [32]byte(cr.UC.TRHash)}
+	raw, err := lookup(key)
+	if err != nil {
+		return nil, err
+	}
+	if len(cr.QualityPair) != 0 && !bytes.Equal(raw, cr.QualityPair) {
+		return nil, certification.ErrResponseV4
+	}
+	if _, err := certification.CheckQualityPair(&cr.UC, &cr.Technical, raw); err != nil {
+		return nil, err
+	}
+	prepared := *cr
+	prepared.QualityPair = bytes.Clone(raw)
+	return &prepared, nil
+}
+
+func withOffers(offers EntryOffers, recipient peer.ID, cr *certification.CertificationResponse, governed bool) (any, func()) {
 	if offers == nil {
+		if governed {
+			return certification.NewCertificationResponseV4(cr, nil), nil
+		}
 		return cr, nil
 	}
 	var epoch uint64
@@ -157,6 +200,15 @@ func withOffers(offers EntryOffers, recipient peer.ID, cr *certification.Certifi
 		epoch = cr.UC.UnicitySeal.Epoch
 	}
 	entries, sent := offers.Offer(recipient, epoch)
+	if governed {
+		msg := certification.NewCertificationResponseV4(cr, entries)
+		if t, ok := offers.(interface {
+			TapQuality(peer.ID, *certification.CertificationResponseV4)
+		}); ok {
+			t.TapQuality(recipient, msg)
+		}
+		return msg, sent
+	}
 	msg := certification.NewCertificationResponseV3(cr, entries)
 	if t, ok := offers.(tapper); ok {
 		t.Tap(recipient, msg)

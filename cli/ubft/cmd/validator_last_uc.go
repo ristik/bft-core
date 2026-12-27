@@ -82,11 +82,16 @@ type signedUCBlock struct {
 type trustAt func(ctx context.Context, seal *types.UnicitySeal) (*types.RootTrustBaseV1, error)
 
 func findLastSignedUC(ctx context.Context, rpc ethExecution, root, signer string, epoch uint64, trust trustAt) (*signedUCView, error) {
+	return findSignedUCWithin(ctx, rpc, root, signer, epoch, trust, 12)
+}
+
+// findSignedUCWithin is findLastSignedUC over the latest `blocks` blocks.
+func findSignedUCWithin(ctx context.Context, rpc ethExecution, root, signer string, epoch uint64, trust trustAt, blocks int) (*signedUCView, error) {
 	var latest signedUCBlock
 	if err := rpc.call(ctx, "eth_getBlockByNumber", []any{"latest", false}, &latest); err != nil {
 		return nil, err
 	}
-	for i, n := 0, uint64(latest.Number); i < 12 && n > 0; i, n = i+1, n-1 {
+	for i, n := 0, uint64(latest.Number); i < blocks && n > 0; i, n = i+1, n-1 {
 		var child signedUCBlock
 		if err := rpc.call(ctx, "eth_getBlockByNumber", []any{hexutil.Uint64(n), false}, &child); err != nil || child.Hash == (common.Hash{}) {
 			continue

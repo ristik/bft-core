@@ -233,6 +233,14 @@ func (db BoltDB) recordDecisionWithRounds(kind DecisionKind, epoch, round uint64
 				return err
 			}
 		}
+		if kind == DecisionVote {
+			if err := db.keepVoteBlocks(tx, round); err != nil {
+				return err
+			}
+		}
+		if err := db.keepRoundTC(safety, votedRound, hVR); err != nil {
+			return err
+		}
 		if err := writeUint64(safety, keyHighestQc, max(qcRound, hQC)); err != nil {
 			return err
 		}
@@ -251,6 +259,9 @@ func (db BoltDB) recordDecisionWithRounds(kind DecisionKind, epoch, round uint64
 	})
 	if err != nil {
 		return nil, err
+	}
+	if kind == DecisionVote {
+		db.voteBlocks.release()
 	}
 	return recorded, nil
 }

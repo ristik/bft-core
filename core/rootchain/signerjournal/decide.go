@@ -34,6 +34,8 @@ type VoteInput struct {
 	Config votesig.Config       // the vote's epoch's signing configuration
 	Vote   *abdrc.VoteMsg       // unsigned: no signature of any kind, and no endorsement
 	Lock   *drctypes.QuorumCert // the block's QC
+	// LastTC is the timeout certificate the vote's round was entered by, nil if it was none. It is kept with the vote.
+	LastTC *drctypes.TimeoutCert
 }
 
 // TimeoutInput is a scheme 2 timeout to decide: the unsigned timeout message and its epoch's signing configuration. It is plain data.
@@ -89,7 +91,11 @@ func (j *Journal) DecideVote(admit Admit, in VoteInput) (statement, message []by
 	if statement, err = abdrc.VoteDecisionStatement(own.Config, v.VoteInfo, v.LedgerCommitInfo, nil); err != nil {
 		return nil, nil, fmt.Errorf("%w: %w", ErrDecisionInput, err)
 	}
-	raises := []MarkRaise{{Voted: slot.round, QCRound: v.VoteInfo.ParentRoundNumber}}
+	tc, err := encodeTC(own.LastTC)
+	if err != nil {
+		return nil, nil, err
+	}
+	raises := []MarkRaise{{Voted: slot.round, QCRound: v.VoteInfo.ParentRoundNumber, TC: tc}}
 	if own.Lock != nil && own.Lock.VoteInfo != nil {
 		qc, err := types.Cbor.Marshal(own.Lock)
 		if err != nil {
@@ -137,7 +143,11 @@ func (j *Journal) DecideTimeout(admit Admit, in TimeoutInput) (statement, messag
 		}
 		return nil
 	}
-	message, err = j.decide(admit, slot, statement, []MarkRaise{{Voted: slot.round}}, recheck, func() ([]byte, error) {
+	tc, err := encodeTC(t.LastTC)
+	if err != nil {
+		return nil, nil, err
+	}
+	message, err = j.decide(admit, slot, statement, []MarkRaise{{Voted: slot.round, TC: tc}}, recheck, func() ([]byte, error) {
 		if err := t.SignDomainBound(j.key, own.Config); err != nil {
 			return nil, err
 		}
@@ -147,6 +157,17 @@ func (j *Journal) DecideTimeout(admit Admit, in TimeoutInput) (statement, messag
 		return nil, nil, err
 	}
 	return statement, message, nil
+}
+
+func encodeTC(tc *drctypes.TimeoutCert) ([]byte, error) {
+	if tc == nil {
+		return nil, nil
+	}
+	raw, err := types.Cbor.Marshal(tc)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrDecisionInput, err)
+	}
+	return raw, nil
 }
 
 // unsignedVote reports whether v is a vote this path signs: complete, with no signature of any kind and no endorsement.
@@ -229,8 +250,12 @@ func (j *Journal) decide(admit Admit, slot decisionSlot, statement []byte, raise
 			if err := b.Put(key, decisionValue(statement, message)); err != nil {
 				return err
 			}
+			voted := m.Voted
 			m.Voted = max(m.Voted, slot.round)
 			for _, r := range raises {
+				if _, err := keepRoundTC(tx, r, voted); err != nil {
+					return err
+				}
 				m.raise(r)
 			}
 			h.MaxEpoch = max(h.MaxEpoch, slot.epoch)

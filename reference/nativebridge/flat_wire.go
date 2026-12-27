@@ -10,6 +10,8 @@ import (
 const (
 	FlatWireVersion   = 0x0101
 	FlatProtocol      = 10
+	FreshWireVersion  = 0x0102
+	FreshProtocol     = 11
 	FlatStateBytes    = 290
 	FlatPageBytes     = 4096
 	FlatMaxPages      = 32
@@ -91,7 +93,7 @@ func zeroFlat(data []byte) bool {
 	return true
 }
 
-// FlatHash is the protocol 10 continuation commitment.
+// FlatHash is the continuation commitment of protocols 10 and 11.
 func FlatHash(label string, fields ...[]byte) [32]byte {
 	tag := HE([]byte("UNICITY/NB2/CONT/1.1/" + label))
 	return HE(append([][]byte{tag[:]}, fields...)...)
@@ -104,10 +106,18 @@ func flatU64(n uint64) []byte { return binary.BigEndian.AppendUint64(nil, n) }
 type FlatHeader struct {
 	Length uint64
 	Root   [32]byte
+	Fresh  bool // protocol 11 (docs/design/nb2-fresh-seals-block-history.md), else protocol 10
+}
+
+func (h FlatHeader) version() uint16 {
+	if h.Fresh {
+		return FreshWireVersion
+	}
+	return FlatWireVersion
 }
 
 func (h FlatHeader) appendTo(out []byte) []byte {
-	out = binary.BigEndian.AppendUint16(out, FlatWireVersion)
+	out = binary.BigEndian.AppendUint16(out, h.version())
 	out = binary.BigEndian.AppendUint64(out, h.Length)
 	return append(out, h.Root[:]...)
 }
@@ -118,6 +128,7 @@ const (
 	FlatRootMint FlatOpcode = iota + 1
 	FlatChildMint
 	FlatTransfer
+	FlatRootMintByPath // protocol 11 only; the state's phase stays FlatRootMint
 )
 
 type FlatState struct {
@@ -211,10 +222,10 @@ func (r *flatReader) blob(max int) []byte {
 }
 func (r *flatReader) done() bool { return r.err == nil && len(r.raw) == 0 }
 
-func (r *flatReader) header() FlatHeader {
+func (r *flatReader) header(fresh bool) FlatHeader {
 	v := r.u16()
-	h := FlatHeader{Length: r.u64(), Root: r.hash()}
-	if v != FlatWireVersion || h.Length < flatPreludeBytes {
+	h := FlatHeader{Length: r.u64(), Root: r.hash(), Fresh: fresh}
+	if v != h.version() || h.Length < flatPreludeBytes {
 		r.err = ErrFlatPacket
 	}
 	return h
@@ -234,7 +245,7 @@ type FlatDeployment struct {
 
 func (d FlatDeployment) Session(c *Config, domain [32]byte, h FlatHeader) [32]byte {
 	generation := FlatHash("GEN", d.Salt[:], domain[:])
-	return FlatHash("SESSION", flatU16(FlatWireVersion), generation[:], domain[:],
+	return FlatHash("SESSION", flatU16(h.version()), generation[:], domain[:],
 		c.Vault[:], d.Recovery[:], d.Runtime[:], d.Pins[:], flatU64(h.Length), h.Root[:])
 }
 

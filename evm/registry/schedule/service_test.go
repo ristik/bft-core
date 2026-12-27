@@ -296,7 +296,7 @@ func TestIRetAcrossAdvancementAndIntentDeath(t *testing.T) {
 	_, ok = s.Plan()
 	require.False(t, ok, "the intent died: stage 0 restarts")
 	pr := w.committed(7)
-	pr.Prepared = true
+	pr.Ordered = true
 	s.Update(pr)
 	_, ok = s.Plan()
 	require.False(t, ok, "a committed Prepare ends planning")

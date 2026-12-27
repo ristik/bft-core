@@ -184,7 +184,7 @@ type vrEndorser struct{ x *ConsensusManager }
 
 func (e vrEndorser) admit() (uint64, error) {
 	epoch := e.x.InstalledRootEpoch()
-	return epoch, e.x.voting.admitSigning(epoch)
+	return epoch, e.x.voting.admitMemberSignature(epoch, requireApplied)
 }
 
 func (e vrEndorser) SignBytes(data []byte) ([]byte, error) {

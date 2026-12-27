@@ -2,6 +2,7 @@ package consensus
 
 import (
 	"bytes"
+	"cmp"
 	gocrypto "crypto"
 	"encoding/hex"
 	"errors"
@@ -40,6 +41,7 @@ const (
 	PrereqMembership = "membership" // the installed roster of the epoch names this identity with this key and a weight
 	PrereqAdmission  = "admission"  // a first-use key signs only in an epoch after the one it was admitted at
 	PrereqSuffix     = "suffix"     // the root has installed and executed into the epoch it signs in
+	PrereqInstall    = "install"    // no recovered state is being installed: until it is in place, the gate would judge the head it replaces
 	PrereqLock       = "lock"       // the verified chain holds the key's lock certificate, or one above it
 	PrereqDuties     = "duties"     // every observer duty is reconstructed at the committed head
 )
@@ -132,6 +134,9 @@ type votingGate struct {
 	// block locks on
 	anchor func() (*drctypes.EpochAnchor, error)
 	duties DutyCompleteness
+	// installing is set from before a recovered head is written until its store replaces the one the gate reads (nil in some tests); shared by
+	// the gate's copies like readFault
+	installing *atomic.Bool
 	// refuse is the manager's signing fence (#1611): a durable signing conflict or a temporary hold refuses every statement the gate admits
 	refuse func(epoch uint64) error
 }
@@ -158,8 +163,15 @@ func (g *votingGate) custody() (signerjournal.Header, error) {
 	return h, nil
 }
 
+type signingScope uint8
+
+const (
+	requireApplied signingScope = iota
+	ordinaryConsensus
+)
+
 // suffixAndDuties checks that the root executes the epoch it signs in and that its duties are reconstructed at the exact committed head.
-func (g *votingGate) suffixAndDuties(epoch uint64) error {
+func (g *votingGate) suffixAndDuties(epoch uint64, scope signingScope) error {
 	if installed := g.installed(); installed != epoch {
 		return closed(PrereqSuffix, "installed epoch %d, signing epoch %d", installed, epoch)
 	}
@@ -167,14 +179,30 @@ func (g *votingGate) suffixAndDuties(epoch uint64) error {
 	if committedEpoch != epoch {
 		return closed(PrereqSuffix, "the committed head is in epoch %d, signing epoch %d", committedEpoch, epoch)
 	}
+	if g.installing != nil && g.installing.Load() {
+		return closed(PrereqInstall, "installing a recovered state")
+	}
 	if g.duties == nil {
 		return closed(PrereqDuties, "no duty reconstruction is available")
 	}
 	// the answer is of exactly this committed position; the manager's own derives it off the signing path and never blocks for long
 	if err := g.duties.DutiesComplete(committedEpoch, round); err != nil {
+		if _, pending := err.(pendingApplication); scope == ordinaryConsensus && pending {
+			return nil
+		}
 		return closed(PrereqDuties, "%v", err)
 	}
 	return nil
+}
+
+// setInstalling closes the gate while a recovered state is installed, and opens it again. The recovered head and the replay gap it leaves are
+// written before the store in memory is replaced. In between the gate would judge the old head, whose duties are complete, and a signer outside
+// the consensus loop (an operator request, the handoff service) could sign over a gap that is already recorded. A root without a gate has
+// nothing to close.
+func (g *votingGate) setInstalling(on bool) {
+	if g != nil && g.installing != nil {
+		g.installing.Store(on)
+	}
 }
 
 // anchorHolds reports whether the epoch anchor this root installed is the block at round of the epoch.
@@ -225,16 +253,24 @@ func (g *votingGate) lock(epoch uint64) error {
 // #1611) and then every prerequisite of admitVote. Eligibility questions -- is this root a voter of the epoch, is it silent -- ask admitVote alone: a
 // root whose signatures are held is still the voter it is.
 func (g *votingGate) admitSigning(epoch uint64) error {
+	return g.admitMemberSignature(epoch, ordinaryConsensus)
+}
+
+func (g *votingGate) admitMemberSignature(epoch uint64, scope signingScope) error {
 	if g.refuse != nil {
 		if err := g.refuse(epoch); err != nil {
 			return err
 		}
 	}
-	return g.admitVote(epoch)
+	return g.admitMember(epoch, scope)
 }
 
-// admitVote is every prerequisite of a consensus signature in the epoch: a proposal, vote, timeout or endorsement.
+// admitVote checks voter eligibility. Independent signatures also require the applied prefix at the journal.
 func (g *votingGate) admitVote(epoch uint64) error {
+	return g.admitMember(epoch, ordinaryConsensus)
+}
+
+func (g *votingGate) admitMember(epoch uint64, scope signingScope) error {
 	h, err := g.custody()
 	if err != nil {
 		return err
@@ -248,7 +284,7 @@ func (g *votingGate) admitVote(epoch uint64) error {
 	if h.Mode == signerjournal.ModeFirstUse && epoch <= h.AdmittedEpoch {
 		return closed(PrereqAdmission, "a first-use key admitted at epoch %d signs from a later epoch", h.AdmittedEpoch)
 	}
-	if err := g.suffixAndDuties(epoch); err != nil {
+	if err := g.suffixAndDuties(epoch, scope); err != nil {
 		return err
 	}
 	return g.lock(epoch)
@@ -271,7 +307,7 @@ func (g *votingGate) admitReadiness() (uint64, error) {
 	if epoch < h.MaxEpoch {
 		return 0, closed(PrereqHistory, "epoch %d is below the key's signing history (epoch %d)", epoch, h.MaxEpoch)
 	}
-	return epoch, g.suffixAndDuties(epoch)
+	return epoch, g.suffixAndDuties(epoch, requireApplied)
 }
 
 // member checks the installed roster of the epoch: this identity, with exactly the journal's key and a weight.
@@ -334,9 +370,18 @@ func (g *votingGate) status() VotingStatus {
 	return s
 }
 
-// custodySigner is the consensus module's signer of a checkpoint-started root: the consensus bytes this package constructs (votes, timeouts,
-// proposals, consensus endorsements) are signed by the journal under the full voting admission and recorded before the signature returns.
-// It is never handed out of this package.
+// The generic signer requires application, including for operator statements
+// and independent endorsements. Reserved proposals, votes, timeouts and
+// verified shard forwards use ordinaryConsensus. The journal runs the
+// selected admission even when returning a stored signature.
+func (g *votingGate) signer(scope signingScope) *custodySigner {
+	return &custodySigner{journal: g.journal, admit: func() (uint64, error) {
+		epoch := g.installed()
+		return epoch, g.admitMemberSignature(epoch, scope)
+	}}
+}
+
+// custodySigner is never handed out of this package.
 type custodySigner struct {
 	journal *signerjournal.Journal
 	admit   signerjournal.Admit
@@ -381,6 +426,81 @@ type custodySafetyStore struct {
 	// mu serializes every mark and decision writer of the store, and a decision's check with its commit (decideVote, decideTimeout): no mark
 	// of either store moves between the safety module's check and the commit of a decision made through the store.
 	mu sync.Mutex
+	// roundTC is the timeout certificate the current round was entered by (storage.RoundCertStore), under mu
+	roundTC *drctypes.TimeoutCert
+}
+
+func (s *custodySafetyStore) StageRoundTC(tc *drctypes.TimeoutCert) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.roundTC = tc
+	if root, ok := s.root.(storage.RoundCertStore); ok {
+		root.StageRoundTC(tc)
+	}
+}
+
+// leadingTC is the staged certificate if it led into this round.
+func (s *custodySafetyStore) leadingTC(epoch, round uint64) *drctypes.TimeoutCert {
+	if tc := s.roundTC; tc != nil && tc.Timeout != nil && tc.Timeout.Epoch == epoch && isConsecutive(round, tc.GetRound()) {
+		return tc
+	}
+	return nil
+}
+
+func (s *custodySafetyStore) encodedLeadingTC(epoch, round uint64) ([]byte, error) {
+	tc := s.leadingTC(epoch, round)
+	if tc == nil {
+		return nil, nil
+	}
+	return types.Cbor.Marshal(tc)
+}
+
+// RoundTC is the later one of the two stores' certificates. If one of them cannot be read it returns the other one with the error.
+func (s *custodySafetyStore) RoundTC() (tc *drctypes.TimeoutCert, _ error) {
+	raw, err := s.journal.RoundTC()
+	if err == nil && raw != nil {
+		err = types.Cbor.Unmarshal(raw, &tc)
+	}
+	if err != nil {
+		tc, err = nil, fmt.Errorf("the signer journal's timeout certificate: %w", err)
+	}
+	if root, ok := s.root.(storage.RoundCertStore); ok {
+		other, rootErr := root.RoundTC()
+		err = errors.Join(err, rootErr)
+		if laterTC(other, tc) {
+			tc = other
+		}
+	}
+	return tc, err
+}
+
+func laterTC(a, b *drctypes.TimeoutCert) bool {
+	if a == nil || a.Timeout == nil || b == nil || b.Timeout == nil {
+		return a != nil && a.Timeout != nil
+	}
+	return cmp.Or(cmp.Compare(a.Timeout.Epoch, b.Timeout.Epoch), cmp.Compare(a.Timeout.Round, b.Timeout.Round)) > 0
+}
+
+// LastTimeout is the timeout the journal holds for the round of its mark, nil if there is none. The root store can lack it: the journal is
+// written first, and a home can be given a new root store.
+func (s *custodySafetyStore) LastTimeout() (*abdrc.TimeoutMsg, error) {
+	epoch, err := s.epoch()
+	if err != nil {
+		return nil, err
+	}
+	m, err := s.journal.Marks(epoch)
+	if err != nil {
+		return nil, err
+	}
+	_, raw, err := s.journal.SignedDecision(signerjournal.DecisionTimeout, epoch, m.Voted)
+	if err != nil || raw == nil {
+		return nil, err
+	}
+	var msg abdrc.TimeoutMsg
+	if err := types.Cbor.Unmarshal(raw, &msg); err != nil {
+		return nil, fmt.Errorf("decoding the journal's timeout of round %d: %w", m.Voted, err)
+	}
+	return &msg, nil
 }
 
 // epoch is the epoch of the root store's safety record, which the epoch-less SafetyStorage methods refer to.
@@ -422,10 +542,17 @@ func (s *custodySafetyStore) setHighestVotedRound(round uint64) error {
 	if err != nil {
 		return err
 	}
-	if err := s.journal.Raise(epoch, round, 0, nil); err != nil {
+	tc, err := s.encodedLeadingTC(epoch, round)
+	if err != nil {
 		return err
 	}
-	return s.root.SetHighestVotedRound(round)
+	if err := s.journal.RaiseMarks(epoch, signerjournal.MarkRaise{Voted: round, TC: tc}); err != nil {
+		return err
+	}
+	if err := s.root.SetHighestVotedRound(round); err != nil {
+		return uncertainWrite("persisting voting rounds", err)
+	}
+	return nil
 }
 
 func (s *custodySafetyStore) GetHighestQcRound() (uint64, error) {
@@ -513,10 +640,17 @@ func (s *custodySafetyStore) setHighestQcRound(qcRound, votedRound uint64) error
 	if err != nil {
 		return err
 	}
-	if err := s.journal.Raise(epoch, votedRound, qcRound, nil); err != nil {
+	tc, err := s.encodedLeadingTC(epoch, votedRound)
+	if err != nil {
 		return err
 	}
-	return s.root.SetHighestQcRound(qcRound, votedRound)
+	if err := s.journal.RaiseMarks(epoch, signerjournal.MarkRaise{Voted: votedRound, QCRound: qcRound, TC: tc}); err != nil {
+		return err
+	}
+	if err := s.root.SetHighestQcRound(qcRound, votedRound); err != nil {
+		return uncertainWrite("persisting voting rounds", err)
+	}
+	return nil
 }
 
 // RecordLock keeps the certificate of the key's lock with its round, so a transfer carries it and admission can reconcile it with the chain.
@@ -578,7 +712,7 @@ func (s *custodySafetyStore) recordSignedDecision(kind storage.DecisionKind, epo
 		return nil, err
 	}
 	if _, err := s.root.RecordSignedDecision(kind, epoch, round, statement, recorded); err != nil {
-		return nil, err
+		return nil, uncertainWrite("recording the journal decision", err)
 	}
 	return recorded, nil
 }
@@ -599,7 +733,11 @@ func (s *custodySafetyStore) RecordSignedDecisionMarked(kind storage.DecisionKin
 	if current != epoch {
 		return s.recordInTurn(kind, epoch, round, statement, message, marks)
 	}
-	raises := []signerjournal.MarkRaise{{Voted: marks.Voted, QCRound: marks.QCRound}}
+	tc, err := s.encodedLeadingTC(epoch, round)
+	if err != nil {
+		return nil, err
+	}
+	raises := []signerjournal.MarkRaise{{Voted: marks.Voted, QCRound: marks.QCRound, TC: tc}}
 	if kind == storage.DecisionVote && marks.Lock != nil && marks.Lock.VoteInfo != nil {
 		raw, err := types.Cbor.Marshal(marks.Lock)
 		if err != nil {
@@ -654,6 +792,7 @@ func (s *custodySafetyStore) decideVote(check func() error, admit signerjournal.
 	defer s.mu.Unlock()
 	epoch, round := in.Vote.VoteInfo.Epoch, in.Vote.VoteInfo.RoundNumber
 	qcRound := in.Vote.VoteInfo.ParentRoundNumber
+	in.LastTC = s.leadingTC(epoch, round)
 	return s.decide(storage.DecisionVote, epoch, round, qcRound, check, func() ([]byte, []byte, error) { return s.journal.DecideVote(admit, in) })
 }
 
@@ -693,7 +832,7 @@ func (s *custodySafetyStore) decide(kind storage.DecisionKind, epoch, round, qcR
 	}
 	if epoch != current {
 		if _, err := s.root.RecordSignedDecision(kind, epoch, round, statement, recorded); err != nil {
-			return nil, err
+			return nil, uncertainWrite("recording the journal decision", err)
 		}
 		return recorded, nil
 	}
@@ -709,19 +848,19 @@ type journalMirror interface {
 func (s *custodySafetyStore) mirrorDecision(kind storage.DecisionKind, epoch, round uint64, statement, recorded []byte, qcRound, votedRound uint64, prior bool) ([]byte, error) {
 	if m, ok := s.root.(journalMirror); prior && ok {
 		if err := m.MirrorJournalDecision(s.journal, kind, epoch, round, qcRound, votedRound); err != nil {
-			return nil, err
+			return nil, uncertainWrite("recording the journal decision", err)
 		}
 		return recorded, nil
 	}
 	var err error
 	if r, ok := s.root.(RoundsDecisionStorage); ok {
 		if _, err := r.RecordSignedDecisionWithRounds(kind, epoch, round, statement, recorded, qcRound, votedRound); err != nil {
-			return nil, err
+			return nil, uncertainWrite("recording the journal decision", err)
 		}
 		return recorded, nil
 	}
 	if _, err := s.root.RecordSignedDecision(kind, epoch, round, statement, recorded); err != nil {
-		return nil, err
+		return nil, uncertainWrite("recording the journal decision", err)
 	}
 	if kind == storage.DecisionVote {
 		err = s.root.SetHighestQcRound(qcRound, votedRound)
@@ -729,7 +868,7 @@ func (s *custodySafetyStore) mirrorDecision(kind storage.DecisionKind, epoch, ro
 		err = s.root.SetHighestVotedRound(votedRound)
 	}
 	if err != nil {
-		return nil, err
+		return nil, uncertainWrite("recording the journal decision", err)
 	}
 	return recorded, nil
 }
@@ -792,12 +931,8 @@ func checkpointCustodyOf(c CheckpointCustody, nodeID string, network types.Netwo
 		return nil, nil, nil, errors.New("signer custody needs the root store's safety records")
 	}
 	gate := &votingGate{journal: c.Journal, binding: binding, trust: trust, installed: installed, committed: committed, highQC: highQC,
-		anchor: root.ReadEpochAnchorSafety, duties: c.Duties, readFault: &atomic.Pointer[func(string) error]{}}
-	signer := &custodySigner{journal: c.Journal, admit: func() (uint64, error) {
-		epoch := installed()
-		return epoch, gate.admitSigning(epoch)
-	}}
-	return gate, signer, &custodySafetyStore{root: root, journal: c.Journal}, nil
+		anchor: root.ReadEpochAnchorSafety, duties: c.Duties, readFault: &atomic.Pointer[func(string) error]{}, installing: &atomic.Bool{}}
+	return gate, gate.signer(requireApplied), &custodySafetyStore{root: root, journal: c.Journal}, nil
 }
 
 // CheckpointVoting reports a checkpoint-started root's signing: nil for a root without signer custody.
@@ -847,9 +982,17 @@ func (x *ConsensusManager) checkpointSilent() bool {
 	return x.voting == nil || x.voting.admitSigning(x.InstalledRootEpoch()) != nil
 }
 
+// VerifyTransferRoundTC checks the certificate against the verified epoch and its anchor.
+func VerifyTransferRoundTC(tc *drctypes.TimeoutCert, trust *trustbase.TrustBaseStore, anchor *drctypes.EpochAnchor) error {
+	if err := validateTimeoutCertParent(tc, anchor); err != nil {
+		return err
+	}
+	return tc.Verify(trust)
+}
+
 // TransferSigningState is a root store's fenced signing state in the form a transfer package carries it.
 func TransferSigningState(st storage.SigningState) signerjournal.SigningState {
-	out := signerjournal.SigningState{Epoch: st.Epoch, Marks: signerjournal.Marks{Voted: st.HighestVotedRound, QCRound: st.HighestQcRound, QC: st.HighQC},
+	out := signerjournal.SigningState{Epoch: st.Epoch, RoundTC: st.RoundTC, Marks: signerjournal.Marks{Voted: st.HighestVotedRound, QCRound: st.HighestQcRound, QC: st.HighQC},
 		Proposal: signerjournal.Proposal{Epoch: st.Proposal.Epoch, Round: st.Proposal.Round, Hash: st.Proposal.Hash}}
 	for _, d := range st.Decisions {
 		out.Decisions = append(out.Decisions, signerjournal.Decision{Kind: signerjournal.DecisionKind(d.Kind), Epoch: d.Epoch, Round: d.Round,

@@ -2,10 +2,12 @@ package vrclient
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"strings"
 	"time"
@@ -65,8 +67,10 @@ type Sender struct {
 	ExpectedSignerSet func(Tx) ([MultisigSignerCount]ethcommon.Address, error)
 	// RecoveryCommand names the journal command group in operator hints.
 	RecoveryCommand string
-	participating   bool
-	journal         *txJournal
+	// WaitContext, when set (tests), supplies the bounded context for WaitSent and receipt waits instead of context.WithTimeout.
+	WaitContext   func(context.Context, time.Duration) (context.Context, context.CancelFunc)
+	participating bool
+	journal       *txJournal
 }
 
 // From is the sender's address.
@@ -175,7 +179,16 @@ type Receipt struct {
 }
 
 // Send signs and sends a simulated plan as an EIP-1559 transaction and waits for its receipt; it fails unless the transaction succeeded.
+// A successful transaction is returned once the node's state includes it; otherwise it comes with an UnconfirmedError.
 func (s Sender) Send(ctx context.Context, p Plan) (ethcommon.Hash, *Receipt, error) {
+	h, r, err := s.send(ctx, p)
+	if err == nil && r != nil {
+		err = AwaitHead(ctx, s.RPC, h, uint64(r.BlockNumber), cmp.Or(s.Poll, 500*time.Millisecond))
+	}
+	return h, r, err
+}
+
+func (s Sender) send(ctx context.Context, p Plan) (ethcommon.Hash, *Receipt, error) {
 	if err := s.Reconcile(ctx); err != nil {
 		return ethcommon.Hash{}, nil, err
 	}
@@ -240,6 +253,36 @@ func (s Sender) Send(ctx context.Context, p Plan) (ethcommon.Hash, *Receipt, err
 		return tx.Hash(), nil, err
 	}
 	return s.waitForReceipt(ctx, []ethcommon.Hash{tx.Hash()})
+}
+
+// WaitSent waits until the transactions of this account that the node holds are mined, whoever sent them, and records the receipt of the
+// journaled one: a state read before that misses their effect. Wait bounds everything, also an RPC that does not answer. A journaled
+// transaction the node does not hold is left to Send and to the explicit resolve.
+func (s Sender) WaitSent(ctx context.Context, w io.Writer) error {
+	wait, poll := cmp.Or(s.Wait, 2*time.Minute), cmp.Or(s.Poll, 500*time.Millisecond)
+	bounded, cancel := s.waitContext(ctx, wait)
+	defer cancel()
+	var sent, mined hexutil.Uint64
+	err := s.RPC.CallContext(bounded, &sent, "eth_getTransactionCount", s.From(), "pending")
+	for told := false; err == nil; told = true {
+		if err = s.RPC.CallContext(bounded, &mined, "eth_getTransactionCount", s.From(), "latest"); err == nil && mined >= sent {
+			err = s.Reconcile(bounded)
+			break
+		}
+		if err == nil && !told {
+			fmt.Fprintf(w, "waiting for %d transaction(s) of %s sent earlier\n", sent-mined, s.From())
+		}
+		select {
+		case <-bounded.Done():
+			err = bounded.Err()
+		case <-time.After(poll):
+		}
+	}
+	if err != nil && bounded.Err() != nil && ctx.Err() == nil {
+		return fmt.Errorf("transactions of %s sent earlier were not mined within %s, or the node did not answer. Nothing more was sent. Run this again later; "+
+			"`%s resolve` handles a transaction that was dropped or replaced", s.From(), wait, s.recoveryCommand())
+	}
+	return err
 }
 
 func (s Sender) planNonce(ctx context.Context, from ethcommon.Address) (uint64, uint64, error) {
@@ -318,6 +361,13 @@ func (s Sender) minedReceipt(ctx context.Context, hashes []ethcommon.Hash) (ethc
 	return hashes[len(hashes)-1], nil, nil
 }
 
+func (s Sender) waitContext(ctx context.Context, wait time.Duration) (context.Context, context.CancelFunc) {
+	if s.WaitContext != nil {
+		return s.WaitContext(ctx, wait)
+	}
+	return context.WithTimeout(ctx, wait)
+}
+
 func (s Sender) waitForReceipt(ctx context.Context, hashes []ethcommon.Hash) (ethcommon.Hash, *Receipt, error) {
 	wait, poll := s.Wait, s.Poll
 	if wait == 0 {
@@ -326,7 +376,7 @@ func (s Sender) waitForReceipt(ctx context.Context, hashes []ethcommon.Hash) (et
 	if poll == 0 {
 		poll = 500 * time.Millisecond
 	}
-	bounded, cancel := context.WithTimeout(ctx, wait)
+	bounded, cancel := s.waitContext(ctx, wait)
 	defer cancel()
 	for {
 		hash, r, err := s.minedReceipt(bounded, hashes)

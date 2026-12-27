@@ -15,6 +15,24 @@ func profile(b uint64) b1state.Profile {
 	p.MaxGas = p.SystemGas + p.OrdinaryCapacity
 	return p
 }
+
+func TestGovernedProfileBoundaries(t *testing.T) {
+	p := profile(b1registry.MaxMeasuredEpochs)
+	p.RuntimeHash = common.HexToHash(b1registry.QualityCodeHashHex)
+	p.RestGas, p.RecordsCustody, p.HRecords = 1_350_000+300_000*b1registry.MaxMeasuredEpochs, [20]byte{1}, 16
+	p.HookRecordGas, p.ElectGas, p.ElectionContract = b1state.GovernedRecordGas, b1state.GovernedElectGas, [20]byte{1}
+	p.SystemGas = b1state.GovernedSystemGas
+	p.MaxGas = p.SystemGas + p.OrdinaryCapacity
+	need, err := p.RequiredSystemGas()
+	require.NoError(t, err)
+	require.EqualValues(t, 251_252_168, need)
+	require.NoError(t, b1registry.ValidateProfile(p))
+	p.RestGas--
+	require.ErrorIs(t, b1registry.ValidateProfile(p), b1registry.ErrArtifact)
+	p.RestGas = b1registry.MinRestGas(p.MaxEpochsPerUpdate)
+	require.ErrorIs(t, b1registry.ValidateProfile(p), b1registry.ErrArtifact, "the allowance of the older runtime")
+}
+
 func TestMeasuredProfileBoundaries(t *testing.T) {
 	for b := b1state.MinEpochsPerUpdate; b <= b1registry.MaxMeasuredEpochs; b++ {
 		require.NoError(t, b1registry.ValidateProfile(profile(b)))

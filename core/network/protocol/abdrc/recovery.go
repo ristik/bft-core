@@ -33,11 +33,37 @@ type HistoricalTrustBases interface {
 	ByEpoch(epoch uint64) (trusthistorystore.Record, error)
 }
 
+// The largest encodings of the recovery messages. Every root refuses a larger frame before it reads the payload.
+//
+// A state answer always holds the committed head, the certified blocks above it and the block it was asked for. In a running chain these are
+// three blocks, each at most MaxProposalFrame. MaxStateFrame has room for a fourth. Other blocks without a certificate take a small, fixed
+// part of it (storage.BlockStore.RecoveryAnswer).
+const (
+	MaxStateRequestFrame = 1 << 10
+	MaxStateFrame        = 4 * MaxProposalFrame
+	MaxCommitCertFrame   = 256 << 10
+)
+
+// CommitCertRequestMsg asks a root for the certificate that commits its last committed block.
+type CommitCertRequestMsg struct {
+	_      struct{} `cbor:",toarray"`
+	NodeId string   // the node that asks: the answer is sent to it
+}
+
+// CommitCertMsg answers a CommitCertRequestMsg.
+type CommitCertMsg struct {
+	_        struct{} `cbor:",toarray"`
+	CommitQc *rctypes.QuorumCert
+}
+
 type StateRequestMsg struct {
 	_ struct{} `cbor:",toarray"`
 	// ID of the node which requested the state, ie response should
 	// be sent to that node
 	NodeId string
+	// Round of the certificate it recovers to, zero without one. The block of this round is part of the answer even if the
+	// root that answers does not know the certificate.
+	Round uint64
 }
 
 type CommittedBlock struct {
@@ -165,11 +191,20 @@ type ShardInfo struct {
 	IRTR            certification.TechnicalRecord
 	ShardConfHash   []byte
 	LastQualityPair []byte `cbor:"-"`
+	// Reference is the seal the shard is judged against. The state root binds it; an entry without it is refused, never read as "nothing pending".
+	Reference       *rctypes.ShardReference
+	AssignmentStart uint64 `cbor:"-"`
 }
 
 type nativeShardInfo ShardInfo
 
 func (si ShardInfo) MarshalCBOR() ([]byte, error) {
+	if si.AssignmentStart != 0 {
+		if si.AssignmentStart > si.IRTR.Round || (si.Stat.Summary == nil && si.LastQualityPair != nil) {
+			return nil, ErrRecoveryState
+		}
+		return types.Cbor.Marshal([]any{uint64(3), nativeShardInfo(si), si.LastQualityPair, si.AssignmentStart})
+	}
 	if si.Stat.Summary != nil {
 		return types.Cbor.Marshal([]any{uint64(2), nativeShardInfo(si), si.LastQualityPair})
 	}
@@ -181,7 +216,23 @@ func (si ShardInfo) MarshalCBOR() ([]byte, error) {
 
 func (si *ShardInfo) UnmarshalCBOR(raw []byte) error {
 	var native nativeShardInfo
-	if len(raw) != 0 && raw[0] == 0x83 {
+	if len(raw) != 0 && raw[0] == 0x84 {
+		var ordered struct {
+			_       struct{} `cbor:",toarray"`
+			Version uint64
+			Native  nativeShardInfo
+			Pair    []byte
+			Start   uint64
+		}
+		if err := types.Cbor.Unmarshal(raw, &ordered); err != nil {
+			return err
+		}
+		if ordered.Version != 3 || ordered.Start == 0 || (ordered.Native.Stat.Summary == nil && ordered.Pair != nil) {
+			return ErrRecoveryState
+		}
+		native = ordered.Native
+		native.LastQualityPair, native.AssignmentStart = ordered.Pair, ordered.Start
+	} else if len(raw) != 0 && raw[0] == 0x83 {
 		var governed struct {
 			_       struct{} `cbor:",toarray"`
 			Version uint64
@@ -311,12 +362,16 @@ func (sm *StateMsg) verify(hashAlgorithm crypto.Hash, tb types.RootTrustBase, hi
 		}
 	}
 	anchorHead := sm.CommittedHead.Anchor != nil
-	// CommittedBlock.IsValid has already refused a non-anchor head without its block, QC and commit QC, except for one shape it accepts: the
-	// first block after an epoch anchor, which carries the anchor instead of a QC and which the QC verification below would dereference.
-	if head := sm.CommittedHead; !anchorHead && head.Block.Qc == nil && head.Block.Anchor != nil && head.GetRound() > rctypes.GenesisRootRound {
-		// Recovering from it would mean verifying it against the installed anchor, which this path does not do: refuse, and the root
-		// recovers from the next state message once the committed head has moved on (a wait of about a round).
-		return fmt.Errorf("%w: the committed head is the first successor of an epoch anchor", ErrRecoveryEpoch)
+	// The first committed successor may be the only state a returning voter
+	// can obtain. Its parent is the receiver's verified anchor, never a QC
+	// supplied by the peer. Keep both QCs of the head and all suffix checks.
+	first := !anchorHead && sm.CommittedHead.Block.Anchor != nil
+	if first {
+		local, ok := anchor.(interface{ RootAnchor() *rctypes.EpochAnchor })
+		if !ok || history == nil || !local.RootAnchor().Matches(sm.CommittedHead.Block.Anchor) ||
+			!isEmptyCommitInfo(sm.CommittedHead.Qc.LedgerCommitInfo) {
+			return ErrRecoveryEpoch
+		}
 	}
 	if anchorHead {
 		if history == nil || anchor == nil {
@@ -351,7 +406,7 @@ func (sm *StateMsg) verify(hashAlgorithm crypto.Hash, tb types.RootTrustBase, hi
 		}
 	}
 	// Block from genesis round does not have a Qc
-	if !anchorHead && sm.CommittedHead.GetRound() > rctypes.GenesisRootRound {
+	if !anchorHead && !first && sm.CommittedHead.GetRound() > rctypes.GenesisRootRound {
 		if err := verifyStateQC(sm.CommittedHead.Block.Qc, tb, signing, pin); err != nil {
 			return fmt.Errorf("block qc verification error: %w", err)
 		}
@@ -547,6 +602,9 @@ func (r *CommittedBlock) IsValid() error {
 }
 
 func (si *ShardInfo) IsValid() error {
+	if si.AssignmentStart != 0 && (si.AssignmentStart > si.IRTR.Round) {
+		return ErrRecoveryState
+	}
 	if si.Partition == 0 {
 		return errors.New("missing partition id")
 	}
@@ -578,6 +636,12 @@ func (si *ShardInfo) LastResponseIsValid() error {
 		// the shard certified in it, the UC still carries the configuration hash of the epoch it was issued in, so
 		// it can not be compared with the one of the info here (the recovery binding checks it against the
 		// configurations of the shard, see storage.validateRecoveredShard).
+		if err := certification.CheckShardID(si.Shard); err != nil {
+			return err
+		}
+		if err := certification.CheckCertificateStructure(si.UC); err != nil {
+			return fmt.Errorf("invalid UC: %w", err)
+		}
 		if err := si.UC.IsValid(si.Partition, si.Shard, nil); err != nil {
 			return fmt.Errorf("invalid UC: %w", err)
 		}

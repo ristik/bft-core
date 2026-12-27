@@ -37,6 +37,8 @@ func estimateServer(t *testing.T, failures int32, estimateErr string) (*rpc.Clie
 		switch req.Method {
 		case "eth_getTransactionCount":
 			reply("0x0", "")
+		case "eth_blockNumber":
+			reply("0x1", "")
 		case "eth_getBlockByNumber":
 			reply(map[string]any{"baseFeePerGas": "0x7"}, "")
 		case "eth_estimateGas":
@@ -48,7 +50,7 @@ func estimateServer(t *testing.T, failures int32, estimateErr string) (*rpc.Clie
 		case "eth_sendRawTransaction":
 			reply("0x00", "")
 		default: // the receipt: mined at once
-			reply(map[string]any{"status": "0x1"}, "")
+			reply(map[string]any{"status": "0x1", "blockNumber": "0x1"}, "")
 		}
 	}))
 	t.Cleanup(srv.Close)

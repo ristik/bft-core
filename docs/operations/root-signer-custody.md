@@ -5,10 +5,14 @@ signing history live in two files of the root home, and the root signs only thro
 persistent voting gate of the generation is on. Production builds permit checkpoint-started voting in no generation; the gate cannot be turned on
 there.
 
+Signer custody needs a chain whose genesis has a validator registry. On any other chain `import`, `init-first-use` and `root-node run
+--signer-custody` refuse the home: nothing there replays the rounds a catching-up root passes over, so the root could not see that another holder
+of its key signed in them. Such a home can still follow the chain without `--signer-custody`.
+
 ## The two files
 
 - `signer-key.db`, the key fence, is the only place the consensus private key is kept. `keys.json` of a custody home holds the transport key only;
-  `root-node run`, `import` and `init-first-use` refuse a custody home whose `keys.json` carries a `sigKey`, and `vr-handoff drive` refuses
+  `root-node run`, `import` and `init-first-use` refuse a custody home whose `keys.json` carries a `sigKey`, and the VR member key loader refuses
   custody homes.
 - `signer-journal.db`, the journal, records every signed decision, proposal reservation, high-water mark, lock certificate and readiness view,
   and the gate.
@@ -59,13 +63,17 @@ All commands take `--home`; run them while the root is stopped. A root started w
 | `root-node signer-custody home-id` | Create the home's key fence if needed and print the home identity. |
 | `root-node signer-custody import-prepare` | Make the one-time receiving key of the home's next import and print its destination. Repeated calls print the same destination until the import. |
 | `root-node signer-custody export --to <destination> --out <file> --utb-genesis-id <id> --utb-genesis <entry>` | Transfer the home's custody to one destination and write the package. Resume an interrupted export with the same destination. |
-| `root-node signer-custody import --package <file> --utb-genesis-id <id>` | Install a package into a checkpoint-started home. The gate starts off. |
+| `root-node signer-custody import --package <file> --utb-genesis-id <id> --utb-protocol-config-id <id> [--q3-journal-db <path>]` | Install a package into a checkpoint-started home. Always supply the protocol ID from `derived.protocolConfigId` in the network's checked `utb-manifest.json`. The journal defaults to `$UBFT_HOME/q3-journal.db`. The gate starts off. |
 | `root-node signer-custody init-first-use --statement <file> --utb-genesis-id <id> --utb-genesis <entry>` | Generate a new consensus key inside the fence. Enroll the printed key through the membership process. |
 | `root-node signer-custody sign-enrollment --request <file> --out <file> --utb-genesis-id <id>` | Sign one enrollment statement that `validator apply` requested (see below). |
 | `root-node signer-custody gate --enable \| --disable --utb-genesis-id <id>` | Turn the generation's voting gate on or off. |
 | `root-node signer-custody status [--decisions]` | Print the fence and journal; `--decisions` lists every recorded decision with the SHA-256 of its statement. |
 
-Run the root with `root-node run --signer-custody`.
+Run the root with `root-node run --signer-custody`. When the root falls behind and jumps to a newer block, it fetches the rounds it skipped
+from the other roots and votes again only after it has verified them. It asks the members of the committee it knows at that moment over their
+peer connections, so there is no list to keep up to date. `--checkpoint-suffix-source <url>` adds the operator RPC address of a root that is
+asked before them. `backfillSources` in the checkpoint status says how many roots there are to ask, how many
+are connected, and what is wrong when there is none.
 
 ### Enrolling a first-use key
 
@@ -96,10 +104,14 @@ refused by the new executable, and the source home has already erased its key; f
 
 ### Moving a key to a new host
 
-1. On the new host, import the checkpoint into a new home and run `import-prepare`. Copy the printed destination to the old host.
+1. On the new host, import the checkpoint into a new home. Check that `$UBFT_HOME/q3-journal.db` is present before stopping the old root.
+   Run `import-prepare` and copy the printed destination to the old host.
 2. Stop the old root. Run `export --to <destination>`. The old home is fenced first and signs nothing afterwards; the key is sealed to the
    destination and erased from the old home (`keys.json` of an ordinary root loses its `sigKey`).
-3. Move the package to the new host and run `import`. Then turn the gate on when the generation permits it.
+3. Move the package to the new host. Run `import --package <file> --utb-genesis-id <id> --utb-protocol-config-id <id>`. Always pass
+   `--utb-protocol-config-id` with `derived.protocolConfigId` from the network's checked `utb-manifest.json`. If the journal is elsewhere,
+   pass `--q3-journal-db <path>`. Import uses the journal to verify any timeout certificate in the package. If you omitted the protocol ID
+   and import refused the package, retry with the same package and the flag. Then turn the gate on when the generation permits it.
 
 The package opens only with the one-time receiving key made by `import-prepare` on that home, and only once. A copy of the empty home taken
 before `import-prepare` cannot open it; a copy taken after it can, so do not copy the home between the two steps.
@@ -155,7 +167,6 @@ The stages of `deploy/testnet/checkpoint_live_gate.py`, in the order the driver 
   `(epoch, round)` and verifies the replacement reaches the incumbents' epoch. The chain can change epochs again during recovery.
   - `cp-returning-crossing`: the same with the boundary one epoch back. The verified recovery has to cross an epoch boundary and the suffix
     backfill has to reconstruct the missing history across it.
-  - `cp-returning-retry`: the same with the suffix sources unreachable at the first QC jump and served after it.
 - `cp-reference`: the checkpoint-started replacement against the full-replay incumbents: the same committed position, every duty reconstructed
   there, and how it reached it (contiguous history or recovery jumps).
 - `cp-late-seat`: one seat late across two epoch changes, restarted from its own store with no newer archive.

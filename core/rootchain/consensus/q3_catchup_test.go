@@ -66,6 +66,8 @@ func TestARestartedRootRecoversInAnActivatedEpochFromAPeersState(t *testing.T) {
 		require.NoError(t, root.rt.Recover(context.Background()))
 		require.NoError(t, recoverTo(t, root.manager, state))
 		require.False(t, root.manager.recovery.InRecovery())
+		require.Equal(t, root.manager.pacemaker.GetCurrentRound(), root.manager.activity.since)
+		require.Empty(t, root.manager.activity.signed)
 		adopted, err := root.manager.blockStore().GetState()
 		require.NoError(t, err)
 		require.Equal(t, state.CommittedHead.Block.Round, adopted.CommittedHead.Block.Round)

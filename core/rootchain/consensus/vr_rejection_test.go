@@ -155,7 +155,7 @@ func vrRejectionManager(t *testing.T, dep rootregistry.Deployment, stateRoot, bl
 	require.NoError(t, err)
 	parent.BlockData.Round = 10
 	parent.BlockData.Timestamp += 10
-	si, err := storage.NewShardInfo(&pdr, crypto.SHA256)
+	si, err := storage.NewShardInfo(&pdr, crypto.SHA256, fixture.Identities)
 	require.NoError(t, err)
 	si.IR = &types.InputRecord{Version: 1, RoundNumber: si.TR.Round - 1, Epoch: si.TR.Epoch, Hash: stateRoot[:], BlockHash: blockHash[:],
 		PreviousHash: make([]byte, 32), SummaryValue: []byte{}, Timestamp: parent.BlockData.Timestamp}

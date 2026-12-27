@@ -12,6 +12,7 @@ import (
 	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
+	"github.com/unicitynetwork/bft-core/core/steptrace"
 	"github.com/unicitynetwork/bft-core/evm/admission/progress"
 	"github.com/unicitynetwork/bft-core/evm/certifiedrecords/store"
 	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
@@ -31,6 +32,7 @@ type JournalFactory struct {
 	OnStop            func(error)
 	Logger            *slog.Logger
 	EpochAuthority    observation.RootEpochAuthority
+	QualityVerifier   certification.QualityVerifier
 	// Freshness, when set, is started with the admission: it runs the automatic root-quorum
 	// bootstrap acquisition and learns of ordinary progress the admission authenticates (#350).
 	Freshness *Freshness
@@ -83,6 +85,7 @@ func (f JournalFactory) Start(ctx context.Context, id shardnode.AdmissionIdentit
 	}
 	c.ExecutionConfigV2 = f.ExecutionConfigV2
 	c.Observation.EpochAuthority = f.EpochAuthority
+	c.Observation.QualityVerifier = f.QualityVerifier
 	c.Record.EpochAuthority = f.EpochAuthority
 	if _, err = f.Store.LoadJournal(ctx, c, f.Limits); err != nil {
 		return nil, fmt.Errorf("loading execution journal: %w", err)
@@ -142,7 +145,10 @@ func (a *journalAdmission) Submit(ctx context.Context, uc *types.UnicityCertific
 			return nil
 		}
 	}
+	trace := steptrace.From(ctx)
+	endAuthenticate := trace.Phase("verifyCertificate")
 	o, err := rootinput.AuthenticateObservationV2(ctx, a.context.Observation, uc, tr)
+	endAuthenticate()
 	if err != nil {
 		return err
 	}
@@ -152,12 +158,17 @@ func (a *journalAdmission) Submit(ctx context.Context, uc *types.UnicityCertific
 		// write that could fail (F6f section 4).
 		a.freshness.noteOrdinary()
 	}
+	endPrepare := trace.Phase("observationCheck")
 	p, _, err := a.store.PrepareObservation(ctx, a.context, o)
+	endPrepare()
 	if err != nil {
 		if a.catchUp == nil || !errors.Is(err, configuredprogress.ErrConflict) && !errors.Is(err, configuredprogress.ErrUnavailable) {
 			return err
 		}
-		if catchErr := a.catchUp(ctx, uc, tr); catchErr != nil {
+		endCatchUp := trace.Phase("peerCatchUp")
+		catchErr := a.catchUp(ctx, uc, tr)
+		endCatchUp()
+		if catchErr != nil {
 			return fmt.Errorf("journal peer catch-up after non-contiguous certificate: %w (initial admission: %v)", catchErr, err)
 		}
 		p, _, err = a.store.PrepareObservation(ctx, a.context, o)
@@ -165,17 +176,23 @@ func (a *journalAdmission) Submit(ctx context.Context, uc *types.UnicityCertific
 			return err
 		}
 	}
+	endGate := trace.Phase("finalityLock")
 	release, err := a.gate.Hold(ctx, "execution-journal-admission")
+	endGate()
 	if err != nil {
 		return err
 	}
+	endCommit := trace.Phase("observationStore")
 	current, outcome, err := a.store.CommitObservation(p)
+	endCommit()
 	release()
 	if err != nil {
 		return fmt.Errorf("durable journal admission: %w", err)
 	}
 	a.callbacks.AuthenticatedFeed(current.Certificate(), current.TechnicalRecord())
+	endLoad := trace.Phase("journalRead")
 	image, err := a.store.LoadJournal(ctx, a.context, a.limits)
+	endLoad()
 	if err != nil {
 		return fmt.Errorf("verifying admitted execution journal: %w", err)
 	}
@@ -193,7 +210,10 @@ func (a *journalAdmission) Submit(ctx context.Context, uc *types.UnicityCertific
 	if a.catchUp != nil {
 		for _, observed := range image.Observations {
 			if observed.Unresolved {
-				if catchErr := a.catchUp(ctx, current.Certificate(), current.TechnicalRecord()); catchErr != nil {
+				endCatchUp := trace.Phase("peerCatchUp")
+				catchErr := a.catchUp(ctx, current.Certificate(), current.TechnicalRecord())
+				endCatchUp()
+				if catchErr != nil {
 					return fmt.Errorf("journal peer catch-up for certified target %x: %w", observed.TargetHash, catchErr)
 				}
 				image, err = a.store.LoadJournal(ctx, a.context, a.limits)
@@ -347,6 +367,9 @@ func (j ProposalJournal) RetainCandidate(ctx context.Context, b shardnode.Block,
 		}
 	}
 	if !bytes.Equal(b.ParentHash, p.Parent.Hash) {
+		if !locallyBuilt {
+			return fmt.Errorf("%w: candidate parent differs from held executor head", shardnode.ErrProposalRejected)
+		}
 		return fmt.Errorf("configuredadmission: candidate parent differs from held executor head")
 	}
 	err := j.Store.PutJournalCandidate(ctx, j.Context, j.Limits, configuredprogress.JournalCandidate{
@@ -368,10 +391,15 @@ func (j ProposalJournal) RetainCandidate(ctx context.Context, b shardnode.Block,
 	if capErr := capacityRefusal(err, locallyBuilt); capErr != nil {
 		return capErr
 	}
+	if locallyBuilt && errors.Is(err, configuredprogress.ErrCandidateTooLarge) {
+		return fmt.Errorf("%w: %v", shardnode.ErrBlockTooLarge, err) // not wrapped: ErrBounds would end the admission for good
+	}
 	if locallyBuilt && errors.Is(err, configuredprogress.ErrLocalProposalConflict) {
 		return fmt.Errorf("%w: %v", shardnode.ErrLeaderProposalConflict, err)
 	}
-	if !locallyBuilt && errors.Is(err, configuredprogress.ErrConflict) {
+	if !locallyBuilt && (errors.Is(err, configuredprogress.ErrConflict) || errors.Is(err, configuredprogress.ErrBounds)) {
+		// The leader chose the candidate, so one that conflicts or does not fit is no fault of this node: it abstains from the round. A
+		// journal that is itself over its bounds still stops the node when the next certificate is admitted.
 		return fmt.Errorf("%w: %v", shardnode.ErrProposalRejected, err)
 	}
 	return err

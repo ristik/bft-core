@@ -1,4 +1,4 @@
-# The public Java SDK's trust-base acceptance client: the SDK fork at the pinned commit (pins.json), built with its own Gradle wrapper, and the client compiled against its jar.
+# The public Java SDK's trust-base acceptance client: the upstream SDK at the pinned commit (pins.json), built with its own Gradle wrapper, and the client compiled against its jar.
 # docker build --build-arg SDK_REPO=... --build-arg SDK_COMMIT=... -f java/Dockerfile java
 FROM eclipse-temurin:21-jdk-jammy@sha256:4b1a74fbffbe6b4e7b6f0171a472478282fb463790a51edf10e465d578f22b69
 ARG SDK_REPO

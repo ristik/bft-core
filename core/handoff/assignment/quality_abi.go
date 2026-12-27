@@ -10,7 +10,7 @@ import (
 
 // One dynamic tuple argument contributes its own offset. Bound the exact
 // head and every array count before decoding any of the dynamic tails.
-const qualityHeadWords = 62
+const qualityHeadWords = 65
 const maxQualityBytes = 32 * (1 + qualityHeadWords + 3 + continuity.MaxGovernedSeats*(1+11+11))
 
 func qualityFrame(raw []byte) bool {
@@ -20,7 +20,7 @@ func qualityFrame(raw []byte) bool {
 	body := raw[32:]
 	next := uint64(qualityHeadWords * 32)
 	for i, width := range []uint64{1, 11, 11} {
-		off, err := vrword.WordU64(vrword.At(body, 57+i))
+		off, err := vrword.WordU64(vrword.At(body, 60+i))
 		if err != nil || off != next || off+32 > uint64(len(body)) {
 			return false
 		}
@@ -41,16 +41,16 @@ func wideQualityWord(x *big.Int) (w vrword.Word) {
 	return w
 }
 
-// PolicySpec is a static 37-word tuple. Both Interval and Rate subtuples
+// PolicySpec is a static 38-word tuple. Both Interval and Rate subtuples
 // occupy two consecutive words inline.
-func qualityPolicyWords(p QualityPolicy) [37]vrword.Word {
-	return [37]vrword.Word{
+func qualityPolicyWords(p QualityPolicy) [38]vrword.Word {
+	return [38]vrword.Word{
 		vrword.U64(uint64(p.PolicyId)), p.ModuleTag, p.EconomicDigest,
 		vrword.U64(uint64(p.Profile)), vrword.U64(uint64(p.Turns)), vrword.U64(uint64(p.CollectorMin)), vrword.U64(uint64(p.TurnMin)),
 		vrword.U64(uint64(p.HorizonFactor)), vrword.U64(uint64(p.GapFactor)), vrword.U64(uint64(p.GapOffset)),
 		vrword.U64(p.Regular.Rounds), vrword.U64(p.Regular.UcSeconds), vrword.U64(p.EmergencyMin.Rounds), vrword.U64(p.EmergencyMin.UcSeconds),
 		vrword.U64(uint64(p.MinSeats)), vrword.U64(uint64(p.MaxSeats)), vrword.U64(uint64(p.MaxOffers)), vrword.U64(uint64(p.MaxLots)),
-		wideQualityWord(p.BondUnit), wideQualityWord(p.MinBond), vrword.U64(p.MaxVotes),
+		wideQualityWord(p.BondUnit), wideQualityWord(p.MinBond), wideQualityWord(p.MaxVotingStake), vrword.U64(p.MaxVotes),
 		vrword.U64(uint64(p.ShareCap.Num)), vrword.U64(uint64(p.ShareCap.Den)), vrword.U64(uint64(p.PoorRate.Num)), vrword.U64(uint64(p.PoorRate.Den)),
 		vrword.U64(uint64(p.HealthyRate.Num)), vrword.U64(uint64(p.HealthyRate.Den)), vrword.U64(uint64(p.Turnover.Num)), vrword.U64(uint64(p.Turnover.Den)),
 		vrword.U64(uint64(p.OtherPoorMax)), vrword.U64(uint64(p.RoutineDistance.Num)), vrword.U64(uint64(p.RoutineDistance.Den)),
@@ -79,7 +79,7 @@ func qualityRosterWords(roster []QualitySeat) []byte {
 }
 
 func (r QualityResult) Encode() ([]byte, error) {
-	if !uintFits(r.Policy.BondUnit, 128) || !uintFits(r.Policy.MinBond, 128) || len(r.Primary) > continuity.MaxGovernedSeats || len(r.Recovery) > continuity.MaxGovernedSeats || len(r.Departures) > continuity.MaxGovernedSeats {
+	if !uintFits(r.Policy.BondUnit, 128) || !uintFits(r.Policy.MinBond, 128) || !uintFits(r.Policy.MaxVotingStake, 128) || len(r.Primary) > continuity.MaxGovernedSeats || len(r.Recovery) > continuity.MaxGovernedSeats || len(r.Departures) > continuity.MaxGovernedSeats {
 		return nil, ErrQualityResult
 	}
 	for _, roster := range [][]QualitySeat{r.Primary, r.Recovery} {
@@ -95,7 +95,7 @@ func (r QualityResult) Encode() ([]byte, error) {
 	words = append(words, vrword.U64(32), vrword.U64(uint64(r.Version)), vrword.U64(uint64(r.Authority)), vrword.U64(uint64(r.Mode)), r.ResultId, r.Predecessor, vrword.U64(r.Attempt),
 		r.Origin, r.TrHash, r.StatHash, r.AcknowledgedDigest, r.EvidenceDigest, r.QueueDigest)
 	words = append(words, policy[:]...)
-	words = append(words, r.PolicyDigest,
+	words = append(words, r.PolicyDigest, vrword.U64(uint64(r.Excluded)), vrword.U64(uint64(r.DoubleSigned)),
 		vrword.U64(uint64(r.Classes.Healthy)), vrword.U64(uint64(r.Classes.Poor)), vrword.U64(uint64(r.Classes.Unmeasured)), vrword.U64(uint64(r.Classes.Silent)),
 		vrword.U64(uint64(r.Classes.PoorVotes)), vrword.U64(uint64(r.Classes.PoorRoot)), vrword.U64(uint64(r.Classes.PoorEvm)),
 		vrword.U64(32*qualityHeadWords), vrword.U64(uint64(32*qualityHeadWords+len(departures))), vrword.U64(uint64(32*qualityHeadWords+len(departures)+len(primary))),
@@ -167,7 +167,7 @@ func (r *qualityWordReader) policy() QualityPolicy {
 		HorizonFactor: uint8(r.uint(8)), GapFactor: uint8(r.uint(8)), GapOffset: uint8(r.uint(8)),
 		Regular: r.interval(), EmergencyMin: r.interval(),
 		MinSeats: uint8(r.uint(8)), MaxSeats: uint8(r.uint(8)), MaxOffers: uint8(r.uint(8)), MaxLots: uint8(r.uint(8)),
-		BondUnit: r.wideUint(128), MinBond: r.wideUint(128), MaxVotes: r.uint(64),
+		BondUnit: r.wideUint(128), MinBond: r.wideUint(128), MaxVotingStake: r.wideUint(128), MaxVotes: r.uint(64),
 		ShareCap: r.rate(), PoorRate: r.rate(), HealthyRate: r.rate(), Turnover: r.rate(),
 		OtherPoorMax: uint8(r.uint(8)), RoutineDistance: r.rate(), RepairDistance: r.rate(),
 		FirstExclusion: uint8(r.uint(8)), MaxExclusion: uint8(r.uint(8)), NewcomerDeferral: uint8(r.uint(8)),
@@ -204,7 +204,7 @@ func DecodeQualityResult(raw []byte) (QualityResult, error) {
 	r := QualityResult{
 		Version: uint8(d.uint(8)), Authority: uint8(d.uint(8)), Mode: uint8(d.uint(8)), ResultId: d.word(), Predecessor: d.word(), Attempt: d.uint(64),
 		Origin: d.word(), TrHash: d.word(), StatHash: d.word(), AcknowledgedDigest: d.word(), EvidenceDigest: d.word(), QueueDigest: d.word(),
-		Policy: d.policy(), PolicyDigest: d.word(), Classes: d.classes(),
+		Policy: d.policy(), PolicyDigest: d.word(), Excluded: uint16(d.uint(16)), DoubleSigned: uint16(d.uint(16)), Classes: d.classes(),
 	}
 	// The three offsets were checked against the exact canonical tails.
 	for range 3 {
@@ -228,7 +228,7 @@ func DecodeQualityResult(raw []byte) (QualityResult, error) {
 func domain(label string) vrword.Word { return vrword.Keccak([]byte(label)) }
 
 func (p QualityPolicy) Digest() (vrword.Word, error) {
-	if !uintFits(p.BondUnit, 128) || !uintFits(p.MinBond, 128) {
+	if !uintFits(p.BondUnit, 128) || !uintFits(p.MinBond, 128) || !uintFits(p.MaxVotingStake, 128) {
 		return vrword.Word{}, ErrQualityResult
 	}
 	policy := qualityPolicyWords(p)

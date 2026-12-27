@@ -104,6 +104,23 @@ func notNow(err error) (bool, error) {
 	return false, fmt.Errorf("posrelayer: the pool refused with %x (not NothingToDo or NotCaughtUp): %w", raw[:4], err)
 }
 
+// NotDue reports a transaction that was not sent because its step is not due: the simulation was refused with exactly NothingToDo or
+// NotCaughtUp. It is what a sender meets when someone else did the pool's work first. A mined failure is never that: the state after its
+// block does not tell why it failed.
+func NotDue(err error) bool {
+	var refused *RefusedError
+	var de rpc.DataError
+	if !errors.As(err, &refused) || !errors.As(refused.Err, &de) {
+		return false
+	}
+	if notDue, _ := notNow(refused.Err); !notDue {
+		return false
+	}
+	data, _ := de.ErrorData().(string)
+	raw, derr := hexutil.Decode(data)
+	return derr == nil && len(raw) == 4
+}
+
 // NextRewardStep asks the pool, by simulation, what it would accept now: first to read the next authenticated records (up to the per-call
 // bound), else to close the next interval. The order matters: the tail of the latest assignment closes only once the pool has read every record.
 func NextRewardStep(ctx context.Context, rd Reader, pool [20]byte) (RewardStep, error) {

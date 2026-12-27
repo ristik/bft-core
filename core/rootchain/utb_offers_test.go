@@ -233,7 +233,7 @@ func TestWithOffersTreatsAResponseWithoutASealAsEpochZero(t *testing.T) {
 	store := storeWithEpochs(t, 3)
 	cr := ucResponse(2)
 	cr.UC.UnicitySeal = nil
-	msg, sent := withOffers(NewStoreOffers(store), generateNodeID(t), cr)
+	msg, sent := withOffers(NewStoreOffers(store), generateNodeID(t), cr, false)
 	v2, ok := msg.(*certification.CertificationResponseV3)
 	require.True(t, ok)
 	require.Empty(t, v2.TrustBaseUpdates)

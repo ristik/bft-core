@@ -4,6 +4,8 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -12,7 +14,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/metric"
+
+	"github.com/unicitynetwork/bft-core/core/observability"
 )
 
 const repoRoot = ".."
@@ -250,6 +257,81 @@ func TestMetricsCatalogue(t *testing.T) {
 			require.True(t, inDoc[n], "%s uses %s, which is not catalogued", rel, n)
 		}
 	}
+}
+
+// otelInstruments creates every OpenTelemetry instrument of the code with a literal name on the node's own metrics endpoint and records a value.
+func otelInstruments(t *testing.T, m metric.Meter) {
+	t.Helper()
+	fset := token.NewFileSet()
+	for _, f := range sourceFiles(t) {
+		file, err := parser.ParseFile(fset, f, nil, 0)
+		require.NoError(t, err, f)
+		ast.Inspect(file, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok || len(call.Args) == 0 {
+				return true
+			}
+			fun, ok := call.Fun.(*ast.SelectorExpr)
+			name := leftmostString(call.Args[0])
+			if !ok || name == "" {
+				return true
+			}
+			unit := ""
+			for _, a := range call.Args[1:] {
+				if c, ok := a.(*ast.CallExpr); ok && len(c.Args) == 1 {
+					if s, ok := c.Fun.(*ast.SelectorExpr); ok && s.Sel.Name == "WithUnit" {
+						unit = leftmostString(c.Args[0])
+					}
+				}
+			}
+			ctx := t.Context()
+			switch strings.NewReplacer("Observable", "", "Int64", "", "Float64", "").Replace(fun.Sel.Name) {
+			case "Counter":
+				c, err := m.Int64Counter(name, metric.WithUnit(unit))
+				require.NoError(t, err)
+				c.Add(ctx, 1)
+			case "UpDownCounter":
+				c, err := m.Int64UpDownCounter(name, metric.WithUnit(unit))
+				require.NoError(t, err)
+				c.Add(ctx, 1)
+			case "Gauge":
+				g, err := m.Int64Gauge(name, metric.WithUnit(unit))
+				require.NoError(t, err)
+				g.Record(ctx, 1)
+			case "Histogram":
+				h, err := m.Int64Histogram(name, metric.WithUnit(unit))
+				require.NoError(t, err)
+				h.Record(ctx, 1)
+			}
+			return true
+		})
+	}
+}
+
+// TestAlertsUseTheExportedNames: every ab_* metric in the alerts and the dashboard is served under exactly that name to a Prometheus 3, which
+// asks for names in UTF-8 and would otherwise get the dots of the OpenTelemetry names. An alert on another name never fires.
+func TestAlertsUseTheExportedNames(t *testing.T) {
+	obs, err := observability.NewFactory().Observability("prometheus", "")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = obs.Shutdown() })
+	otelInstruments(t, obs.Meter("test"))
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("Accept", "text/plain;version=1.0.0;escaping=allow-utf-8;q=0.4,text/plain;version=0.0.4;escaping=allow-utf-8;q=0.3") // Prometheus 3.2.1
+	rec := httptest.NewRecorder()
+	promhttp.HandlerFor(obs.PrometheusRegisterer().(prometheus.Gatherer), promhttp.HandlerOpts{}).ServeHTTP(rec, req)
+	exported := map[string]bool{}
+	for _, m := range regexp.MustCompile(`(?m)^# TYPE (\S+) `).FindAllStringSubmatch(rec.Body.String(), -1) {
+		exported[m[1]] = true
+	}
+	used := 0
+	for _, rel := range []string{"deploy/testnet/monitoring/validator-alerts.yml", "deploy/testnet/monitoring/validator-storage-alerts.yml", "deploy/testnet/monitoring/grafana-validator.json"} {
+		for _, n := range regexp.MustCompile(`\bab_[a-z0-9_]+`).FindAllString(read(t, rel), -1) {
+			used++
+			require.True(t, exported[n], "%s uses %s, which no node exports", rel, n)
+		}
+	}
+	require.NotZero(t, used)
 }
 
 // TestAlertRunbooks: every alert of the pack has a severity, a for-duration and a runbook section, and every runbook section has an alert.

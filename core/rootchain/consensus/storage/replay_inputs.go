@@ -63,6 +63,9 @@ func (r ReplayInputs) Encode() ([]byte, error) { return basetypes.Cbor.Marshal(r
 // bound exists to refuse.
 const maxObservationBytes = 8 << 10
 
+// MaxReplayBytes bounds the encoding of a replay input set.
+const MaxReplayBytes = MaxReplayInputs * maxObservationBytes
+
 // The bound above is a set's (MaxReplayInputs observations, 32 MiB), not one observation's: an observation carries its root block's QC with
 // one signature per signer, so a large committee's observations are larger than 8 KiB. observationOverhead and signerBytes estimate one
 // observation with headroom (the shard certificate and paths, and per signer its identifier, signature and encoding), and ReplayChunkFor is
@@ -83,7 +86,7 @@ func ReplayChunkFor(signers int) int {
 // DecodeReplayInputs decodes and validates a replay input set.
 func DecodeReplayInputs(raw []byte) (ReplayInputs, error) {
 	var r ReplayInputs
-	if len(raw) > MaxReplayInputs*maxObservationBytes {
+	if len(raw) > MaxReplayBytes {
 		return r, fmt.Errorf("%w: %d bytes are more than %d observations of %d bytes", ErrReplayBounds, len(raw), MaxReplayInputs, maxObservationBytes)
 	}
 	if err := basetypes.Cbor.Unmarshal(raw, &r); err != nil {
@@ -434,7 +437,7 @@ func admitForeignReplay(meta metadataBucket) error {
 var keyFrozenTails = []byte("vr/obs-frozen-tails")
 
 // MarkFrozenTail records one frozen tail (idempotent).
-func (x *BoltDB) MarkFrozenTail(u UnverifiedReplay) error {
+func (x BoltDB) MarkFrozenTail(u UnverifiedReplay) error {
 	if u.Count < 0 || u.FromEpoch == 0 || u.FromRound == 0 || u.ToEpoch != u.FromEpoch || u.ToRound < u.FromRound {
 		return fmt.Errorf("%w: (%d,%d)..(%d,%d) is not an epoch's tail", ErrReplayBounds, u.FromEpoch, u.FromRound, u.ToEpoch, u.ToRound)
 	}
@@ -467,7 +470,7 @@ func readFrozenTails(meta metadataBucket) (out []UnverifiedReplay, err error) {
 }
 
 // FrozenTails reads the recorded frozen tails.
-func (x *BoltDB) FrozenTails() (out []UnverifiedReplay, err error) {
+func (x BoltDB) FrozenTails() (out []UnverifiedReplay, err error) {
 	err = x.db.View(func(tx *bbolt.Tx) error {
 		if meta := tx.Bucket(bucketMetadata); meta != nil {
 			out, err = readFrozenTails(meta)
@@ -479,7 +482,7 @@ func (x *BoltDB) FrozenTails() (out []UnverifiedReplay, err error) {
 }
 
 // ReplayLegacy reports whether an older binary replayed into this store or started it from a checkpoint (replayFormatTx).
-func (x *BoltDB) ReplayLegacy() (legacy bool) {
+func (x BoltDB) ReplayLegacy() (legacy bool) {
 	_ = x.db.View(func(tx *bbolt.Tx) error {
 		if meta := tx.Bucket(bucketMetadata); meta != nil {
 			legacy = replayFormatTx(meta) != nil
@@ -491,7 +494,7 @@ func (x *BoltDB) ReplayLegacy() (legacy bool) {
 
 // MarkUnverifiedReplay records a withheld range in one transaction. It is a report, not history: nothing it names is staged. Count is the
 // number of observations the source supplied in it, which may be none: a gap of the range is one whatever the source sent.
-func (x *BoltDB) MarkUnverifiedReplay(u UnverifiedReplay) error {
+func (x BoltDB) MarkUnverifiedReplay(u UnverifiedReplay) error {
 	if u.Count < 0 || u.FromEpoch == 0 || u.ToEpoch < u.FromEpoch || (u.ToEpoch == u.FromEpoch && u.ToRound < u.FromRound) {
 		return fmt.Errorf("%w: (%d,%d)..(%d,%d) is not a range to report", ErrReplayBounds, u.FromEpoch, u.FromRound, u.ToEpoch, u.ToRound)
 	}
@@ -508,7 +511,7 @@ func (x *BoltDB) MarkUnverifiedReplay(u UnverifiedReplay) error {
 }
 
 // UnverifiedReplay reads the withheld range, if one is recorded.
-func (x *BoltDB) UnverifiedReplay() (u UnverifiedReplay, ok bool, err error) {
+func (x BoltDB) UnverifiedReplay() (u UnverifiedReplay, ok bool, err error) {
 	err = x.db.View(func(tx *bbolt.Tx) error {
 		meta := tx.Bucket(bucketMetadata)
 		if meta == nil {

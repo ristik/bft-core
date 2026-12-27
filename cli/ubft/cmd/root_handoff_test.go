@@ -31,6 +31,86 @@ type handoffOperatorStub struct {
 	endorseErr  error
 	// lapsedPlans is how many plans (attempts) end with the Prepare lapsed before they are endorsed.
 	lapsedPlans int
+	nodeID      string // "root" when unset
+}
+
+func (s *handoffOperatorStub) NodeID() string {
+	if s.nodeID == "" {
+		return "root"
+	}
+	return s.nodeID
+}
+
+// serveCommittee answers GET /api/v1/trustbases as a root does, with a committee of the given weights and the root chain's threshold.
+func serveCommittee(mux *http.ServeMux, weights map[string]uint64) {
+	committee := &types.RootTrustBaseV1{Version: 1, Epoch: 1}
+	var total uint64
+	for id, weight := range weights {
+		committee.RootNodes = append(committee.RootNodes, &types.NodeInfo{NodeID: id, Stake: weight})
+		total += weight
+	}
+	committee.QuorumThreshold = total*2/3 + 1
+	mux.HandleFunc("GET /api/v1/trustbases", func(w http.ResponseWriter, _ *http.Request) {
+		_ = writeCborResponse(w, &TrustBasesResponse{TrustBases: []*types.RootTrustBaseV1{committee}})
+	})
+}
+
+// operatorServer is one root's operator API in a committee of the given weights.
+func operatorServer(operator *handoffOperatorStub, weights map[string]uint64) *httptest.Server {
+	mux := http.NewServeMux()
+	serveCommittee(mux, weights)
+	mux.HandleFunc("POST /api/v1/handoff/plan", rootHandoffPlanHandler(operator))
+	mux.HandleFunc("POST /api/v1/handoff/intent", rootHandoffIntentHandler(operator))
+	mux.HandleFunc("POST /api/v1/handoff/endorse", rootHandoffEndorseHandler(operator))
+	return httptest.NewServer(mux)
+}
+
+// propose decides by the weight of the endorsers in the committee being left, as the root does, never by how many endpoints answered.
+func TestRootHandoffProposeCountsVotingWeight(t *testing.T) {
+	nextFile := filepath.Join(t.TempDir(), "next-trust-base.json")
+	require.NoError(t, os.WriteFile(nextFile, []byte(`{"epoch":2}`), 0o600))
+	weighted := map[string]uint64{"a": 2, "b": 1, "c": 1, "d": 1} // quorum 4 of 5
+	equal := map[string]uint64{"a": 1, "b": 1, "c": 1, "d": 1}    // quorum 3 of 4
+	heavy := map[string]uint64{"a": 6, "b": 1, "c": 1, "d": 1}    // quorum 7 of 9
+	for name, tc := range map[string]struct {
+		weights   map[string]uint64
+		endpoints []string // the root each endpoint reaches; "-x" is root x refusing the endorsement
+		fails     string   // empty: the handover is reported as succeeded
+	}{
+		"2,1,1,1: the heavy root and two others":     {weights: weighted, endpoints: []string{"a", "b", "c", "-d"}},
+		"2,1,1,1: three light roots are too light":   {weights: weighted, endpoints: []string{"-a", "b", "c", "d"}, fails: "only 3/4 validators endorsed, with weight 3 of the 4"},
+		"equal: three of four":                       {weights: equal, endpoints: []string{"a", "b", "c", "-d"}},
+		"equal: two of four":                         {weights: equal, endpoints: []string{"a", "b", "-c", "-d"}, fails: "only 2/4 validators endorsed, with weight 2 of the 3"},
+		"6,1,1,1: two of four are a quorum":          {weights: heavy, endpoints: []string{"a", "b", "-c", "-d"}},
+		"one root behind two endpoints counts once":  {weights: weighted, endpoints: []string{"a", "a", "b", "-c"}, fails: "with weight 3 of the 4"},
+		"a root outside the committee has no weight": {weights: weighted, endpoints: []string{"a", "b", "x"}, fails: "not in the committee of epoch 1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var urls []string
+			for _, root := range tc.endpoints {
+				id, refuses := strings.CutPrefix(root, "-")
+				stub := &handoffOperatorStub{nodeID: id}
+				if refuses {
+					stub.endorseErr = consensus.ErrEndorsedParentMismatch
+				}
+				server := operatorServer(stub, tc.weights)
+				t.Cleanup(server.Close)
+				urls = append(urls, server.URL)
+			}
+			var stdout bytes.Buffer
+			root := newRootCmd()
+			root.SetOut(&stdout)
+			root.SetErr(&bytes.Buffer{})
+			root.SetArgs([]string{"handoff", "propose", "--next-trust-base", nextFile, "--root-rpc", strings.Join(urls, ",")})
+			err := root.Execute()
+			if tc.fails == "" {
+				require.NoError(t, err)
+				require.Contains(t, stdout.String(), "root endorsements for epoch 2")
+				return
+			}
+			require.ErrorContains(t, err, tc.fails)
+		})
+	}
 }
 
 func (s *handoffOperatorStub) PlanHandoff(_ *types.RootTrustBaseV1, p *assignment.Proposal) (abdrc.HandoffApprovalMsg, error) {
@@ -228,11 +308,7 @@ func TestRootHandoffOperatorHTTPIsLocalAndBounded(t *testing.T) {
 // the CLI waits for it. The plan names no EVM parent and there is no flag to supply one.
 func TestRootHandoffProposePlansThenEndorsesAfterPrepare(t *testing.T) {
 	newServer := func(operator *handoffOperatorStub) *httptest.Server {
-		mux := http.NewServeMux()
-		mux.HandleFunc("POST /api/v1/handoff/plan", rootHandoffPlanHandler(operator))
-		mux.HandleFunc("POST /api/v1/handoff/intent", rootHandoffIntentHandler(operator))
-		mux.HandleFunc("POST /api/v1/handoff/endorse", rootHandoffEndorseHandler(operator))
-		return httptest.NewServer(mux)
+		return operatorServer(operator, map[string]uint64{"root": 1, "second": 1, "third": 1})
 	}
 	nextFile := filepath.Join(t.TempDir(), "next-trust-base.json")
 	require.NoError(t, os.WriteFile(nextFile, []byte(`{"epoch":2}`), 0o600))
@@ -247,7 +323,7 @@ func TestRootHandoffProposePlansThenEndorsesAfterPrepare(t *testing.T) {
 	}
 
 	t.Run("waits for the Prepare, then endorses at every validator", func(t *testing.T) {
-		first, second, third := &handoffOperatorStub{notPrepared: 2}, &handoffOperatorStub{notPrepared: 1}, &handoffOperatorStub{}
+		first, second, third := &handoffOperatorStub{notPrepared: 2}, &handoffOperatorStub{notPrepared: 1, nodeID: "second"}, &handoffOperatorStub{nodeID: "third"}
 		servers := []*httptest.Server{newServer(first), newServer(second), newServer(third)}
 		for _, server := range servers {
 			defer server.Close()
@@ -266,7 +342,7 @@ func TestRootHandoffProposePlansThenEndorsesAfterPrepare(t *testing.T) {
 	})
 	t.Run("a lapsed Prepare is re-planned for the next attempt and then endorsed", func(t *testing.T) {
 		stub := &handoffOperatorStub{lapsedPlans: 1}
-		server := newServer(stub)
+		server := operatorServer(stub, map[string]uint64{"root": 1})
 		defer server.Close()
 		var stdout, stderr bytes.Buffer
 		root := newRootCmd()

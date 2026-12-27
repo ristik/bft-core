@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
 	"github.com/unicitynetwork/bft-core/evm/registry/projection"
@@ -56,18 +57,9 @@ func TestB1GenesisBindsRootProfileAndAllStorageWords(t *testing.T) {
 		mutate func(map[string]json.RawMessage)
 	}{
 		{"gas", func(d map[string]json.RawMessage) { d["gasLimit"] = json.RawMessage(`"0x1"`) }},
-		{"root-key", func(d map[string]json.RawMessage) {
-			var alloc map[string]map[string]json.RawMessage
-			require.NoError(t, json.Unmarshal(d["alloc"], &alloc))
-			for address, a := range alloc {
-				var s map[string]string
-				require.NoError(t, json.Unmarshal(a["storage"], &s))
-				s[common.Hash(b1state.MemberSlot(1, 0, 5)).Hex()] = common.Hash{9}.Hex()
-				a["storage"], _ = json.Marshal(s)
-				alloc[address] = a
-			}
-			d["alloc"], _ = json.Marshal(alloc)
-		}},
+		{"root-key", setWord(t, common.Hash(b1state.MemberSlot(1, 0, 5)))},
+		// A record of an epoch that isn't installed would let a block history of anybody's choice into the registry.
+		{"block-history-record", setWord(t, crypto.Keccak256Hash(cat(b1state.FixedSlot("history.epoch"), b1state.Word(2), b1state.Word(0))))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var d map[string]json.RawMessage
@@ -98,4 +90,27 @@ func TestB1GenesisBindsRootProfileAndAllStorageWords(t *testing.T) {
 	require.True(t, bytes.Equal(f.Genesis.GenesisJSON(), again.GenesisJSON()))
 	_, err = registrygenesis.PinnedArtifactForLayout(registryproof.FreshB1)
 	require.ErrorIs(t, err, registrygenesis.ErrArtifact)
+}
+
+// setWord writes a word into the storage of every allocated account.
+func setWord(t *testing.T, slot common.Hash) func(map[string]json.RawMessage) {
+	return func(d map[string]json.RawMessage) {
+		var alloc map[string]map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(d["alloc"], &alloc))
+		for address, a := range alloc {
+			var s map[string]string
+			require.NoError(t, json.Unmarshal(a["storage"], &s))
+			s[slot.Hex()] = common.Hash{9}.Hex()
+			a["storage"], _ = json.Marshal(s)
+			alloc[address] = a
+		}
+		d["alloc"], _ = json.Marshal(alloc)
+	}
+}
+
+func cat(words ...[32]byte) (out []byte) {
+	for _, w := range words {
+		out = append(out, w[:]...)
+	}
+	return out
 }

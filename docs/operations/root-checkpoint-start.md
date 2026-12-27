@@ -1,6 +1,6 @@
 # Start a root from a checkpoint
 
-A revision 4 root can start at a verified handoff boundary and follow the chain. Its consensus signer is disabled for the lifetime of that store. It sends no proposals, votes, timeouts, or endorsements. If its transport identity occupies an elected seat, count that seat as absent when checking quorum. Duty reconstruction starts from the boundary's committed state and, where the follower is carried over committed blocks by a peer's QC, from a certified replay of the rounds it passed over.
+A revision 5 root can start at a verified handoff boundary and follow the chain. Its consensus signer is disabled for the lifetime of that store. It sends no proposals, votes, timeouts, or endorsements. If its transport identity occupies an elected seat, count that seat as absent when checking quorum. Duty reconstruction starts from the boundary's committed state and, where the follower is carried over committed blocks by a peer's QC, from a certified replay of the rounds it passed over.
 
 ## Prepare the archive
 
@@ -58,7 +58,7 @@ Use a new `--target-home` under an existing directory. Supply the independently 
 
 A chain that runs the signed trust-base (UTB) profile imports into a home that carries the boundary's entry store; start it with the profile
 flags it was generated with (`--utb-genesis`, `--utb-genesis-id`, `--utb-protocol-config-id`) and its entry store named as the importer writes
-it, `--utb-entries-db /state/root-utb-entries.db`. On a validator-registry (revision 4) chain the root also needs `--pos-evm-rpc` and
+it, `--utb-entries-db /state/root-utb-entries.db`. On a validator-registry (revision 5) chain the root also needs `--pos-evm-rpc` and
 `--utb-bundle-address`: the first must reach an execution client the follower process can talk to, which usually means running it inside a
 validator pod's network namespace rather than beside the network.
 
@@ -76,9 +76,15 @@ The published home is a link to the completed directory beside it. Preserve both
 
 ## Follow the peers
 
-Start `ubft root-node run` with that home, the usual revision 4 deployment flags and the original genesis configurations. Enable profile 3, Q3, and in-process epoch switching. Give `--key-conf` a transport-only file containing its `authKey`. Provide reachable incumbent bootstrap peers. For a follower outside the committee, configure the serving roots with `--checkpoint-witness-peer` and the follower's transport PeerID so it can fetch control witnesses. Keep the peers' bounded record reads available for record-prefix catch-up.
+Start `ubft root-node run` with that home, the usual revision 5 deployment flags and the original genesis configurations. Enable profile 3, Q3, and in-process epoch switching. Give `--key-conf` a transport-only file containing its `authKey`. Provide reachable incumbent bootstrap peers. For a follower outside the committee, configure the serving roots with `--checkpoint-witness-peer` and the follower's transport PeerID so it can fetch control witnesses. Keep the peers' bounded record reads available for record-prefix catch-up.
 
-Add `--checkpoint-suffix-source` with the operator RPC URL of one or more roots of the same chain (repeatable) to reconstruct the commitments the follower is carried over rather than report them as a gap. A root answers for the rounds it observed at `POST /api/v1/checkpoint/observations`, the same bounded object an archive's `duty-input` carries and a follower's import stages; the follower asks the sources in order for exactly the range its jump left unexecuted, keeps the first set that proves round by round, and stages nothing it cannot verify. Without the flag the follower still installs the heads it is carried to and reports the gap, as before.
+The follower reconstructs the commitments it is carried over from the other roots, over the same peer connections. For every attempt it asks the installed committee, the newest committee it has verified and the bootstrap peers, the connected ones first, for exactly the range its jump left unexecuted. It keeps the first set that proves round by round and stages nothing it cannot verify. No list of addresses is needed, and none can go out of date when the committee changes. A root serves every member of its committee, one request at a time. A follower outside the committee gets the same if the serving root names it with `--checkpoint-witness-peer`; all other nodes share two slow places, so they can be refused. `ab_rootchain_observations_refused_requests_total` counts what was not served. `--checkpoint-suffix-source` (repeatable) adds operator RPC URLs that are asked before these roots. They answer at `POST /api/v1/checkpoint/observations` with the same bounded object an archive's `duty-input` carries. The status shows what there is to ask:
+
+```json
+"backfillSources": {"roots": 4, "connected": 3, "configured": 0}
+```
+
+A bootstrap peer counts as a root only after it has been seen to serve the missed rounds. `problem` is added when no root is connected and no address is configured.
 
 The follower requests authenticated consensus state and successor activations from peers. With the local operator listener enabled, `POST /api/v1/checkpoint/status` returns the starting EntryID, verified epoch and round, highest verified peer QC, `signing` and `duties`. The peer QC can be absent while the follower holds an epoch anchor and has yet to verify a QC in that epoch.
 
@@ -137,7 +143,7 @@ A root that starts at a boundary inherits no observer memory, so the report says
 
 `records` is the root's P85 source state: the handoffs awaiting their EVM acknowledgement, the closed epochs awaiting liability closure, the retirement markers, the resolved elections and the record log cursor. They are derivable because the boundary's control state commits them; the report replays the retained prefix against that state and refuses a prefix that does not verify. A prefix longer than the replay budget (4096 records) is reported `backfilling` with the exact range still to account for, and deriving again completes it.
 
-`vr` is the root's validator-registry state: the acknowledged result, the staged primary and the open intent, all committed by the control digest. An empty duty means the generation projects no such source.
+`vr` is the root's validator-registry state: the acknowledged result, the staged primary and the open intent, all committed by the control digest. On a chain without a validator registry there is no such source; the duty then only reports rounds a jump passed over and nothing replayed, and stays `backfilling` while there are any.
 
 `custody` reconciles the work that goes to the custody contract against what the contract proves. The boundary's committed source state is the enumeration: it names every retired generation and every resolved Election result, so those are exactly the keys a proof must cover (custody's tables are mappings and an inclusion proof says nothing about the keys it omits). The follower proves them over `--pos-evm-rpc` at the EVM state root and block its committed head certifies: on a P85 deployment the contract's record cursor, the exposure chain and live-exposure count of each retired generation and the session state of each resolved result; on a validator-registry deployment the SealRegistry's sealed record count and the v2 dedup key of each retirement. A cursor below the committed record count is unapplied records and names the range, a cursor above it is a substitution, a proof at another state root than the head's is stale, a live exposure under a retired generation or an open session of a resolved result is a failure, and a retirement with no proof is `missing` by name. Without an execution client, a generation that names custody work stays `missing`; a peer's or an operator's assertion is never a proof. `root-node run` gives every checkpoint-started root of a VR-mode deployment the reader over `--pos-evm-rpc` when its VR services are installed; a P85 deployment gets it with `--pos-deployment`. The proof is read at the block the store has committed, not at the round the status reports: a follower reports the highest QC it verified, which can be ahead of the last block it committed, and that round is not in its tree.
 
@@ -179,7 +185,7 @@ prove that no observation was left out between the replay's start and the bounda
 terminates the replay at the state the boundary's own input record follows, and why the live gate compares a checkpoint-started root with a
 full-replay reference.
 
-`missing` and `backfilling` are the states that keep voting closed. A root started with signer custody asks for the report at its exact committed head, derives it again at every new head, and opens its `duties` prerequisite only when `records`, `vr` and `custody` are all `reconstructed`; its `voting` object names the first prerequisite still missing. The same endpoint on an incumbent root reports the same duties from the same committed state, which is how a follower's report is compared with the incumbents'.
+`missing` and `backfilling` are the states that keep voting closed. A root started with signer custody asks for the report at its exact committed head, derives it again at every new head, and opens its `duties` prerequisite only when `records`, `vr` and `custody` are all `reconstructed`; its `voting` object names the first prerequisite still missing. `install` means the root is installing a recovered state; it normally passes within seconds. The same endpoint on an incumbent root reports the same duties from the same committed state, which is how a follower's report is compared with the incumbents'.
 
 ## Limitations of this release
 
@@ -201,7 +207,7 @@ full-replay reference.
   commit and no request serves a round range, so those blocks are neither fetched nor executed and the store records the gap durably, reporting
   `contiguousRound` below `round`. What is reconstructed is the observer's input for them: the observed shard's certified block at each root
   round, replayed from a source that committed them, bounded below by the follower's last executed round and above by the installed head, and
-  verified per round against its shard certificate (`--checkpoint-suffix-source`). So the duty can be accounted for while the execution gap
+  verified per round against its shard certificate. So the duty can be accounted for while the execution gap
   stays open; closing the gap itself still needs a source of committed ancestry the protocol does not have today. The gap record carries the
   epoch it starts in, which is what lets a later install name the first round it owes; a store written before that field existed has it only in
   the observer's cursor, and a gap whose start cannot be named that way is reported rather than guessed (restore such a home from an import or

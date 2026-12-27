@@ -64,9 +64,14 @@ func bundleLeaves() []string {
 var updateFields = flag.Bool("update-bundle-fields", false, "rewrite testdata/bundle_identity_fields.txt")
 
 // excludedLeaf is the one place that says which parts of a bundle are NOT part of its semantic identity: the signature sets (each root
-// holds the quorum it collected) of the certificates it forms locally. Every other leaf is hashed. The block's own QC (Block.Qc) is part
+// holds the quorum it collected) of the certificates it forms locally, and in-process sidecars. Every other leaf is hashed. The block's own QC (Block.Qc) is part
 // of the proposed block and identical on every root, so it is hashed.
 func excludedLeaf(path string) bool {
+	if path == "Bundle.Snapshot.ShardInfo[].TR.QualityPair" || path == "Bundle.Snapshot.ShardInfo[].IRTR.QualityPair" {
+		// These in-process copies are excluded by native TR encoding. The
+		// persisted LastQualityPair and both native TR hashes remain hashed.
+		return true
+	}
 	if strings.HasPrefix(path, "Bundle.Proof.Endorsement") {
 		return true // which later certificate of the suffix carries the endorsement is per root, and its entry is derived from the handoff
 	}
@@ -253,6 +258,11 @@ func TestPerturbingEachBundleLeafChangesTheIdentityExactlyWhenItIsHashed(t *test
 	b := Bundle{Proof: f.Proof, Body: f.Body, Snapshot: f.Snapshot}
 	var n byte
 	populate(reflect.ValueOf(&b).Elem(), &n, map[reflect.Type]int{})
+	// Exercise the ordered envelope with a valid start and room to perturb it.
+	for i := range b.Snapshot.ShardInfo {
+		b.Snapshot.ShardInfo[i].AssignmentStart = 1
+		b.Snapshot.ShardInfo[i].IRTR.Round = 3
+	}
 	// Service is an inline native CBOR item, unlike the byte-string fields
 	// that populate can fill with arbitrary bytes.
 	b.Snapshot.Leader.Service = []byte{0x86, 0, 0, 0, 0, 0x80, 0x80}

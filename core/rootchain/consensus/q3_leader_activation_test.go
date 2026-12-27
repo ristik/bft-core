@@ -18,11 +18,10 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/leader"
 	tbstore "github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 )
 
-// Q4 #399: the weighted epoch's committed ProtocolConfig selects root-reputation-v2 as part of the one Q3 activation. These tests run the
+// Q4 #399: the weighted epoch's committed ProtocolConfig selects root-reputation-v3 as part of the one Q3 activation. These tests run the
 // real activation, journal and restart paths of the Q3 harness; no test seam records a policy.
 
 // referenceSchedule is an independent statement of the root-wrr-v1 rule: priorities zero before the start round, each round every
@@ -76,10 +75,10 @@ func requireWeightedEpoch(t *testing.T, r *q3Replica, epoch, start uint64) {
 	t.Helper()
 	tb := r.manager.trustBase.Load()
 	require.EqualValues(t, epoch, tb.Epoch)
-	require.IsType(t, &leader.EpochReputation{}, r.manager.leaderSelector, "the committed tuple selects root-reputation-v2")
+	require.IsType(t, &leader.EpochReputation{}, r.manager.leaderSelector, "the committed tuple selects root-reputation-v3")
 	policy, err := r.trust.LeaderPolicy(epoch)
 	require.NoError(t, err)
-	require.Equal(t, tbstore.LeaderPolicyReputationV2, policy)
+	require.Equal(t, tbstore.LeaderPolicyReputationV3, policy)
 	rounds := 4*len(tb.RootNodes) + 4
 	// Independent cycle_order vectors for the two four-seat fixture epochs.
 	orders := map[uint64][]int{
@@ -99,9 +98,8 @@ func requireWeightedEpoch(t *testing.T, r *q3Replica, epoch, start uint64) {
 func TestPolicyNamesOfTheTupleAndTheStoreAreOne(t *testing.T) {
 	require.Equal(t, q3format.LeaderPolicyWeightedV1, tbstore.LeaderPolicyWeightedV1)
 	require.Equal(t, q3format.LeaderPolicyLegacy, tbstore.LeaderPolicyLegacy)
-	require.Equal(t, q3format.LeaderPolicyReputationV1, tbstore.LeaderPolicyReputationV1)
-	require.Equal(t, q3format.LeaderPolicyReputationV2, tbstore.LeaderPolicyReputationV2)
-	require.Equal(t, tbstore.LeaderPolicyReputationV2, q3format.Q3Config(5, [32]byte{1}).LeaderPolicy)
+	require.Equal(t, q3format.LeaderPolicyReputationV3, tbstore.LeaderPolicyReputationV3)
+	require.Equal(t, tbstore.LeaderPolicyReputationV3, q3format.Q3Config(5, [32]byte{1}).LeaderPolicy)
 }
 
 // The activation of the weighted epoch selects the weighted selector at A* on every replica, from the committed tuple alone, and each
@@ -161,7 +159,7 @@ func TestQ3ActivationRestartRebuildsTheScheduleFromAStar(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, want[19], far.String())
 	_, err = r.manager.leaderSelector.GetLeaderForRound(start + 35)
-	require.ErrorIs(t, err, rctypes.ErrHistoryUnavailable, "past the bootstrap the committed head decides, and it has not reached that cutoff")
+	require.NoError(t, err, "an empty epoch still has its full schedule")
 	near, err := r.manager.leaderSelector.GetLeaderForRound(start)
 	require.NoError(t, err)
 	require.Equal(t, want[0], near.String(), "an earlier round is the zero-priority one")
@@ -185,7 +183,7 @@ func TestQ3ChangedWeightSuccessorResetsTheSchedule(t *testing.T) {
 	require.EqualValues(t, 15, start)
 	for _, r := range retained {
 		requireWeightedEpoch(t, r, 3, start)
-		for epoch, want := range map[uint64]string{1: tbstore.LeaderPolicyLegacy, 2: tbstore.LeaderPolicyReputationV2, 3: tbstore.LeaderPolicyReputationV2} {
+		for epoch, want := range map[uint64]string{1: tbstore.LeaderPolicyLegacy, 2: tbstore.LeaderPolicyReputationV3, 3: tbstore.LeaderPolicyReputationV3} {
 			got, err := r.trust.LeaderPolicy(epoch)
 			require.NoError(t, err)
 			require.Equal(t, want, got, "epoch %d keeps the policy its entry committed", epoch)
@@ -306,18 +304,4 @@ func TestMessageRoundsAreEvidencedBeforeTheSelectorIsAsked(t *testing.T) {
 		require.Error(t, lag.manager.onTimeoutMsg(ctx, timeout), "the member is behind: recovery, not an election")
 		require.Less(t, probe.maxAsked(), timeout.Timeout.Round, "the selector was not asked for the timeout's round")
 	})
-}
-
-func TestCommittingVoteActivationKeepsOriginalOrder(t *testing.T) {
-	w := newUTBWorld(t)
-	r := w.replica(t)
-	r.manager.utbStore = w.store(t)
-	_, err := r.manager.InstallVerifiedEpoch(w.entry, w.f.Proof, w.f.Snapshot, nil)
-	require.NoError(t, err)
-	policy, err := r.trust.LeaderPolicy(2)
-	require.NoError(t, err)
-	require.Equal(t, tbstore.LeaderPolicyReputationV1, policy)
-	nodes := r.manager.trustBase.Load().RootNodes
-	rounds := 4*len(nodes) + 4
-	require.Equal(t, referenceSchedule(nodes, rounds), scheduleOf(t, r.manager.leaderSelector, w.entry.Start(), rounds))
 }

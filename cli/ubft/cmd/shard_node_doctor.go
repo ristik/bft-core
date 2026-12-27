@@ -188,7 +188,7 @@ func frameworkChecks(flags *shardNodeDoctorFlags) []doctorCheck {
 				if err := p.BootstrapConnect(ctx, flags.observe.Logger()); err != nil {
 					return false, err.Error(), "check the root node is running and --bootnodes has the right address and peer id"
 				}
-				return true, fmt.Sprintf("dialed %d bootstrap node(s)", len(bootNodes)), ""
+				return true, fmt.Sprintf("connected to a bootstrap node (%d configured)", len(bootNodes)), ""
 			},
 		},
 		{

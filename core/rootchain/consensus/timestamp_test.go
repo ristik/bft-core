@@ -30,8 +30,8 @@ func TestProposalTimestamp(t *testing.T) {
 }
 
 // The #447 stall: with a strict whole-second increase and rounds shorter than a second, the seal time ran ahead of the wall clock by one
-// second per round it was ahead, until the 30 s voter skew bound refused every proposal. Under the non-decreasing rule 250 consecutive rounds
-// at 800 ms (over three minutes of rounds, twice the 30 s bound's worth of drift) are all proposed and voted without a skew refusal, and the
+// second per round it was ahead, until the voter skew bound (30 s then) refused every proposal. Under the non-decreasing rule 250 consecutive rounds
+// at 800 ms (over three minutes of rounds, far more than the skew bound of drift) are all proposed and voted without a skew refusal, and the
 // seal time never leads the wall clock.
 func TestSubSecondRoundsNeverDriftPastTheVoterSkew(t *testing.T) {
 	r := newDecisionRig(t)
@@ -75,8 +75,8 @@ func TestVoteTimestampGuards(t *testing.T) {
 			}{
 				{"equal parent", 100, nil},
 				{"before parent", 99, ErrTimestampNotIncreasing},
-				{"one ahead", 101, nil}, {"skew boundary", 130, nil},
-				{"too far ahead", 131, ErrTimestampTooFarAhead},
+				{"one ahead", 101, nil}, {"skew boundary", 105, nil},
+				{"too far ahead", 106, ErrTimestampTooFarAhead},
 				{"overflow attack", math.MaxUint64, ErrTimestampTooFarAhead},
 			} {
 				t.Run(name+"/"+path+"/"+tc.name, func(t *testing.T) {
@@ -142,7 +142,7 @@ func TestVoteTimestampRestartRechecksClockBeforeRecordedDecision(t *testing.T) {
 	WithParentTimestamp(func(uint64) (uint64, error) { return 100, nil })(m)
 	m.now = func() uint64 { return 100 }
 	block := r.committingBlock(8)
-	block.Timestamp = 130
+	block.Timestamp = 105
 	vote, err := m.MakeVote(block, hash32(2), nil, nil)
 	require.NoError(t, err)
 	restarted, _ := r.open(r.signer, r.scheme2())
@@ -256,5 +256,38 @@ func TestManagerTimestampRecoveryUsesReplacementStore(t *testing.T) {
 			proposal.Block.Timestamp = basetypes.NewTimestamp()
 			require.NoError(t, cm.safety.validateVoteTimestamp(proposal.Block))
 		})
+	}
+}
+
+// The delay the later first block of an epoch can cost. The proposer never waits: it takes the old epoch's last time plus one second when its
+// clock is behind it. Of the voters, one that accepted that last time at its skew bound accepts the first block one second later, and one
+// whose clock is further behind waits that one second longer than for a block with the old time.
+func TestTheFirstBlockOfAnEpochCostsAVoterAtMostOneSecond(t *testing.T) {
+	const end = 1_000_000 // the old epoch's last time
+	bound := uint64(MaxClockSkew.Seconds())
+	r := newDecisionRig(t)
+	m, _ := r.open(r.signer, r.scheme2())
+	WithParentTimestamp(func(uint64) (uint64, error) { return end, nil })(m)
+	votes := func(clock, time uint64) error {
+		m.now = func() uint64 { return clock }
+		return m.validateVoteTimestamp(&drctypes.BlockData{Round: 9, Timestamp: time, Qc: &drctypes.QuorumCert{VoteInfo: &drctypes.RoundInfo{RoundNumber: 8}}})
+	}
+	for _, clock := range []uint64{end - bound, end - 1, end, end + 1, end + 60} {
+		first := proposalTimestamp(clock, end+1)
+		require.Equal(t, max(clock, end+1), first)
+		require.NoError(t, votes(clock+1, first), "one second after it accepted the old time")
+		if clock > end-bound {
+			require.NoError(t, votes(clock, first), "at once")
+		}
+	}
+	for behind := range uint64(5) {
+		accepts := func(time uint64) uint64 { // the voter's clock when it first accepts the time
+			clock := end - bound - behind
+			for votes(clock, time) != nil {
+				clock++
+			}
+			return clock
+		}
+		require.Equal(t, accepts(end)+1, accepts(end+1))
 	}
 }

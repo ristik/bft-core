@@ -293,10 +293,9 @@ type headAdmitter interface {
 }
 
 // admitRestartedHead has the node re-authenticate its execution client's canonical head from its own verified trust before anything is built
-// or imported on it. A client whose head cannot be admitted resolves no cached accounting, so a node that proceeded would only answer
-// SYNCING to every round: it refuses to start instead, with the cause.
+// or imported on it. Keep the node fenced while the authenticated quality pair is unavailable, and refuse a conflicting head.
 func admitRestartedHead(ctx context.Context, a headAdmitter) error {
-	if err := a.AdmitHead(ctx); err != nil {
+	if err := engineapi.AwaitHeadAdmission(ctx, a.AdmitHead); err != nil {
 		return fmt.Errorf("restart admission of the execution client's head: %w", err)
 	}
 	return nil

@@ -279,6 +279,19 @@ func TestARestartedFollowerRepairsItsTerminalFromItsArchiveSources(t *testing.T)
 
 	tampered := *record
 	tampered.Body = append(bytes.Clone(record.Body), 0xff)
+	// a refused record does not end the repair: the next source is asked
+	mixed := remoteFallbackArchive{local: local, sources: func() []libp2ppeer.ID { return []libp2ppeer.ID{"wrong", src} },
+		fetch: func(id libp2ppeer.ID, _ archive.Request) (*archive.Record, error) {
+			if id != src {
+				return &tampered, nil
+			}
+			return record, nil
+		}}
+	journal = &handoffRepairJournal{terminal: terminal.uc}
+	require.NoError(t, reapplyHandoffTerminalCertificatesWithArchive(context.Background(), journal, journal, mixed, archive.Context{}, configuredprogress.Context{},
+		configuredprogress.JournalLimits{}, []handoffTerminalCertificate{terminal}))
+	require.True(t, journal.backfilled)
+
 	bad := remoteFallbackArchive{local: local, sources: func() []libp2ppeer.ID { return []libp2ppeer.ID{src} },
 		fetch: func(libp2ppeer.ID, archive.Request) (*archive.Record, error) { return &tampered, nil }}
 	journal = &handoffRepairJournal{terminal: terminal.uc}

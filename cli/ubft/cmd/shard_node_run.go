@@ -12,13 +12,17 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/http/httptrace"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/ainvaltin/httpsrv"
@@ -31,11 +35,13 @@ import (
 	"github.com/unicitynetwork/bft-core/core/archive"
 	"github.com/unicitynetwork/bft-core/core/archive/frontier"
 	"github.com/unicitynetwork/bft-core/core/archive/policy"
+	"github.com/unicitynetwork/bft-core/core/continuity/quality"
 	"github.com/unicitynetwork/bft-core/core/epoch/delivery"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/epoch/shard"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
@@ -53,6 +59,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/trustbase/mirror"
 	"github.com/unicitynetwork/bft-core/core/trustbase/profile"
 	"github.com/unicitynetwork/bft-core/core/trustbase/store"
+	"github.com/unicitynetwork/bft-core/core/weightvalidation"
 	"github.com/unicitynetwork/bft-core/evm/admission/configured"
 	"github.com/unicitynetwork/bft-core/evm/admission/progress"
 	"github.com/unicitynetwork/bft-core/evm/archive"
@@ -274,7 +281,20 @@ func reapplyHandoffTerminalCertificatesWithArchive(ctx context.Context, store ha
 		q.Context = archiveContext
 		copy(q.BlockHash[:], terminal.uc.InputRecord.BlockHash)
 		// The base representation is read here on purpose (bft-core#876): the record is authenticated below and nothing compares it with a journal-derived manifest; a selected variant certifies the same input record.
-		record, archiveErr := localArchive.Get(q)
+		retained := false
+		retain := func(record *archive.Record) error {
+			return archivewiring.RetainTerminalCandidate(ctx, candidateWriter, journalCtx, limits, q, record, terminal.uc)
+		}
+		reader := localArchive
+		if fallback, ok := localArchive.(remoteFallbackArchive); ok {
+			fallback.accept = func(record *archive.Record) error {
+				err := retain(record)
+				retained = err == nil
+				return err
+			}
+			reader = fallback
+		}
+		record, archiveErr := reader.Get(q)
 		if errors.Is(archiveErr, archive.ErrUnavailable) {
 			return fmt.Errorf("%w: handoff terminal body %x is unavailable in both journal and archive",
 				configuredprogress.ErrUnavailable, q.BlockHash)
@@ -282,31 +302,10 @@ func reapplyHandoffTerminalCertificatesWithArchive(ctx context.Context, store ha
 		if archiveErr != nil {
 			return fmt.Errorf("loading handoff terminal body %x from archive: %w", q.BlockHash, archiveErr)
 		}
-		var originalUC types.UnicityCertificate
-		var originalTR certification.TechnicalRecord
-		var resultingUC types.UnicityCertificate
-		var resultingTR certification.TechnicalRecord
-		if record == nil || types.Cbor.Unmarshal(record.OriginalUC, &originalUC) != nil || types.Cbor.Unmarshal(record.OriginalTR, &originalTR) != nil ||
-			types.Cbor.Unmarshal(record.ResultingUC, &resultingUC) != nil || types.Cbor.Unmarshal(record.ResultingTR, &resultingTR) != nil {
-			return fmt.Errorf("%w: archived handoff terminal body has invalid certificate binding", configuredprogress.ErrUntrusted)
-		}
-		block, blockErr := engineapi.BlockFromArchive(q, record, originalUC.GetRootRoundNumber(), terminal.uc.InputRecord.RoundNumber)
-		if blockErr != nil {
-			return fmt.Errorf("verifying archived handoff terminal body %x: %w", q.BlockHash, blockErr)
-		}
-		if block.Number == 0 || !bytes.Equal(block.Hash, terminal.uc.InputRecord.BlockHash) || !bytes.Equal(block.StateRoot, terminal.uc.InputRecord.Hash) {
-			return fmt.Errorf("%w: archived handoff terminal body differs from its verified certificate",
-				configuredprogress.ErrUntrusted)
-		}
-		candidate := configuredprogress.JournalCandidate{
-			Round: terminal.uc.InputRecord.RoundNumber, Number: block.Number, ParentNumber: block.Number - 1,
-			Hash: bytes.Clone(block.Hash), StateRoot: bytes.Clone(block.StateRoot), ParentHash: bytes.Clone(block.ParentHash),
-			ParentState: bytes.Clone(terminal.uc.InputRecord.PreviousHash),
-			Raw:         bytes.Clone(block.Raw), BlockSize: block.BlockSize, StateSize: block.StateSize,
-			AuthorizingUC: &originalUC, AuthorizingTR: &originalTR,
-		}
-		if err := candidateWriter.PutHistoricalCertifiedJournalCandidate(ctx, journalCtx, limits, candidate, &resultingUC, &resultingTR); err != nil {
-			return fmt.Errorf("retaining verified archived handoff terminal body %x: %w", q.BlockHash, err)
+		if !retained {
+			if err := retain(record); err != nil {
+				return err
+			}
 		}
 		if err := store.BackfillJournalObservation(ctx, journalCtx, limits, terminal.uc, terminal.tr); err != nil {
 			return fmt.Errorf("backfilling handoff terminal certificate at root epoch %d round %d after archive recovery: %w",
@@ -346,7 +345,8 @@ type shardNodeRunFlags struct {
 	RegistryLayout uint64
 	// B1Profile enables the fresh-B1 deployment (registry layout 3): the profile `ubft engine-api b1-profile` derived. The genesis, the
 	// node's Update admission and the paired client's bindings are all checked against it.
-	B1Profile string
+	B1Profile                string
+	QualityGenesisIdentities string
 
 	LUCStoreFile         string
 	ExecutionJournal     string
@@ -356,6 +356,7 @@ type shardNodeRunFlags struct {
 	ArchiveStore         string
 	ArchiveReplicas      []string
 	ArchivePublicReads   bool // serve archive reads to non-validators under a separate budget
+	SnapshotSource       bool // serve installed activations and signed history to a local publisher
 	UCRelayAfter         time.Duration
 	BlockInterval        time.Duration // best-effort minimum interval between blocks (bft-core#1167); 0 = one per certification round trip
 	FollowSources        []string      // non-root bootstrap peers; set, roots are refused while this node is not active
@@ -488,6 +489,7 @@ protocol and docs/engine-api-adapter-plan.md for how this command's pieces fit t
 	cmd.Flags().StringVar(&flags.B1Profile, "b1-profile", "",
 		"fresh-B1 deployment: the profile `ubft engine-api b1-profile` derived. Selects registry layout 3, admits the registry's committed Updates "+
 			"under it and requires --genesis, --full-shard-conf, --execution-journal and --trust-history-profile-2")
+	cmd.Flags().StringVar(&flags.QualityGenesisIdentities, "quality-genesis-identities", "", "genesis validator identities bound by the governed shard configuration's quality assignment digest")
 	cmd.Flags().StringVar(&flags.ExpectedOriginIdentity, "expected-origin-identity", "",
 		"optional 0x-prefixed 32-byte expected genesis origin identity; when set, startup refuses a mismatch")
 	cmd.Flags().StringVar(&flags.JWTSecret, "jwt-secret", "",
@@ -500,8 +502,8 @@ protocol and docs/engine-api-adapter-plan.md for how this command's pieces fit t
 		"maximum retained candidate bodies with --execution-journal; admission stops at capacity")
 	cmd.Flags().IntVar(&flags.JournalObservations, "journal-observations", 512,
 		"maximum retained certificate observations with --execution-journal; admission stops at capacity")
-	cmd.Flags().Int64Var(&flags.JournalBytes, "journal-bytes", 64<<20,
-		"maximum retained hot journal bytes with --execution-journal; pruning requires --archive-prune")
+	cmd.Flags().Int64Var(&flags.JournalBytes, "journal-bytes", defaultJournalBytes,
+		fmt.Sprintf("maximum retained hot journal bytes with --execution-journal, at least %d; pruning requires --archive-prune", configuredprogress.MinValidatorJournalBytes))
 	cmd.Flags().StringVar(&flags.ArchiveStore, "archive-store", "",
 		"local certified archive directory; requires --execution-journal. Replicas are derived from the shard's validators (the next three after this node in peer-ID order, any two sufficing) unless exactly two --archive-replica peer IDs are given")
 	cmd.Flags().DurationVar(&flags.UCRelayAfter, "uc-relay-after", time.Second,
@@ -513,6 +515,8 @@ protocol and docs/engine-api-adapter-plan.md for how this command's pieces fit t
 		"require a positive certified block interval and support for its v1 signing policy")
 	cmd.Flags().BoolVar(&flags.ArchivePublicReads, "archive-public-reads", false,
 		"serve archive reads (never writes) to peers that are not validators, such as root-free followers, under a separate bounded budget")
+	cmd.Flags().BoolVar(&flags.SnapshotSource, "snapshot-source", false,
+		"serve the full-history follower's signed UTB and installed Q3 activations on its loopback operator RPC for seed publish")
 	cmd.Flags().StringSliceVar(&flags.FollowSources, "follow-source", nil,
 		"libp2p multiaddress of a non-root peer (shard validator or archive replica) to bootstrap from while this node is not an active validator; with it set, root connections are refused until activation")
 	cmd.Flags().StringSliceVar(&flags.ArchiveReplicas, "archive-replica", nil,
@@ -564,6 +568,9 @@ protocol and docs/engine-api-adapter-plan.md for how this command's pieces fit t
 
 	return cmd
 }
+
+// defaultJournalBytes holds seven blocks of the largest size with their certificates.
+const defaultJournalBytes = 64 << 20
 
 // A fresh invocation may create stores only in fresh paths. Only a journal
 // bearing this exact request's checkpoint can reopen existing restore paths.
@@ -758,6 +765,14 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 	if flags.Q3Lane && !flags.TrustHistoryProfile2 {
 		return errors.New("--q3-lane requires --trust-history-profile-2")
 	}
+	if flags.SnapshotSource {
+		if flags.Restore || len(flags.FollowSources) == 0 || !flags.Q3Lane || flags.UTBGenesisFile == "" || !flags.ArchivePrune {
+			return errors.New("--snapshot-source requires a full-history follower with --follow-source, --q3-lane, --utb-genesis and --archive-prune")
+		}
+		if err := validatePairedActivationOrigin("http://" + flags.RPCServerAddress); err != nil {
+			return fmt.Errorf("--snapshot-source requires a loopback --rpc-server-address: %w", err)
+		}
+	}
 	if err := validateB1RunFlags(flags); err != nil {
 		return err
 	}
@@ -772,6 +787,9 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 	}
 	if flags.ExecutionJournal != "" && flags.EvidenceRecover {
 		return errors.New("--evidence-recover cannot be combined with --execution-journal: evidence recovery bypasses durable journal admission")
+	}
+	if err := validateJournalLimits(flags); err != nil {
+		return err
 	}
 	// The record gate needs the store it reads. Checked before anything is built so the refusal is the
 	// operator's configuration, not a downstream symptom of a node running without the record it was
@@ -816,6 +834,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 	// key configuration's signing key as before, or through a signing authority when one is configured
 	// (#105). In the second case no local signer is kept or passed to the round.
 	var checkCheckpointDuty func(context.Context) (checkpointDutyReport, error)
+	var installedCheckpointEpoch func() uint64
 	var checkpointConf atomic.Pointer[types.PartitionDescriptionRecord]
 	var checkpointConfByRoot sync.Map // activated root epoch to its verified shard configuration
 	if flags.CheckpointVoter {
@@ -872,6 +891,11 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 	protocol, err := pinnedProtocol(trustBases[0], flags.UTBGenesisFile != "", flags.Q3Lane, flags.UTBProtocolConfigID)
 	if err != nil {
 		return err
+	}
+	if shardConf.PartitionTypeID == epochtrust.EVMPartitionTypeID {
+		if err := checkGenesisQualityProfile(protocol, shardConf); err != nil {
+			return err
+		}
 	}
 	utbEntries, closeUTB, err := openShardUTBStore(flags, trustBases[0], operatorLog)
 	if err != nil {
@@ -1103,13 +1127,14 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			if err != nil {
 				return err
 			}
-			operatorLog.Info("loaded certified-base activation history from checkpoint seed", "bundles", len(checkpointActivations.bundles), "rootEpoch", restoreUC.GetRootEpoch())
+			operatorLog.Info("verified certified-base activation history from checkpoint seed", "rootEpoch", restoreUC.GetRootEpoch())
 		}
 		if freshRestore && flags.TrustHistoryProfile2 {
 			if flags.CertifiedBase {
 				// checked completely first: a request that this node's own verification refuses must never take the journal's place
 				restoreCheckpoint, err = requestCertifiedBase(ctx, flags.ExecutionJournal, flags.SigningAuthoritySocket, journalCtx, restoreUC, restoreTR, restoreScope, func(ctx context.Context) error {
-					if err := peer.BootstrapConnect(ctx, flags.observe.Logger()); err != nil {
+					// all of them: the restore's catch-up asks each source only once and doesn't connect again
+					if err := peer.BootstrapConnectAll(ctx, flags.observe.Logger()); err != nil {
 						return fmt.Errorf("certified base bootstrap connect: %w", err)
 					}
 					bootstrapConnected = true
@@ -1247,7 +1272,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 	role.subscribe(func() {
 		var committee *types.RootTrustBaseV1
 		if role.active() && q3rt != nil && q3Trust != nil {
-			if tb, err := q3Trust.Verified().GetByEpoch(ctx, q3rt.ActiveEpoch()); err == nil {
+			if tb, err := q3Trust.Verified().GetByEpoch(ctx, max(trustBases[0].GetEpoch(), q3rt.ActiveEpoch())); err == nil {
 				committee = tb
 			}
 		}
@@ -1285,6 +1310,20 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		// authorizes nobody instead of a genesis set that a persisted step may have retired. Released right after the replay.
 		activePeers.Hold()
 	}
+	qualityHistory, err := newShardQualityHistory(shardConf, trustBases[0], flags.QualityGenesisIdentities, q3rt)
+	if err != nil {
+		return fmt.Errorf("governed shard quality history: %w", err)
+	}
+	var qualityVerifier certification.QualityVerifier
+	var qualityLookup func(context.Context, *types.UnicityCertificate, *certification.TechnicalRecord) ([]byte, error)
+	if qualityHistory != nil {
+		if flags.ExecutionJournal == "" {
+			return errors.New("governed shard requires an execution journal")
+		}
+		qualityVerifier = qualityHistory.verify
+		journalCtx.Observation.QualityVerifier = qualityVerifier
+		verifierContext.QualityVerifier = qualityVerifier
+	}
 	node, err := shardnode.New(
 		peer,
 		shardNet,
@@ -1307,6 +1346,13 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			RootBlockRate:             rootBlockRate,
 			StartupHandshakeInterval:  flags.StartupHandshakeInterval,
 			UTBStore:                  utbEntries,
+			QualityVerifier:           qualityVerifier,
+			QualityLookup: func(ctx context.Context, uc *types.UnicityCertificate, tr *certification.TechnicalRecord) ([]byte, error) {
+				if qualityLookup == nil {
+					return nil, quality.ErrMissing
+				}
+				return qualityLookup(ctx, uc, tr)
+			},
 		},
 	)
 	if err != nil {
@@ -1359,6 +1405,55 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			return fmt.Errorf("opening execution journal: %w", openErr)
 		}
 		defer journalStore.Close()
+		if qualityHistory != nil {
+			node.Health().EnableQualityPairHealth()
+			fetcher := network.NewQualityPairFetcher(peer)
+			qualityLookup = func(ctx context.Context, uc *types.UnicityCertificate, tr *certification.TechnicalRecord) (pair []byte, lookupErr error) {
+				var round uint64
+				if uc != nil {
+					round = uc.GetRootRoundNumber()
+				}
+				started := time.Now()
+				defer func() { node.Health().RecordQualityPairLookup(round, time.Since(started), lookupErr) }()
+				if uc == nil || len(uc.TRHash) != 32 || tr == nil {
+					return nil, quality.ErrMissing
+				}
+				key := network.QualityPairKey{Network: shardConf.NetworkID, Partition: shardConf.PartitionID, Shard: shardConf.ShardID, TRHash: [32]byte(uc.TRHash)}
+				verify := func(raw []byte) error { return qualityVerifier(ctx, uc, tr, raw) }
+				if raw, err := journalStore.QualityPair(key); err == nil {
+					// A retained preimage must pass its certified context. A
+					// conflict is not a missing value that a peer can repair.
+					if err := verify(raw); err != nil {
+						return nil, err
+					}
+					return raw, nil
+				} else if !errors.Is(err, quality.ErrMissing) {
+					return nil, err
+				}
+				// Archive recovery can hold a verified native pair whose
+				// journal preimage is missing. Restore it durably before
+				// handing it to the Engine adapter, just like a peer fetch.
+				if raw := tr.QualityPair; len(raw) != 0 && verify(raw) == nil {
+					if err := journalStore.RememberQualityPair(ctx, journalCtx, uc, tr, raw); err != nil {
+						return nil, err
+					}
+					return journalStore.QualityPair(key)
+				}
+				raw, err := fetcher.Fetch(ctx, key, peer.QualityPairPeers(activePeers.Peers()), verify)
+				if err != nil {
+					return nil, err
+				}
+				if err := journalStore.RememberQualityPair(ctx, journalCtx, uc, tr, raw); err != nil {
+					return nil, err
+				}
+				return journalStore.QualityPair(key)
+			}
+			verifierContext.QualityLookup = qualityLookup
+			peer.RegisterProtocolHandler(network.ProtocolQualityPair, network.NewQualityPairServer(func(key network.QualityPairKey) bool {
+				return key.Network == shardConf.NetworkID && key.Partition == shardConf.PartitionID && key.Shard.Equal(shardConf.ShardID)
+			}, journalStore.QualityPair).Handler)
+			defer peer.RemoveProtocolHandler(network.ProtocolQualityPair)
+		}
 		if flags.Restore {
 			checkpoint, err := journalStore.RestoreCheckpoint()
 			if err != nil {
@@ -1554,6 +1649,28 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			refreshArchivePolicy()
 			return nil
 		}
+		archiveFollower := followsArchiveHeads(follower.enabled, q3rt != nil, archiveLocal != nil)
+		if archiveFollower {
+			// the root-free certificate source: the newest verified archive head, offered while this node is not active. A Q3 node
+			// that is not active never subscribes to the roots (its role lease makes it a follower), with or without --follow-source:
+			// a joiner restored from a seed pin, or a validator the installed assignment no longer names, takes its certificates from
+			// the shard's archive replicas and installed validators, verified against its own history from the pin (bft-core#1309:
+			// without it, such a node advanced only to the terminal certificate of each handoff it installed)
+			headFollower = &archivewiring.HeadFollower{Binding: archivewiring.CertifiedBinding{Context: journalCtx, Subject: archiveSubject},
+				Host: archiveHost, Limits: archiveTransportLimits, QualityLookup: qualityLookup, Active: role.active, Offer: node.FollowCertificate, Accepted: node.Holds,
+				// a fresh journal begins with the bootstrap certificate: taken from the sources' first record, never from a root quorum
+				NeedsBootstrap: func() bool {
+					st, _, err := journalStore.Load(ctx, journalCtx)
+					if err != nil {
+						return false
+					}
+					_, observed := st.Observed()
+					return !observed
+				}, Log: flags.observe.Logger(),
+				Sources: func() []libp2ppeer.ID {
+					return follower.nonRoot(append(append(followSourceIDs(followSources), readableArchiveReplicas(replicaPolicy, archiveReplicas)...), activePeers.Peers()...))
+				}}
+		}
 		restoringHandoffHistory := flags.TrustHistoryProfile2
 		var restoredHandoffTerminals []handoffTerminalCertificate
 		if flags.TrustHistoryProfile2 && q3rt == nil {
@@ -1693,8 +1810,13 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 				Signing: q3rt.Signing,
 				History: q3rt.History,
 				CheckTerminal: func(ctx context.Context, verified handoffdelivery.Verified) error {
-					_, _, err := authenticateTerminal(ctx, verified)
-					return err
+					if _, _, err := authenticateTerminal(ctx, verified); err != nil {
+						return err
+					}
+					if !restoringHandoffHistory && headFollower != nil {
+						return headFollower.CheckHandoff(ctx, journalStore)
+					}
+					return nil
 				},
 				Terminal: func(ctx context.Context, verified handoffdelivery.Verified) error {
 					terminalCtx, terminal, err := authenticateTerminal(ctx, verified)
@@ -1779,9 +1901,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			q3Follower = shardQ3Follower(notifyingActivator{Q3Activator: q3rt, role: role}, trustBases[0].GetEpoch(), currentRoots, mirrorPeers,
 				func() bool { return !role.active() },
 				knownRoots(trustBases[0].GetEpoch(), q3rt.ActiveEpoch, q3Trust.Verified().GetByEpoch),
-				func(ctx context.Context, id libp2ppeer.ID, epoch uint64) (q3active.Bundle, error) {
-					return q3delivery.Request(ctx, peer, id, epoch)
-				})
+				q3delivery.NewFetcher(peer, operatorLog))
 			catcher = q3Follower
 		}
 		var restoreLineage func(context.Context) error
@@ -1888,6 +2008,11 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			}
 			// The terminal repair runs only now, against the authenticated frontier and restore base: a terminal they already discharge
 			// is skipped, not resurrected into the hot journal (the frontier cannot be enabled any earlier, as it needs the validated set).
+			if len(restoredHandoffTerminals) > 0 && headFollower != nil {
+				if err := headFollower.RepairBootstrap(ctx, journalStore, limits); err != nil {
+					return fmt.Errorf("recovering bootstrap before saved handoff terminals: %w", err)
+				}
+			}
 			if err := repairUndischargedHandoffTerminals(ctx, journalStore, terminalArchive(), archiveSubject, journalCtx, limits, restoredHandoffTerminals); err != nil {
 				flags.observe.Logger().Error("profile2 handoff terminal repair failed", "error", err)
 				return fmt.Errorf("repairing saved handoff observations: %w", err)
@@ -1916,7 +2041,8 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 					return deriveArchivePolicy(ctx)
 				}
 				if !bootstrapConnected {
-					if err := peer.BootstrapConnect(ctx, flags.observe.Logger()); err != nil {
+					// the catch-up below asks each source only once: wait for all bootstrap peers up to their configured retries
+					if err := peer.BootstrapConnectAll(ctx, flags.observe.Logger()); err != nil {
 						return fmt.Errorf("restore bootstrap connect: %w", err)
 					}
 				}
@@ -1959,7 +2085,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 						return &f
 					}, flags.observe.Logger())
 					restorer.Base = &archivewiring.CertifiedBase{Executor: executor.(*engineapi.Adapter),
-						Admit: func(ctx context.Context) error { return admitRestartedHead(ctx, q3Admit) }, Ordinary: intervals.Ordinary}
+						Admit: q3Admit.AdmitHead, Ordinary: intervals.Ordinary}
 				}
 				return restorer.Restore(ctx)
 			}
@@ -2010,10 +2136,16 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		// whose only known state is bootstrap stays unready until a live receipt exists, and a
 		// store that already holds ordinary progress never needs one. The operator trust pin of
 		// `shard-node restore` (D-M2-1) is unchanged and independent of it.
-		freshness := &configuredadmission.Freshness{Opener: peer, TrustBase: trustBases[0], Logger: flags.observe.Logger()}
+		frontierMode := weightvalidation.ModeUnit
+		if q3rt != nil {
+			frontierMode, err = q3rt.Mode(trustBases[0].GetEpoch())
+			if err != nil {
+				return fmt.Errorf("bootstrap freshness validation mode: %w", err)
+			}
+		}
+		freshness := &configuredadmission.Freshness{Opener: peer, TrustBase: trustBases[0], Mode: frontierMode, Logger: flags.observe.Logger()}
 		freshness.Signing = freshnessSigning(q3rt, flags.UTBGenesisFile != "", trustBases[0])
 		// a node that follows the archive heads while non-active asks no root quorum for a bootstrap receipt then either
-		archiveFollower := followsArchiveHeads(follower.enabled, q3rt != nil, archiveLocal != nil)
 		if follower.enabled || archiveFollower {
 			freshness.RootFree = func() bool { return !role.active() }
 		}
@@ -2043,27 +2175,6 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 					return follower.nonRoot(activePeers.Peers())
 				}
 			}
-			if archiveFollower {
-				// the root-free certificate source: the newest verified archive head, offered while this node is not active. A Q3 node
-				// that is not active never subscribes to the roots (its role lease makes it a follower), with or without --follow-source:
-				// a joiner restored from a seed pin, or a validator the installed assignment no longer names, takes its certificates from
-				// the shard's archive replicas and installed validators, verified against its own history from the pin (bft-core#1309:
-				// without it, such a node advanced only to the terminal certificate of each handoff it installed)
-				headFollower = &archivewiring.HeadFollower{Binding: archivewiring.CertifiedBinding{Context: journalCtx, Subject: archiveSubject},
-					Host: archiveHost, Limits: archiveTransportLimits, Active: role.active, Offer: node.FollowCertificate, Accepted: node.Holds,
-					// a fresh journal begins with the bootstrap certificate: taken from the sources' first record, never from a root quorum
-					NeedsBootstrap: func() bool {
-						st, _, err := journalStore.Load(ctx, journalCtx)
-						if err != nil {
-							return false
-						}
-						_, observed := st.Observed()
-						return !observed
-					}, Log: flags.observe.Logger(),
-					Sources: func() []libp2ppeer.ID {
-						return follower.nonRoot(append(append(followSourceIDs(followSources), readableArchiveReplicas(replicaPolicy, archiveReplicas)...), activePeers.Peers()...))
-					}}
-			}
 			archiveCatchUp = &archivewiring.CatchUp{Source: source}
 			coordinator.FetchArchive = func(ctx context.Context, after shardnode.BlockRef, target []byte) ([]shardnode.JournalFetchEntry, error) {
 				entries, fetchErr := source.FetchSuffix(ctx, after, target)
@@ -2081,7 +2192,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			}
 		}
 		node.SetJournalRecovery(coordinator, coordinator)
-		if openErr = node.SetJournalAdmission(configuredadmission.JournalFactory{Store: journalStore, Origin: origin, ExecutionConfigV2: executionID, Limits: limits, CatchUp: coordinator.AcquireForCertificate, OnStop: node.ReportJournalStop, Logger: flags.observe.Logger(), EpochAuthority: journalCtx.Observation.EpochAuthority, Freshness: freshness}); openErr != nil {
+		if openErr = node.SetJournalAdmission(configuredadmission.JournalFactory{Store: journalStore, Origin: origin, ExecutionConfigV2: executionID, Limits: limits, CatchUp: coordinator.AcquireForCertificate, OnStop: node.ReportJournalStop, Logger: flags.observe.Logger(), EpochAuthority: journalCtx.Observation.EpochAuthority, QualityVerifier: qualityVerifier, Freshness: freshness}); openErr != nil {
 			return fmt.Errorf("enabling journal certification admission: %w", openErr)
 		}
 		flags.observe.Logger().Info("execution journal verified", "candidates", len(journalImage.Candidates), "observations", len(journalImage.Observations), "bytes", journalImage.Bytes)
@@ -2190,11 +2301,14 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			}
 			return status, statusErr
 		}
+		installedCheckpointEpoch = func() uint64 {
+			return checkpointInstalledEpoch(q3rt, q3Trust, utbEntries, node.HeldPair)
+		}
 		if flags.CheckpointVoter {
 			// Run the recovery worker while the role is held. The journal may have durably admitted
 			// a certificate before the execution client's finality caught up on the previous start.
 			checkCheckpointDuty = func(ctx context.Context) (checkpointDutyReport, error) {
-				report, err := readCheckpointDuty(ctx, flags.CheckpointDutyRPC, bindingSource.binding, q3rt.ActiveEpoch)
+				report, err := readCheckpointDuty(ctx, flags.CheckpointDutyRPC, bindingSource.binding, installedCheckpointEpoch)
 				if err != nil || !role.checkpointStartPending() {
 					return report, err
 				}
@@ -2263,12 +2377,12 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		}
 		go activationGate.Watch(ctx, activationWatchInterval, func() uint64 {
 			if q3rt != nil {
-				return q3rt.ActiveEpoch()
+				return max(trustBases[0].GetEpoch(), q3rt.ActiveEpoch())
 			}
 			return trustBases[0].GetEpoch()
 		})
 	}
-	registerShardMonitoring(ctx, flags, flags.observe.Logger(), peer, node, executor, func() []libp2ppeer.ID { return activePeers.Peers() }, nil)
+	shardLinks := registerShardMonitoring(ctx, flags, flags.observe.Logger(), peer, node, executor, func() []libp2ppeer.ID { return activePeers.Peers() }, nil)
 
 	if err := peer.BootstrapConnect(ctx, flags.observe.Logger()); err != nil {
 		return fmt.Errorf("bootstrap connect: %w", err)
@@ -2284,12 +2398,26 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		g.Go(func() error { qualify(gctx); return nil })
 	}
 	var laneEndpoints []func(*http.ServeMux)
-	if node.Health().Snapshot().CertifiedBase {
+	certifiedBase := node.Health().Snapshot().CertifiedBase
+	if flags.SnapshotSource {
+		if certifiedBase || q3rt == nil || utbEntries == nil {
+			return errors.New("--snapshot-source requires full history and an installed Q3 runtime")
+		}
+		history := newUTBBundleServer("", utbEntries, flags.observe).Handler
+		laneEndpoints = append(laneEndpoints, func(mux *http.ServeMux) {
+			mux.Handle("GET /api/v1/utb/bundle", history)
+		})
+	}
+	if certifiedBase || flags.SnapshotSource {
 		laneEndpoints = append(laneEndpoints, func(mux *http.ServeMux) {
 			mux.HandleFunc("POST /api/v1/q3/bundle", installedCheckpointBundle(q3rt))
-			mux.HandleFunc("POST /api/v1/checkpoint-installed-trust", checkpointInstalledTrust(q3rt.ActiveEpoch, q3Trust.Verified().GetByEpoch))
+		})
+	}
+	if certifiedBase {
+		laneEndpoints = append(laneEndpoints, func(mux *http.ServeMux) {
+			mux.HandleFunc("POST /api/v1/checkpoint-installed-trust", checkpointInstalledTrust(installedCheckpointEpoch, q3Trust.Verified().GetByEpoch))
 			mux.HandleFunc("POST /api/v1/q3/shard-conf", checkpointShardConfiguration(checkpointConf.Load, bindingSource.binding))
-			mux.HandleFunc("POST /api/v1/checkpoint-installed-conf", checkpointInstalledConfiguration(q3rt.ActiveEpoch,
+			mux.HandleFunc("POST /api/v1/checkpoint-installed-conf", checkpointInstalledConfiguration(installedCheckpointEpoch,
 				func(epoch uint64) *types.PartitionDescriptionRecord {
 					value, _ := checkpointConfByRoot.Load(epoch)
 					conf, _ := value.(*types.PartitionDescriptionRecord)
@@ -2331,6 +2459,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		}
 		laneEndpoints = append(laneEndpoints, stage.register)
 	}
+	laneEndpoints = append(laneEndpoints, func(mux *http.ServeMux) { mux.HandleFunc("GET "+peersPath, peersHandler(shardLinks, peer.DialDirect)) })
 	g.Go(func() error { return serveShardNodeRPC(gctx, flags, node, readOperatorStatus, laneEndpoints...) })
 	if handoffFollower != nil {
 		g.Go(func() error { return handoffFollower.Run(gctx) })
@@ -2375,6 +2504,20 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 func validateExecutionJournalFlags(flags *shardNodeRunFlags, origin registrygenesis.GenesisOrigin) error {
 	if flags.Executor == "engine-api" && origin.Valid() && flags.ExecutionJournal == "" {
 		return errors.New("engine-api seal deployments require --execution-journal in M1; supply a path in fresh D2 state")
+	}
+	return nil
+}
+
+// validateJournalLimits needs only the flags, so it runs before keys, signer, trust store or network are touched.
+func validateJournalLimits(flags *shardNodeRunFlags) error {
+	if flags.ExecutionJournal == "" {
+		return nil
+	}
+	limits := configuredprogress.JournalLimits{Candidates: flags.JournalCandidates, Observations: flags.JournalObservations, Bytes: flags.JournalBytes}
+	if err := limits.CheckValidator(); err != nil {
+		return fmt.Errorf("--journal-bytes, --journal-candidates or --journal-observations: %w. The default of --journal-bytes is %d. "+
+			"A journal keeps the limits it was created with: if %s already exists with smaller ones, restore this node from the archive into a fresh data directory",
+			err, defaultJournalBytes, flags.ExecutionJournal)
 	}
 	return nil
 }
@@ -2694,6 +2837,84 @@ func loadRunShardConf(flags *shardNodeRunFlags, changed func(string) bool) (*typ
 	return shardConfs[0], nil
 }
 
+// tryEngineCapabilities determines whether the failure occurred before a
+// connection could be made. HTTP's client timeout can hide a dial or DNS
+// error, so track whether the transport reached the server (including a
+// reused connection). Never retry a timeout or other error after connection.
+func tryEngineCapabilities(ctx context.Context, check func(context.Context) error) (error, bool) {
+	var reached atomic.Bool
+	trace := &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { reached.Store(true) },
+		ConnectDone: func(_, _ string, err error) {
+			if err == nil {
+				reached.Store(true)
+			}
+		},
+	}
+	err := check(httptrace.WithClientTrace(ctx, trace))
+	if err == nil || reached.Load() {
+		return err, false
+	}
+	var dnsErr *net.DNSError
+	var dialErr *net.OpError
+	var requestErr *url.Error
+	unreachable := errors.Is(err, syscall.ECONNREFUSED) ||
+		errors.As(err, &dnsErr) ||
+		errors.As(err, &dialErr) && dialErr.Op == "dial" ||
+		errors.As(err, &requestErr) && requestErr.Timeout()
+	return err, unreachable
+}
+
+// waitEngineCapabilities tolerates a late listener or DNS lookup
+// failure. Once a connection succeeds, any authentication, RPC or
+// compatibility failure is returned immediately.
+func waitEngineCapabilities(ctx context.Context, engineURL string, check func(context.Context) error, log *slog.Logger, timeout, interval time.Duration) error {
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	lastUnavailable, unreachable := tryEngineCapabilities(waitCtx, check)
+	if !unreachable {
+		return lastUnavailable
+	}
+	address := ""
+	if endpoint, err := url.Parse(engineURL); err == nil {
+		address = endpoint.Host
+	}
+	log.Info("Waiting for Engine API to become reachable", "address", address, "timeout", timeout)
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for waitCtx.Err() == nil {
+		select {
+		case <-waitCtx.Done():
+			continue
+		case <-ticker.C:
+		}
+		if waitCtx.Err() != nil {
+			break
+		}
+		err, unreachable := tryEngineCapabilities(waitCtx, check)
+		if err == nil {
+			log.Info("Engine API is reachable and passed the capability check")
+			return nil
+		}
+		if unreachable {
+			// The overall deadline may cancel a final dial. Keep the
+			// last actual reachability error for the startup diagnostic.
+			if waitCtx.Err() != nil && errors.Is(err, waitCtx.Err()) {
+				break
+			}
+			lastUnavailable = err
+			continue
+		}
+		return err
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return fmt.Errorf("Engine API still unreachable after waiting %s: %w", timeout, lastUnavailable)
+}
+
 func buildExecutor(ctx context.Context, flags *shardNodeRunFlags, shardConf *types.PartitionDescriptionRecord, verifier *engineapi.VerifierContext) (shardnode.Executor, error) {
 	switch flags.Executor {
 	case "fake":
@@ -2741,8 +2962,9 @@ func buildExecutor(ctx context.Context, flags *shardNodeRunFlags, shardConf *typ
 		// exchange alone doesn't guarantee the chain spec's fork schedule
 		// matches what this adapter speaks, but it does catch the more
 		// basic "wrong URL, wrong JWT, wrong reth build" failures before
-		// they show up as a mysteriously stalled first round.
-		if err := adapter.CheckCapabilities(ctx); err != nil {
+		// they show up as a mysteriously stalled first round. A paired
+		// client may still be opening its listener on a simultaneous restart.
+		if err := waitEngineCapabilities(ctx, flags.EngineURL, adapter.CheckCapabilities, flags.observe.Logger(), time.Minute, 250*time.Millisecond); err != nil {
 			return nil, fmt.Errorf("engine-api executor failed its startup capability check: %w", err)
 		}
 

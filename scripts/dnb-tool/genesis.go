@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 
-	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -43,7 +42,7 @@ func executionGenesis(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	h, err := q3format.NewHistory(&tb)
+	h, err := registrygenesis.HistoryForShard(&tb, &conf)
 	if err != nil {
 		return err
 	}

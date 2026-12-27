@@ -721,3 +721,22 @@ func TestAnchorEvidence_ACandidateRefusalDoesNotEndTheAttempt(t *testing.T) {
 		require.Equal(t, 1, tried, "the attempt stops at the first provider")
 	})
 }
+
+// A certificate of the evidence that lacks its unicity tree certificate, in the source or in the tail, is refused as malformed before
+// anything reads the partition from it.
+func TestAnchorEvidence_CertificateWithoutItsTreeCertificate(t *testing.T) {
+	f := newEvidenceFixture(t)
+	ev, c := f.quietTail()
+	source := *ev.Source
+	source.UnicityTreeCertificate = nil
+	ev.Source = &source
+	_, err := verifyFixture(t, ev, c)
+	require.ErrorIs(t, err, ErrEvidenceMalformed, "the source")
+
+	ev, c = f.quietTail()
+	link := *ev.Tail[0].UC
+	link.UnicityTreeCertificate = nil
+	ev.Tail[0].UC = &link
+	_, err = verifyFixture(t, ev, c)
+	require.ErrorIs(t, err, ErrEvidenceMalformed, "a certificate of the tail")
+}

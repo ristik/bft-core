@@ -36,6 +36,9 @@ func (a *Adapter) checkHeldBlock(ctx context.Context, b shardnode.Block, p shard
 		return err
 	}
 	if a.pair == nil {
+		if a.verifier.QualityVerifier != nil {
+			return fmt.Errorf("%w: governed held block requires a local binding", ErrHeldCompanion)
+		}
 		return nil
 	}
 	if err := a.ensurePairPins(ctx); err != nil {
@@ -66,6 +69,14 @@ func (a *Adapter) checkHeldBlock(ctx context.Context, b shardnode.Block, p shard
 	}
 	if !bytes.Equal(stored.B1Update, input.B1Update) || !bytes.Equal(stored.Records, input.RecordsImport) {
 		return fmt.Errorf("%w: stored companion data differs from the historical derivation", ErrHeldCompanion)
+	}
+	if stored.QualityProof != nil {
+		if err := checkQualityProof(stored.QualityProof, derived.Observation.TechnicalRecord().QualityPair); err != nil {
+			return fmt.Errorf("%w: %w", ErrHeldCompanion, err)
+		}
+	}
+	if !bytes.Equal(stored.QualityProof, envelope.SealCompanion.QualityProof) {
+		return fmt.Errorf("%w: stored quality proof differs from certified block", ErrHeldCompanion)
 	}
 	recorded, err := DecodePairBinding(stored.Binding)
 	if err != nil {

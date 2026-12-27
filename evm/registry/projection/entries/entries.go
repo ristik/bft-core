@@ -62,6 +62,15 @@ func metadata(v q3format.Entry) b1state.Entry {
 }
 
 func makeEntry(h *q3format.History, e b1state.Entry, tb *types.RootTrustBaseV1, cfg q3format.ProtocolConfig, ok bool) (b1state.Entry, error) {
+	// Genesis has no activation body. Its scheme and configuration are
+	// bound directly by the authenticated deployment tuple.
+	if !ok && h.Protocol().GovernedGenesis() {
+		cfg = h.Protocol()
+		if e.Epoch != h.FirstEpoch() || e.BodyKind != 1 || e.SigningScheme != cfg.SigningScheme {
+			return b1state.Entry{}, q3format.ErrConfig
+		}
+		ok = true
+	}
 	var configID [32]byte
 	if ok {
 		if err := cfg.Validate(); err != nil {

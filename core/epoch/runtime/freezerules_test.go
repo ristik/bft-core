@@ -36,7 +36,7 @@ func TestTheFreezeBodyChecksAreRulesOfRevisionFour(t *testing.T) {
 		"a summary of 64 bytes":        func(b *q3format.BodyV3) { b.StateSummary = bytes.Repeat([]byte{2}, 64) },
 	}
 	for name, tuple := range map[string]func(uint64, [32]byte) q3format.ProtocolConfig{
-		"revision 2": q3format.Q3Config, "revision 3": q3format.Q3ConfigUTB, "revision 3, final rule": q3format.Q3ConfigUTBFinal, "revision 4": q3format.Q3ConfigDerived,
+		"revision 2": q3format.Q3Config, "revision 3, final rule": q3format.Q3ConfigUTBFinal, "revision 4": q3format.Q3ConfigDerived,
 	} {
 		rules := q3active.FreezeRules{Config: tuple(5, [32]byte{1})}
 		_, err := rules.VerifyBody(body(t, tuple, func(*q3format.BodyV3) {}))
@@ -53,16 +53,16 @@ func TestTheFreezeBodyChecksAreRulesOfRevisionFour(t *testing.T) {
 	// a body of another tuple than the chain's
 	_, err := q3active.FreezeRules{Config: q3format.Q3ConfigDerived(5, [32]byte{1})}.VerifyBody(body(t, q3format.Q3ConfigUTBFinal, func(*q3format.BodyV3) {}))
 	require.ErrorIs(t, err, q3active.ErrFreeze)
-	_, err = q3active.FreezeRules{Config: q3format.Q3ConfigUTBFinal(5, [32]byte{1})}.VerifyBody(body(t, q3format.Q3ConfigUTB, func(*q3format.BodyV3) {}))
+	_, err = q3active.FreezeRules{Config: q3format.Q3ConfigUTBFinal(5, [32]byte{1})}.VerifyBody(body(t, q3format.Q3Config, func(*q3format.BodyV3) {}))
 	require.NoError(t, err, "an older chain refuses another tuple at the install, as before")
 	// the older decoder refuses revision 4, so an older chain does at the Freeze (q3format.FreezeBodyRule, #1511 final review B1)
-	for _, pin := range []func(uint64, [32]byte) q3format.ProtocolConfig{q3format.Q3Config, q3format.Q3ConfigUTB, q3format.Q3ConfigUTBFinal} {
+	for _, pin := range []func(uint64, [32]byte) q3format.ProtocolConfig{q3format.Q3Config, q3format.Q3ConfigUTBFinal} {
 		_, err = q3active.FreezeRules{Config: pin(5, [32]byte{1})}.VerifyBody(body(t, q3format.Q3ConfigDerived, func(*q3format.BodyV3) {}))
 		require.ErrorIs(t, err, q3active.ErrFreeze)
 		require.ErrorIs(t, err, q3format.ErrConfig)
 	}
 	_, err = q3active.FreezeRules{}.VerifyBody(body(t, q3format.Q3ConfigDerived, func(*q3format.BodyV3) {}))
 	require.ErrorIs(t, err, q3format.ErrConfig, "rules without a verified history judge as the older binaries")
-	_, err = q3active.FreezeRules{}.VerifyBody(body(t, q3format.Q3ConfigUTB, func(*q3format.BodyV3) {}))
+	_, err = q3active.FreezeRules{}.VerifyBody(body(t, q3format.Q3Config, func(*q3format.BodyV3) {}))
 	require.NoError(t, err, "rules without a verified history judge as the older binaries")
 }

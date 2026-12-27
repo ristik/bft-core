@@ -26,6 +26,7 @@ const (
 var (
 	errVoteInfoIsNil         = errors.New("vote info is nil")
 	errLedgerCommitInfoIsNil = errors.New("ledger commit info is nil")
+	errQuorumCertIsNil       = errors.New("quorum certificate is nil")
 	errInvalidRoundInfoHash  = errors.New("round info hash is missing")
 )
 
@@ -257,6 +258,9 @@ func (x *QuorumCert) GetCommitRound() uint64 {
 }
 
 func (x *QuorumCert) IsValid() error {
+	if x == nil {
+		return errQuorumCertIsNil
+	}
 	if x.VoteInfo == nil {
 		return errVoteInfoIsNil
 	}
@@ -394,6 +398,14 @@ func (x *QuorumCert) SignatureBytes() []byte {
 // wire form must be the scheme the configuration requires, a legacy-form certificate is checked as before, and a scheme 2
 // one by verifyDomainBound. A zero configuration is the legacy one.
 func (x *QuorumCert) VerifyScheme(tb types.RootTrustBase, cfg votesig.Config, pin ...*trustbase.GenesisPin) error {
+	// The unsigned software-defined genesis QC is pinned independently of
+	// the scheme of ordinary votes in epoch one.
+	if cfg.Scheme == votesig.SchemeDomainBound && x.GetRound() == GenesisRootRound && x.signingScheme() == votesig.SchemeLegacy {
+		if err := x.Verify(tb, pin...); err != nil {
+			return err
+		}
+		return x.verifyUTB(tb, cfg)
+	}
 	want := cfg.Scheme
 	if want == 0 {
 		want = votesig.SchemeLegacy

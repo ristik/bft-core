@@ -72,12 +72,8 @@ func TestIrReqBuffer_Add(t *testing.T) {
 		CertReason: drctypes.Quorum,
 		Requests:   []*certification.BlockCertificationRequest{req1},
 	}
-	timeouts := make([]*types.UnicityCertificate, 0, 2)
-	isPending := func(id types.PartitionID, _ types.ShardID) *types.InputRecord {
-		return nil
-	}
 	// no requests, generate payload
-	payload := reqBuffer.GeneratePayload(3, timeouts, isPending)
+	payload := reqBuffer.GeneratePayload(nil, eligible)
 	require.Empty(t, payload.Requests)
 	require.False(t, reqBuffer.IsChangeInBuffer(partitionID1, types.ShardID{}))
 	// add request
@@ -101,10 +97,10 @@ func TestIrReqBuffer_Add(t *testing.T) {
 	require.ErrorContains(t, reqBuffer.Add(3, IrChReqMsg, ver),
 		"equivocating request for partition 00000001, reason has changed")
 	// Generate proposal payload, one request in buffer
-	payload = reqBuffer.GeneratePayload(3, timeouts, isPending)
+	payload = reqBuffer.GeneratePayload(nil, eligible)
 	require.Len(t, payload.Requests, 1)
 	// generate payload again, but now it is empty
-	payloadNowEmpty := reqBuffer.GeneratePayload(4, timeouts, isPending)
+	payloadNowEmpty := reqBuffer.GeneratePayload(nil, eligible)
 	require.Empty(t, payloadNowEmpty.Requests)
 	require.False(t, reqBuffer.IsChangeInBuffer(partitionID1, types.ShardID{}))
 	// finally verify that we got the original message back
@@ -113,12 +109,9 @@ func TestIrReqBuffer_Add(t *testing.T) {
 
 func TestIrReqBuffer_TimeoutReq(t *testing.T) {
 	reqBuffer := NewIrReqBuffer(logger.New(t))
-	timeouts := []*types.UnicityCertificate{emptyUC(partitionID1), emptyUC(partitionID2)}
+	timeouts := []*storage.ShardInfo{shardOf(partitionID1), shardOf(partitionID2)}
 
-	isPending := func(id types.PartitionID, _ types.ShardID) *types.InputRecord {
-		return nil
-	}
-	payload := reqBuffer.GeneratePayload(3, timeouts, isPending)
+	payload := reqBuffer.GeneratePayload(timeouts, eligible)
 	require.Len(t, payload.Requests, 2)
 	// if both then prefer to make progress over timeout
 	require.Equal(t, partitionID1, payload.Requests[0].Partition)
@@ -143,12 +136,9 @@ func TestIrReqBuffer_TimeoutAndNewReq(t *testing.T) {
 		CertReason: drctypes.Quorum,
 		Requests:   []*certification.BlockCertificationRequest{req1},
 	}
-	timeouts := []*types.UnicityCertificate{emptyUC(partitionID1)}
-	isPending := func(id types.PartitionID, _ types.ShardID) *types.InputRecord {
-		return nil
-	}
+	timeouts := []*storage.ShardInfo{shardOf(partitionID1)}
 	require.NoError(t, reqBuffer.Add(3, IrChReqMsg, ver))
-	payload := reqBuffer.GeneratePayload(3, timeouts, isPending)
+	payload := reqBuffer.GeneratePayload(timeouts, eligible)
 	require.Len(t, payload.Requests, 1)
 	// if both then prefer to make progress over timeout
 	require.Equal(t, drctypes.Quorum, payload.Requests[0].CertReason)
@@ -169,25 +159,28 @@ func TestIrReqBuffer_TimeoutAndReqButAChangeIsPending(t *testing.T) {
 		Requests:   []*certification.BlockCertificationRequest{req1},
 	}
 
-	timeouts := []*types.UnicityCertificate{emptyUC(partitionID1)}
-	isPending := func(id types.PartitionID, _ types.ShardID) *types.InputRecord {
-		return &types.InputRecord{Version: 1}
-	}
+	// the timeout generator leaves a pending shard out already; the buffered request is refused on the parent
 	require.NoError(t, reqBuffer.Add(3, IrChReqMsg, ver))
-	payload := reqBuffer.GeneratePayload(3, timeouts, isPending)
-	require.Len(t, payload.Requests, 0)
+	payload := reqBuffer.GeneratePayload(nil, func(req *drctypes.IRChangeReq) error {
+		require.Same(t, IrChReqMsg, req)
+		return storage.ErrPendingChange
+	})
+	require.Empty(t, payload.Requests)
+	require.False(t, reqBuffer.IsChangeInBuffer(partitionID1, types.ShardID{}), "it is sent again once the change is certified")
+
+	// any other refusal drops the request too, and it does not hold back the shard's timeout
+	require.NoError(t, reqBuffer.Add(3, IrChReqMsg, ver))
+	payload = reqBuffer.GeneratePayload([]*storage.ShardInfo{shardOf(partitionID1)}, func(*drctypes.IRChangeReq) error { return drctypes.ErrInvalidRequest })
+	require.Len(t, payload.Requests, 1)
+	require.Equal(t, drctypes.T2Timeout, payload.Requests[0].CertReason)
 }
 
-func emptyUC(partitionID types.PartitionID) *types.UnicityCertificate {
-	return &types.UnicityCertificate{
-		UnicityTreeCertificate: &types.UnicityTreeCertificate{
-			Partition: partitionID,
-		},
-		ShardTreeCertificate: types.ShardTreeCertificate{
-			Shard: types.ShardID{},
-		},
-	}
+func shardOf(partitionID types.PartitionID) *storage.ShardInfo {
+	return &storage.ShardInfo{PartitionID: partitionID}
 }
+
+// eligible is a parent on which every request holds.
+func eligible(*drctypes.IRChangeReq) error { return nil }
 
 // A shard whose configuration switches in the proposed block gets no request in it: the buffered request is discarded before any view
 // is resolved (a view of the switching shard is never asked for), and the other shard's request is proposed as before.
@@ -202,7 +195,7 @@ func TestIrReqBuffer_DropExcludesSwitchingShardsBeforeViewResolution(t *testing.
 	buffer.Drop(switching)
 	require.False(t, buffer.IsChangeInBuffer(partitionID1, types.ShardID{}))
 	require.True(t, buffer.IsChangeInBuffer(partitionID2, types.ShardID{}))
-	payload := buffer.GeneratePayload(3, nil, func(types.PartitionID, types.ShardID) *types.InputRecord { return nil })
+	payload := buffer.GeneratePayload(nil, eligible)
 	require.Len(t, payload.Requests, 1)
 	require.Equal(t, partitionID2, payload.Requests[0].Partition)
 }

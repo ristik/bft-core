@@ -35,19 +35,14 @@ func TestVRFreezeJudgesAModuleOutputByTheLimitsInForce(t *testing.T) {
 			keys, _ := f.Incumbents()
 			plan, err := VerifyPlan(d, keys, 0, cert)
 			require.NoError(t, err)
-			raw, err := PrepareRecord(plan, f.parent.ShardState.Control, 11, storage.PrepareFreezeLapseRounds)
-			require.NoError(t, err)
-			prep := f.add(t, vrhandofffix.Child(f.parent, 1_010, [][]byte{raw}))
-			witness, _, err := vrstate.BuildOutputWitness(context.Background(), f.world, f.pins, f.R)
-			require.NoError(t, err)
-			freeze, err := FreezeRecord(plan, prep.ShardState.Control, 12, witness)
-			require.NoError(t, err)
-			err = f.store.TrialExecute(vrhandofffix.Child(prep, 1_020, freeze), nil)
+			step := f.step(t, plan, f.parent, 11, func(_, _ [32]byte) ([]byte, error) {
+				w, _, err := vrstate.BuildOutputWitness(context.Background(), f.world, f.pins, f.R)
+				return w, err
+			})
+			err = f.store.TrialExecute(vrhandofffix.Child(f.parent, 1_010, step.Records), nil)
 			if c.admit {
 				require.NoError(t, err)
 			} else {
-				// At the Freeze, a proof from a parent whose limits preclude
-				// the plan may invalidate the derived assembly before admission.
 				require.ErrorIs(t, err, storage.ErrVRFreeze)
 			}
 		})

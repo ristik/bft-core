@@ -6,11 +6,13 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/fxamacker/cbor/v2"
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/continuity"
 	"github.com/unicitynetwork/bft-core/core/continuity/quality"
@@ -74,7 +76,7 @@ func scoringNode(t *testing.T, i int) *types.NodeInfo {
 // execution and a cold durable checkpoint. The missed member and collector are
 // taken independently from the live selector's authenticated parent history.
 func TestQualityScoringUsesLivePolicyAcrossGapAndRestart(t *testing.T) {
-	for _, policy := range []string{trustbase.LeaderPolicyReputationV1, trustbase.LeaderPolicyReputationV2} {
+	for _, policy := range []string{trustbase.LeaderPolicyReputationV3} {
 		t.Run(policy, func(t *testing.T) {
 			orch := scoringOrchestration{conf: &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 1,
 				PartitionTypeID: epochtrust.EVMPartitionTypeID, Epoch: 1, PartitionParams: map[string]string{storage.ParamQualityProfile: "1"}}}
@@ -100,6 +102,7 @@ func TestQualityScoringUsesLivePolicyAcrossGapAndRestart(t *testing.T) {
 			require.NoError(t, err)
 			root, err := inputs.QualityRoot(genesis.BlockData.Epoch)
 			require.NoError(t, err)
+			omit := false
 			child := func(parent *storage.ExecutedBlock, round uint64, in trustLeaderInputs) *storage.ExecutedBlock {
 				t.Helper()
 				ring := parent.ShardState.Leader
@@ -118,7 +121,10 @@ func TestQualityScoringUsesLivePolicyAcrossGapAndRestart(t *testing.T) {
 				author, err := live.GetLeaderForRound(round)
 				require.NoError(t, err)
 				qc := &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: parent.GetRound(), Epoch: parent.BlockData.Epoch, CurrentRootHash: parent.RootHash}, Signatures: map[string]hex.Bytes{}}
-				for _, member := range nodes {
+				for i, member := range nodes {
+					if i == 0 && omit {
+						continue
+					}
 					qc.Signatures[member.NodeID] = []byte{1}
 				}
 				data := &rctypes.BlockData{Version: rctypes.VersionHandoff, Round: round, Epoch: parent.BlockData.Epoch, Timestamp: parent.BlockData.Timestamp + 1, Author: author.String(), Qc: qc, Payload: &rctypes.Payload{Version: rctypes.VersionHandoff}}
@@ -128,7 +134,7 @@ func TestQualityScoringUsesLivePolicyAcrossGapAndRestart(t *testing.T) {
 			}
 			parent := child(genesis, 2, inputs)
 			qc := &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 3, ParentRoundNumber: 2, Epoch: parent.BlockData.Epoch, CurrentRootHash: parent.RootHash}, LedgerCommitInfo: &types.UnicitySeal{Version: 1, NetworkID: 5, RootChainRoundNumber: 2, Epoch: parent.BlockData.Epoch, Timestamp: parent.BlockData.Timestamp, Hash: parent.RootHash}}
-			_, err = parent.GenerateCertificates(qc, log)
+			_, err = parent.GenerateCertificates(qc, parent.ShardState.Changed, log)
 			require.NoError(t, err)
 			parent.Qc, parent.CommitQc = qc, qc
 			missed, err := inputs.QualityLeader(root, parent.ShardState.Leader, 3)
@@ -168,6 +174,36 @@ func TestQualityScoringUsesLivePolicyAcrossGapAndRestart(t *testing.T) {
 			replayed := child(tree.Root(), 4, cold)
 			require.Equal(t, got.RootHash, replayed.RootHash)
 			require.Equal(t, got.ShardState.Leader.Service, replayed.ShardState.Leader.Service)
+			if policy == trustbase.LeaderPolicyReputationV3 {
+				// Reach sustained omission on both branches. A gap charges
+				// only the final missed slot from P, even as the child evicts
+				// an old voter record. The next longer gap charges nobody.
+				omit = true
+				p, q := parent, tree.Root()
+				for r := uint64(3); r <= 48; r++ {
+					p, q = child(p, r, inputs), child(q, r, cold)
+					require.Equal(t, p.RootHash, q.RootHash)
+				}
+				for gap := uint64(1); gap <= 21; gap++ {
+					r := p.GetRound() + gap + 1
+					x := child(p, r, inputs)
+					require.Equal(t, x.RootHash, child(q, r, cold).RootHash, gap)
+					want := ""
+					if gap <= 20 {
+						want, err = inputs.QualityLeader(root, p.ShardState.Leader, r-1)
+						require.NoError(t, err)
+					}
+					scored, err := quality.DecodeState(x.ShardState.Leader.Service, quality.TestProfile, p.BlockData.Epoch, a)
+					require.NoError(t, err)
+					for i, row := range scored.Summary(orch.conf.Epoch, r).Rows {
+						misses := uint8(0)
+						if members[i].RootNodeID == want {
+							misses = 1
+						}
+						require.Equal(t, misses, row.RootTurns-row.RootSuccesses, gap)
+					}
+				}
+			}
 			// A far recovery slot is history-independent; the gap is too large
 			// to charge a missed turn, but its actual collector succeeds.
 			recovery := got.ShardState.Leader.Start + got.ShardState.Leader.Lag + 252
@@ -180,4 +216,119 @@ type scoringHead struct{ ring *rctypes.LeaderState }
 
 func (h scoringHead) LeaderHead() (uint64, *rctypes.LeaderState, bool) {
 	return h.ring.Records[len(h.ring.Records)-1].Round, h.ring, false
+}
+
+// Every scored root turn names the member that had to collect it, as the
+// selector schedules it on that block's own history. That includes the first
+// block after skipped rounds, unequal weights and substituted turns.
+func TestQualityScoringNamesNextCollector(t *testing.T) {
+	const n, start = 5, 2
+	orch := scoringOrchestration{conf: &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 1,
+		PartitionTypeID: epochtrust.EVMPartitionTypeID, Epoch: 1, PartitionParams: map[string]string{storage.ParamQualityProfile: "1"}}}
+	var nodes []*types.NodeInfo
+	staking := make(map[string]int) // position in staking order
+	for i := range n {
+		r, e := scoringNode(t, 2*i+2), scoringNode(t, 2*i+3)
+		if i == 1 {
+			r.Stake, e.Stake = 2, 2
+		}
+		id := continuity.StakingID{31: byte(i + 1)}
+		staking[r.NodeID] = i
+		nodes = append(nodes, r)
+		orch.conf.Validators = append(orch.conf.Validators, e)
+		orch.ids = append(orch.ids, assignment.Identity{StakingID: id[:], RootNodeID: r.NodeID, RootKey: r.SigKey, EVMNodeID: e.NodeID, EVMKey: e.SigKey, Weight: r.Stake})
+	}
+	for _, set := range [][]*types.NodeInfo{nodes, orch.conf.Validators} {
+		slices.SortFunc(set, func(a, b *types.NodeInfo) int { return strings.Compare(a.NodeID, b.NodeID) })
+	}
+	require.False(t, slices.IsSortedFunc(nodes, func(a, b *types.NodeInfo) int { return staking[a.NodeID] - staking[b.NodeID] }))
+	trust := &scoringTrust{fakePolicies: fakePolicies{policy: trustbase.LeaderPolicyReputationV3}, fakeSigning: fakeSigning{cfg: votesig.Config{Scheme: votesig.SchemeDomainBound}},
+		tb: &types.RootTrustBaseV1{RootNodes: nodes, QuorumThreshold: 5}}
+	inputs := trustLeaderInputs{quality: &qualityScheduleCache{}, store: trust}
+	parent, err := storage.NewGenesisBlock(5, crypto.SHA256, storage.GenesisPins{}, storage.ProfileHandoff)
+	require.NoError(t, err)
+	root, err := inputs.QualityRoot(parent.BlockData.Epoch)
+	require.NoError(t, err)
+	absent := nodes[slices.IndexFunc(nodes, func(m *types.NodeInfo) bool { return m.Stake == 1 })].NodeID
+	rng := rand.New(rand.NewPCG(1795, 1))
+	expected, substituted, misses := "", 0, 0
+	for i := range 400 {
+		gap := []uint64{0, 0, 0, 0, 0, 0, 0, 1, 2, 4*n + 5}[rng.IntN(10)]
+		if i == 0 {
+			gap = 3
+		}
+		round := parent.GetRound() + 1 + gap
+		ring := parent.ShardState.Leader
+		if ring == nil {
+			ring, err = rctypes.NewLeaderState(parent.RootHash, parent.BlockData.Epoch, parent.GetRound()+1, n, round)
+			require.NoError(t, err)
+			ring.Records = ring.Records[:1]
+			require.EqualValues(t, start, ring.Start)
+		}
+		author, err := inputs.QualityLeader(root, ring, round)
+		require.NoError(t, err)
+		empty := ring.Clone()
+		empty.Records = empty.Records[:1]
+		scheduled, err := inputs.QualityLeader(root, empty, round)
+		require.NoError(t, err)
+		if author != scheduled {
+			substituted++
+		}
+		if gap == 0 {
+			require.Equal(t, expected, author, "round %d", round)
+		}
+		qc := &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: parent.GetRound(), Epoch: parent.BlockData.Epoch, CurrentRootHash: parent.RootHash}, Signatures: map[string]hex.Bytes{}}
+		for _, m := range nodes {
+			if m.NodeID != absent {
+				qc.Signatures[m.NodeID] = []byte{1}
+			}
+		}
+		data := &rctypes.BlockData{Version: rctypes.VersionHandoff, Round: round, Epoch: parent.BlockData.Epoch, Timestamp: parent.BlockData.Timestamp + 1, Author: author, Qc: qc, Payload: &rctypes.Payload{Version: rctypes.VersionHandoff}}
+		missed := ""
+		if gap > 0 && gap <= 4*n+4 {
+			missed, err = inputs.QualityLeader(root, ring, round-1)
+			require.NoError(t, err)
+			misses++
+		}
+		child, err := parent.Extend(data, nil, orch, crypto.SHA256, slog.New(slog.DiscardHandler), inputs)
+		require.NoError(t, err)
+		expected, err = inputs.QualityLeader(root, child.ShardState.Leader, round+1)
+		require.NoError(t, err)
+
+		var service struct {
+			_                 struct{} `cbor:",toarray"`
+			Epoch             uint64
+			Assignment        []byte
+			RootSlot, EVMSlot uint64
+			Samples           []cbor.RawMessage
+			Members           []struct {
+				_    struct{} `cbor:",toarray"`
+				Root []byte
+				EVM  []cbor.RawMessage
+			}
+			Health     []byte
+			PassedOver uint64
+		}
+		require.NoError(t, cbor.Unmarshal(child.ShardState.Leader.Service, &service))
+		newest := func(node string, age uint64) []byte {
+			b := service.Members[staking[node]].Root
+			for ; len(b) > 0; b = b[:len(b)-4] {
+				if turn := b[len(b)-4:]; uint64(turn[0])<<8|uint64(turn[1]) == age {
+					return turn[2:]
+				}
+			}
+			return nil
+		}
+		require.Equal(t, []byte{byte(staking[expected]), 1}, newest(author, 0), "round %d", round)
+		if missed != "" {
+			require.Equal(t, []byte{byte(staking[author]), 0}, newest(missed, 1), "round %d", round)
+		} else if gap > 0 {
+			for _, m := range nodes {
+				require.Nil(t, newest(m.NodeID, 1))
+			}
+		}
+		parent = child
+	}
+	require.Positive(t, substituted)
+	require.Positive(t, misses)
 }

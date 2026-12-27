@@ -18,6 +18,10 @@ of them; neither silently wins.
 
 ---
 
+**Runtime note.** The 10 s local timeout recorded in the frozen v1 table describes the original build.
+For current node defaults and the target interval limit, see [root timing](../../operations/testnet/OPERATOR.md).
+The timer is absent from the signed wire format.
+
 ## 0. Conventions
 
 - **Words.** An EVM word is 32 bytes, big-endian. `uintN` (N ≤ 64) in a word is right-aligned; every byte above its width is zero. An
@@ -41,6 +45,8 @@ of them; neither silently wins.
 - **Vectors** are JSON: `{schema, version, file, specification, notes, vectors: [{name, op, input, expect}]}`. Byte strings are
   `0x`-prefixed lowercase hex. Integers are JSON numbers; fields that may exceed 2^53 are decimal strings where the vector says so.
   Vectors are sorted by `(op, name)`.
+
+**Events and logs (note for integrators).** An event that VR or its holder emits during a system call (`applyRootRecords`, `elect`, `electWithQuality`) is in no receipt, `eth_getLogs` answer or logs bloom, because protocol operations get no receipt ([ADR 0004](../../adr/0004-reth-system-call-fee-profile.md)). Do not reconstruct registry state from logs; read the views. See [the validator handbook](../../operations/validator-handbook.md#registry-events-that-no-log-shows).
 
 ---
 
@@ -90,7 +96,7 @@ rule) and *measured*.
 | `MaxCandidateBytes` | 262,144 (separate from the peer-message limit) | existing |
 | `T0` / `LMax` / saturation | 10 s / 9 / exponent ≥ 37 or `T > 2^40` s: `never` | rule |
 | `EarliestActivation` offset | `anchorRound + 16` | rule |
-| Prepare lapse / cooldown / activation floor | `L` / dead after `p+2L` / `p+L+8` | `L=24` before revision 4 and the [cadence-scaled window](../../adr/0006-epoch-handoff-state-machine.md) in revision 4 |
+| Prepare lapse / cooldown / activation floor | `L` / dead after `p+2L` / `p+L+8`; `max(o+8, A_min)` for a registry result, ordered in one block at `o` | `L=24` before revision 4 and the [cadence-scaled window](../../adr/0006-epoch-handoff-state-machine.md) in revision 4 |
 | retained views / buffered ahead / intents | 4 / 2 / 2 | rule |
 | peer message / queue | 256 KiB / 64 per peer | rule |
 | verification queue | `(1 + n_s) × 4 × 2` | rule |
@@ -103,7 +109,7 @@ rule) and *measured*.
 | `MAX_BASE_FEE` | `1 << 62` | existing |
 | partition ceiling | 64 | rule |
 | `--target-block-interval` | default 450 ms, ≥ 100 ms, < `LocalTimeout/2` | local, non-consensus |
-| `MaxClockSkew` / `LocalTimeout` | 30 s / 10 s | existing |
+| `MaxClockSkew` / `LocalTimeout` | 5 s / 10 s | existing |
 | ρ | 10⁻⁴ | **premise** |
 | `G_f` | 8, provisional | **premise** |
 | `τ_tgt` | 450 ms | **premise** |
@@ -499,7 +505,8 @@ the empty PoP list of the unsigned candidate included (§0).
 
 **Freeze v5** companion: `CBOR(["UNICITY_VR_FREEZE", 5, [candidate bstr, ViewCertificate, RuleSupportEvidence, witness bstr]])`, the
 candidate equal to the certificate's `Assembly.Candidate`, the witness over exactly one account (VR at the pinned address and code
-hash), and
+hash). Since protocol revision 5 it travels with the Commit record, in the one block that orders the handoff
+([ADR 0006](../../adr/0006-epoch-handoff-state-machine.md)); "Freeze" below means that block.
 
 ```
 RuleSupportEvidence = [refs [bstr32], fresh [SupportCommitment], kReadiness [Readiness]]

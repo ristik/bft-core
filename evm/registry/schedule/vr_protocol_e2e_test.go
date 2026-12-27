@@ -2,7 +2,6 @@ package vrschedule
 
 import (
 	"context"
-	"crypto"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -43,7 +42,7 @@ func (b *vxBus) update(t *testing.T, at *storage.ExecutedBlock) {
 	state, err := rootregistry.DecodeRootState(at.ShardState.Control.VR)
 	require.NoError(t, err)
 	keys, _ := b.f.Incumbents()
-	c := Committed{Derived: d, Derivable: true, Prepared: state.Backoff.Prepared, Incumbents: keys, K: b.f.K, Table: state.Support}
+	c := Committed{Derived: d, Derivable: true, Ordered: state.Backoff.Prepared, Incumbents: keys, K: b.f.K, Table: state.Support}
 	if string(state.Backoff.Intent) == string(d.Digest[:]) {
 		c.CommittedView = state.Backoff.LastView
 	}
@@ -117,30 +116,23 @@ func TestVRStagedProtocolThroughTheExecutor(t *testing.T) {
 		require.Equal(t, plan.Certificate.Assembly.Candidate, p.Certificate.Assembly.Candidate, "every root plans the same certificate")
 	}
 
-	// the leader's Prepare, Freeze v5 and H for it, judged by the real executor
-	prepRaw, err := PrepareRecord(plan, b1.ShardState.Control, 12, storage.PrepareFreezeLapseRounds)
-	require.NoError(t, err)
-	prep := f.add(t, vrhandofffix.Child(b1, 961, [][]byte{prepRaw}))
-	bus.update(t, prep)
-	for _, s := range bus.services {
-		_, ok := s.Plan()
-		require.False(t, ok, "a committed Prepare ends planning")
-		_, ok = s.Prepared()
-		require.True(t, ok)
-	}
-	witness, _, err := vrstate.BuildOutputWitness(context.Background(), f.world, f.pins, f.R)
-	require.NoError(t, err)
-	freeze, err := FreezeRecord(plan, prep.ShardState.Control, 13, witness)
-	require.NoError(t, err)
-	fz := f.add(t, vrhandofffix.Child(prep, 962, freeze))
-	require.Equal(t, "endorsed", fz.ShardState.Control.Phase)
-	state, err := rootregistry.DecodeRootState(fz.ShardState.Control.VR)
+	// the block a leader orders for it, judged by the real executor
+	step := f.step(t, plan, b1, 12, func(_, _ [32]byte) ([]byte, error) {
+		w, _, err := vrstate.BuildOutputWitness(context.Background(), f.world, f.pins, f.R)
+		return w, err
+	})
+	committed := f.add(t, vrhandofffix.Child(b1, 961, step.Records))
+	require.Equal(t, "committed", committed.ShardState.Control.Phase)
+	state, err := rootregistry.DecodeRootState(committed.ShardState.Control.VR)
 	require.NoError(t, err)
 	require.Equal(t, uint8(0), state.Backoff.Level, "decLevel(0, 1, 4) = 0")
-	h, err := CommitRecord(plan, fz.ShardState.Control, 14, fz.ShardState.States[f.shard], crypto.SHA256)
-	require.NoError(t, err)
-	committed := f.add(t, vrhandofffix.Child(fz, 963, [][]byte{h}))
-	require.Equal(t, "committed", committed.ShardState.Control.Phase)
+	bus.update(t, committed)
+	for _, s := range bus.services {
+		_, ok := s.Plan()
+		require.False(t, ok, "a committed handoff ends planning")
+		_, ok = s.Certified()
+		require.False(t, ok)
+	}
 
 	// no root's view state holds equivocation evidence on this honest run
 	for _, s := range bus.services {

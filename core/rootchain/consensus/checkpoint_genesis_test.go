@@ -52,20 +52,7 @@ func (c *rulesCluster) importFollowOnlyRoot(t *testing.T, oracle *rulesRoot, bun
 	follower.orch.EnableHandoffProfile()
 	require.NoError(t, follower.orch.InitGenesisShardConfigs(slices.Collect(maps.Values(genesis))...))
 	if c.followersAcquire {
-		roots := slices.Clone(c.roots)
-		follower.fetch = func(ctx context.Context, from peer.ID, epoch uint64) (q3active.Bundle, error) {
-			for _, r := range roots {
-				if r.node.PeerConf.ID != from {
-					continue
-				}
-				b, ok, err := r.rt.StagedBundleAt(ctx, epoch)
-				if err != nil || !ok {
-					return q3active.Bundle{}, fmt.Errorf("root %s does not serve epoch %d yet: %v", from, epoch, err)
-				}
-				return b, nil
-			}
-			return q3active.Bundle{}, fmt.Errorf("unknown root %s", from)
-		}
+		follower.fetch = c.activationFromPeers()
 	}
 	c.open(follower)
 	for _, bundle := range bundles {
@@ -221,6 +208,22 @@ func requireSameDuties(t *testing.T, want, got []storage.DutyStatus, at string) 
 	}
 }
 
+// owingTheGap is the reference's report as a follower whose jump passed over rounds owes it: the VR duty also names those rounds, which nothing
+// replays in this harness. gap is what the follower's store recorded before its report was derived.
+func owingTheGap(t *testing.T, reference, follower []storage.DutyStatus, gap *storage.CheckpointReplayGap) []storage.DutyStatus {
+	t.Helper()
+	want := slices.Clone(reference)
+	for i, duty := range follower {
+		if duty.Kind != storage.DutyVR || i >= len(want) || gap == nil && duty.State != storage.DutyBackfilling {
+			continue
+		}
+		require.Equal(t, storage.DutyBackfilling, duty.State, "the passed-over rounds are owed: %s", duty.Detail)
+		require.NotNil(t, duty.Missing)
+		want[i].State, want[i].Missing = duty.State, duty.Missing
+	}
+	return want
+}
+
 // requireSameReplay holds every part of two committed states equal, naming the round they were committed at.
 func requireSameReplay(t *testing.T, want, got rootReplay) {
 	t.Helper()
@@ -360,7 +363,9 @@ func runGenesisDifferential(t *testing.T, opts differentialOptions) differential
 		require.NoError(t, err, "the follower holds the block it committed at round %d", round)
 		require.NotNil(t, block.ShardState.Control)
 		got := replayOf(follower.cm.blockStore(), block, block.ShardState.Control.Digest())
+		gap := follower.cm.blockStore().CheckpointReplayGap()
 		got.Duties = follower.cm.CheckpointDuties().Duties
+		want.Duties = owingTheGap(t, want.Duties, got.Duties, gap)
 		requireSameReplay(t, want, got)
 		requireSameDuties(t, want.Duties, got.Duties, fmt.Sprintf("round %d", round))
 		// The follower's own accounting of what it executed must agree with the heads it installed: a head installed over blocks it never
@@ -457,4 +462,23 @@ func dutyWanted(t *testing.T, pos []byte) storage.CustodyObligations {
 	want, err := storage.CustodyObligationsOf(pos)
 	require.NoError(t, err)
 	return want
+}
+
+// Serve only bundles actually staged by the requested peer. The receiving
+// root authenticates a fetched activation against its own history.
+func (c *rulesCluster) activationFromPeers() func(context.Context, peer.ID, uint64) (q3active.Bundle, error) {
+	roots := slices.Clone(c.roots)
+	return func(ctx context.Context, from peer.ID, epoch uint64) (q3active.Bundle, error) {
+		for _, r := range roots {
+			if r.node.PeerConf.ID != from {
+				continue
+			}
+			b, ok, err := r.rt.StagedBundleAt(ctx, epoch)
+			if err != nil || !ok {
+				return q3active.Bundle{}, fmt.Errorf("root %s does not serve epoch %d yet: %v", from, epoch, err)
+			}
+			return b, nil
+		}
+		return q3active.Bundle{}, fmt.Errorf("unknown root %s", from)
+	}
 }

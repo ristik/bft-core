@@ -127,7 +127,7 @@ func (e *engineDouble) serve(w http.ResponseWriter, r *http.Request) {
 				"blobGasUsed": "0x0", "excessBlobGas": "0x0",
 			},
 			"blockValue":    "0x0",
-			"sealCompanion": map[string]any{"rootInput": "0x01", "witnesses": []string{}, "provenance": "build"},
+			"sealCompanion": map[string]any{"b1Update": "0x", "records": "0x", "rootInput": "0x01", "witnesses": []string{}, "provenance": "build"},
 		}
 	default:
 		e.t.Errorf("engineDouble: unexpected method %s", req.Method)

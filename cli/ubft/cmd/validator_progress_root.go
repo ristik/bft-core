@@ -6,11 +6,10 @@ import (
 	"crypto"
 	"fmt"
 
-	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/leader"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
+
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -85,10 +84,10 @@ func progressRootLeaderHead(ctx context.Context, db storage.BoltDB, root *storag
 	state := storage.ShardStates{Control: b.Control, Leader: b.Leader, States: make(map[types.PartitionShardID]*storage.ShardInfo, len(b.ShardInfo))}
 	for _, s := range b.ShardInfo {
 		key := types.PartitionShardID{PartitionID: s.Partition, ShardID: s.Shard.Key()}
-		if _, ok := state.States[key]; ok || s.IR == nil || s.TR == nil {
+		if _, ok := state.States[key]; ok || s.IR == nil || s.TR == nil || s.Reference == nil {
 			return head, fmt.Errorf("invalid shard in checkpoint for epoch %d", e.Epoch)
 		}
-		state.States[key] = &storage.ShardInfo{PartitionID: s.Partition, ShardID: s.Shard, IR: s.IR, TR: *s.TR, ShardConfHash: s.ShardConfHash}
+		state.States[key] = &storage.ShardInfo{PartitionID: s.Partition, ShardID: s.Shard, IR: s.IR, TR: *s.TR, ShardConfHash: s.ShardConfHash, Reference: *s.Reference}
 	}
 	if err := verifyProgressRootState(b.GetRound(), b.CommitQc, state, e); err != nil {
 		return head, err
@@ -218,15 +217,6 @@ func reachesProgressHead(cut *storage.CutEntry, head leader.LeaderHead) bool {
 }
 
 func (e *progressEpoch) countRootEdge(ctx context.Context, prev, child *storage.CutEntry, selector *leader.EpochReputation, seats uint64) error {
-	// The verified local cut identifies the frozen committing-vote profile.
-	// Use the same order as the live selector over the whole edge.
-	var order consensus.Leader
-	if selector != nil {
-		order = selector
-		if child.Cut.Qc.Envelope == votesig.EnvelopeUTB {
-			order = leader.CommittingVoteReputation{EpochReputation: selector}
-		}
-	}
 	first := child.Cut.Qc.GetParentRound() + 1
 	for round := first; ; round++ {
 		if (round-first)%256 == 0 {
@@ -261,8 +251,9 @@ func (e *progressEpoch) countRootEdge(ctx context.Context, prev, child *storage.
 			(*c).Rounds++
 			if round != child.Key.Round {
 				var id string
-				if order != nil && !(at != nil && at.Cut.Control.Phase == "committed") {
-					if p, err := order.GetLeaderForRound(round); err == nil {
+				if selector != nil && !(at != nil && at.Cut.Control != nil && at.Cut.Control.Phase == "committed") {
+					p, err := selector.LeaderAtCut(first-1, round)
+					if err == nil {
 						id = p.String()
 					}
 				}

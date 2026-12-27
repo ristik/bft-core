@@ -100,6 +100,9 @@ func TestARestartAfterAnInstallInterruptedForTheRecordPrefixCompletesWithTheFetc
 	require.NoError(t, r.rt.Recover(ctx))
 	require.NoError(t, r.rt.Admit(2))
 	require.Equal(t, anchor, r.manager.epochAnchor)
+	// what a start with a fulfilled --install-handoff-epoch compares (cli/ubft/cmd checkInstallFulfilled)
+	require.EqualValues(t, 2, r.manager.InstalledRootEpoch())
+	require.Equal(t, r.manager.InstalledRootEpoch(), r.rt.ActiveEpoch(), "a restarted root stands at the last epoch of its verified history")
 }
 
 // State recovery can replace a follower's block store before it installs a later handoff. The replacement

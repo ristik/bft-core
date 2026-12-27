@@ -52,7 +52,8 @@ type Health struct {
 	roleSource    func() (epoch uint64, active bool)
 	bindingSource func() Binding
 
-	updatedAt time.Time
+	updatedAt   time.Time
+	qualityPair *QualityPairHealth
 }
 
 // Binding is what this node's health report is evidence OF (bft-core#1057): which node, of which network and shard, under which installed
@@ -98,6 +99,52 @@ func NewHealth() *Health {
 	return &Health{voting: true}
 }
 
+// QualityPairHealth reports the latest completed lookup and cumulative attempts
+// within this process. A failure on an older historical lookup cannot replace
+// the current round's availability status.
+type QualityPairHealth struct {
+	RootRound    uint64 `json:"rootRound"`
+	Status       string `json:"status"`
+	Lookups      uint64 `json:"lookups"`
+	Failures     uint64 `json:"failures"`
+	LastLookupMS int64  `json:"lastLookupMs"`
+}
+
+func (h *Health) EnableQualityPairHealth() {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.qualityPair == nil {
+		h.qualityPair = &QualityPairHealth{Status: "pending"}
+	}
+}
+
+func (h *Health) RecordQualityPairLookup(round uint64, elapsed time.Duration, err error) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	q := h.qualityPair
+	if q == nil {
+		return
+	}
+	q.Lookups++
+	if err != nil {
+		q.Failures++
+	}
+	if round >= q.RootRound {
+		q.RootRound = round
+		q.LastLookupMS = elapsed.Milliseconds()
+		q.Status = "available"
+		if err != nil {
+			q.Status = "retry"
+		}
+	}
+}
+
 // Snapshot is Health's JSON-marshalable value form — a copy, so it can be
 // read (and encoded into an HTTP response) without holding Health's lock.
 type Snapshot struct {
@@ -119,10 +166,11 @@ type Snapshot struct {
 	CertifiedRecordDetail string `json:"certifiedRecordDetail,omitempty"`
 	// CertifiedRecordReadiness names the record gate's verdict for the last round it evaluated, and
 	// is empty without the gate.
-	CertifiedRecordReadiness       string `json:"certifiedRecordReadiness,omitempty"`
-	CertifiedRecordReadinessDetail string `json:"certifiedRecordReadinessDetail,omitempty"`
-	ExecutionRecovery              string `json:"executionRecovery,omitempty"`
-	ExecutionRecoveryDetail        string `json:"executionRecoveryDetail,omitempty"`
+	CertifiedRecordReadiness       string             `json:"certifiedRecordReadiness,omitempty"`
+	CertifiedRecordReadinessDetail string             `json:"certifiedRecordReadinessDetail,omitempty"`
+	ExecutionRecovery              string             `json:"executionRecovery,omitempty"`
+	ExecutionRecoveryDetail        string             `json:"executionRecoveryDetail,omitempty"`
+	QualityPair                    *QualityPairHealth `json:"qualityPair,omitempty"`
 	// Role is the published role ("active" or "follower") and RoleEpoch the completed activation epoch it was published at; empty without
 	// a role (a node that is not a root-free follower).
 	Role      string `json:"role,omitempty"`
@@ -320,6 +368,10 @@ func (h *Health) Snapshot() Snapshot {
 		Role:                           h.role,
 		RoleEpoch:                      h.roleEpoch,
 		UpdatedAt:                      h.updatedAt,
+	}
+	if h.qualityPair != nil {
+		q := *h.qualityPair
+		s.QualityPair = &q
 	}
 	if h.binding != nil {
 		b := *h.binding

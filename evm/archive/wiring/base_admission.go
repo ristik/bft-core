@@ -40,6 +40,11 @@ func EvidenceBlock(e archive.BaseEvidence, hash [32]byte) (engineapi.RetainedBlo
 			return engineapi.RetainedBlock{}, fmt.Errorf("%w: the pair is not canonical", ErrBaseAdmission)
 		}
 	}
+	if raw := e.OriginalQualityPair; len(raw) != 0 {
+		if _, err := certification.CheckQualityPair(&uc, &tr, raw); err == nil {
+			tr.QualityPair = bytes.Clone(raw)
+		}
+	}
 	return engineapi.RetainedBlock{Number: header.Number.Uint64(), ParentHash: header.ParentHash, Extra: header.Extra, RootInput: e.RootInput,
 		Certificate: &uc, TechnicalRecord: &tr}, nil
 }

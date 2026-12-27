@@ -56,6 +56,7 @@ func TestOnlyJournalWiringImportsConfiguredProgress(t *testing.T) {
 		filepath.Join("evm", "archive", "wiring", "adoption.go"),
 		filepath.Join("evm", "archive", "wiring", "archive_audit.go"),
 		filepath.Join("evm", "archive", "wiring", "base_serving.go"),
+		filepath.Join("evm", "archive", "wiring", "follow.go"),
 		filepath.Join("evm", "archive", "wiring", "frontier.go"),
 		filepath.Join("evm", "archive", "wiring", "frontier_worker.go"),
 		filepath.Join("evm", "archive", "wiring", "operator_status.go"),

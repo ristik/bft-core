@@ -143,7 +143,7 @@ func retainedCommittedPreimage(src any, bodyID []byte) ([]byte, error) {
 // vrReservedPartitions are the partitions an AddPartition never installs (the fold's reserved list, design section 3.5.4): the root
 // control and leader partitions and the designated EVM partition.
 func vrReservedPartitions(evm types.PartitionID) []types.PartitionID {
-	return []types.PartitionID{rctypes.ControlPartition, rctypes.LeaderPartition, handoffstate.D4ControlPartition, evm}
+	return []types.PartitionID{rctypes.ControlPartition, rctypes.LeaderPartition, rctypes.EVMOrderPartition, handoffstate.D4ControlPartition, evm}
 }
 
 // vrProofSupport is the local build's proof verification support, the fence before installing an Accepted configuration (FD-27).

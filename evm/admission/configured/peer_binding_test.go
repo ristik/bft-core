@@ -54,7 +54,7 @@ func TestPeerEntryWithLinkedParentButForgedRawHashUsesRealBinding(t *testing.T) 
 	tb, err := types.Cbor.Marshal(bootTR)
 	require.NoError(t, err)
 	var companion engineapi.SealCompanion
-	require.NoError(t, json.Unmarshal([]byte(fmt.Sprintf(`{"rootInput":"0x%x","witnesses":["0x%x","0x%x"],"provenance":"build"}`, derived.Encoded, ub, tb)), &companion))
+	require.NoError(t, json.Unmarshal([]byte(fmt.Sprintf(`{"b1Update":"0x","records":"0x","rootInput":"0x%x","witnesses":["0x%x","0x%x"],"provenance":"build"}`, derived.Encoded, ub, tb)), &companion))
 	block, err := engineapi.EncodeBlockWithSealCompanion(payload, &companion)
 	require.NoError(t, err)
 	genesis := shardnode.BlockRef{Number: 0, Hash: origin.BlockHash().Bytes(), StateRoot: origin.StateRoot().Bytes()}

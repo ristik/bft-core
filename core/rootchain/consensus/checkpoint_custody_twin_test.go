@@ -418,6 +418,10 @@ func TestARecoveryStateIsHeldWhileItsCustodyJudgmentIsIncomplete(t *testing.T) {
 // rounds alone: the other holder's votes are then only in the certificates of the rounds the jump passes over, which the follower receives,
 // verified, only in its reconstruction of those rounds. Before the fix the jump judged none of them, the follower voted at the next proposal,
 // and from then on it judged nothing at or below its new mark: it signed on beside the other holder.
+//
+// The source of the reconstruction answers only once the head is installed and the chain goes on: the voting gate has to stay closed until the
+// passed-over rounds are judged. This cluster has no validator registry, a configuration a root node refuses for signer custody, so the gate is
+// held here by the replay gap alone; TestACustodyFollowerOnARegistryChainFaultsOnItsKeysPassedOverVotes is the same on a registry chain.
 func TestACustodyFollowerFaultsOnItsKeysVotesInTheRoundsAJumpPassesOver(t *testing.T) {
 	v := startVotingFollower(t)
 	rc := v.rc
@@ -427,14 +431,17 @@ func TestACustodyFollowerFaultsOnItsKeysVotesInTheRoundsAJumpPassesOver(t *testi
 	require.Equal(t, votesig.SchemeDomainBound, cfg.Scheme)
 	require.Eventually(t, func() bool {
 		m, err := rc.journal.Marks(2)
-		return err == nil && m.Voted > rc.state.HighestVotedRound
-	}, 30*time.Second, 20*time.Millisecond, "the follower votes")
+		if err != nil || m.Voted <= rc.state.HighestVotedRound {
+			return false
+		}
+		vote, _, err := rc.journal.SignedDecision(signerjournal.DecisionVote, 2, m.Voted)
+		return err == nil && vote != nil
+	}, replayWait, 20*time.Millisecond, "the follower votes")
 
 	// the other holder of the key: it votes for what an incumbent votes for, signed with the key (a copy outside custody, which this test
 	// still holds), in place of a second incumbent whose votes are dropped
 	model, silent := c.roots[0].node.PeerConf.ID, c.roots[2].node.PeerConf.ID
 	var forging atomic.Bool
-	var forged atomic.Int64
 	forge := func(vote *abdrc.VoteMsg) *abdrc.VoteMsg {
 		f := *vote
 		f.Author = id.String()
@@ -459,8 +466,7 @@ func TestACustodyFollowerFaultsOnItsKeysVotesInTheRoundsAJumpPassesOver(t *testi
 			case model:
 				if to != id {
 					if f := forge(vote); f != nil {
-						forged.Add(1)
-						go func() { _, _ = c.net.deliver(id, to, f) }()
+						_, _ = c.net.deliver(id, to, f)
 					}
 				}
 			}
@@ -470,22 +476,67 @@ func TestACustodyFollowerFaultsOnItsKeysVotesInTheRoundsAJumpPassesOver(t *testi
 
 	reference := c.roots[0]
 	rc.cut.Store(true)
+	// counted are the certificates a peer can export, of rounds above every statement of the cut-off follower
+	start := reference.cm.CurrentRound() + 1
 	forging.Store(true)
-	require.Eventually(t, func() bool { return forged.Load() >= 8 }, 60*time.Second, 20*time.Millisecond, "the other holder votes")
+	require.Eventually(t, func() bool {
+		head := reference.cm.blockStore().CommittedRound()
+		if head < start+7 {
+			return false
+		}
+		set, err := reference.cm.CheckpointObservations(2, start, 2, head)
+		if err != nil {
+			return false
+		}
+		n := 0
+		for _, o := range set.Inputs {
+			if o.RootRound > fresh.cm.CurrentRound() && o.QC != nil && namesSigner(o.QC, id.String()) {
+				n++
+			}
+		}
+		return n >= 8
+	}, 2*time.Minute, 50*time.Millisecond, "eight committed certificates carry the other holder's votes")
 	forging.Store(false)
-	twinEnd := reference.cm.blockStore().CommittedRound()
+	twinEnd := reference.cm.CurrentRound()
 	// the chain moves on without either holder of the key, far enough that nothing the follower is handed live carries the other's votes
-	require.Eventually(t, func() bool { return reference.cm.blockStore().CommittedRound() >= twinEnd+8 }, 60*time.Second, 20*time.Millisecond,
+	require.Eventually(t, func() bool {
+		head := reference.cm.blockStore().CommittedRound()
+		if head < twinEnd+8 {
+			return false
+		}
+		set, err := reference.cm.CheckpointObservations(2, twinEnd+1, 2, head)
+		if err != nil || len(set.Inputs) < 3 {
+			return false
+		}
+		for _, o := range set.Inputs {
+			if o.QC == nil || namesSigner(o.QC, id.String()) {
+				return false
+			}
+		}
+		m, err := rc.journal.Marks(2)
+		return err == nil && m.Voted == fresh.cm.CurrentRound()
+	}, 2*time.Minute, 50*time.Millisecond,
 		"three incumbents commit past the other holder's rounds")
-	time.Sleep(200 * time.Millisecond) // what the follower had queued before the cut is processed
 	before, err := rc.journal.Marks(2)
 	require.NoError(t, err)
 	require.NoError(t, rc.journal.Usable(), "nothing the cut-off follower saw carried the other holder's votes")
 	jumps := fresh.cm.CheckpointStatus().RecoveryJumps
 
+	// the head arrives first, and live traffic goes on while the reconstruction is outstanding
+	source := &blockingSource{suffixClusterSource: v.source.suffixClusterSource, release: make(chan struct{})}
+	defer source.letGo()
+	fresh.cm.SetSuffixSources(source)
 	rc.cut.Store(false)
-	require.Eventually(t, func() bool { return fresh.cm.CheckpointStatus().RecoveryJumps > jumps }, 60*time.Second, 20*time.Millisecond,
-		"the released follower is handed a peer's head")
+	require.Eventually(t, func() bool {
+		st := fresh.cm.CheckpointStatus()
+		return st.RecoveryJumps > jumps && st.Round > twinEnd && source.calls.Load() > 0 && !st.Backfill.Complete()
+	}, 60*time.Second, 20*time.Millisecond, "the released follower is handed a peer's head before the passed-over certificates")
+	require.NoError(t, rc.journal.Usable(), "the live head alone carries no evidence")
+	require.Eventually(t, func() bool {
+		status := fresh.cm.CheckpointVoting()
+		return status.Missing == PrereqDuties && strings.Contains(status.Detail, "unexecuted blocks")
+	}, 10*time.Second, 20*time.Millisecond, "the outstanding replay holds signing")
+	source.letGo()
 	require.Eventually(t, func() bool { return rc.journal.Usable() != nil }, 60*time.Second, 20*time.Millisecond,
 		"the follower faults on the other holder's votes in the passed-over rounds")
 	requireFaulted(t, rc.journal, "was not released from this journal")
@@ -494,6 +545,33 @@ func TestACustodyFollowerFaultsOnItsKeysVotesInTheRoundsAJumpPassesOver(t *testi
 	require.Equal(t, before.Voted, after.Voted, "the follower signed nothing after the jump")
 	_, conflicts := rc.log.snapshot()
 	require.Empty(t, conflicts, "no two statements of one slot were released under the identity")
+}
+
+// Without a validator registry nothing replays the rounds a jump passed over (no shard is observed, there is no source), so nothing can judge
+// another holder's votes in them. The gate has to stay closed for good: the root follows and signs nothing.
+func TestAnOpenReplayGapHoldsTheGateWithoutARegistry(t *testing.T) {
+	rc := startReturningCustody(t)
+	v := &votingFollower{rc: rc}
+	fresh := rc.fresh
+	require.NoError(t, rc.journal.SetGate(true, rc.generation))
+	v.jump(t)
+	control, _ := fresh.cm.blockStore().CommittedControl()
+	require.Empty(t, control.VR, "the chain has no registry")
+
+	heldOnTheGap := func() bool {
+		status := fresh.cm.CheckpointVoting()
+		return !status.Voting && !status.Readiness && status.Missing == PrereqDuties && strings.Contains(status.Detail, "unexecuted blocks")
+	}
+	require.Eventually(t, heldOnTheGap, 10*time.Second, 20*time.Millisecond, "the gap holds the gate")
+	before, err := rc.journal.Marks(2)
+	require.NoError(t, err)
+	at := fresh.cm.blockStore().CommittedRound()
+	require.Eventually(t, func() bool { return fresh.cm.blockStore().CommittedRound() >= at+10 }, 60*time.Second, 20*time.Millisecond,
+		"the root keeps following the chain")
+	require.Eventually(t, heldOnTheGap, 10*time.Second, 20*time.Millisecond, "the gap still holds the gate")
+	after, err := rc.journal.Marks(2)
+	require.NoError(t, err)
+	require.Equal(t, before.Voted, after.Voted, "nothing was signed over the gap")
 }
 
 // #1664 review, P1: a reconstruction whose custody judgment did not complete stages nothing: the passed-over range stays owed, and it is judged
@@ -508,10 +586,16 @@ func TestAReconstructionIsOwedWhileItsCustodyJudgmentIsIncomplete(t *testing.T) 
 		return st.Backfill != nil && !st.Backfill.Complete() && strings.Contains(st.BackfillAttempt, "signer custody judgment")
 	}, 2*backfillRetryMax+60*time.Second, 20*time.Millisecond, "the attempt fails on the incomplete judgment and the range stays owed")
 	// it stays owed across further attempts, not only the first
-	attempts := fresh.cm.CheckpointStatus().BackfillAttempt
-	time.Sleep(2 * backfillRetryMax)
-	st := fresh.cm.CheckpointStatus()
-	require.False(t, st.Backfill.Complete(), "the range stays owed while the judgment cannot complete (last attempt %q, first %q)", st.BackfillAttempt, attempts)
+	tries := func() int {
+		fresh.cm.backfillMu.Lock()
+		defer fresh.cm.backfillMu.Unlock()
+		return fresh.cm.backfillTries
+	}
+	first := max(1, tries())
+	require.Eventually(t, func() bool {
+		st := fresh.cm.CheckpointStatus()
+		return tries() > first && st.Backfill != nil && !st.Backfill.Complete() && strings.Contains(st.BackfillAttempt, "signer custody judgment")
+	}, 2*backfillRetryMax+60*time.Second, 20*time.Millisecond, "a further attempt leaves the same judgment outstanding")
 	require.NoError(t, v.rc.journal.Usable())
 	restore()
 	require.Eventually(t, func() bool {
@@ -668,7 +752,7 @@ func TestATimeoutCertificatesHighQCIsJudgedOnReceipt(t *testing.T) {
 			}
 		}
 		return false
-	}, 30*time.Second, 20*time.Millisecond, "the follower votes")
+	}, replayWait, 20*time.Millisecond, "the follower votes")
 	outer := f.qc(r, 0x5b, f.member(0), f.member(1), f.member(2)) // no statement of this key
 	nested := f.ownQC(r)
 	round := v.rc.fresh.cm.CurrentRound() + 200

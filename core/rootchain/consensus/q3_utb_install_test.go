@@ -29,7 +29,7 @@ type utbWorld struct {
 
 func newUTBWorld(t *testing.T) *utbWorld {
 	t.Helper()
-	return newUTBWorldOf(t, q3fixture.Options{UTB: true})
+	return newUTBWorldOf(t, q3fixture.Options{UTBFinal: true})
 }
 
 func newUTBWorldOf(t *testing.T, o q3fixture.Options) *utbWorld {
@@ -94,7 +94,7 @@ func TestInstallVerifiedEpochRefusesWithoutTheEntryStoreOrWithAnotherChain(t *te
 		require.ErrorIs(t, err, tbstore.ErrNotFound, "nothing was installed")
 	})
 	t.Run("a store of another chain", func(t *testing.T) {
-		other := q3fixture.New(t, q3fixture.Options{UTB: true})
+		other := q3fixture.New(t, q3fixture.Options{UTBFinal: true})
 		otherHistory, err := other.NewHistory(t).VerifyEnvelope(other.Envelope)
 		require.NoError(t, err)
 		chain, err := otherHistory.UTBUnsigned()
@@ -114,23 +114,21 @@ func TestInstallVerifiedEpochRefusesWithoutTheEntryStoreOrWithAnotherChain(t *te
 		r := w.replica(t)
 		r.manager.utbStore = w.store(t)
 		stripped := w.f.Proof
-		qc := *stripped.CommitQC
-		qc.UTB = nil
-		stripped.CommitQC = &qc
+		stripped.Endorsement = nil
 		_, err := r.manager.InstallVerifiedEpoch(w.entry, stripped, w.f.Snapshot, nil)
-		require.ErrorIs(t, err, handoff.ErrProof)
+		require.ErrorIs(t, err, handoff.ErrNotEndorsed)
 		require.EqualValues(t, 1, r.manager.utbStore.Tip().Epoch)
 	})
 	t.Run("a proof endorsing another entry", func(t *testing.T) {
 		r := w.replica(t)
 		r.manager.utbStore = w.store(t)
 		forged := w.f.Proof
-		qc := *w.f.Proof.CommitQC
+		qc := *w.f.Proof.Endorsement
 		cert := *qc.UTB
 		cert.Unsigned = append([]byte(nil), cert.Unsigned...)
 		cert.Unsigned[len(cert.Unsigned)-3] ^= 1
 		qc.UTB = &cert
-		forged.CommitQC = &qc
+		forged.Endorsement = &qc
 		_, err := r.manager.InstallVerifiedEpoch(w.entry, forged, w.f.Snapshot, nil)
 		require.Error(t, err, "the signatures no longer cover the entry")
 		require.EqualValues(t, 1, r.manager.utbStore.Tip().Epoch)

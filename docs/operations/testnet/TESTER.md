@@ -88,6 +88,8 @@ transaction, `eth_call` or `eth_estimateGas` may be up to 4.5 MiB, so a bridge r
 above 10 requests per second per client IP, and the gateway also has a 100 requests per second budget for everyone together, so a busy network can answer `429` below your own 10 per second. Wait a second and retry. A receipt with status 1 means the transaction is in a block. To check that the block is certified by the network, compare a
 block's hash on your endpoint with the operator's status page for the same height.
 
+Explorers and indexers: the protocol's own calls at the start of a block have no receipt, so events emitted during them (for example `OutputReserved` or `ModuleStalled` of the validator registry) are not in `eth_getLogs`, receipts or the logs bloom. Events of ordinary transactions are. See [registry events that no log shows](../validator-handbook.md#registry-events-that-no-log-shows) for what to read instead.
+
 ## 5. What to report
 
 Report to the operator's published reporting channel (the incident owner role answers it): the chain ID and block-zero hash you used, the UTC time, the transaction hash
@@ -120,5 +122,15 @@ A `progress` that stops rising, or `recordCursor` staying below `recordCount` fo
 
 
 ## 7. Integrate with the wallet or NB2
+
+To verify proofs on the next public testnet, use the State Transition SDK 4.0.0 API from the [upstream JavaScript, Rust or Java commits we test](../../../deploy/testnet/sdk-clients/pins.json).
+For JavaScript, npm publishes the same build as the prerelease `@unicitylabs/state-transition-sdk@4.0.0-rc.4152485`.
+SDK 3.0.1 can send requests and decode proofs, but it cannot verify them on this network because it counts signatures while the network weights votes by stake.
+It also cannot verify the signed history of root committee changes across epochs.
+
+The [reference wallet pinned by the package](../../../deploy/testnet/bridge/pins.json)
+verifies the vault, recovery and ERC20 factory against the certified genesis
+table. Keep the release SHA-256 for the transaction limits and the UTB pin for
+the chain. See the [operator checks](../validator-handbook.md#native-bridge).
 
 Use the [browser wallet](https://pos.staging.unicity.network/demo/) or the [pinned NB2 CLI setup](https://github.com/ristik/native-bridge-plugins/blob/main/docs/nb2-wallet-guide.md#connect-the-cli-to-the-public-testnet). Use the SHA-256 and UTB EntryID above to pin the [NB2 manifest](https://pos.staging.unicity.network/release/nb2-release.json) and trust history. The [aggregator endpoint](https://pos.staging.unicity.network/aggregator) and [UTB history endpoint](https://pos.staging.unicity.network/api/v1/trustbases) share the RPC origin.

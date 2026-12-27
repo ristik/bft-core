@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -33,6 +34,7 @@ type (
 		root         *node
 		roundToNode  map[uint64]*node
 		highQc       *abdrc.QuorumCert
+		unsynced     []*abdrc.BlockData // committed since the synced head, oldest first (noteUnsynced)
 		blocksDB     PersistentStore
 		cuts         cutRing                                     // control cuts of recent commits, for the shards' authenticated record feed
 		log          *slog.Logger                                // optional: set by the BlockStore that owns the tree
@@ -60,7 +62,9 @@ type persistenceUncertainError struct{ err error }
 
 func (e persistenceUncertainError) Error() string   { return e.err.Error() }
 func (e persistenceUncertainError) Unwrap() []error { return []error{e.err, ErrPersistenceUncertain} }
-func persistenceUncertain(err error) error          { return persistenceUncertainError{err: err} }
+
+// PersistenceUncertain marks the failure of a write that was started: whether it is on disk isn't known.
+func PersistenceUncertain(err error) error { return persistenceUncertainError{err: err} }
 
 func newNode(b *ExecutedBlock) *node {
 	return &node{data: b, child: make([]*node, 0, 2)}
@@ -185,6 +189,9 @@ func initBlock(block *ExecutedBlock, orchestration Orchestration) error {
 		if err = si.resetTrustBase(pdr, crypto.SHA256, committed); err != nil {
 			return fmt.Errorf("init shard trustbase (%s): %w", k, err)
 		}
+		if err = si.restoreEVMOrder(pdr, orchestration); err != nil {
+			return fmt.Errorf("init EVM leader order (%s): %w", k, err)
+		}
 	}
 	return validateQualityState(block.ShardState, block.BlockData, shardConfs, orchestration)
 }
@@ -308,8 +315,10 @@ func (bt *BlockTree) InsertQc(qc *abdrc.QuorumCert) error {
 	bt.m.Lock()
 	defer bt.m.Unlock()
 	b.Qc = qc
-	bt.highQc = qc
-	bt.statusHighQC.Store(qc)
+	if qc.GetRound() >= bt.highQc.GetRound() {
+		bt.highQc = qc
+		bt.statusHighQC.Store(qc)
+	}
 	return nil
 }
 
@@ -356,11 +365,12 @@ func (bt *BlockTree) Add(block *ExecutedBlock) error {
 		return fmt.Errorf("cannot add block for round %d, parent block %d not found", round, parentRound)
 	}
 	if err := bt.blocksDB.WriteBlock(block, false); err != nil {
-		return err
+		return PersistenceUncertain(err)
 	}
 
 	bt.m.Lock()
 	defer bt.m.Unlock()
+	block.witnesses = nil
 	n := newNode(block)
 	parent.addChild(n)
 	bt.roundToNode[round] = n
@@ -421,24 +431,6 @@ func (bt *BlockTree) Branch(round uint64) []*ExecutedBlock {
 	defer bt.m.Unlock()
 
 	return bt.findPathToRoot(round)
-}
-
-/*
-ChangeInProgress returns the input record of the pending change of shard key in the uncommitted blocks of the branch which ends
-with the block of the "round", or nil when none of them has one. The change sets are read under the tree lock: Commit merges the
-change sets of the committed path into the committing block's set in place, so a walk of Branch that reads them after the lock is
-released races with a commit (#1191).
-*/
-func (bt *BlockTree) ChangeInProgress(round uint64, key basetypes.PartitionShardID) *basetypes.InputRecord {
-	bt.m.RLock()
-	defer bt.m.RUnlock()
-
-	for _, b := range bt.findPathToRoot(round) {
-		if _, ok := b.ShardState.Changed[key]; ok {
-			return b.ShardState.States[key].IR
-		}
-	}
-	return nil
 }
 
 func (bt *BlockTree) allUncommittedNodes() []*ExecutedBlock {
@@ -529,6 +521,7 @@ type pendingTreeCommit struct {
 	block   *ExecutedBlock
 	old     *ExecutedBlock
 	prune   []uint64
+	path    []*ExecutedBlock // the blocks it commits, newest first
 	certs   []*certification.CertificationResponse
 	records []rootrecords.Record
 	obs     []ObservationInput
@@ -546,7 +539,11 @@ func (bt *BlockTree) commit(commitQc *abdrc.QuorumCert, quorumReadiness bool, lo
 	// Readers can use the previous committed state while persistence waits.
 	// Tree writers cannot change the path or its certificates until publish.
 	if err := bt.persistCommit(pending); err != nil {
-		return nil, persistenceUncertain(err)
+		return nil, PersistenceUncertain(err)
+	}
+	synced, err := bt.syncedRound()
+	if err != nil {
+		return nil, PersistenceUncertain(err)
 	}
 
 	bt.m.Lock()
@@ -559,11 +556,11 @@ func (bt *BlockTree) commit(commitQc *abdrc.QuorumCert, quorumReadiness bool, lo
 	// its shard entries live for existing holders.
 	block := pending.node.data
 	block.CommitQc = pending.block.CommitQc
-	block.ShardState.Changed = pending.block.ShardState.Changed
 	for key, shard := range block.ShardState.States {
 		shard.LastCR = pending.block.ShardState.States[key].LastCR
 	}
 	bt.root = pending.node
+	bt.noteUnsynced(pending.path, synced)
 	propagateLastCR(pending.node)
 	bt.publishCommitted()
 	return pending.certs, nil
@@ -594,30 +591,34 @@ func (bt *BlockTree) prepareCommit(commitQc *abdrc.QuorumCert, quorumReadiness b
 		}
 		block.ShardState.States[k] = &copy
 	}
-	block.ShardState.Changed = maps.Clone(block.ShardState.Changed)
 	path := bt.findPathToRoot(commitRound)
 	for _, cb := range path {
-		maps.Copy(block.ShardState.Changed, cb.ShardState.Changed)
 		if quorumReadiness {
 			ref, ok, err := freezeEvidenceRef(cb)
 			if err != nil {
-				return pending, persistenceUncertain(err)
+				return pending, PersistenceUncertain(err)
 			}
 			if ok {
 				pending.freezes = append(pending.freezes, ref)
 			}
 		}
 	}
-	if oldControl, newControl := pending.old.ShardState.Control, block.ShardState.Control; oldControl != nil && newControl != nil && oldControl.Phase == "committed" && newControl.Phase == "committed" && oldControl.Epoch == newControl.Epoch {
-		clear(block.ShardState.Changed)
-	}
 	prune, err := bt.findBlocksToPrune(commitRound)
 	if err != nil {
-		return pending, persistenceUncertain(fmt.Errorf("finding blocks to prune on round %d: %w", commitRound, err))
+		return pending, PersistenceUncertain(fmt.Errorf("finding blocks to prune on round %d: %w", commitRound, err))
 	}
-	certs, err := block.GenerateCertificates(commitQc, log)
+	certified, ok := bt.roundToNode[commitQc.GetRound()]
+	if !ok {
+		return pending, errors.Join(ErrCommitFailed, fmt.Errorf("the certified block of round %d not found", commitQc.GetRound()))
+	}
+	certs, err := certifyCommit(pending.old, path, &block, certified.data, commitQc, log)
 	if err != nil {
-		return pending, persistenceUncertain(fmt.Errorf("generating certificates for round %d: %w", block.GetRound(), err))
+		return pending, PersistenceUncertain(fmt.Errorf("generating certificates for round %d: %w", block.GetRound(), err))
+	}
+	for _, cr := range certs {
+		if shard := block.ShardState.States[basetypes.PartitionShardID{PartitionID: cr.Partition, ShardID: cr.Shard.Key()}]; shard != nil {
+			shard.LastCR = cr
+		}
 	}
 	block.CommitQc = commitQc
 	if len(path) != 0 {
@@ -627,13 +628,85 @@ func (bt *BlockTree) prepareCommit(commitQc *abdrc.QuorumCert, quorumReadiness b
 	if bt.observed != nil {
 		observed = bt.observed.Load()
 	}
-	var certified *ExecutedBlock
-	if n, ok := bt.roundToNode[commitQc.GetRound()]; ok {
-		certified = n.data
-	}
-	pending.block, pending.prune, pending.certs = &block, prune, certs
-	pending.records, pending.obs = committedRecords(path), observationsOf(path, observed, certified)
+	pending.block, pending.prune, pending.path, pending.certs = &block, prune, path, certs
+	pending.records, pending.obs = committedRecords(path), observationsOf(path, observed, certified.data)
 	return pending, nil
+}
+
+// checkLowerCommit reports why a certificate below the highest one cannot commit its parent, before anything is changed. The caller has
+// compared the certificate with its own block; the seal must name exactly the parent of that block. The commit must not remove the block of
+// the highest certificate, or of the lock, if that is above the certificate: they contradict each other then, which takes more faulty weight
+// than the protocol tolerates. A block this root does not hold is no obstacle.
+func (bt *BlockTree) checkLowerCommit(qc *abdrc.QuorumCert, lock uint64) error {
+	bt.m.Lock()
+	defer bt.m.Unlock()
+	round, seal := qc.GetCommitRound(), qc.LedgerCommitInfo
+	n := bt.roundToNode[round]
+	if n == nil || qc.GetParentRound() != round || qc.GetRound() != round+1 || seal.Epoch != n.data.BlockData.Epoch ||
+		seal.Timestamp != n.data.BlockData.Timestamp || !bytes.Equal(seal.Hash, n.data.RootHash) {
+		return fmt.Errorf("the seal of round %d is not of the parent", round)
+	}
+	prune, err := bt.findBlocksToPrune(round)
+	for _, higher := range []uint64{bt.highQc.GetRound(), lock} {
+		if higher > qc.GetRound() && slices.Contains(prune, higher) {
+			return fmt.Errorf("the commit would remove the block of the higher certificate of round %d", higher)
+		}
+	}
+	return err
+}
+
+// certifyCommit is the certificates a commit of block makes due. path lists the blocks it commits, newest first; certified is block's child,
+// whose certificate commitQc is.
+//
+// A block's commit certifies exactly the shards that are pending in the child (ShardStates.pendingIn): their reference becomes the block's
+// seal in the next block, so every shard is given the seal its next request is judged against. The certificates the path itself carries can
+// show commits this root has not made: one it skipped because it already held a higher certificate of another branch. Those come first, with
+// the seal the chain has for them. A shard certified more than once in one commit gets its newest certificate only.
+//
+// The closing blocks of an epoch repeat the final block's entries: once a block with the committed handoff has been certified, nothing is
+// issued again.
+func certifyCommit(old *ExecutedBlock, path []*ExecutedBlock, block, certified *ExecutedBlock, commitQc *abdrc.QuorumCert, log *slog.Logger) ([]*certification.CertificationResponse, error) {
+	last := old.ShardState.Control
+	due := map[basetypes.PartitionShardID]*certification.CertificationResponse{}
+	certify := func(b, child *ExecutedBlock, qc *abdrc.QuorumCert) error {
+		c := b.ShardState.Control
+		if last != nil && c != nil && last.Phase == "committed" && c.Phase == "committed" && last.Epoch == c.Epoch {
+			return nil
+		}
+		last = c
+		crs, err := b.certificates(qc, b.ShardState.pendingIn(child.BlockData.Qc), log)
+		if err != nil {
+			return err
+		}
+		for _, cr := range crs {
+			due[basetypes.PartitionShardID{PartitionID: cr.Partition, ShardID: cr.Shard.Key()}] = cr
+		}
+		return nil
+	}
+	byRound := make(map[uint64]*ExecutedBlock, len(path))
+	for _, b := range path {
+		byRound[b.GetRound()] = b
+	}
+	carriers := slices.Clone(path)
+	slices.Reverse(carriers)
+	for _, carrier := range append(carriers, certified) {
+		qc := carrier.BlockData.Qc
+		b, child := byRound[qc.GetCommitRound()], byRound[qc.GetRound()]
+		if b == nil || child == nil {
+			continue // it commits nothing, or a block that was committed before
+		}
+		if err := certify(b, child, qc); err != nil {
+			return nil, err
+		}
+	}
+	if err := certify(block, certified, commitQc); err != nil {
+		return nil, err
+	}
+	certs := slices.Collect(maps.Values(due))
+	slices.SortFunc(certs, func(a, b *certification.CertificationResponse) int {
+		return cmp.Or(cmp.Compare(a.Partition, b.Partition), strings.Compare(a.Shard.Key(), b.Shard.Key()))
+	})
+	return certs, nil
 }
 
 // persistCommit stores the committed block with its records and cut. A store that can commit atomically does; one that cannot gets the
@@ -713,9 +786,8 @@ func (bt *BlockTree) persistCommitWithSeparateCheckpoint(block *ExecutedBlock, r
 
 // propagateLastCR carries the committed root's latest certification responses (the UC and technical record as one pair) into the
 // matching shard entry of every surviving descendant. nextBlock copies a ShardInfo together with its then-current LastCR, so a
-// descendant executed before a commit would otherwise keep the pair of the previous commit, including across repeat UCs that change
-// neither the IR round nor the state: an execution parent must carry the current committed certificate metadata of its ancestry,
-// independently of its executing TR. Only LastCR is replaced, by reference to the (immutable) response; LastCR is not an input to the
+// descendant executed before a commit would otherwise keep the pair of the previous commit and, once committed itself, send it to the
+// shard again. No decision about a block reads it (ShardInfo.Reference). Only LastCR is replaced, by reference to the (immutable) response; LastCR is not an input to the
 // unicity tree, so no state root or block identity of a descendant changes. A shard the root does not have gets nothing fabricated;
 // abandoned siblings and archived checkpoints are not descendants and are not touched.
 func propagateLastCR(root *node) {
@@ -748,6 +820,89 @@ func (bt *BlockTree) recoveryState() (*rcnet.StateMsg, error) {
 	bt.m.RLock()
 	defer bt.m.RUnlock()
 	return bt.stateLocked()
+}
+
+// recoverySiblingRoom is what the uncertified blocks nobody asked for may take of a recovery answer.
+const recoverySiblingRoom = 2 << 20
+
+// recoveryAnswer is recoveryState without the oldest blocks nobody needs. While rounds end in timeouts the tree gets one more block per round,
+// each with the shards' requests again, and a full state would soon be over every limit. The answer always holds every certified block and the
+// block of round, for which the root that asks has a certificate, perhaps the only one. If this root has no such uncertified block, the newest
+// block takes its place. The other blocks follow, the newest first, as long as they fit into recoverySiblingRoom. Each comes with its ancestors.
+func (bt *BlockTree) recoveryAnswer(round uint64) (*rcnet.StateMsg, error) {
+	bt.m.RLock()
+	defer bt.m.RUnlock()
+	state, err := bt.stateLocked()
+	if err != nil {
+		return nil, err
+	}
+	keep := make(map[uint64]struct{}, len(state.Pending))
+	// add keeps the block of a round with its ancestors, unless they need more than room
+	add := func(round uint64, room int) (size int, ok bool) {
+		var added []uint64
+		for _, b := range bt.findPathToRoot(round) {
+			if _, found := keep[b.GetRound()]; !found {
+				added = append(added, b.GetRound())
+				size += approximateSize(b.BlockData)
+			}
+		}
+		if size > room {
+			return 0, false
+		}
+		for _, r := range added {
+			keep[r] = struct{}{}
+		}
+		return size, true
+	}
+	var open []uint64
+	for _, b := range bt.allUncommittedNodes() {
+		if b.Qc != nil {
+			add(b.GetRound(), math.MaxInt)
+		} else {
+			open = append(open, b.GetRound())
+		}
+	}
+	if len(open) > 0 {
+		if !slices.Contains(open, round) {
+			round = slices.Max(open)
+		}
+		add(round, math.MaxInt)
+	}
+	slices.Sort(open)
+	room := recoverySiblingRoom
+	for _, r := range slices.Backward(open) {
+		size, ok := add(r, room)
+		if !ok {
+			break
+		}
+		room -= size
+	}
+	state.Pending = slices.DeleteFunc(state.Pending, func(b *abdrc.BlockData) bool {
+		_, found := keep[b.GetRound()]
+		return !found
+	})
+	return state, nil
+}
+
+// approximateSize is about the encoded size of a block, without encoding it.
+func approximateSize(b *abdrc.BlockData) int {
+	const fixed, perSignature, perRequest, perControl = 2 << 10, 300, 1 << 10, 14 << 10
+	size := fixed
+	if b.Qc != nil {
+		size += perSignature * len(b.Qc.Signatures)
+	}
+	if b.Payload == nil {
+		return size
+	}
+	for _, shard := range b.Payload.Requests {
+		for _, r := range shard.Requests {
+			size += perRequest + len(r.ZkProof)
+		}
+	}
+	for _, r := range b.Payload.HandoffRecords {
+		size += len(r)
+	}
+	return size + perControl*len(b.Payload.PosControls)
 }
 
 // publishCommitted is called before the tree becomes visible or while holding bt.m, after persistence.
@@ -1008,7 +1163,10 @@ func toRecoveryShardInfo(block *ExecutedBlock) ([]rcnet.ShardInfo, error) {
 		si[idx].Fees = maps.Clone(v.Fees)
 		si[idx].IR = v.IR
 		si[idx].IRTR = v.TR
+		si[idx].AssignmentStart = v.AssignmentStart
 		si[idx].ShardConfHash = v.ShardConfHash
+		reference := v.Reference
+		si[idx].Reference = &reference
 		if v.LastCR != nil {
 			si[idx].UC = &v.LastCR.UC
 			si[idx].TR = &v.LastCR.Technical

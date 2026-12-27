@@ -44,7 +44,7 @@ func proofAuthority(t *testing.T, f *q3fixture.Fixture, v int, opts ...Option) *
 	conf := f.ShardConf
 	enroll := Enrollment{AuthorityID: "a", NodeID: conf.Validators[v].NodeID, NetworkID: conf.NetworkID, PartitionID: conf.PartitionID, ShardID: conf.ShardID,
 		ShardEpoch: conf.Epoch, RootEpoch: PinRootEpoch(1), Profile: ProfileLegacyBCRv1}
-	a, err := New(enroll, currentTrust{base: f.Old}, append([]Option{WithLineage(f.Old, f.UTB)}, opts...)...)
+	a, err := New(enroll, currentTrust{base: f.Old}, append([]Option{WithPinnedLineage(f.Old, f.Protocol())}, opts...)...)
 	require.NoError(t, err)
 	giveKey(t, a, f.GenesisEVM[v].Signer)
 	require.NoError(t, a.CompleteEnrollment(conf))
@@ -307,14 +307,14 @@ func TestALaggingLineageCatchesUpAndAuthenticatesTheProvisionedTip(t *testing.T)
 // committee and from then on holds the lineage's epoch-3 trust, and the next handoff advances it to epoch 4. A provisioned trust of
 // the same epoch whose committee is not the lineage's is still refused.
 func TestAJoinedMemberAuthenticatesItsProvisionedCommitteeAndAdvances(t *testing.T) {
-	f1 := q3fixture.New(t, q3fixture.Options{UTB: true})
-	f2 := q3fixture.New(t, q3fixture.Options{UTB: true, After: f1})
-	f3 := q3fixture.New(t, q3fixture.Options{UTB: true, After: f2})
+	f1 := q3fixture.New(t, q3fixture.Options{UTBFinal: true})
+	f2 := q3fixture.New(t, q3fixture.Options{UTBFinal: true, After: f1})
+	f3 := q3fixture.New(t, q3fixture.Options{UTBFinal: true, After: f2})
 	lineage3 := f2.History.Tip().Projection()
 	require.EqualValues(t, 3, lineage3.Epoch)
 	prepared := func(edit func(tb *types.RootTrustBaseV1)) *types.RootTrustBaseV1 {
 		tb := f2.History.Tip().Projection()
-		tb.EpochStart = 400000 // the drive's prepare-time boundary (handoff_drive.epoch_start), not the committed activation round
+		tb.EpochStart = 400000 // the prepare-time boundary, not the committed activation round
 		require.NotEqual(t, lineage3.EpochStart, tb.EpochStart)
 		if edit != nil {
 			edit(tb)
@@ -372,7 +372,7 @@ func TestAJoinedMemberAuthenticatesItsProvisionedCommitteeAndAdvances(t *testing
 		require.EqualValues(t, 3, a.Status().RootEpoch)
 	})
 
-	other := q3fixture.New(t, q3fixture.Options{UTB: true, After: f1, Weights: []uint64{5, 2, 1, 1}}).History.Tip().Projection()
+	other := q3fixture.New(t, q3fixture.Options{UTBFinal: true, After: f1, Weights: []uint64{5, 2, 1, 1}}).History.Tip().Projection()
 	require.EqualValues(t, 3, other.Epoch)
 	different := map[string]*types.RootTrustBaseV1{
 		"another epoch-3 committee": other,
@@ -573,7 +573,7 @@ func TestARetiredAuthorityAttestsNoPossession(t *testing.T) {
 // bft-core#1091: on a UTB chain the authority advances when its lineage is pinned as a UTB genesis, and refuses the activation (changing
 // nothing) when it is not.
 func TestAUTBChainAdvancesOnlyAUTBPinnedAuthority(t *testing.T) {
-	f := q3fixture.New(t, q3fixture.Options{UTB: true})
+	f := q3fixture.New(t, q3fixture.Options{UTBFinal: true})
 	require.True(t, f.UTB)
 	a := proofAuthority(t, f, 0) // pinned WithLineage(f.Old, f.UTB)
 	res, err := a.AdvanceWithProof(context.Background(), bundleOf(t, f))

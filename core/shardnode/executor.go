@@ -54,6 +54,10 @@ var ErrCertifiedChainForksAnchor = errors.New("shardnode: certified chain does n
 // journaled for this authorization. The round must abstain without stopping.
 var ErrLeaderProposalConflict = errors.New("shardnode: leader proposal already retained")
 
+// ErrBlockTooLarge means the leader's own block has a larger body than the journal retains. Nothing was retained, published or signed.
+// The round abstains without stopping, and the leader builds its next block without pool transactions.
+var ErrBlockTooLarge = errors.New("shardnode: block body too large to retain")
+
 // BlockRef identifies one committed block without carrying its contents.
 type BlockRef struct {
 	Number    uint64
@@ -117,11 +121,18 @@ type RoundParams struct {
 	// reconstructing the record is not possible from it. Like the certificate,
 	// it is a pinned input a consumer must authenticate, never a value to trust.
 	AuthorizingTechnicalRecord *certification.TechnicalRecord
+
+	// WithoutTransactions asks the executor for a block without pool transactions. It is a local build option of the leader (see
+	// ErrBlockTooLarge) and not part of what a follower checks.
+	WithoutTransactions bool
 }
 
 // BuildID identifies an in-progress block construction, valid only between
 // Build and Seal on the same Executor instance.
 type BuildID string
+
+// MaxBlockBytes is the largest Block.Raw a validator retains. Every other size limit on the way of a block is derived from it.
+const MaxBlockBytes = 8 << 20
 
 // Block is what one round produces. Raw is the Executor's own wire encoding
 // used for dissemination (leader to followers); the framework never parses
@@ -144,6 +155,12 @@ type Block struct {
 
 	BlockSize uint64 // canonical size of the block's own encoding — e.g. len(Raw) if Raw is already that canonical form
 	StateSize uint64 // canonical size of the resulting state, or 0 if the Executor does not track one
+}
+
+// BlockSizer is an Executor that computes the BlockSize and the StateSize of a block from its Raw, exactly as Seal sets them. A follower
+// signs these instead of the ones the leader sent.
+type BlockSizer interface {
+	BlockSizes(Block) (block, state uint64, err error)
 }
 
 // Status mirrors the four outcomes the Ethereum Engine API defines for a

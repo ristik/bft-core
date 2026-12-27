@@ -272,6 +272,9 @@ func (x *ConsensusManager) buildFrontierSample(req FrontierRequest) (*FrontierSa
 	if view.LastCR.Partition != req.PartitionID || !view.LastCR.Shard.Equal(req.ShardID) || view.LastCR.Technical.Epoch != pdr.Epoch {
 		return nil, fmt.Errorf("%w: LastCR context mismatch", ErrFrontierUnavailable)
 	}
+	if x.WithholdLateCertificate(context.Background(), view.LastCR) {
+		return nil, fmt.Errorf("%w: LastCR is sealed past its root epoch", ErrFrontierUnavailable)
+	}
 	// Shard epochs are authenticated values: the configuration is the one committed history derives for the
 	// committed root round (checked above against the technical record's epoch), and the certified input
 	// record's epoch never exceeds the authorized one. The root epoch must be the sampled trust base's.

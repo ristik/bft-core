@@ -5,13 +5,14 @@ import (
 	"crypto"
 	"errors"
 	"fmt"
-	"iter"
 	"maps"
 	"slices"
 	"time"
 
+	"github.com/unicitynetwork/bft-core/core/continuity/evmorder"
 	"github.com/unicitynetwork/bft-core/core/continuity/quality"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
@@ -91,7 +92,11 @@ func (ss ShardStates) nextBlockSwitching(shardConfs map[types.PartitionShardID]*
 			}
 		} else {
 			// must be new shard activated in this round
-			if nextBlock.States[k], err = NewShardInfo(pdr, hashAlg); err != nil {
+			ids, err := evmOrderIdentities(pdr, history)
+			if err != nil {
+				return nextBlock, nil, err
+			}
+			if nextBlock.States[k], err = NewShardInfo(pdr, hashAlg, ids); err != nil {
 				return nextBlock, nil, fmt.Errorf("creating ShardInfo for %s: %w", k, err)
 			}
 			nextBlock.Changed[k] = struct{}{}
@@ -126,15 +131,32 @@ func (ss ShardStates) unicityTree(algo crypto.Hash) (*types.UnicityTree, map[typ
 		}
 		utData = append(utData, &types.UnicityTreeData{Partition: handoffstate.D4ControlPartition, ShardTreeRoot: ss.Control.Digest()})
 	}
-	if ss.Leader != nil {
-		if _, exists := schemes[rctypes.LeaderPartition]; exists {
-			return nil, nil, nil, errors.New("leader partition is also configured as a shard")
+	if _, exists := schemes[rctypes.LeaderPartition]; exists {
+		return nil, nil, nil, errors.New("leader partition is also configured as a shard")
+	}
+	reserved, err := rctypes.ReservedLeaf(ss.Leader, ss.referenceEntries())
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if reserved != nil {
+		utData = append(utData, reserved)
+	}
+	if _, exists := schemes[rctypes.EVMOrderPartition]; exists {
+		return nil, nil, nil, ErrNetworkProfile
+	}
+	var starts []evmorder.Start
+	for _, si := range ss.States {
+		if si.AssignmentStart != 0 {
+			if si.AssignmentStart > si.TR.Round {
+				return nil, nil, nil, evmorder.ErrOrder
+			}
+			starts = append(starts, evmorder.Start{Partition: si.PartitionID, Shard: si.ShardID, Epoch: si.TR.Epoch, Round: si.AssignmentStart})
 		}
-		digest, err := ss.Leader.Digest()
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		utData = append(utData, &types.UnicityTreeData{Partition: rctypes.LeaderPartition, ShardTreeRoot: digest})
+	}
+	if digest, err := evmorder.Commitment(starts); err != nil {
+		return nil, nil, nil, err
+	} else if digest != nil {
+		utData = append(utData, &types.UnicityTreeData{Partition: rctypes.EVMOrderPartition, ShardTreeRoot: digest})
 	}
 	shardTrees := make(map[types.PartitionID]types.ShardTree)
 	inputs := make(map[types.PartitionID][]types.ShardTreeInput, len(schemes))
@@ -178,24 +200,37 @@ func (ss ShardStates) unicityTree(algo crypto.Hash) (*types.UnicityTree, map[typ
 	return ut, shardTrees, inputs, nil
 }
 
+// referenceEntries are the references of all shards, as the reserved leaf binds them.
+func (ss ShardStates) referenceEntries() []rctypes.ShardReferenceEntry {
+	entries := make([]rctypes.ShardReferenceEntry, 0, len(ss.States))
+	for _, si := range ss.States {
+		entries = append(entries, rctypes.ShardReferenceEntry{Partition: si.PartitionID, Shard: si.ShardID, Reference: si.Reference})
+	}
+	return entries
+}
+
 /*
 certificationResponsesWithViews builds the unicity tree and certification responses based on the shard states.
-CertificationResponse will be generated only for shards marked as "changed".
+CertificationResponse will be generated only for the given shards.
 The UnicityCertificates in the response are not complete, they miss the UnicitySeal.
 
 The responses also carry the encoded partition view (see partitionViews). Failure to produce a view
 is not an error of the certification, the failures are returned (by partition) for reporting and the
 responses of that partition are left without the view.
 */
-func (ss ShardStates) certificationResponsesWithViews(algo crypto.Hash) ([]*certification.CertificationResponse, []byte, map[types.PartitionID]error, error) {
+func (ss ShardStates) certificationResponsesWithViews(algo crypto.Hash, shards ShardSet) ([]*certification.CertificationResponse, []byte, map[types.PartitionID]error, error) {
 	ut, shardTrees, inputs, err := ss.unicityTree(algo)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("creating unicity tree: %w", err)
 	}
-	views, viewErrs := ss.partitionViews(inputs)
+	views, viewErrs := ss.partitionViews(inputs, shards)
 
-	crs := make([]*certification.CertificationResponse, 0, len(ss.Changed))
-	for psID, si := range ss.changedShards() {
+	crs := make([]*certification.CertificationResponse, 0, len(shards))
+	for psID := range shards {
+		si, ok := ss.States[psID]
+		if !ok {
+			return nil, nil, nil, fmt.Errorf("no state of shard %s to certify", psID)
+		}
 		stCert, err := shardTrees[psID.PartitionID].Certificate(si.ShardID)
 		if err != nil {
 			return nil, nil, nil, fmt.Errorf("creating shard tree certificate: %w", err)
@@ -243,17 +278,17 @@ func (ss ShardStates) certificationResponsesWithViews(algo crypto.Hash) ([]*cert
 
 /*
 partitionViews encodes the partition view (the complete vector of the shard tree leaves) of
-each partition which has changed shards, ie which produces certification responses. The views
+each partition of the given shards, ie which produces certification responses. The views
 are built from the very inputs the shard trees were created from. The result is deep copied,
 encoded once per partition and immutable, so it is safe to share between the responses and
 retain in memory. Partitions for which the view can't be produced (ie topology or record
 shape outside of the consolidation limits) are reported in the error map and are missing
 from the result.
 */
-func (ss ShardStates) partitionViews(inputs map[types.PartitionID][]types.ShardTreeInput) (map[types.PartitionID][]byte, map[types.PartitionID]error) {
+func (ss ShardStates) partitionViews(inputs map[types.PartitionID][]types.ShardTreeInput, shards ShardSet) (map[types.PartitionID][]byte, map[types.PartitionID]error) {
 	var views map[types.PartitionID][]byte
 	var errs map[types.PartitionID]error
-	for psID := range ss.Changed {
+	for psID := range shards {
 		if _, done := views[psID.PartitionID]; done {
 			continue
 		}
@@ -349,17 +384,16 @@ func (ss *ShardStates) shardingSchemes() (map[types.PartitionID]types.ShardingSc
 	return schemes, nil
 }
 
-/*
-changedShards is iterator over shards which had ChangeRequest on the round.
-*/
-func (ss ShardStates) changedShards() iter.Seq2[types.PartitionShardID, *ShardInfo] {
-	return func(yield func(types.PartitionShardID, *ShardInfo) bool) {
-		for k := range ss.Changed {
-			if !yield(k, ss.States[k]) {
-				return
-			}
+// pendingIn is the set of shards that are pending in a child of the block carrying qc, the certificate for the block. It is also the set the
+// block's commit by that child's certificate certifies: exactly these get its seal as their reference in the next block.
+func (ss ShardStates) pendingIn(qc *rctypes.QuorumCert) ShardSet {
+	pending := ShardSet{}
+	for key, si := range ss.States {
+		if si.Reference.Next(qc).Inherited {
+			pending[key] = struct{}{}
 		}
 	}
+	return pending
 }
 
 /*
@@ -471,7 +505,7 @@ func (ss *ShardStates) UnmarshalCBOR(data []byte) error {
 	return nil
 }
 
-func NewShardInfo(shardConf *types.PartitionDescriptionRecord, hashAlg crypto.Hash) (*ShardInfo, error) {
+func NewShardInfo(shardConf *types.PartitionDescriptionRecord, hashAlg crypto.Hash, identities ...[]assignment.Identity) (*ShardInfo, error) {
 	shardConfHash, err := shardConf.Hash(hashAlg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to calculate shard conf hash: %w", err)
@@ -502,6 +536,18 @@ func NewShardInfo(shardConf *types.PartitionDescriptionRecord, hashAlg crypto.Ha
 		return nil, fmt.Errorf("failed to create technical record for shard %d-%s: %w", si.PartitionID, si.ShardID, err)
 	}
 
+	var ids []assignment.Identity
+	if len(identities) == 1 {
+		ids = identities[0]
+	} else if _, embedded := shardConf.PartitionParams[EVMStakingIDsParam]; embedded {
+		ids, err = evmOrderIdentities(shardConf, nil)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err = si.bindEVMOrder(shardConf, ids, true); err != nil {
+		return nil, err
+	}
 	return si, nil
 }
 
@@ -511,11 +557,14 @@ func newShardTechnicalRecord(shardConf *types.PartitionDescriptionRecord, valida
 	}
 
 	tr := certification.TechnicalRecord{
-		Round:  1,
-		Epoch:  shardConf.Epoch,
-		Leader: validators[0],
+		Round: 1,
+		Epoch: shardConf.Epoch,
 		// precalculated hash of CBOR(certification.StatisticalRecord{})
 		StatHash: []uint8{0x24, 0xee, 0x26, 0xf4, 0xaa, 0x45, 0x48, 0x5f, 0x53, 0xaa, 0xb4, 0x77, 0x57, 0xd0, 0xb9, 0x71, 0x99, 0xa3, 0xd9, 0x5f, 0x50, 0xcb, 0x97, 0x9c, 0x38, 0x3b, 0x7e, 0x50, 0x24, 0xf9, 0x21, 0xff},
+	}
+
+	if !usesEVMOrder(shardConf) {
+		tr.Leader = validators[0]
 	}
 
 	fees := map[string]uint64{}
@@ -556,20 +605,26 @@ type ShardInfo struct {
 
 	Fees map[string]uint64 // per validator summary fees of the current epoch
 
-	// LastCR is the last response sent to the shard. Invariant: an execution parent carries the current committed certificate metadata of its
-	// ancestry (BlockTree.Commit and NewBlockTree propagate the committed root's pair into every surviving descendant), independently of its
-	// executing TR.
+	// LastCR is the last response sent to the shard, kept to send it again (a handshake, a refused request) and as evidence. BlockTree.Commit and
+	// NewBlockTree propagate the committed root's response into every surviving descendant. It depends on when this root committed, so no decision
+	// about a block reads it: those use Reference.
 	LastCR *certification.CertificationResponse
 
 	// latest change request data for creating next certificate
 	IR *types.InputRecord
 	TR certification.TechnicalRecord
 
+	// Reference is the seal the shard's timeouts and requests are judged against, derived from the chain and bound by the state root.
+	// LastCR is only what is delivered to the shard: no decision about a block reads it.
+	Reference rctypes.ShardReference
+
 	// PartitionParams contains proof configuration from PartitionDescriptionRecord.
 	// Used for per-partition ZK proof verification settings.
-	// NOTE: This field MUST remain at the end of the exported fields for backward
-	// compatibility with CBOR deserialization of older data.
 	PartitionParams map[string]string
+
+	// AssignmentStart is the first authorized shard round in the EVM assignment. Zero for other partitions.
+	AssignmentStart uint64
+	evmOrder        *evmorder.Order
 
 	nodeIDs   []string // sorted list of partition node IDs
 	trustBase map[string]abcrypto.Verifier
@@ -578,27 +633,8 @@ type ShardInfo struct {
 	requestCtx *quorumweight.RequestContext
 }
 
-// shardInfoV1 is used for CBOR serialization/deserialization with toarray format.
-// This is the format without PartitionParams (pre-v2 format).
-type shardInfoV1 struct {
-	_             struct{} `cbor:",toarray"`
-	PartitionID   types.PartitionID
-	ShardID       types.ShardID
-	T2Timeout     time.Duration
-	ShardConfHash []byte
-	RootHash      []byte
-	PrevEpochStat types.RawCBOR
-	Stat          certification.StatisticalRecord
-	PrevEpochFees types.RawCBOR
-	Fees          map[string]uint64
-	LastCR        *certification.CertificationResponse
-	IR            *types.InputRecord
-	TR            certification.TechnicalRecord
-}
-
-// shardInfoV2 is used for CBOR serialization/deserialization with toarray format.
-// This is the format with PartitionParams (v2 format).
-type shardInfoV2 struct {
+// shardInfoRecord is the stored form of a ShardInfo. An entry of an earlier format has fewer fields (no Reference) and is refused.
+type shardInfoRecord struct {
 	_               struct{} `cbor:",toarray"`
 	PartitionID     types.PartitionID
 	ShardID         types.ShardID
@@ -613,12 +649,12 @@ type shardInfoV2 struct {
 	IR              *types.InputRecord
 	TR              certification.TechnicalRecord
 	PartitionParams map[string]string
+	Reference       rctypes.ShardReference
 }
 
 // MarshalCBOR implements cbor.Marshaler for ShardInfo.
-// Always uses the v2 format (with PartitionParams).
 func (si ShardInfo) MarshalCBOR() ([]byte, error) {
-	v2 := shardInfoV2{
+	rec := shardInfoRecord{
 		PartitionID:     si.PartitionID,
 		ShardID:         si.ShardID,
 		T2Timeout:       si.T2Timeout,
@@ -632,30 +668,54 @@ func (si ShardInfo) MarshalCBOR() ([]byte, error) {
 		IR:              si.IR,
 		TR:              si.TR,
 		PartitionParams: si.PartitionParams,
+		Reference:       si.Reference,
+	}
+	if si.AssignmentStart != 0 {
+		var pair []byte
+		if si.LastCR != nil {
+			pair = si.LastCR.QualityPair
+		}
+		if si.AssignmentStart > si.TR.Round || (si.Stat.Summary == nil && pair != nil) {
+			return nil, ErrNetworkProfile
+		}
+		return types.Cbor.Marshal([]any{uint64(4), rec, pair, si.AssignmentStart})
 	}
 	if si.Stat.Summary != nil {
 		var pair []byte
 		if si.LastCR != nil {
 			pair = si.LastCR.QualityPair
 		}
-		return types.Cbor.Marshal([]any{uint64(3), v2, pair})
+		return types.Cbor.Marshal([]any{uint64(3), rec, pair})
 	}
-	return types.Cbor.Marshal(v2)
+	return types.Cbor.Marshal(rec)
 }
 
 // UnmarshalCBOR implements cbor.Unmarshaler for ShardInfo.
-// Supports both v1 (without PartitionParams) and v2 (with PartitionParams) formats.
 func (si *ShardInfo) UnmarshalCBOR(data []byte) error {
-	// Try v2 format first (with PartitionParams)
-	var v2 shardInfoV2
+	var rec shardInfoRecord
 	var governed bool
 	var pair []byte
-	var decodeErr error
-	if len(data) != 0 && data[0] == 0x83 {
+	var start uint64
+	if len(data) != 0 && data[0] == 0x84 {
 		var envelope struct {
 			_       struct{} `cbor:",toarray"`
 			Version uint64
-			State   shardInfoV2
+			State   shardInfoRecord
+			Pair    []byte
+			Start   uint64
+		}
+		if err := types.Cbor.Unmarshal(data, &envelope); err != nil {
+			return err
+		}
+		if envelope.Version != 4 || envelope.Start == 0 || (envelope.State.Stat.Summary == nil && envelope.Pair != nil) {
+			return ErrNetworkProfile
+		}
+		rec, pair, governed, start = envelope.State, envelope.Pair, envelope.State.Stat.Summary != nil, envelope.Start
+	} else if len(data) != 0 && data[0] == 0x83 {
+		var envelope struct {
+			_       struct{} `cbor:",toarray"`
+			Version uint64
+			State   shardInfoRecord
 			Pair    []byte
 		}
 		if err := types.Cbor.Unmarshal(data, &envelope); err != nil {
@@ -664,54 +724,33 @@ func (si *ShardInfo) UnmarshalCBOR(data []byte) error {
 		if envelope.Version != 3 || envelope.State.Stat.Summary == nil {
 			return ErrNetworkProfile
 		}
-		v2, pair, governed = envelope.State, envelope.Pair, true
-	} else {
-		decodeErr = types.Cbor.Unmarshal(data, &v2)
-	}
-	if decodeErr == nil {
-		if (v2.Stat.Summary != nil) != governed {
-			return ErrNetworkProfile
-		}
-		si.PartitionID = v2.PartitionID
-		si.ShardID = v2.ShardID
-		si.T2Timeout = v2.T2Timeout
-		si.ShardConfHash = v2.ShardConfHash
-		si.RootHash = v2.RootHash
-		si.PrevEpochStat = v2.PrevEpochStat
-		si.Stat = v2.Stat
-		si.PrevEpochFees = v2.PrevEpochFees
-		si.Fees = v2.Fees
-		si.LastCR = v2.LastCR
-		if si.LastCR != nil {
-			si.LastCR.QualityPair = pair
-		} else if pair != nil {
-			return ErrNetworkProfile
-		}
-		si.IR = v2.IR
-		si.TR = v2.TR
-		si.PartitionParams = v2.PartitionParams
-		return nil
-	}
-
-	// Fall back to v1 format (without PartitionParams)
-	var v1 shardInfoV1
-	if err := types.Cbor.Unmarshal(data, &v1); err != nil {
+		rec, pair, governed = envelope.State, envelope.Pair, true
+	} else if err := types.Cbor.Unmarshal(data, &rec); err != nil {
 		return fmt.Errorf("decoding ShardInfo: %w", err)
 	}
-
-	si.PartitionID = v1.PartitionID
-	si.ShardID = v1.ShardID
-	si.T2Timeout = v1.T2Timeout
-	si.ShardConfHash = v1.ShardConfHash
-	si.RootHash = v1.RootHash
-	si.PrevEpochStat = v1.PrevEpochStat
-	si.Stat = v1.Stat
-	si.PrevEpochFees = v1.PrevEpochFees
-	si.Fees = v1.Fees
-	si.LastCR = v1.LastCR
-	si.IR = v1.IR
-	si.TR = v1.TR
-	si.PartitionParams = nil // v1 format doesn't have this field
+	if (rec.Stat.Summary != nil) != governed {
+		return ErrNetworkProfile
+	}
+	si.PartitionID = rec.PartitionID
+	si.ShardID = rec.ShardID
+	si.T2Timeout = rec.T2Timeout
+	si.ShardConfHash = rec.ShardConfHash
+	si.RootHash = rec.RootHash
+	si.PrevEpochStat = rec.PrevEpochStat
+	si.Stat = rec.Stat
+	si.PrevEpochFees = rec.PrevEpochFees
+	si.Fees = rec.Fees
+	si.LastCR = rec.LastCR
+	if si.LastCR != nil {
+		si.LastCR.QualityPair = pair
+	} else if pair != nil {
+		return ErrNetworkProfile
+	}
+	si.IR = rec.IR
+	si.TR = rec.TR
+	si.PartitionParams = rec.PartitionParams
+	si.Reference = rec.Reference
+	si.AssignmentStart, si.evmOrder = start, nil
 	return nil
 }
 
@@ -853,8 +892,8 @@ func advanceShardConfiguration(parent *ShardInfo, target *types.PartitionDescrip
 }
 
 func advanceShardConfigurationWith(parent *ShardInfo, target *types.PartitionDescriptionRecord, hashAlg crypto.Hash,
-	reset func(*ShardInfo, *types.PartitionDescriptionRecord, crypto.Hash, []byte) error) (*ShardInfo, bool, error) {
-	return advanceShardConfigurationHistory(parent, target, hashAlg, reset, nil)
+	reset func(*ShardInfo, *types.PartitionDescriptionRecord, crypto.Hash, []byte) error, identities ...[]assignment.Identity) (*ShardInfo, bool, error) {
+	return advanceShardConfigurationHistory(parent, target, hashAlg, reset, nil, identities...)
 }
 
 // advanceShardConfigurationHistory is advanceShardConfiguration with the derivation of the successor's trust base supplied (production:
@@ -862,9 +901,13 @@ func advanceShardConfigurationWith(parent *ShardInfo, target *types.PartitionDes
 // given, the validation of the applied configuration a real switch leaves: the hash must name a stored configuration of this shard whose
 // epoch is the ShardInfo's TR epoch.
 func advanceShardConfigurationHistory(parent *ShardInfo, target *types.PartitionDescriptionRecord, hashAlg crypto.Hash,
-	reset func(*ShardInfo, *types.PartitionDescriptionRecord, crypto.Hash, []byte) error, history ConfigHistory) (*ShardInfo, bool, error) {
+	reset func(*ShardInfo, *types.PartitionDescriptionRecord, crypto.Hash, []byte) error, history ConfigHistory, identities ...[]assignment.Identity) (*ShardInfo, bool, error) {
 	if parent == nil || target == nil {
 		return nil, false, errors.New("shard configuration advance needs a shard state and a target configuration")
+	}
+	on := usesEVMOrder(target)
+	if on != (parent.AssignmentStart != 0) {
+		return nil, false, ErrNetworkProfile
 	}
 	targetHash, err := target.Hash(hashAlg)
 	if err != nil {
@@ -873,6 +916,11 @@ func advanceShardConfigurationHistory(parent *ShardInfo, target *types.Partition
 	if bytes.Equal(parent.ShardConfHash, targetHash) {
 		same := *parent
 		same.Fees = maps.Clone(parent.Fees)
+		if on && same.evmOrder == nil {
+			if err := same.restoreEVMOrder(target, history); err != nil {
+				return nil, false, err
+			}
+		}
 		return &same, false, nil
 	}
 	if target.Epoch <= parent.TR.Epoch {
@@ -899,6 +947,7 @@ func advanceShardConfigurationHistory(parent *ShardInfo, target *types.Partition
 		LastCR:          parent.LastCR,
 		IR:              parent.IR,
 		TR:              parent.TR,
+		Reference:       parent.Reference,
 		PartitionParams: maps.Clone(target.PartitionParams),
 	}
 	if next.PrevEpochFees, err = types.Cbor.Marshal(parent.Fees); err != nil {
@@ -919,7 +968,22 @@ func advanceShardConfigurationHistory(parent *ShardInfo, target *types.Partition
 	if next.TR.StatHash, err = next.statHash(crypto.SHA256); err != nil {
 		return nil, false, fmt.Errorf("hashing statistics: %w", err)
 	}
-	next.TR.Leader = next.selectLeader(next.TR.Round)
+	if on {
+		var ids []assignment.Identity
+		if len(identities) == 1 {
+			ids = identities[0]
+		} else {
+			ids, err = evmOrderIdentities(target, history)
+			if err != nil {
+				return nil, false, err
+			}
+		}
+		if err = next.bindEVMOrder(target, ids, true); err != nil {
+			return nil, false, err
+		}
+	} else if next.TR.Leader, err = next.selectLeader(next.TR.Round); err != nil {
+		return nil, false, err
+	}
 	return next, true, nil
 }
 
@@ -943,8 +1007,8 @@ func (si *ShardInfo) nextRound(req *certification.BlockCertificationRequest) (er
 		return fmt.Errorf("hashing statistics: %w", err)
 	}
 	si.TR.Round++
-	si.TR.Leader = si.selectLeader(si.TR.Round)
-	return nil
+	si.TR.Leader, err = si.selectLeader(si.TR.Round)
+	return err
 }
 
 /*
@@ -986,19 +1050,19 @@ type malformedRequest struct{ err error }
 func (e malformedRequest) Error() string   { return e.err.Error() }
 func (e malformedRequest) Unwrap() []error { return []error{e.err, rctypes.ErrInvalidRequest} }
 
-// FreshInRootEpoch is the activation freshness rule of a shard request (#1036): in root epoch rootEpoch a request is admitted (collected or
+// FreshInRootEpoch is the activation freshness rule of a shard request or timeout (#1036): in root epoch rootEpoch one is admitted (collected or
 // executed) only once the shard's committed certificate is of that root epoch. Every root epoch after the genesis one recertifies every shard
 // in its first ordinary block (the epoch anchor's child marks them all changed), so the requests of the new epoch build on that certificate;
 // until it is the committed one, a request that matches the shard's context is one of the closed epoch, built without the transition the
 // new epoch's first block carries. A root-only activation changes nothing else a request is checked against, so nothing else refuses it.
 //
-// It depends on the committed certificate and the root epoch only, never on a request view: the view and the legacy paths, at collection
+// It depends on the shard's reference and the root epoch only, never on a request view: the view and the legacy paths, at collection
 // and at execution, apply the same rule. The genesis root epoch has nothing before it, and a shard without a certificate is refused elsewhere.
 func (si *ShardInfo) FreshInRootEpoch(rootEpoch uint64) error {
-	if si == nil || si.LastCR == nil {
+	if si == nil || !si.Reference.Known() {
 		return nil
 	}
-	return FreshCertificate(si.LastCR.UC.GetRootEpoch(), rootEpoch)
+	return FreshCertificate(si.Reference.Epoch, rootEpoch)
 }
 
 // FreshCertificate is the rule of FreshInRootEpoch for a shard whose committed certificate is of root epoch built: a request view applies it
@@ -1037,29 +1101,30 @@ func (si *ShardInfo) validRequest(req *certification.BlockCertificationRequest) 
 		return fmt.Errorf("request of shard %s-%s but ShardInfo of %s-%s", req.PartitionID, req.ShardID, si.PartitionID, si.ShardID)
 	}
 
-	// a shard whose last certification response is unknown (never certified, or recovered from a state message
-	// which carried no UC/TR for it) can not be extended: the request is refused, the node must not crash
-	if si.LastCR == nil {
-		return errors.New("shard has no certification response yet")
+	if !si.Reference.Known() { // never certified: there is nothing to extend
+		return errNoCertifiedRecord
 	}
-	if req.IRRound() != si.LastCR.Technical.Round {
-		return fmt.Errorf("expected round %d, got %d", si.LastCR.Technical.Round, req.IRRound())
+	if req.IRRound() != si.TR.Round {
+		return fmt.Errorf("expected round %d, got %d", si.TR.Round, req.IRRound())
 	}
-	if req.InputRecord.Epoch != si.LastCR.Technical.Epoch {
-		return fmt.Errorf("expected epoch %d, got %d", si.LastCR.Technical.Epoch, req.InputRecord.Epoch)
+	if req.InputRecord.Epoch != si.TR.Epoch {
+		return fmt.Errorf("expected epoch %d, got %d", si.TR.Epoch, req.InputRecord.Epoch)
 	}
 
 	if !bytes.Equal(req.IRPreviousHash(), si.RootHash) {
 		return errors.New("request has different root hash for last certified state")
 	}
 
-	// CR.IR.t = SI[β,σ].UC_.Cr.t – time reference is equal to the time field of the previous unicity seal
-	if req.InputRecord.Timestamp != si.LastCR.UC.UnicitySeal.Timestamp {
-		return fmt.Errorf("IR timestamp %d doesn't match UnicitySeal timestamp %d", req.InputRecord.Timestamp, si.LastCR.UC.UnicitySeal.Timestamp)
+	// CR.IR.t = SI[β,σ].UC_.Cr.t – time reference is equal to the time field of the previous unicity seal, the one the chain shows
+	if req.InputRecord.Timestamp != si.Reference.Time {
+		return fmt.Errorf("IR timestamp %d doesn't match the reference seal's timestamp %d", req.InputRecord.Timestamp, si.Reference.Time)
 	}
 
 	return nil
 }
+
+// errNoCertifiedRecord refuses a request or timeout of a shard whose first record is not certified yet.
+var errNoCertifiedRecord = errors.New("shard has no certified record yet")
 
 // errNoRequestContext is the refusal to count requests of a shard that has no request context installed: never a fallback
 // to counting members.
@@ -1110,10 +1175,10 @@ func (si *ShardInfo) Identity() string {
 
 // RoundTag is the shard round and anchor the shard's next requests build on, the same tag a view of the shard carries.
 func (si *ShardInfo) RoundTag() string {
-	if si.LastCR == nil {
+	if !si.Reference.Known() {
 		return ""
 	}
-	return roundTag(si.LastCR.Technical.Round, si.LastCR.Technical.Epoch, si.RootHash, si.LastCR.UC.UnicitySeal.Timestamp)
+	return roundTag(si.TR.Round, si.TR.Epoch, si.RootHash, si.Reference.Time)
 }
 
 func (si *ShardInfo) GetQuorum() uint64 {
@@ -1159,7 +1224,14 @@ func (si *ShardInfo) Verify(nodeID string, f func(v abcrypto.Verifier) error) er
 	return fmt.Errorf("node %q is %w", nodeID, ErrNodeNotInTrustBase)
 }
 
-func (si *ShardInfo) selectLeader(seed uint64) string {
+func (si *ShardInfo) selectLeader(seed uint64) (string, error) {
+	if si.AssignmentStart != 0 {
+		seat, err := si.evmOrder.AtRound(si.AssignmentStart, seed)
+		return seat.NodeID, err
+	}
+	if len(si.nodeIDs) == 0 {
+		return "", evmorder.ErrOrder
+	}
 	// TODO: if rootHash is nil for new shard, leader is predictable
 	extra := si.RootHash
 	if len(extra) >= 4 {
@@ -1167,7 +1239,7 @@ func (si *ShardInfo) selectLeader(seed uint64) string {
 	}
 	peerCount := uint64(len(si.nodeIDs))
 
-	return si.nodeIDs[seed%peerCount]
+	return si.nodeIDs[seed%peerCount], nil
 }
 
 type (

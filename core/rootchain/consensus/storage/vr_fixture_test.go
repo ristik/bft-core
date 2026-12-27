@@ -110,14 +110,6 @@ func (c vxCandidates) HandoffCandidate(id []byte) ([]byte, error) { return c[str
 // HandoffVRCandidate is the canonical candidate v6 retained beside the v5 view, as the store retains an admitted Freeze v5.
 func (c vxCandidates) HandoffVRCandidate(id []byte) ([]byte, error) { return c["v6:"+string(id)], nil }
 
-// retainFrozen retains what the store retains of an admitted Freeze v5 for its H: the v5 view and the canonical v6 bytes.
-func (c vxCandidates) retainFrozen(t *testing.T, id []byte, fz *storage.ExecutedBlock) {
-	t.Helper()
-	_, _, v5, v6, ok := storage.VRRetainedForTest(fz)
-	require.True(t, ok)
-	c[string(id)], c["v6:"+string(id)] = v5, v6
-}
-
 type vxNoClosures struct{}
 
 func (vxNoClosures) VerifyClosure([]byte, uint64, handoffassign.Deployment) (storage.ClosureFacts, error) {
@@ -135,6 +127,10 @@ type vxIntents struct {
 func (i *vxIntents) Intent(q storage.VRIntentQuery) (storage.VRIntent, bool, error) {
 	i.queries = append(i.queries, q)
 	return i.in, i.ok, i.err
+}
+
+func (i *vxIntents) IntentCached(q storage.VRIntentQuery) (storage.VRIntent, bool, error) {
+	return i.Intent(q)
 }
 
 func vxStakingID(id uint64) []byte { w := vrword.U64(id); return w[:] }
@@ -461,8 +457,9 @@ func (f *vxFixture) freezeV5WithSupport(slot uint64, rule *vrword.Word, requireI
 // control state idle with the projection state and the VR root state at genesis.
 func (f *vxFixture) genesis() *storage.ExecutedBlock {
 	t := f.t
-	si, err := storage.NewShardInfo(f.current, crypto.SHA256)
+	si, err := storage.NewShardInfo(f.current, crypto.SHA256, f.k)
 	require.NoError(t, err)
+	si.Reference = rctypes.ShardReference{Round: 9, Time: 900, Epoch: 1}
 	root := f.stateRoot
 	si.IR = &types.InputRecord{Version: 1, RoundNumber: si.TR.Round - 1, Epoch: si.TR.Epoch, Hash: root[:], BlockHash: bytes.Clone(f.parentEV),
 		PreviousHash: bytes.Repeat([]byte{0x33}, 32), SummaryValue: []byte{}, Timestamp: 900}
@@ -476,6 +473,7 @@ func (f *vxFixture) genesis() *storage.ExecutedBlock {
 	for _, p := range f.extraShards {
 		x, err := storage.NewShardInfo(p, crypto.SHA256)
 		require.NoError(t, err)
+		x.Reference = si.Reference
 		x.IR = &types.InputRecord{Version: 1, RoundNumber: x.TR.Round - 1, Epoch: x.TR.Epoch, Hash: bytes.Repeat([]byte{0x44}, 32), BlockHash: bytes.Repeat([]byte{0x45}, 32),
 			PreviousHash: bytes.Repeat([]byte{0x46}, 32), SummaryValue: []byte{}, Timestamp: 900}
 		x.RootHash = bytes.Clone(x.IR.Hash)
@@ -491,7 +489,7 @@ func (f *vxFixture) genesis() *storage.ExecutedBlock {
 func (f *vxFixture) block(parent *storage.ExecutedBlock, round, ts uint64, records [][]byte, controls ...rctypes.PosControl) *rctypes.BlockData {
 	return &rctypes.BlockData{Version: rctypes.VersionHandoff, Round: round, Epoch: 1, Timestamp: ts,
 		Payload: &rctypes.Payload{Version: rctypes.VersionHandoff, HandoffRecords: records, PosControls: controls},
-		Qc:      &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: round - 1, Epoch: 1, CurrentRootHash: parent.RootHash}}}
+		Qc:      storage.CertOfBlockForTest(parent)}
 }
 
 func (f *vxFixture) exec(parent *storage.ExecutedBlock, b *rctypes.BlockData) (*storage.ExecutedBlock, error) {
@@ -502,6 +500,10 @@ func (f *vxFixture) must(parent *storage.ExecutedBlock, b *rctypes.BlockData) *s
 	f.t.Helper()
 	next, err := f.exec(parent, b)
 	require.NoError(f.t, err)
+	if _, _, v5, v6, ok := storage.VRRetainedForTest(next); ok { // as the store does when it adds the block
+		id := f.q3.Identity()
+		f.candidates[string(id[:])], f.candidates["v6:"+string(id[:])] = v5, v6
+	}
 	return next
 }
 
@@ -514,6 +516,26 @@ func (f *vxFixture) record(kind string, attempt, round uint64) handoffstate.Orde
 		r.FrozenID = handoffstate.D4FrozenID(id[:], f.q3.StateSummary, f.parentEV, cd[:], attempt, f.body[:])
 	}
 	return r
+}
+
+// final is the record that orders the whole handoff of the fixture's result at round over parent.
+func (f *vxFixture) final(parent *storage.ExecutedBlock, round uint64) handoffstate.OrderedHandoffRecord {
+	f.t.Helper()
+	r := f.record("freeze", f.attempt, round)
+	r.Kind = "commit"
+	var ok bool
+	r.ActivationRound, ok = storage.CommitActivationRound(f.q3.EarliestActivation, round)
+	require.True(f.t, ok)
+	var err error
+	r.SuccessorTRHash, err = storage.AssignmentSuccessorTRHash(parent.ShardState.States[vxShard], f.candRaw, r.ActivationRound, crypto.SHA256)
+	require.NoError(f.t, err)
+	return r
+}
+
+// handoff is the child of parent that orders the whole handoff of the fixture's result with the given companion.
+func (f *vxFixture) handoff(parent *storage.ExecutedBlock, round, ts uint64, companion []byte, controls ...rctypes.PosControl) *rctypes.BlockData {
+	f.t.Helper()
+	return f.block(parent, round, ts, [][]byte{f.final(parent, round).Bytes(), companion}, controls...)
 }
 
 // rootState decodes the VR root state of an executed block.

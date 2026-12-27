@@ -26,6 +26,12 @@ func (c *BFTClient) ingestTrustBaseUpdates(ctx context.Context, msg any) any {
 			return nil
 		}
 		return m.Legacy()
+	case *certification.CertificationResponseV4:
+		if c.opts.QualityVerifier == nil || m == nil || m.IsValid() != nil {
+			return nil
+		}
+		c.applyTrustBaseUpdates(ctx, m.TrustBaseUpdates)
+		return m.Legacy()
 	case *certification.CertificationResponseV3:
 		if m == nil {
 			return nil

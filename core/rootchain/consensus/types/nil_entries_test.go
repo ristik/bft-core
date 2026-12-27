@@ -33,7 +33,7 @@ func TestNilEntries_InPayloadAndIRChangeRequests(t *testing.T) {
 	t.Run("nil certification request in an IR change request", func(t *testing.T) {
 		r := &IRChangeReq{Partition: 1, CertReason: Quorum, Requests: []*certification.BlockCertificationRequest{nil}}
 		require.NotPanics(t, func() {
-			_, err := r.Verify(acceptAllVerifier{}, &types.UnicityCertificate{}, 5, 1)
+			_, err := r.VerifyAgainst(acceptAllVerifier{}, &types.InputRecord{}, 0, 5, 1)
 			require.ErrorContains(t, err, "certification request 0 is nil")
 		})
 	})

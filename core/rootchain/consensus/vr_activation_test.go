@@ -22,6 +22,10 @@ func (noVRIntent) Intent(storage.VRIntentQuery) (storage.VRIntent, bool, error) 
 	return storage.VRIntent{}, false, nil
 }
 
+func (n noVRIntent) IntentCached(q storage.VRIntentQuery) (storage.VRIntent, bool, error) {
+	return n.Intent(q)
+}
+
 func newVRStartupManager(t *testing.T) *ConsensusManager {
 	t.Helper()
 	image, err := rootregistry.GenesisRootState(1, 4).Encode()

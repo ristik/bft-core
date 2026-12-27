@@ -18,8 +18,9 @@ import (
 // authorizationQueueDriver models the round boundary for the deterministic four-validator
 // regression below. v1 never publishes its round-953 proposal; a survivor that handles that
 // authorization therefore spends one T2 waiting for it. Under the live round-953 assignment,
-// repeats also consume that same wait. The root's newest authorization moves round 954 to v3,
-// which publishes and lets the other two survivors complete the quorum.
+// repeats would consume that same wait again, so a second round-953 call is reported in replayed.
+// The root's newest authorization moves round 954 to v3, which publishes and lets the other two
+// survivors complete the quorum.
 type authorizationQueueDriver struct {
 	nodeID       string
 	proposal     chan struct{}
@@ -28,7 +29,7 @@ type authorizationQueueDriver struct {
 	stalled      chan<- string
 	firstTimeout <-chan struct{}
 	stallOnce    *sync.Once
-	t2           time.Duration
+	replayed     chan<- string
 }
 
 func (d *authorizationQueueDriver) HandleCertificate(ctx context.Context, _ *types.UnicityCertificate, tr *certification.TechnicalRecord) error {
@@ -47,16 +48,13 @@ func (d *authorizationQueueDriver) HandleCertificate(ctx context.Context, _ *typ
 				return errors.New("round 953 proposal from v1 timed out")
 			}
 		}
-		// Any retry of that same stale assignment costs another complete T2 in the old
-		// synchronous path. The coalescer must skip directly to the queued newer authorization.
-		timer := time.NewTimer(d.t2)
-		defer timer.Stop()
+		// Any retry of that same stale assignment would cost another complete T2. The coalescer
+		// must skip directly to the queued newer authorization.
 		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-timer.C:
-			return errors.New("round 953 proposal from v1 timed out")
+		case d.replayed <- d.nodeID:
+		default: // one report is enough to fail the test
 		}
+		return errors.New("round 953 proposal from v1 timed out")
 	}
 	if tr.Round != 954 || tr.Leader != "v3" {
 		return nil
@@ -80,10 +78,11 @@ func (d *authorizationQueueDriver) HandleCertificate(ctx context.Context, _ *typ
 // liveness failure. It gives all four validators a buffered feed containing duplicate round-953
 // responses ahead of two repeat authorizations. v1's round-953 proposal is stalled. The three
 // survivors must act on the root's newest authorization (round 954, leader v3) and reach quorum
-// before another T2 elapses. The old synchronous receive loop replays failed duplicate responses
-// one at a time, so this test fails until Run coalesces authenticated repeats before processing.
+// without handling the round-953 authorization again, which would cost another T2. A receive loop
+// that replays failed duplicate responses one at a time fails this test. The check is on what
+// reaches the driver, not on elapsed time; the deadlines only stop a hung test.
 func TestFourValidatorNewestAuthorizationBeforeNextT2(t *testing.T) {
-	const t2 = 500 * time.Millisecond
+	const hung = 10 * time.Second
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
@@ -128,6 +127,7 @@ func TestFourValidatorNewestAuthorizationBeforeNextT2(t *testing.T) {
 	proposalOnce := &sync.Once{}
 	latest := make(chan string, 3)
 	stalled := make(chan string, 4)
+	replayed := make(chan string, 4)
 	firstTimeout := make(chan struct{})
 	stallOnce := map[string]*sync.Once{}
 	nets := make([]*admissionTestNet, 0, 4)
@@ -139,7 +139,7 @@ func TestFourValidatorNewestAuthorizationBeforeNextT2(t *testing.T) {
 		stallOnce[nodeID] = &sync.Once{}
 		driver := &authorizationQueueDriver{
 			nodeID: nodeID, proposal: proposal, proposalOnce: proposalOnce, latest: latest,
-			stalled: stalled, firstTimeout: firstTimeout, stallOnce: stallOnce[nodeID], t2: t2,
+			stalled: stalled, firstTimeout: firstTimeout, stallOnce: stallOnce[nodeID], replayed: replayed,
 		}
 		client, createErr := NewBFTClient(
 			testpeer.CreatePeer(t, testpeer.CreatePeerConfiguration(t)), net, f.signer,
@@ -157,14 +157,14 @@ func TestFourValidatorNewestAuthorizationBeforeNextT2(t *testing.T) {
 		for _, ch := range done {
 			select {
 			case <-ch:
-			case <-time.After(time.Second):
+			case <-time.After(hung):
 				t.Errorf("validator Run did not stop after cancellation")
 			}
 		}
 	})
 
 	started := map[string]bool{}
-	startDeadline := time.NewTimer(time.Second)
+	startDeadline := time.NewTimer(hung)
 	defer startDeadline.Stop()
 	for len(started) < 4 {
 		select {
@@ -182,15 +182,23 @@ func TestFourValidatorNewestAuthorizationBeforeNextT2(t *testing.T) {
 	close(firstTimeout)
 
 	got := map[string]bool{}
-	deadline := time.NewTimer(100 * time.Millisecond)
+	deadline := time.NewTimer(hung)
 	defer deadline.Stop()
 	for len(got) < 3 {
 		select {
 		case nodeID := <-latest:
 			got[nodeID] = true
+		case nodeID := <-replayed:
+			t.Fatalf("%s handled the superseded round-953 authorization again, spending another T2", nodeID)
 		case <-deadline.C:
-			t.Fatalf("survivors did not reach quorum before another T2; newest authorization reached %v", got)
+			t.Fatalf("survivors did not reach quorum; newest authorization reached %v", got)
 		}
+	}
+	// a survivor's replay happens before its newest authorization, so it is in the channel by now
+	select {
+	case nodeID := <-replayed:
+		t.Fatalf("%s handled the superseded round-953 authorization again, spending another T2", nodeID)
+	default:
 	}
 }
 

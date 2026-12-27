@@ -18,7 +18,7 @@ import (
 
 func qualityPolicy() assignment.QualityPolicy {
 	return assignment.QualityPolicy{PolicyId: 1, ModuleTag: posModuleTag, EconomicDigest: vrword.Keccak([]byte("economics")), Profile: 1, Turns: 8, CollectorMin: 4, TurnMin: 4, HorizonFactor: 2, GapFactor: 4, GapOffset: 4,
-		Regular: assignment.QualityInterval{Rounds: 600, UcSeconds: 1200}, EmergencyMin: assignment.QualityInterval{Rounds: 600, UcSeconds: 1200}, MinSeats: 4, MaxSeats: 7, MaxOffers: 20, MaxLots: 1, BondUnit: big.NewInt(1), MinBond: big.NewInt(1), MaxVotes: 65536,
+		Regular: assignment.QualityInterval{Rounds: 600, UcSeconds: 1200}, EmergencyMin: assignment.QualityInterval{Rounds: 600, UcSeconds: 1200}, MinSeats: 4, MaxSeats: 7, MaxOffers: 20, MaxLots: 1, BondUnit: big.NewInt(1), MinBond: big.NewInt(1), MaxVotingStake: big.NewInt(1), MaxVotes: 65536,
 		ShareCap: assignment.QualityRate{Num: 1, Den: 4}, PoorRate: assignment.QualityRate{Num: 1, Den: 2}, HealthyRate: assignment.QualityRate{Num: 7, Den: 8}, Turnover: assignment.QualityRate{Num: 1, Den: 4}, OtherPoorMax: 1, RoutineDistance: assignment.QualityRate{Num: 1, Den: 2}, RepairDistance: assignment.QualityRate{Num: 2, Den: 3}, FirstExclusion: 2, MaxExclusion: 8, NewcomerDeferral: 1}
 }
 
@@ -104,9 +104,12 @@ func TestGovernedNativeRangeRepair(t *testing.T) {
 		name             string
 		shrinkFixture    bool
 		minimum, maximum uint8
+		first            bool
 	}{
-		{"below revised minimum", false, 5, 7},
-		{"above revised maximum", true, 4, 4},
+		{"below revised minimum", false, 5, 7, false},
+		{"above revised maximum", true, 4, 4, false},
+		// The registry counts its own results from 0.
+		{"first result of the registry", false, 5, 7, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w, q := governedWorld(t, tc.shrinkFixture)
@@ -131,6 +134,9 @@ func TestGovernedNativeRangeRepair(t *testing.T) {
 			q.StatHash, q.EvidenceDigest, q.QueueDigest, q.BaseSnapshot = vrword.Word{}, vrword.Word{}, vrword.Word{}, vrword.Word{}
 			q.Primary, q.Recovery = qualitySeats(t, w.j), qualitySeats(t, w.k)
 			q.Departures = make([]uint8, len(w.k))
+			if tc.first {
+				w.state.Output.Attempt, q.Attempt = 0, 0
+			}
 			publishQuality(t, w, q)
 			a := w.admission()
 			require.NoError(t, rootregistry.VerifyCandidateRules(a.Candidate, a.Verify, a.Lifecycle))
@@ -226,6 +232,15 @@ func TestGovernedQualityRefusalAtBothAdmissionBoundaries(t *testing.T) {
 	require.ErrorContains(t, err, "incumbent principal")
 	_, freeze = VerifyRegistryOutput(a)
 	require.EqualError(t, freeze, err.Error())
+	// An election module counts its results from 1. Only the registry itself starts at 0,
+	// so such a result enters neither a candidate nor the voters' check of the commitments.
+	w, q = governedWorld(t)
+	w.state.Output.Attempt, q.Attempt = 0, 0
+	publishQuality(t, w, q)
+	_, err = w.cand.Encode()
+	require.ErrorIs(t, err, assignment.ErrQualityResult)
+	_, err = QualityChangesCommit(w.cand.Quality, w.state, w.cand.RegistryChanges)
+	require.ErrorIs(t, err, assignment.ErrQualityResult)
 }
 
 func TestGovernedQualityABIAndBounds(t *testing.T) {
@@ -240,7 +255,7 @@ func TestGovernedQualityABIAndBounds(t *testing.T) {
 	dirty := bytes.Clone(raw)
 	dirty[32] = 1
 	offset := bytes.Clone(raw)
-	offset[58*32+31] ^= 1
+	offset[61*32+31] ^= 1
 	for _, b := range [][]byte{raw[:len(raw)-1], append(bytes.Clone(raw), make([]byte, 32)...), append([]byte{0xff}, raw[1:]...), dirty, offset} {
 		_, err := assignment.DecodeQualityResult(b)
 		require.Error(t, err)
@@ -253,7 +268,7 @@ func TestGovernedQualityABIAndBounds(t *testing.T) {
 	digest, err := q.Digest()
 	require.NoError(t, err)
 	require.Equal(t, vrword.Keccak(vrword.Encode(vrword.Keccak([]byte("unicity.vr.quality-result.v1")), vrword.U64(64)), raw[32:]), digest)
-	require.Equal(t, vrword.Keccak(vrword.Encode(vrword.Keccak([]byte("unicity.vr.policy.v1"))), raw[13*32:50*32]), q.PolicyDigest)
+	require.Equal(t, vrword.Keccak(vrword.Encode(vrword.Keccak([]byte("unicity.vr.policy.v1"))), raw[13*32:51*32]), q.PolicyDigest)
 	ch, err := q.ChangesDigest()
 	require.NoError(t, err)
 	pre := vrword.Encode(vrword.Keccak([]byte("unicity.vr.changes.v2")), q.BaseChanges, vrword.U64(uint64(q.Authority)), vrword.U64(uint64(q.Mode)), vrword.U64(160), vrword.U64(uint64(len(q.Departures))))
@@ -274,7 +289,7 @@ func TestGovernedQualityABIAndBounds(t *testing.T) {
 	}
 	large, err := q.Encode()
 	require.NoError(t, err)
-	require.Len(t, large, 13888)
+	require.Len(t, large, 13984)
 	_, err = assignment.DecodeQualityResult(large)
 	require.NoError(t, err) // roster semantics are checked at admission
 	q.Primary = append(q.Primary, got.Primary[0])
@@ -337,7 +352,7 @@ func TestGovernedPoAUsesUnitWeightsAndNoStake(t *testing.T) {
 func TestGovernedGenesisAndFullWidthPrincipal(t *testing.T) {
 	w, q := governedWorld(t)
 	unit := new(big.Int).Lsh(big.NewInt(1), 100)
-	q.Policy.BondUnit, q.Policy.MinBond = unit, unit
+	q.Policy.BondUnit, q.Policy.MinBond, q.Policy.MaxVotingStake = unit, unit, unit
 	for i := range w.k {
 		w.k[i].Principal = new(big.Int).Set(unit)
 		q.Recovery[i].Principal = new(big.Int).Set(unit)

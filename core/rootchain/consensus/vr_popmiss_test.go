@@ -111,7 +111,7 @@ func TestARejectionCarriesTheCertificatesThatStandAlone(t *testing.T) {
 	r := w.request
 	o := opening(w.d, 0, 30, 20, true)
 	o.State.Request = &r
-	x := localVRProposer(func() (storage.VROpening, bool, error) { return o, true, nil })
+	x := localVRProposer(func() (storage.VROpening, bool, error) { return o, true, errors.New("the intent is not read yet") })
 	digest, err := r.Digest()
 	require.NoError(t, err)
 	x.vr.SetMisses(digest, []possession.MissCertificate{w.certificate(t, 3, 1, 2, 4), w.certificate(t, 5, 1)})

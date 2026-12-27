@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -94,6 +95,7 @@ func TestTheActivationEvidenceRefusesWhatIsNotTheCommittedV3Handoff(t *testing.T
 		check(name, true, mutate, epoch)
 	}
 	absent("the checkpoint of the handoff into the installed epoch", func(*fixtureSource) {}, f.Claim.Epoch+1)
+	absent("the checkpoint has moved past the requested epoch", func(s *fixtureSource) { s.record.Epoch++ }, f.Claim.Epoch)
 	absent("no committed checkpoint", func(s *fixtureSource) { s.checkpoint = storage.ErrNoHandoffCheckpoint }, f.Claim.Epoch)
 	refused("a checkpoint that cannot be read", func(s *fixtureSource) { s.checkpoint = storage.ErrHandoffRecord }, f.Claim.Epoch)
 	// a committed record this root retains and cannot decode is its own damaged store, not an epoch it has not committed: no peer can make it good
@@ -128,4 +130,11 @@ func TestTheActivationEvidenceRefusesWhatIsNotTheCommittedV3Handoff(t *testing.T
 	require.ErrorIs(t, err, ErrNoQ3Evidence, "epoch 1 is not a successor")
 	_, _, _, err = wired.cm.Q3ActivationEvidence(2)
 	require.ErrorIs(t, err, ErrQ3EvidenceAbsent, "no committed handoff yet")
+	require.ErrorIs(t, err, ErrQ3NoHandoff)
+	_, _, _, err = q3ActivationEvidence(good, f.Claim.Epoch+1, nil)
+	require.ErrorIs(t, err, ErrQ3NoHandoff, "only the previous handoff is committed")
+	good.checkpoint = fmt.Errorf("%w: missing canonical checkpoint", storage.ErrNoHandoffCheckpoint)
+	_, _, _, err = q3ActivationEvidence(good, f.Claim.Epoch, nil)
+	require.ErrorIs(t, err, ErrQ3EvidenceAbsent)
+	require.NotErrorIs(t, err, ErrQ3NoHandoff, "the record is committed even if the checkpoint was lost")
 }

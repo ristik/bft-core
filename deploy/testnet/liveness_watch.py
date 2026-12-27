@@ -93,6 +93,7 @@ with ThreadPoolExecutor(max_workers=len(requests)) as pool:
 METRIC_LINE = re.compile(r'^([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{.*\})?\s+(\S+)(?:\s+\S+)?$')
 ROOT_METRICS = {
     'unicity_root_round', 'unicity_root_committed_round', 'unicity_root_epoch',
+    'unicity_root_committee_seat', 'unicity_root_vote_weight', 'unicity_root_quorum_threshold',
     'unicity_root_member', 'unicity_root_committee_size', 'ab_frontier_fault_total',
 }
 SHARD_METRICS = {
@@ -305,7 +306,7 @@ def rotation_check(checks, snapshot, epoch, cadence):
 
 
 def evaluate(snapshot, previous, now, validator_count, stall_seconds, height_gap, capacity_percent, expected,
-             *, shard_config_error=None, collection_error=None, rotation_cadence=None):
+             *, shard_config_error=None, collection_error=None, rotation_cadence=None, weighted=False):
     checks = Checks(previous, now, stall_seconds)
     if collection_error:
         for name in checks.previous.keys() | {f'shard.{key}.uc' for key in expected}:
@@ -317,6 +318,7 @@ def evaluate(snapshot, previous, now, validator_count, stall_seconds, height_gap
         return checks.summary(previous)
 
     roots = {}
+    weights = {}
     heights = {kind: {} for kind in EVM_METRICS}
     shard_tips = {}
     certified_at = {}
@@ -329,6 +331,9 @@ def evaluate(snapshot, previous, now, validator_count, stall_seconds, height_gap
         member = root.get('unicity_root_member')
         if epoch and size and member in (0, 1):
             roots[i] = (epoch, size, bool(member))
+            if member:
+                weights[i] = tuple(counter(root.get('unicity_root_' + field))
+                                   for field in ('committee_seat', 'vote_weight', 'quorum_threshold'))
         else:
             checks.set(f'root.{i}.metrics', 'degraded', 'root metrics unavailable')
         for name, metric in (('round', 'unicity_root_round'), ('commit', 'unicity_root_committed_round')):
@@ -415,19 +420,43 @@ def evaluate(snapshot, previous, now, validator_count, stall_seconds, height_gap
         checks.set('evm.divergence', 'degraded', 'fewer than two comparable validator heights')
 
     epoch, size = max(((r[0], r[1]) for r in roots.values()), default=(None, validator_count))
-    quorum = 2 * size // 3 + 1
     members = [i for i, r in roots.items() if r == (epoch, size, True)]
-    progressing = sum(all(checks.results[f'root.{i}.{name}']['state'] == 'ok' for name in ('round', 'commit')) for i in members)
-    reason = 'root quorum reachable and progressing'
-    if len(members) < quorum:
-        reason = 'fewer than quorum committee roots reachable'
+    weighted = weighted or any(any(v is not None for v in row) for row in weights.values())
+    if weighted:
+        thresholds = {weights[i][2] for i in members if weights[i][2]}
+        quorum = next(iter(thresholds)) if len(thresholds) == 1 else None
+        votes, seats = {}, set()
+        for i in members:
+            seat, weight, threshold = weights[i]
+            if not (seat and seat <= size and weight and threshold):
+                checks.set(f'root.{i}.metrics', 'degraded', 'missing or invalid installed root votes')
+                continue
+            if seat in seats:
+                quorum = None
+            seats.add(seat)
+            votes[i] = weight
+        if any(r[0] == epoch and r[1] != size for r in roots.values()):
+            quorum = None
+    else:
+        # Archived unit-vote nodes predate the installed committee metrics.
+        quorum = 2 * size // 3 + 1
+        votes = dict.fromkeys(members, 1)
+    reachable = sum(votes.values())
+    progressing = sum(weight for i, weight in votes.items()
+                      if all(checks.results[f'root.{i}.{name}']['state'] == 'ok' for name in ('round', 'commit')))
+    if quorum is None:
+        state, reason = 'degraded', 'missing or inconsistent installed committee votes'
+    elif reachable < quorum:
+        state, reason = 'stalled', 'reachable votes below quorum'
     elif progressing < quorum:
-        reason = 'fewer than quorum committee roots progressing'
-    checks.set('root.quorum', 'ok' if progressing >= quorum else 'stalled', reason,
+        state, reason = 'stalled', 'progressing votes below quorum'
+    else:
+        state, reason = 'ok', 'root quorum reachable and progressing'
+    checks.set('root.quorum', state, reason,
                {'epoch': epoch, 'committee_size': size, 'quorum': quorum,
-                'reachable': len(members), 'progressing': progressing})
+                'reachable': reachable, 'progressing': progressing})
     if rotation_cadence:
-        rotation_check(checks, snapshot, epoch if len(members) >= quorum else None, rotation_cadence)
+        rotation_check(checks, snapshot, epoch if quorum and reachable >= quorum else None, rotation_cadence)
 
     previous_shards = {name[6:-3] for name in checks.previous if name.startswith('shard.') and name.endswith('.uc')}
     for key in sorted(expected | shard_tips.keys() | previous_shards):
@@ -530,7 +559,7 @@ def publish(directory, status):
     # ALERT HOOK (owner approval required): an alert consumer can read status.json here.
 
 
-def sample(directory, generation, validator_count, previous, args, election='', cadence=None):
+def sample(directory, generation, validator_count, previous, args, election='', cadence=None, weighted=False):
     expected, shard_config_error = set(), None
     try:
         expected = expected_shards(directory)
@@ -543,7 +572,7 @@ def sample(directory, generation, validator_count, previous, args, election='', 
         collection_error = f'generation collection failed ({error})'
     return evaluate(snapshot, previous, time.time(), validator_count, args.stall_seconds,
                     args.max_height_gap, args.capacity_percent, expected,
-                    shard_config_error=shard_config_error, collection_error=collection_error, rotation_cadence=cadence)
+                    shard_config_error=shard_config_error, collection_error=collection_error, rotation_cadence=cadence, weighted=weighted)
 
 
 def main():
@@ -574,6 +603,7 @@ def main():
         generation = manifest['generation']
         genesis_hash = manifest['genesis_hash']
         validator_count = manifest['validators']
+        weighted = 'quorum_profile' in as_object(manifest.get('utb'))
         pos = as_object(manifest.get('pos'))
         election, cadence = '', None
         if pos.get('profile') == 'vr-pos16':
@@ -595,7 +625,7 @@ def main():
                     previous = read_status(out, identity)
                 while True:
                     started = time.monotonic()
-                    previous = dict(identity, **sample(directory, generation, validator_count, previous, args, election, cadence))
+                    previous = dict(identity, **sample(directory, generation, validator_count, previous, args, election, cadence, weighted))
                     publish(out, previous)
                     if args.once:
                         return EXIT_CODES[previous['state']]

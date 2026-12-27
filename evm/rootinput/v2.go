@@ -145,6 +145,21 @@ func (o VerifiedObservationV2) TechnicalRecord() *certification.TechnicalRecord 
 	return t
 }
 
+// WithQualityPair attaches an immutable quality preimage to an already
+// authenticated observation after verifying its historical context.
+func (o VerifiedObservationV2) WithQualityPair(ctx context.Context, verify certification.QualityVerifier, raw []byte) (VerifiedObservationV2, error) {
+	if !o.Valid() || verify == nil || len(raw) == 0 {
+		return VerifiedObservationV2{}, fmt.Errorf("%w: quality evidence unavailable", ErrContextIncomplete)
+	}
+	if err := verify(ctx, o.uc, o.tr, raw); err != nil {
+		return VerifiedObservationV2{}, err
+	}
+	tr := *o.tr
+	tr.QualityPair = bytes.Clone(raw)
+	o.tr = &tr
+	return o, nil
+}
+
 // AuthenticateObservationV2 authenticates current signed evidence without an
 // EVM witness. Historical callers use AuthenticateHistoricalObservationV2 and
 // must never turn that result into current consumer authority.
@@ -229,6 +244,18 @@ func authenticateObservationV2(ctx context.Context, c observation.ObservationCon
 	}
 	if t.Round == 0 || t.Round <= ir.RoundNumber {
 		return VerifiedObservationV2{}, unsupportedV2(fmt.Errorf("%w: authorized round %d must strictly advance certified round %d", ErrV2Shape, t.Round, ir.RoundNumber))
+	}
+	if len(t.QualityPair) != 0 {
+		// The optional pair cannot give authority to an otherwise unverified
+		// certificate. Historical catch-up can continue without quality data.
+		if c.QualityVerifier == nil {
+			t.QualityPair = nil
+		} else if err := c.QualityVerifier(ctx, u, t, t.QualityPair); err != nil {
+			if !historical {
+				return VerifiedObservationV2{}, err
+			}
+			t.QualityPair = nil
+		}
 	}
 	return VerifiedObservationV2{network: c.NetworkID, partition: c.PartitionID, shard: shard, conf: conf, rootEpoch: u.GetRootEpoch(), origin: o, class: class, uc: u, tr: t}, nil
 }

@@ -14,7 +14,8 @@ type erc20Vector struct {
 	Held, Evidence, Verdict, Packet, Complete, ReturnProof     string
 }
 
-var erc20SemanticProfileHash = [32]byte(mustHex("f05dd5c3563165d73c1cf91a5af79ec7afcaa77edc90061c6e7666bf53a8b0b6"))
+// erc20SemanticProfileHash is SHA-256 of the exact bytes of native-bridge-plugins protocol/profile-erc20.json for wire version 0x0102.
+var erc20SemanticProfileHash = [32]byte(mustHex("87c4e0e4d82985e8d4612c52e4521796938fa62ee7461cc673c985c2f9def477"))
 
 func TestERC20FlatReturnVectors(t *testing.T) {
 	h := func(b []byte) string { return "0x" + hex.EncodeToString(b) }
@@ -102,7 +103,7 @@ func TestERC20FlatReturnVectors(t *testing.T) {
 	otherERC20.Generation = HU([]byte("other factory generation"))
 	otherDeployment := verifierA.deployment
 	otherDeployment.Salt = otherERC20.Generation
-	otherVerifier, err := NewFlatVerifier(FlatConfigBytes(&otherGeneration), otherDeployment, verifierA.authority)
+	otherVerifier, err := fixtureVerifier(FlatConfigBytes(&otherGeneration), otherDeployment, verifierA.authority)
 	require.NoError(t, err)
 	_, err = otherVerifier.VerifyFlatReturn(evidenceA)
 	require.ErrorIs(t, err, ErrMintDomain)

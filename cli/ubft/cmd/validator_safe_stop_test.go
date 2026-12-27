@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	ethcommon "github.com/ethereum/go-ethereum/common"
 	vrclient "github.com/unicitynetwork/bft-core/evm/registry/client"
 	testsig "github.com/unicitynetwork/bft-core/internal/testutils/sig"
 	testtb "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
@@ -430,4 +431,13 @@ func TestTheAnswerNamesTheNodeItDecidedAbout(t *testing.T) {
 	require.True(t, rec.namesShardNode("b"))
 	require.False(t, j.namesShardNode(""))
 	require.False(t, stopJoinOf(9, vrclient.IdentityView{Generation: 3, Current: vrclient.Binding{EvmNodeID: "a"}}).namesShardNode("b"))
+}
+
+// The assessment line names the origin and says that its age is the assessment's.
+func TestStatusShowsAssessmentOriginAndAge(t *testing.T) {
+	r := &validatorStatusReport{Quality: &vrclient.QualityOverview{LastAssessment: &vrclient.QualityAssessmentStatus{
+		Origin: ethcommon.Hash{0xab}, ObservationRound: 90, AgeProgress: 100, AgeUCSeconds: 200}}}
+	var out bytes.Buffer
+	r.text(&out)
+	require.Contains(t, out.String(), "origin "+ethcommon.Hash{0xab}.String()+", observation round 90, assessment age 100 progress / 200 s")
 }

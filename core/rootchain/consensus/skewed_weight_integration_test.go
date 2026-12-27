@@ -144,6 +144,48 @@ func (n *skewedNet) deliver(from, to peer.ID, msg any) (bool, error) {
 	if f := n.getFilter(); f != nil && f(from, to, msg) {
 		return false, nil
 	}
+	return n.enqueue(from, to, msg)
+}
+
+// holdVotes keeps the selected votes in flight until the test has observed
+// the state it needs. Keep the sender's loop running, and deliver each vote
+// through the usual mailbox exactly once without running the filter twice.
+func (n *skewedNet) holdVotes(t *testing.T, hold func(peer.ID, *abdrc.VoteMsg) bool) func() {
+	base := n.getFilter()
+	var mu sync.Mutex
+	var pending []func()
+	released := false
+	n.setFilter(func(from, to peer.ID, msg any) bool {
+		if base != nil && base(from, to, msg) {
+			return true
+		}
+		v, ok := msg.(*abdrc.VoteMsg)
+		if !ok || !hold(from, v) {
+			return false
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if released {
+			return false
+		}
+		pending = append(pending, func() {
+			_, err := n.enqueue(from, to, msg)
+			require.NoError(t, err)
+		})
+		return true
+	})
+	return sync.OnceFunc(func() {
+		mu.Lock()
+		defer mu.Unlock()
+		released = true
+		n.setFilter(base)
+		for _, deliver := range pending {
+			deliver()
+		}
+	})
+}
+
+func (n *skewedNet) enqueue(from, to peer.ID, msg any) (bool, error) {
 	n.mu.Lock()
 	box := n.boxes[to]
 	n.mu.Unlock()

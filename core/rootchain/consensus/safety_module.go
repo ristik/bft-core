@@ -381,11 +381,12 @@ func WithParentTimestamp(lookup func(uint64) (uint64, error)) SafetyOption {
 	return func(s *SafetyModule) { s.parentTime = lookup }
 }
 
-// proposalTimestamp is the seal time a proposer proposes: its wall clock, never below the parent's. UC seal times are whole seconds and
+// proposalTimestamp is the seal time a proposer proposes: its wall clock, never below the earliest time the parent allows
+// (storage.ExecutedBlock.EarliestChildTime), which is the parent's own except at the start of an epoch. UC seal times are whole seconds and
 // non-decreasing, so several rounds may share a second; a strictly increasing rule would force rounds shorter than a second to run the
 // seal time ahead of the wall clock until every voter's skew bound refused the proposal.
-func proposalTimestamp(now, parent uint64) uint64 {
-	return max(now, parent)
+func proposalTimestamp(now, earliest uint64) uint64 {
+	return max(now, earliest)
 }
 
 // validateVoteTimestamp is only for live voting, never certified history verification.
@@ -480,6 +481,9 @@ func (s *SafetyModule) vote(block *drctypes.BlockData, execStateID []byte, highQ
 	if err != nil {
 		return nil, err
 	}
+	if cast {
+		s.stageRoundTC(lastRoundTC)
+	}
 	qcRound := block.GetParentRound()
 	votingRound := block.Round
 	if cfg.Scheme == votesig.SchemeDomainBound {
@@ -495,7 +499,7 @@ func (s *SafetyModule) vote(block *drctypes.BlockData, execStateID []byte, highQ
 		return nil, nil
 	}
 	if err := s.storage.SetHighestQcRound(qcRound, votingRound); err != nil {
-		return nil, fmt.Errorf("persisting voting rounds: %w", err)
+		return nil, uncertainWrite("persisting voting rounds", err)
 	}
 
 	// create vote info
@@ -537,6 +541,13 @@ func (s *SafetyModule) WouldVote(block *drctypes.BlockData, execStateID []byte, 
 	return err
 }
 
+// stageRoundTC has the store keep the certificate the round was entered by, with the signature that follows.
+func (s *SafetyModule) stageRoundTC(tc *drctypes.TimeoutCert) {
+	if store, ok := s.storage.(storage.RoundCertStore); ok {
+		store.StageRoundTC(tc)
+	}
+}
+
 func (s *SafetyModule) SignTimeout(tmoVote *abdrc.TimeoutMsg, lastRoundTC *drctypes.TimeoutCert) error {
 	if tmoVote != nil && tmoVote.Timeout != nil { // a root the epoch does not name refuses before anything else is looked at
 		if err := s.fenced(tmoVote.Timeout.Epoch); err != nil {
@@ -550,6 +561,7 @@ func (s *SafetyModule) SignTimeout(tmoVote *abdrc.TimeoutMsg, lastRoundTC *drcty
 	if err != nil {
 		return fmt.Errorf("signing configuration of epoch %d: %w", tmoVote.Timeout.Epoch, err)
 	}
+	s.stageRoundTC(lastRoundTC)
 	if cfg.Scheme == votesig.SchemeDomainBound {
 		return s.signTimeoutDomainBound(cfg, tmoVote, lastRoundTC)
 	}
@@ -566,9 +578,16 @@ func (s *SafetyModule) SignTimeout(tmoVote *abdrc.TimeoutMsg, lastRoundTC *drcty
 	return tmoVote.Sign(s.signer)
 }
 
-// Sign signs a proposal or an IR change request as a member of the admitted
-// epoch. A proposal must reserve its signing slot before using the key.
-func (s *SafetyModule) Sign(epoch uint64, msg Signable) error {
+// ordinarySigner is only for reserved proposals, atomic votes and timeouts,
+// and verified shard forwards. Never change the signer shared with operator calls.
+func (s *SafetyModule) ordinarySigner() crypto.Signer {
+	if c, ok := s.signer.(*custodySigner); ok && s.voting != nil && c.journal == s.voting.journal {
+		return s.voting.signer(ordinaryConsensus)
+	}
+	return s.signer
+}
+
+func (s *SafetyModule) admitMessage(epoch uint64) error {
 	if err := s.fenced(epoch); err != nil {
 		return err
 	}
@@ -576,6 +595,27 @@ func (s *SafetyModule) Sign(epoch uint64, msg Signable) error {
 		if err := s.gate.Admit(epoch); err != nil {
 			return fmt.Errorf("epoch %d is not admitted for signing: %w", epoch, err)
 		}
+	}
+	return nil
+}
+
+// signRetained admits only a verified shard proof while application is pending.
+// An unresolved view leaves the request on the usual strict signing path.
+func (s *SafetyModule) signRetained(epoch uint64, msg *abdrc.IrChangeReqMsg, verdict retainedVerdict) error {
+	if verdict != retainedValid {
+		return s.Sign(epoch, msg)
+	}
+	if err := s.admitMessage(epoch); err != nil {
+		return err
+	}
+	return msg.Sign(s.ordinarySigner())
+}
+
+// Sign reserves a proposal's signing slot before using the key. Other
+// messages use the shared signer and require applied duties.
+func (s *SafetyModule) Sign(epoch uint64, msg Signable) error {
+	if err := s.admitMessage(epoch); err != nil {
+		return err
 	}
 	if proposal, ok := msg.(*abdrc.ProposalMsg); ok {
 		if proposal == nil || proposal.Block == nil || proposal.Block.Epoch != epoch {
@@ -585,7 +625,7 @@ func (s *SafetyModule) Sign(epoch uint64, msg Signable) error {
 		if !ok {
 			return ErrNoProposalStore
 		}
-		return proposal.Sign(reservedProposalSigner{s.signer, store, epoch, proposal.Block.Round})
+		return proposal.Sign(reservedProposalSigner{s.ordinarySigner(), store, epoch, proposal.Block.Round})
 	}
 	return msg.Sign(s.signer)
 }
@@ -709,7 +749,7 @@ func (s *SafetyModule) makeVoteDomainBound(cfg votesig.Config, block *drctypes.B
 			return nil, nil
 		}
 		if err := s.storage.SetHighestQcRound(qcRound, block.Round); err != nil {
-			return nil, fmt.Errorf("persisting voting rounds: %w", err)
+			return nil, uncertainWrite("persisting voting rounds", err)
 		}
 		return &voteMsg, nil
 	}
@@ -809,7 +849,7 @@ func (s *SafetyModule) makeVoteLegacyUTB(cfg votesig.Config, block *drctypes.Blo
 			return nil, nil
 		}
 		if err := s.storage.SetHighestQcRound(qcRound, block.Round); err != nil {
-			return nil, fmt.Errorf("persisting voting rounds: %w", err)
+			return nil, uncertainWrite("persisting voting rounds", err)
 		}
 		return &voteMsg, nil
 	}
@@ -952,6 +992,7 @@ func (s *SafetyModule) signTimeoutDomainBound(cfg votesig.Config, tmoVote *abdrc
 // It returns the message recorded for the statement, which the caller releases in place of its own when the two differ.
 func (s *SafetyModule) recordDecision(decisions DecisionStorage, kind storage.DecisionKind, epoch, round uint64, statement, message []byte, marks DecisionMarks) (recorded []byte, err error) {
 	if m, ok := decisions.(MarkedDecisionStorage); ok {
+		// this store marks its own uncertain writes: the journal's refusals write nothing
 		if recorded, err = m.RecordSignedDecisionMarked(kind, epoch, round, statement, message, marks); err != nil {
 			return nil, fmt.Errorf("persisting signing decision: %w", err)
 		}
@@ -960,31 +1001,31 @@ func (s *SafetyModule) recordDecision(decisions DecisionStorage, kind storage.De
 	if r, ok := decisions.(RoundsDecisionStorage); ok {
 		// the root store: the decision, its rounds and the message as the last vote in one transaction
 		if recorded, err = r.RecordSignedDecisionWithRounds(kind, epoch, round, statement, message, marks.QCRound, marks.Voted); err != nil {
-			return nil, fmt.Errorf("persisting signing decision: %w", err)
+			return nil, uncertainWrite("persisting signing decision", err)
 		}
 		if l, ok := s.storage.(lockRecorder); ok && kind == storage.DecisionVote {
 			if err := l.RecordLock(epoch, marks.Lock); err != nil {
-				return nil, fmt.Errorf("persisting the lock certificate: %w", err)
+				return nil, uncertainWrite("persisting the lock certificate", err)
 			}
 		}
 		return recordedOrFault(recorded)
 	}
 	if recorded, err = decisions.RecordSignedDecision(kind, epoch, round, statement, message); err != nil {
-		return nil, fmt.Errorf("persisting signing decision: %w", err)
+		return nil, uncertainWrite("persisting signing decision", err)
 	}
 	if kind != storage.DecisionVote {
 		if err := s.storage.SetHighestVotedRound(marks.Voted); err != nil {
-			return nil, fmt.Errorf("storing voted round: %w", err)
+			return nil, uncertainWrite("storing voted round", err)
 		}
 		return recordedOrFault(recorded)
 	}
 	if err := s.storage.SetHighestQcRound(marks.QCRound, marks.Voted); err != nil {
-		return nil, fmt.Errorf("persisting voting rounds: %w", err)
+		return nil, uncertainWrite("persisting voting rounds", err)
 	}
 	if l, ok := s.storage.(lockRecorder); ok {
 		// the certificate the vote locks on, kept with the key's signing history
 		if err := l.RecordLock(epoch, marks.Lock); err != nil {
-			return nil, fmt.Errorf("persisting the lock certificate: %w", err)
+			return nil, uncertainWrite("persisting the lock certificate", err)
 		}
 	}
 	return recordedOrFault(recorded)
@@ -1003,7 +1044,7 @@ type journalSigner interface {
 }
 
 func (s *SafetyModule) journalDecider() (journalDecider, signerjournal.Admit, bool) {
-	js, ok := s.signer.(journalSigner)
+	js, ok := s.ordinarySigner().(journalSigner)
 	if !ok {
 		return nil, nil, false
 	}
@@ -1028,6 +1069,15 @@ func journalRefusal(err error, rule error) error {
 		return fmt.Errorf("%w, %w: %w", rule, ErrAlreadyVotedForRound, err)
 	}
 	return err
+}
+
+// uncertainWrite is the failure of a write of the signing state. A store's refusal of a decision writes nothing.
+func uncertainWrite(what string, err error) error {
+	err = fmt.Errorf("%s: %w", what, err)
+	if errors.Is(err, storage.ErrDecisionConflict) || errors.Is(err, storage.ErrBelowMark) || errors.Is(err, storage.ErrDecisionEpoch) {
+		return err
+	}
+	return storage.PersistenceUncertain(err)
 }
 
 // recordedOrFault refuses a record call that succeeded without naming the message it recorded: nothing is released that the store did not
@@ -1089,7 +1139,7 @@ func (s *SafetyModule) RecordedTimeout(epoch, round uint64) (*abdrc.TimeoutMsg, 
 		return nil, err
 	}
 	if err := s.storage.SetHighestVotedRound(round); err != nil {
-		return nil, fmt.Errorf("storing voted round: %w", err)
+		return nil, uncertainWrite("storing voted round", err)
 	}
 	return recorded, nil
 }

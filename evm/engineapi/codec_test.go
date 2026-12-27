@@ -1,7 +1,9 @@
 package engineapi
 
 import (
+	"bytes"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -42,6 +44,25 @@ func sampleCompanion() *SealCompanion {
 		RootInput:  data{0x01, 0x02, 0x03},
 		Witnesses:  []data{{0xaa, 0xbb}, {0xcc}},
 		Provenance: "build",
+	}
+}
+
+func TestQualityProofStrictCompanion(t *testing.T) {
+	c := sampleCompanion()
+	c.QualityProof = bytes.Repeat([]byte{9}, 306)
+	block, err := EncodeBlockWithSealCompanion(samplePayload(), c)
+	require.NoError(t, err)
+	decoded, err := DecodeBlock(block)
+	require.NoError(t, err)
+	require.Equal(t, c, decoded.SealCompanion)
+	for _, raw := range []string{
+		`{"qualityProof":null}`, `{"qualityProof":"0x"}`,
+		`{"qualityProof":"0x` + strings.Repeat("12", 853) + `"}`,
+		`{"qualityProof":"0x` + strings.Repeat("12", 305) + `"}`,
+		`{"qualityPair":"0x"}`, `{"provenance":"build","provenance":"reexec"}`,
+	} {
+		var companion SealCompanion
+		require.Error(t, json.Unmarshal([]byte(raw), &companion), raw[:min(48, len(raw))])
 	}
 }
 
@@ -135,6 +156,10 @@ func TestBlockSizeIsThePayloadJSONAlone(t *testing.T) {
 	// BlockSize is the payload JSON length, not the envelope's. If EncodeBlock ever sized the
 	// envelope instead, this would be larger.
 	require.Equal(t, uint64(len(payloadJSON)), block.BlockSize)
+	size, stateSize, err := (*Adapter)(nil).BlockSizes(shardnode.Block{Raw: block.Raw, BlockSize: 1, StateSize: 1})
+	require.NoError(t, err)
+	require.Equal(t, block.BlockSize, size, "a follower computes the same size from the raw body")
+	require.Equal(t, block.StateSize, stateSize)
 
 	// TRIPWIRE: the companion cannot reach BlockSize today only because EncodeBlock has no
 	// parameter for it. W2 gives EncodeBlock a companion, and the invariant then stops being

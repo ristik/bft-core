@@ -106,6 +106,12 @@ func authenticateHandle(ctx context.Context, c Context, o rootinput.VerifiedObse
 	if v.observation.OriginIdentity() != o.OriginIdentity() || v.observation.Class() != o.Class() {
 		return nil, fmt.Errorf("%w: observation handle changed identity", ErrContext)
 	}
+	if raw := o.TechnicalRecord().QualityPair; len(raw) != 0 {
+		v.observation, err = v.observation.WithQualityPair(ctx, c.Observation.QualityVerifier, raw)
+		if err != nil {
+			return nil, err
+		}
+	}
 	return v, nil
 }
 
@@ -240,6 +246,7 @@ type preparedObservation struct {
 	next    []byte
 	outcome ObservationOutcome
 	current *verifiedPair
+	quality *verifiedPair
 	mutates bool
 }
 
@@ -282,9 +289,9 @@ func (s *Store) PrepareObservation(ctx context.Context, c Context, o rootinput.V
 	}
 	switch rel {
 	case relationDuplicate:
-		return PreparedObservation{p: &preparedObservation{store: s, before: i, outcome: ObservationDuplicate, current: i.observed}}, ObservationDuplicate, nil
+		return PreparedObservation{p: &preparedObservation{store: s, before: i, outcome: ObservationDuplicate, current: i.observed, quality: candidate}}, ObservationDuplicate, nil
 	case relationStale:
-		return PreparedObservation{p: &preparedObservation{store: s, before: i, outcome: ObservationStale, current: i.observed}}, ObservationStale, nil
+		return PreparedObservation{p: &preparedObservation{store: s, before: i, outcome: ObservationStale, current: i.observed, quality: candidate}}, ObservationStale, nil
 	case relationRepeat:
 		return s.prepareObservationMutation(i, candidate, ObservationRepeated)
 	default:
@@ -314,7 +321,7 @@ func (s *Store) prepareObservationMutation(i *durableImage, candidate *verifiedP
 	if err != nil {
 		return PreparedObservation{}, 0, err
 	}
-	return PreparedObservation{p: &preparedObservation{store: s, before: i, next: raw, outcome: out, current: candidate, mutates: true}}, out, nil
+	return PreparedObservation{p: &preparedObservation{store: s, before: i, next: raw, outcome: out, current: candidate, quality: candidate, mutates: true}}, out, nil
 }
 
 func imageMatches(b *bolt.Bucket, i *durableImage) bool {
@@ -335,6 +342,28 @@ func (s *Store) CommitObservation(p PreparedObservation) (rootinput.VerifiedObse
 	}
 	pr := p.p
 	if !pr.mutates {
+		// An equivalent or older authorization can repair an absent preimage
+		// without changing the observation cursor. Avoid writes for repeats.
+		if pr.quality != nil {
+			uc, tr := pr.quality.observation.Certificate(), pr.quality.observation.TechnicalRecord()
+			if len(tr.QualityPair) != 0 {
+				key, err := qualityKey(uc)
+				if err != nil {
+					return rootinput.VerifiedObservationV2{}, 0, err
+				}
+				if old, err := s.QualityPair(key); err != nil || !bytes.Equal(old, tr.QualityPair) {
+					if err := s.db.Update(func(tx *bolt.Tx) error {
+						b := tx.Bucket(bucketName)
+						if !imageMatches(b, pr.before) {
+							return ErrStale
+						}
+						return retainQualityPair(b, uc, tr)
+					}); err != nil {
+						return rootinput.VerifiedObservationV2{}, 0, err
+					}
+				}
+			}
+		}
 		err := s.db.View(func(tx *bolt.Tx) error {
 			if !imageMatches(tx.Bucket(bucketName), pr.before) {
 				return ErrStale
@@ -350,6 +379,9 @@ func (s *Store) CommitObservation(p PreparedObservation) (rootinput.VerifiedObse
 		b := tx.Bucket(bucketName)
 		if !imageMatches(b, pr.before) {
 			return ErrStale
+		}
+		if err := retainQualityPair(b, pr.current.observation.Certificate(), pr.current.observation.TechnicalRecord()); err != nil {
+			return err
 		}
 		if err := b.Put(controlKey, pr.next); err != nil {
 			return err

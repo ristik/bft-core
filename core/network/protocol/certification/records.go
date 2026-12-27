@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/unicitynetwork/bft-core/core/continuity/quality"
 	abhash "github.com/unicitynetwork/bft-go-base/hash"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
@@ -22,6 +23,8 @@ type TechnicalRecord struct {
 	Leader   string    // identifier of the round leader
 	StatHash hex.Bytes // hash of statistical records
 	FeeHash  hex.Bytes // hash of validator fee records
+	// QualityPair accompanies this authorization in process. It is not a native TR field.
+	QualityPair []byte `cbor:"-" json:"-"`
 }
 
 func (tr *TechnicalRecord) IsValid() error {
@@ -88,7 +91,7 @@ func (s StatisticalRecord) MarshalCBOR() ([]byte, error) {
 }
 
 func (s *StatisticalRecord) UnmarshalCBOR(raw []byte) error {
-	if len(raw) > 423 {
+	if len(raw) > quality.MaxRecordBytes {
 		return errors.New("statistical record exceeds maximum length")
 	}
 	var fields []types.RawCBOR

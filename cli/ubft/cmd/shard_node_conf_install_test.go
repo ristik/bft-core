@@ -176,7 +176,7 @@ func TestTheActivePeerSetIsHeldUntilThePersistedStepsAreReplayed(t *testing.T) {
 		pos  token.Pos
 		root string
 	}
-	var holds, releases, direct, registers, startups, catchUps []site
+	var holds, releases, direct, registers, startups, catchUps, bootstrapConnects []site
 	var catchUpFunc *ast.FuncLit
 	ast.Inspect(file, func(n ast.Node) bool {
 		if as, ok := n.(*ast.AssignStmt); ok && len(as.Lhs) == 1 {
@@ -205,6 +205,8 @@ func TestTheActivePeerSetIsHeldUntilThePersistedStepsAreReplayed(t *testing.T) {
 				registers = append(registers, site{call.Pos(), recv})
 			case fn.Sel.Name == "CatchUp":
 				catchUps = append(catchUps, site{call.Pos(), recv})
+			case recv == "peer" && (fn.Sel.Name == "BootstrapConnect" || fn.Sel.Name == "BootstrapConnectAll"):
+				bootstrapConnects = append(bootstrapConnects, site{call.Pos(), fn.Sel.Name})
 			}
 		case *ast.Ident:
 			switch fn.Name {
@@ -225,6 +227,23 @@ func TestTheActivePeerSetIsHeldUntilThePersistedStepsAreReplayed(t *testing.T) {
 	require.Len(t, releases, 3, "admitted after the startup replay (restart), without history (a profile-off restore) and after CatchUp (restore), and nowhere else")
 	require.Less(t, holds[0].pos, registers[0].pos, "held before the archive server is registered")
 	require.NotNil(t, catchUpFunc, "the restore's catchUpHistory closure")
+	var restoreConnect []site
+	for _, c := range bootstrapConnects {
+		if c.pos >= catchUpFunc.Pos() && c.pos <= catchUpFunc.End() {
+			restoreConnect = append(restoreConnect, c)
+		}
+	}
+	require.Len(t, restoreConnect, 1, "the restore's catch-up waits for bootstrap peers")
+	var quick []site
+	for _, c := range bootstrapConnects {
+		if c.root == "BootstrapConnect" {
+			quick = append(quick, c)
+		}
+	}
+	require.Len(t, quick, 1, "only the ordinary start goes on with one bootstrap peer")
+	require.Greater(t, quick[0].pos, catchUpFunc.End(), "a restore waits for all of them, from a certified base too")
+	require.Equal(t, "BootstrapConnectAll", restoreConnect[0].root, "the single-pass catch-up needs every bootstrap peer tried before it runs")
+	require.Less(t, restoreConnect[0].pos, catchUps[0].pos, "bootstrap peers are awaited before CatchUp asks them")
 	var afterStartup, afterCatchUp bool
 	for _, r := range releases {
 		inCatchUp := r.pos >= catchUpFunc.Pos() && r.pos <= catchUpFunc.End()

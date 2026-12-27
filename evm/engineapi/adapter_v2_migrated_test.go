@@ -151,6 +151,35 @@ func TestAdapterV2AsymmetricDeliveryAgreesOnTheBlockBoundCertificate(t *testing.
 	require.NotEqual(t, envelope.ExecutionPayload.ExtraData, rePicked.Commitment[:], "and a different commitment")
 }
 
+// Before a validator signs, the block's certificate must be the one it holds itself, in every byte. The input record it signs carries only
+// the time of that certificate, so two certificates of one record whose seals fall in the same second would otherwise look alike, while the
+// blocks built on them take different root rounds into prevRandao and the root input. Members holding different ones sign different blocks.
+func TestAValidatorBindsOnlyTheBlockOfTheCertificateItHolds(t *testing.T) {
+	g := newPostGenesis(t)
+	older, newer := g.certifyAt(5), g.certifyAt(7)
+	require.Equal(t, older.UnicitySeal.Timestamp, newer.UnicitySeal.Timestamp, "premise: the same second")
+	require.Equal(t, older.InputRecord, newer.InputRecord, "premise: the same record")
+	a, _, _ := g.follower()
+	onOlder, onNewer := g.block(a, older, older), g.block(a, newer, newer)
+	const other = "companion authorization differs from held certificate"
+	require.ErrorContains(t, a.CheckBlockBinding(context.Background(), onOlder, g.params(newer)), other)
+	require.ErrorContains(t, a.CheckBlockBinding(context.Background(), onNewer, g.params(older)), other)
+	for _, held := range []struct {
+		uc    *types.UnicityCertificate
+		block shardnode.Block
+	}{{older, onOlder}, {newer, onNewer}} {
+		if err := a.CheckBlockBinding(context.Background(), held.block, g.params(held.uc)); err != nil {
+			require.NotContains(t, err.Error(), other)
+		}
+	}
+	first, err := DecodeBlock(onOlder)
+	require.NoError(t, err)
+	second, err := DecodeBlock(onNewer)
+	require.NoError(t, err)
+	require.NotEqual(t, first.ExecutionPayload.PrevRandao, second.ExecutionPayload.PrevRandao)
+	require.NotEqual(t, first.ExecutionPayload.ExtraData, second.ExecutionPayload.ExtraData)
+}
+
 // Replaces TestAdapter_Verify_ArbitraryLowCursorRemovesARefusal, TestCommittedCursorRefusesACertificateBehindIt
 // and the "certificate behind the committed cursor" case of TestAdapter_BuildKeepsRootInputRefusalClassesDistinct.
 // The v1 cursor was node configuration, so a low one could remove the refusal; in v2 it is the
@@ -365,4 +394,26 @@ func TestAdapterV2VerifyRefusesEachDivergentPayloadFieldBeforeExecution(t *testi
 			require.Equal(t, 1, calls, "a tampered payload is refused before reth sees it")
 		})
 	}
+}
+
+// Even without governed quality jobs, a reused Engine payload ID cannot
+// replace the retained native root input of an outstanding build.
+func TestUngovernedPayloadIDCollisionPreservesPendingInput(t *testing.T) {
+	g := newPostGenesis(t)
+	a, _, builds := g.follower()
+	ctx := t.Context()
+	first := g.params(g.certifyAt(5))
+	second := g.params(g.certifyAt(7))
+	id, err := a.Build(ctx, first)
+	require.NoError(t, err)
+	prior := a.pending[id]
+	require.Nil(t, prior.qualityJob)
+	same, err := a.Build(ctx, first)
+	require.NoError(t, err)
+	require.Equal(t, id, same)
+	_, err = a.Build(ctx, second)
+	require.ErrorIs(t, err, ErrCompanionBinding)
+	require.Equal(t, 3, *builds)
+	require.Equal(t, prior.b1Input, a.pending[id].b1Input)
+	require.Equal(t, prior.b1Commitment, a.pending[id].b1Commitment)
 }

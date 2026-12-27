@@ -55,7 +55,7 @@ func TestExtensionsOfOneHistoryNeverShareTheirNewSlot(t *testing.T) {
 	plain := &History{entries: make([]Entry, 1, 8), tail: new(atomic.Bool)}
 	plain.entries[0] = Entry{epoch: 1}
 	plain.network, plain.genesis = 5, [32]byte{1}
-	utb, err := plain.WithProtocol(Q3ConfigUTB(5, [32]byte{1}))
+	utb, err := plain.WithProtocol(Q3ConfigUTBFinal(5, [32]byte{1}))
 	require.NoError(t, err)
 	a, b := plain.extend(Entry{epoch: 2, start: 7}), utb.extend(Entry{epoch: 2, start: 9})
 	require.EqualValues(t, 7, a.Tip().Start())

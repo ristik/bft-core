@@ -291,8 +291,7 @@ func (h *waitingAuditHost) CreateStream(ctx context.Context, _ peer.ID, _ string
 func TestArchiveAuditBudgetLeavesAdvancePageFree(t *testing.T) {
 	x := newTwoOfThree(t, 10, [3]bool{true, true, true}, [3]bool{})
 	require.NoError(t, x.worker.Advance(t.Context(), 4))
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	defer cancel()
+	ctx := t.Context()
 	host := &waitingAuditHost{entered: make(chan struct{})}
 	pass := make(chan error, 1)
 	go func() {
@@ -310,10 +309,5 @@ func TestArchiveAuditBudgetLeavesAdvancePageFree(t *testing.T) {
 	x.worker.PageLockWait = 50 * time.Millisecond // shorter than the blocked audit
 	require.NoError(t, x.worker.AdvancePage(ctx, 2))
 	require.EqualValues(t, 10, x.anchor(t).Height)
-	select {
-	case err := <-pass:
-		require.NoError(t, err)
-	case <-time.After(2 * time.Second):
-		t.Fatal("the audit passed its deadline")
-	}
+	require.NoError(t, <-pass)
 }

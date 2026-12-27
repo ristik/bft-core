@@ -181,12 +181,12 @@ class ERC20PriorActivationTest(unittest.TestCase):
         factory_args = next(args for args in encoded if args[0].startswith('f((uint16'))
         self.assertTrue(factory_args[0].endswith(',uint64))'))
         self.assertEqual(factory_args[1].split(',', 1)[0], '(5')
-        self.assertEqual(int(factory_args[1].removesuffix(')').rsplit(',', 1)[1]), (1 << 144) - 1)
+        self.assertEqual(int(factory_args[1].removesuffix(')').rsplit(',', 1)[1]), 10 ** 27)
         self.assertTrue(factory_args[2].endswith('),11)'))
 
 
 class NativeLiabilityCapTest(unittest.TestCase):
-    def test_native_default_reaches_the_vault_constructor(self):
+    def test_deployment_keeps_native_and_factory_caps_independent(self):
         reviewed = _json.loads((deploy_nb2.REPO / 'scripts/nb2-t7/pins.json').read_text())
         runtime = reviewed['artifactKeccak']['FlatReceipts'][1]
         genesis = '0x' + 'ab' * 32
@@ -197,7 +197,7 @@ class NativeLiabilityCapTest(unittest.TestCase):
 
         def gamma_command(command, *, text):
             cap = int(command[command.index('-qmax') + 1])
-            self.assertEqual(cap, 10 ** 27)
+            self.assertEqual(cap, expected_native)
             self.assertEqual(command[command.index('-network') + 1], str(network_id))
             gamma = '0x' + cap.to_bytes(18, 'big').hex()
             return _json.dumps({'gamma': gamma, 'domain': deploy_nb2.digest(bytes.fromhex(gamma[2:]))})
@@ -205,12 +205,14 @@ class NativeLiabilityCapTest(unittest.TestCase):
         def cast(gen, method, *args):
             if method == 'compute-address':
                 return native['addresses']['NativeBridgeVault11']
+            if method == 'keccak':
+                return runtime
             self.assertEqual(method, 'abi-encode')
             calls[args[0]] = args[1:]
             return '0x'
 
         def create(gen, code, label, *, nonce, **kwargs):
-            return {'contractAddress': native['addresses'][label], 'blockHash': genesis,
+            return {'contractAddress': br.create_address(deployer, nonce), 'blockHash': genesis,
                     'blockNumber': hex(nonce + 1), 'transactionHash': genesis}
 
         def rpc(gen, target, method, *args):
@@ -227,17 +229,22 @@ class NativeLiabilityCapTest(unittest.TestCase):
                            authenticated_bridge=lambda *a: {'native': native, 'erc20': erc20,
                                                             'emitters': [{'address': a, 'role': r} for a, r in br.emitters(native, erc20)]},
                            descriptors=lambda *a: {name: genesis for name in (*deploy_nb2.DESCRIPTORS, 'semantic-profile')},
-                           hash_fields=lambda *a: genesis, deploy_erc20=lambda *a, **k: {}),
+                           hash_fields=lambda *a: genesis, tools=lambda *a, **k: '{}', factory_spacing=lambda *a: '11'),
         ):
-            for network_id in (3, 5):
+            for network_id, cap, expected_native in ((3, deploy_nb2.NATIVE_QMAX_DEFAULT, 10 ** 27), (5, 10 ** 26, 10 ** 26)):
                 with self.subTest(network=network_id):
+                    calls.clear()
                     work = _Path(tmp) / str(network_id)
-                    work.mkdir()
-                    deploy_nb2.deploy_graph(None, 'nb2-evidence', {'chain_id': 1, 'genesis_hash': genesis},
-                                            work, None, genesis, deploy_nb2.NATIVE_QMAX_DEFAULT, None, network_id=network_id)
-
-        args = calls['f(bytes,address,bytes32,bytes32,uint64)']
-        self.assertEqual(int(args[0], 16), 10 ** 27)
+                    (work / 'public/descriptors').mkdir(parents=True)
+                    utb = {'genesis_id': genesis, 'protocol_config_id': '0x' + 'cd' * 32, 'protocol_revision': 5,
+                           'quorum_profile': 'D3-checkpoint-quality-v1'}
+                    manifest = {'chain_id': 1, 'genesis_hash': genesis, 'utb': utb, 'nb2': {'seal_spacing_blocks': 11}}
+                    deploy_nb2.deploy_graph(None, 'nb2-evidence', manifest,
+                                            work, None, genesis, cap, None, network_id=network_id)
+                    args = calls['f(bytes,address,bytes32,bytes32,uint64)']
+                    self.assertEqual(int(args[0], 16), expected_native)
+                    chain, _ = next(args for sig, args in calls.items() if sig.startswith('f((uint16'))
+                    self.assertEqual(int(chain.removesuffix(')').rsplit(',', 1)[1]), 10 ** 27)
 
 
 class FinalizedFactoryTest(unittest.TestCase):
@@ -310,7 +317,7 @@ class DeploymentBindingTest(unittest.TestCase):
         erc20 = br.factory_plan(_json.loads(br.ERC20_BUILD.read_text()), native['deployer'])
         emitters = br.emitters(native, erc20)
         pins = {'release': '0x' + '55' * 32, 'notBeforeUcTime': 0, 'digest': br.digest(emitters)}
-        section = {'ruleId': br.rule_id(), 'pins': pins, 'native': native, 'erc20': erc20, 'keys': 'funder-secrets',
+        section = {'table': br.TABLE, 'ruleId': br.rule_id(), 'pins': pins, 'native': native, 'erc20': erc20, 'keys': 'funder-secrets',
                    'emitters': [{'address': a, 'role': r} for a, r in emitters]}
         params = dict(p.split('=', 1) for p in br.partition_params(pins))
         return section, params, emitters
@@ -433,7 +440,8 @@ class DeploymentBindingTest(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 deploy_nb2.authenticated_bridge(gen, manifest)
             deploy_nb2.rpc = orig
-            self.assertIsNone(deploy_nb2.authenticated_bridge(*self.generation({}, None)))
+            with self.assertRaisesRegex(SystemExit, 'requires the genesis bridge table'):
+                deploy_nb2.authenticated_bridge(*self.generation({}, None))
         finally:
             deploy_nb2.rpc = orig
 

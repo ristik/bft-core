@@ -273,7 +273,7 @@ See [PoS architecture](pos-architecture.md) and [PR #415](https://github.com/ris
   never backwards; a record cannot be ordered before a time was imported. `rootrecords/testdata/records-vectors.json` is produced by this
   projection and replayed verbatim by the custody contracts' tests.
 - **UC time is an authenticated physical-time annotation.** An honest proposer uses the later of its clock and the authenticated
-  parent time; equal seconds are valid. Root consensus enforces non-decrease and a 30 s live voter future bound (#479). The
+  parent time; equal seconds are valid. Root consensus enforces non-decrease and a 5 s live voter future bound (`MaxClockSkew`, #479). The
   bound relative to UTC depends on honest-clock accuracy; it supplies no past-time bound. Custody consumes UC time, not EVM time.
   A UC-time delay alone does not prove a real-time hold after retirement without an anchor-freshness premise (see Root UC time below).
   The importer also enforces non-decrease on one lineage; this is defence in depth and does not replace the root rule.
@@ -347,7 +347,7 @@ eventual time advancement depend on consensus progress.
 [UC seal timestamps](../pos/specification/bft.tex) (`sec:root-time-semantics`).
 
 For a block `B`, let `P(B)` be its authenticated parent, `R(B)` its consensus position under epoch/round ordering, and `T(B)` its
-nonzero Unix timestamp in whole seconds. `C_v(t)` is voter `v`'s clock reading at real time `t`; `Delta = 30 seconds` in DEV.
+nonzero Unix timestamp in whole seconds. `C_v(t)` is voter `v`'s clock reading at real time `t`; `Delta = 5 seconds` (`MaxClockSkew`).
 
 - Positions strictly advance on the selected committed lineage. Round gaps can include timeouts; they measure neither elapsed
   seconds nor a count of committed blocks. Hashes and ancestry still identify the particular block.

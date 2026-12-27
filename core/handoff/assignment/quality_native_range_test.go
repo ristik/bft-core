@@ -54,3 +54,87 @@ func TestNativeRangeReference(t *testing.T) {
 		})
 	}
 }
+
+func TestQualityPartialAwardAndProvenCarry(t *testing.T) {
+	r := QualityResult{Authority: uint8(continuity.ServicePoS), Mode: uint8(continuity.Routine),
+		Policy:   QualityPolicy{BondUnit: big.NewInt(100), MinBond: big.NewInt(100), MaxVotingStake: big.NewInt(200), MinSeats: 4, MaxSeats: 16},
+		Excluded: 1, DoubleSigned: 1, Departures: make([]uint8, 6)}
+	for i, w := range []uint64{2, 2, 1, 1, 1, 1} {
+		r.Recovery = append(r.Recovery, QualitySeat{Id: uint64(i + 1), Weight: w, RawWeight: w, Principal: big.NewInt(int64(w) * 100)})
+	}
+	r.Primary = append(r.Primary, r.Recovery...)
+	r.Primary[0].Weight, r.Primary[0].RawWeight = 1, 1
+	r.Primary = append(r.Primary, QualitySeat{Id: 7, Weight: 1, RawWeight: 1, Principal: big.NewInt(900)})
+	check := func() error { return r.checkLimits(qualityMembers(r.Recovery), qualityMembers(r.Primary)) }
+	require.NoError(t, check())
+	r.DoubleSigned = 0
+	require.ErrorContains(t, check(), "unsupported reduction")
+	r.DoubleSigned = 1
+	r.Recovery, r.Primary = r.Primary, r.Recovery
+	r.Departures = append(r.Departures, uint8(continuity.VoluntaryExit))
+	require.ErrorContains(t, check(), "excluded weight")
+}
+
+func TestQualityPublicGenesisStakeLimit(t *testing.T) {
+	unit := new(big.Int).Mul(big.NewInt(100), big.NewInt(1e18))
+	principals := []*big.Int{new(big.Int), unit, unit, unit, unit, unit, unit, unit}
+	for _, amount := range []int64{200, 201, 2000000} {
+		principals[0].Mul(big.NewInt(amount), big.NewInt(1e18))
+		raw, votes, err := QualityGenesisVotes(principals, unit)
+		require.NoError(t, err)
+		require.Equal(t, []uint64{2, 1, 1, 1, 1, 1, 1, 1}, raw)
+		require.Equal(t, raw, votes)
+		require.Equal(t, new(big.Int).Mul(big.NewInt(amount), big.NewInt(1e18)), principals[0])
+	}
+}
+
+func TestQualityAbsoluteCeiling(t *testing.T) {
+	// At 50 UCT per unit the same 200 UCT parameter backs four votes.
+	unit := new(big.Int).Mul(big.NewInt(50), big.NewInt(1e18))
+	var principals []*big.Int
+	for range 8 {
+		principals = append(principals, new(big.Int).Mul(unit, big.NewInt(10)))
+	}
+	raw, votes, err := QualityGenesisVotes(principals, unit)
+	require.NoError(t, err)
+	require.Equal(t, []uint64{4, 4, 4, 4, 4, 4, 4, 4}, raw)
+	require.Equal(t, raw, votes)
+}
+
+func TestQualityFineVotingProfile(t *testing.T) {
+	uct := func(n int64) *big.Int { return new(big.Int).Mul(big.NewInt(n), big.NewInt(1e18)) }
+	p := QualityPolicy{
+		Profile: 1, MinSeats: 4, MaxSeats: 16, MaxVotes: 65536, MaxOffers: 20, MaxLots: 1,
+		Turns: 8, CollectorMin: 4, TurnMin: 4, HorizonFactor: 2, GapFactor: 4, GapOffset: 4,
+		Regular: QualityInterval{1, 2}, EmergencyMin: QualityInterval{1, 2},
+		ShareCap: QualityRate{1, 4}, Turnover: QualityRate{1, 4}, RoutineDistance: QualityRate{1, 2}, RepairDistance: QualityRate{2, 3},
+		PoorRate: QualityRate{1, 2}, HealthyRate: QualityRate{7, 8}, OtherPoorMax: 1, FirstExclusion: 2, MaxExclusion: 8, NewcomerDeferral: 1,
+		BondUnit: uct(10), MinBond: uct(100), MaxVotingStake: uct(200),
+	}
+	require.NoError(t, p.validate(true))
+	for _, amount := range []*big.Int{p.BondUnit, p.MinBond, p.MaxVotingStake} {
+		amount.Add(amount, big.NewInt(1))
+		require.ErrorContains(t, p.validate(true), "unsupported voting stake profile")
+		amount.Sub(amount, big.NewInt(1))
+	}
+	// The contract refuses these policies too.
+	for _, change := range []func(*QualityPolicy){
+		func(q *QualityPolicy) { q.TurnMin = 3 },
+		func(q *QualityPolicy) { q.TurnMin = 5 },
+		func(q *QualityPolicy) { q.PoorRate = QualityRate{1, 3} },
+		func(q *QualityPolicy) { q.PoorRate = QualityRate{2, 4} },
+		func(q *QualityPolicy) { q.HealthyRate = QualityRate{3, 4} },
+	} {
+		q := p
+		change(&q)
+		require.ErrorContains(t, q.validate(true), "PoS policy")
+	}
+	principals := []*big.Int{uct(201), uct(119), uct(100), uct(100), uct(100), uct(100), uct(100), uct(100)}
+	raw, votes, err := QualityGenesisVotes(principals, p.BondUnit)
+	require.NoError(t, err)
+	require.Equal(t, []uint64{20, 11, 10, 10, 10, 10, 10, 10}, raw)
+	require.Equal(t, raw, votes)
+	principals[0] = uct(99)
+	_, _, err = QualityGenesisVotes(principals, p.BondUnit)
+	require.ErrorIs(t, err, ErrQualityResult)
+}

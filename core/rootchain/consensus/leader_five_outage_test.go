@@ -174,34 +174,11 @@ func fiveManagerOutage(t *testing.T, dead string, names []string) {
 	c := newEqualLiveRate(t, T, gate6BlockRate(t), q3fixture.Options{}, nil, names...)
 	live := c.except(dead)
 	c.start(live...)
-	lag, err := rctypes.LeaderLag(uint64(len(names)))
-	require.NoError(t, err)
-	// past the bootstrap, and then one lag more, which every cutoff needs to have the samples without the dead member
-	// (about ten visits of the dead member at two timeouts each, on top of the rounds: more than q4bDeadline when three clusters share a machine)
-	slot := c.nodes[0].r.manager.epochAnchor.Slot
-	require.Eventually(t, func() bool {
-		for _, name := range live {
-			if c.committedRound(name) < slot+2*lag+uint64(len(names)) {
-				return false
-			}
-		}
-		return true
-	}, 3*q4bDeadline*max(1, T/(2*time.Second)), 50*time.Millisecond, "the survivors commit past the bootstrap and the aging")
-
-	m := func(name string) *ConsensusManager { return c.nodes[c.idx(name)].r.manager }
-	selector, ok := m(live[0]).leaderSelector.(*leader.EpochReputation)
-	require.True(t, ok, "the epoch runs the reputation schedule")
-
+	m := c.nodes[c.idx(live[0])].r.manager
+	selector, ok := m.leaderSelector.(*leader.EpochReputation)
+	require.True(t, ok)
+	waitForReassignment(t, m, selector, c.id(dead), T)
 	mark := c.mark()
-	round := c.state(live[0]).Round
-	for r := round + 1; r <= c.state(live[0]).Committed+lag; r++ {
-		if inRecoveryRun(selector, r) {
-			continue
-		}
-		got, err := selector.GetLeaderForRound(r)
-		require.NoError(t, err, r)
-		require.NotEqual(t, c.id(dead), got, "the absent member is selected outside its recovery run: round %d", r)
-	}
 
 	var samples []fiveSample
 	for i := range requests {
@@ -347,19 +324,7 @@ func fiveLateCollectorFailure(t *testing.T, victim string, names []string) {
 	}, q4bDeadline, 10*time.Millisecond, "the others commit again")
 	t.Logf("%s failed as collector in round %d; next commit by round %d, %s later", victim, failedAt, c.committedRound(watch), time.Since(stoppedAt).Round(time.Millisecond))
 
-	// the active set change: once the committed head is a lag past the failure, every cutoff of the normal schedule is a sample without the victim
-	adapting := time.Now()
-	require.Eventually(t, func() bool { return c.committedRound(watch) > failedAt+lag+1 }, q4bDeadline*max(1, T/(2*time.Second)), 50*time.Millisecond, "commits go past the lag")
-	t.Logf("adaptation: from the failure to a committed head a lag past it, %s", time.Since(adapting).Round(time.Millisecond))
-	round := c.state(watch).Round
-	for r := round + 1; r <= c.committedRound(watch)+lag; r++ {
-		if inRecoveryRun(selector, r) {
-			continue
-		}
-		got, err := selector.GetLeaderForRound(r)
-		require.NoError(t, err, r)
-		require.NotEqual(t, c.id(victim), got, "the failed member is selected outside its recovery run after the active set changed: round %d", r)
-	}
+	waitForReassignment(t, m, selector, c.id(victim), T)
 	var samples []fiveSample
 	for i := range traceEnvInt(t, "BFT_GATE6_REQUESTS", 8) {
 		from := c.state(watch).Round
@@ -405,4 +370,29 @@ func inRecoveryRun(s *leader.EpochReputation, round uint64) bool {
 		}
 	}
 	return false
+}
+
+// Wait for an actual lost slot at the cutoff. Extrapolating a whole lag
+// from one parent would deliberately run beyond its last commit plus eight.
+func waitForReassignment(t *testing.T, m *ConsensusManager, e *leader.EpochReputation, dead peer.ID, timeout time.Duration) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		_, state, _ := m.blockStore().LeaderHead()
+		if state == nil {
+			return false
+		}
+		history := state.History(state.Epoch)
+		h, ok := history.LastCommit()
+		if !ok {
+			return false
+		}
+		for r := history[len(history)-1].Round + 1; r <= h+8; r++ {
+			owner, err := e.LeaderForParent(nil, r)
+			if err == nil && owner == dead && !inRecoveryRun(e, r) {
+				got, err := e.LeaderForParent(state, r)
+				return err == nil && got != dead
+			}
+		}
+		return false
+	}, 3*q4bDeadline*max(1, timeout/(2*time.Second)), 50*time.Millisecond, "the offline member passes an ordinary turn")
 }

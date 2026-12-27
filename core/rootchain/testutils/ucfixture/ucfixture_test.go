@@ -24,7 +24,16 @@ func topology(p *Producer) types.PartitionViewTopology {
 	return t
 }
 
-// scenario: genesis, all shards write, then a timeout, an empty block record and a partial change
+// Certify an idle parent three seconds after the round 5 changes. Jumping
+// straight to round 11 would leave the parent time at the reference itself.
+func idleParent(t *testing.T, p *Producer) {
+	t.Helper()
+	parent, err := p.Next(BlockSpec{Round: 10, Timestamp: 1731504103})
+	require.NoError(t, err)
+	require.Empty(t, parent.Responses)
+}
+
+// Return the three blocks with shard responses, omitting the idle parent.
 func run(t *testing.T, bits int) []*Block {
 	p, err := New(Config{Partition: 0x0a0b0c0d, ShardBits: bits})
 	require.NoError(t, err)
@@ -39,7 +48,8 @@ func run(t *testing.T, bits int) []*Block {
 	if n > 1 {
 		changes2 = append(changes2, Change{Shard: n - 1, Hash: h(fmt.Sprint("s1-", n-1))}) // empty block record
 	}
-	b2, err := p.Next(BlockSpec{Round: 9, Timestamp: 1731504200, Changes: changes2})
+	idleParent(t, p)
+	b2, err := p.Next(BlockSpec{Round: 11, Timestamp: 1731504200, Changes: changes2})
 	require.NoError(t, err)
 	b3, err := p.Next(BlockSpec{Round: 12, Timestamp: 1731504300, Changes: []Change{{Shard: 0, Hash: h("s3-0"), SummaryValue: []byte{1}}}, Signers: []int{1, 2, 3}})
 	require.NoError(t, err)
@@ -105,7 +115,7 @@ func TestProducerScenarioDetails(t *testing.T) {
 	require.Equal(t, b1.Shards[1].UC.TRHash, b2.Shards[1].UC.TRHash)
 	require.Greater(t, b1.Shards[1].Record.SumOfEarnedFees, uint64(1<<53))
 	// reference time of a record is the previous seal timestamp
-	require.Equal(t, b1.Seal.Timestamp, b2.Shards[3].Record.Timestamp)
+	require.Equal(t, b2.Seal.Timestamp, b3.Shards[0].Record.Timestamp)
 	// alternate signers: different witnesses
 	require.Len(t, b3.Seal.Signatures, 3)
 	require.Contains(t, b3.Seal.Signatures, "root-4")
@@ -136,7 +146,8 @@ func TestProducerMultipleTimeoutsKeepPerShardRecords(t *testing.T) {
 		{Shard: 0, Hash: h("a"), Fees: 1}, {Shard: 1, Hash: h("b"), Fees: 2}, {Shard: 2, Hash: h("c"), Fees: 3},
 	}})
 	require.NoError(t, err)
-	b2, err := p.Next(BlockSpec{Round: 9, Timestamp: 1731504200, Changes: []Change{
+	idleParent(t, p)
+	b2, err := p.Next(BlockSpec{Round: 11, Timestamp: 1731504200, Changes: []Change{
 		{Shard: 0, Timeout: true}, {Shard: 1, Timeout: true}, {Shard: 2, Timeout: true},
 	}})
 	require.NoError(t, err)

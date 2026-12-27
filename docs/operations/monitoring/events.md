@@ -35,8 +35,8 @@ Severity is the level the line is logged at.
 | `upgrade.required` | warn | root | (VT-07, #1228) | the schedule holds a rule this binary lacks (`state=pending` ahead of the epoch, `effective` once committed); the VT-07 form of `vr.upgrade.required`, with the rule attributes |
 | `vr.handoff.assembled` | info | root | VR handoff: assembled | the view's assembly was made |
 | `vr.handoff.certified` | info | root | VR handoff: a complete verified certificate is held (I-RET) | a complete readiness certificate is held |
-| `vr.handoff.ordering` | info | root | VR handoff: ordering the | the leader orders a handoff step (Prepare, Freeze, H) |
-| `vr.handoff.refused` | warn | root | VR handoff: the leader leaves out a refused | the leader's own executor refuses its handoff record (kind `prepare` or `freeze`) the way every root would, for this handoff identity: it proposes an ordinary block instead and does not order that step again; logged once per identity and kind. A refused Prepare or Freeze leaves the election result to expire through RejectResult (#1306). A refusal that can clear by itself (VR input or a witness this root lacks, a pending acknowledgement, the shard acknowledgement gate, the activation gates) and every Commit, Abort or V3 refusal are not remembered: the record is left out of that round and tried again the next, logged once as `root handoff: the leader leaves out a <kind> its own executor refuses for now` (warn; error for a `commit`: an endorsed Freeze does not lapse, the EVM stays frozen until an old-set Abort) |
+| `vr.handoff.ordering` | info | root | VR handoff: ordering the handoff | the leader orders the handoff of the election result in one block; `companionBytes` is the size of its proof |
+| `vr.handoff.refused` | warn | root | VR handoff: the leader leaves out a refused | the leader's own executor refuses its handoff record (kind `handoff` for a registry result, `prepare` or `freeze` for an operator's) the way every root would, for this handoff identity: it proposes an ordinary block instead and does not order it again; logged once per identity and kind. A refused handoff leaves the election result to expire through RejectResult (#1306). A refusal that can clear by itself (VR input or a witness this root lacks, a pending acknowledgement, the shard acknowledgement gate, the activation gates) and every Commit, Abort or V3 refusal are not remembered: the record is left out of that round and tried again the next, logged once as `root handoff: the leader leaves out a <kind> its own executor refuses for now` (warn; error for a `commit`: an endorsed Freeze does not lapse, the EVM stays frozen until an old-set Abort) |
 | `vr.handoff.shard_staged` | info | root | VR handoff: the paired shard node holds the staged successor | the paired shard node holds the successor |
 | `vr.output.published` | info | root | VR output published: source recorded | VR's open output was published; its source is recorded |
 | `vr.recovery.ordered` | info | root | VR recovery: the leader orders the Prepare of the exact recovery | the leader orders the exact recovery |
@@ -63,3 +63,22 @@ Severity is the level the line is logged at.
 The validator lifecycle, in order: `vr.identity.applied` (applied), `vr.identity.admitted`, `vr.intent.derived` (elected), `vr.member.possession`,
 `vr.member.ready` (ready), `vr.member.staged`, `root.epoch.switch` (joined), `shard.handoff.activated` and `vr.identity.active` (active),
 `vr.identity.exit_requested`, `exit.retirement.*` and `vr.identity.exited` (exit), `vr.identity.parked` (parked).
+
+## Slow steps
+
+A step that takes more than 200 ms is logged once, at info level, with the message `slow step`; faster steps log nothing. It is a measurement, not
+an event, so it carries no `event` key. `step` is `proposal` (a root handles a proposal), `proposalBuild` (a leader goes from the certificate to the
+sent proposal), `timeoutVote` or `recovery` (a root handles a timeout vote or a recovery state), `epochSwitch` (a root changes to the next epoch) or `certificate` (a shard node goes from a certificate to the sent block and
+certification request). `totalMs` is `queuedMs`, plus each phase's `<phase>Ms` (for example `executeMs`, `blockStoreMs`, `operatorLockMs`,
+`buildBlockMs`, `awaitBlockMs`), plus `restMs`, the time no phase accounts for. `queuedMs` is how long the message waited before it was handled (zero when that is not known, as for a node's message to itself); for
+`epochSwitch` it is the time since this root saw the handoff committed. A phase inside another is not counted twice. The shard node's intended waits
+(block interval, certified block spacing) show in their phases but do not make a step slow. On a shard node the queued time includes checking the certificates taken from the queue with it and handling the earlier ones, and it
+makes a step slow only for a certificate that is handed to the round, so the copies from other roots do not log. A `certificate` line may add `afterActivationMs`, the time since the node
+saw the certificate's root epoch installed.
+
+An `epochSwitch` line also says how the root got there, counted from the handoff being final at this root: `finalToOwnSignatureMs` (it signed
+the next trust-base entry), `finalToCertificateMs` (it held a certificate with enough signatures; `certificateFrom` is `ownCollection`,
+`proposal`, `timeoutVote`, `recovery`, `askedPeer` or `other`) and `finalToSwitchStartMs`. Each root counts from when it saw this itself, so a root that was behind shows small values; a time it has
+no value for is left out. `unfinishedProposalSends` is how many of its
+proposals to peers were still being sent when the switch began, `oldestProposalSendMs` how long the oldest of them had run, and
+`cancelledProposalSends` how many the switch cancelled.

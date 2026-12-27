@@ -222,7 +222,7 @@ source of every value are in `deploy/testnet/bridge/README.md` ("The release man
 - `vaultRuntimeCodeHash`: the vault's runtime code hash. It is not in Γ, because the vault's immutables contain `D`.
   Wallets check it once at installation against certified EVM state.
 - `maxEncodedTxBytes` (`L_max`): the effective encoded-transaction limit of the deployment's pool and RPC path. On the
-  testnet package the pools already admit 4 MiB, set by the B1 profile's ureth flags (`--txpool.max-tx-input-bytes`, #1124), and
+  testnet package the pools admit 3,110,912 bytes (what fits into a block), set by the B1 profile's ureth flags (`--txpool.max-tx-input-bytes`, #1124), and
   the gateway carries about 2.2 MiB, so `L_max` binds in the wallet preflight (Section 12.5), not in a pool.
 - `userGasLimit`: the block gas available to user transactions (`max_gas - system_gas` of the production profile).
 - `gasReserve` and `returnReserveSegments`: Section 12.
@@ -231,7 +231,7 @@ source of every value are in `deploy/testnet/bridge/README.md` ("The release man
 
 > **PARAM** `L_max`: {131072, 524288}, default **524288 (512 KiB)**, pending the owner decision of Section 15. Measured by
 > NB2-09 (#1105) on the package: a 524,288-byte transaction is admitted by every pool through the gateway, included, and its
-> block imported by every validator; a transaction above the pools' 4 MiB is refused by each.
+> block imported by every validator; a transaction above the pools' limit (4 MiB then) is refused by each.
 
 The vault is immutable: no owner, upgrade, pause, administrative payout, `receive` or `fallback`. It emits no event
 except the three of Section 13.2.

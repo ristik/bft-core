@@ -48,7 +48,7 @@ var authorityGauges = []struct{ name, help string }{
 	{"unicity_authority_enrolled", "1 once the enrollment is complete (the shard configuration hash is bound)."},
 	{"unicity_authority_faulted", "1 when the authority latched faulted (an inconsistency in its record): it signs nothing further until restarted."},
 	{"unicity_authority_key_lost", "1 when the authority holds no signing key (it was closed)."},
-	{"unicity_authority_retired", "1 when the authority latched retired (this validator was removed): it signs nothing further."},
+	{"unicity_authority_retired", "1 when the authority latched retired (this validator was removed): it certifies nothing until its validator is elected again with the same key."},
 	{"unicity_authority_session_issued", "1 when a client session was issued since the last scope change: the shard node has a session to sign through."},
 	{"unicity_authority_has_reservation", "1 while a round is reserved."},
 	{"unicity_authority_response_retained", "1 while a signed response is retained for replay."},

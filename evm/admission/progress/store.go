@@ -386,6 +386,29 @@ func (s *Store) load(ctx context.Context, c Context, useMemo bool) (State, Progr
 	if err != nil {
 		return State{}, ProgressToken{}, err
 	}
+	if c.Observation.QualityVerifier != nil {
+		if err := s.db.View(func(tx *bolt.Tx) error {
+			b := tx.Bucket(bucketName)
+			if !imageMatches(b, i) {
+				return ErrStale
+			}
+			for _, v := range []*verifiedPair{i.first, i.observed} {
+				if v == nil {
+					continue
+				}
+				o := v.observation
+				raw := readQualityFromBucket(ctx, b, c.Observation.QualityVerifier, o.Certificate(), o.TechnicalRecord())
+				if len(raw) > 0 {
+					if with, err := o.WithQualityPair(ctx, c.Observation.QualityVerifier, raw); err == nil {
+						v.observation = with
+					}
+				}
+			}
+			return nil
+		}); err != nil {
+			return State{}, ProgressToken{}, err
+		}
+	}
 	return State{i: i}, tokenFor(s, i), nil
 }
 

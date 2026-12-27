@@ -26,18 +26,21 @@ type claim struct {
 	pathSteps  uint64
 }
 
-// header parses `version:u8 | flags:u8=0 | count:u16` for the given version and returns the count.
-func header(in []byte, version byte) (uint16, error) {
+// FlagFresh is the fresh flag of CERT_BATCH_V2: a seal counts only if its epoch is the imported tip or the one before.
+const FlagFresh = 1
+
+// header parses `version:u8 | flags:u8 | count:u16` for the given version and returns the flags, at most maxFlags, and the count.
+func header(in []byte, version, maxFlags byte) (flags byte, count uint16, err error) {
 	if len(in) < 4 {
-		return 0, ErrTruncated
+		return 0, 0, ErrTruncated
 	}
 	if in[0] != version {
-		return 0, ErrVersion
+		return 0, 0, ErrVersion
 	}
-	if in[1] != 0 {
-		return 0, ErrFlags
+	if in[1] > maxFlags {
+		return 0, 0, ErrFlags
 	}
-	return binary.BigEndian.Uint16(in[2:4]), nil
+	return in[1], binary.BigEndian.Uint16(in[2:4]), nil
 }
 
 // reader consumes the call with checked slicing.

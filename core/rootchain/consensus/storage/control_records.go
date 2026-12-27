@@ -20,7 +20,9 @@ var (
 	ErrHandoffSuffix       = errors.New("nonempty old-epoch handoff suffix")
 	// ErrHandoffSuffixTime is a block after the final handoff record that does not keep its parent's time (protocol revision 4).
 	ErrHandoffSuffixTime = errors.New("old-epoch handoff suffix changes the block time")
-	ErrHandoffFrozen     = errors.New("EVM certification frozen by root handoff")
+	// ErrEpochStartTime is a first block of a root epoch that is not later than the end of the epoch before it (protocol revision 4).
+	ErrEpochStartTime = errors.New("the first block of the root epoch is not later than the previous epoch")
+	ErrHandoffFrozen  = errors.New("EVM certification frozen by root handoff")
 	// ErrFreezeBeforePrepare refuses a Freeze when no Prepare of this attempt is ordered: the root binds the frozen EVM parent at
 	// the Prepare record, so the endorsements a Freeze carries can only follow it.
 	ErrFreezeBeforePrepare = errors.New("root handoff Freeze without an ordered Prepare")
@@ -253,23 +255,32 @@ func applyHandoffRecordStep(previous *handoffstate.ControlState, data []byte, ne
 	if (previous.Phase == "idle" || previous.Phase == "aborted") && r.Kind == "freeze" {
 		return nil, errors.Join(ErrHandoffRecord, ErrFreezeBeforePrepare)
 	}
-	if previous.Phase == "idle" || previous.Phase == "aborted" || (lapsed && r.Kind == "prepare") {
-		if r.Kind != "prepare" {
+	// on a registry chain a Commit with its companion opens the attempt and ends it in one block
+	registry := r.Kind == "commit" && len(companion) != 0
+	if previous.Phase == "idle" || previous.Phase == "aborted" || (lapsed && (r.Kind == "prepare" || registry)) {
+		if r.Kind != "prepare" && !registry {
 			return nil, fmt.Errorf("%w: %s", ErrHandoffRecord, "only a Prepare may open an attempt (got "+r.Kind+")")
 		}
 		if previous.ProtectedBlocks != 0 {
 			return nil, errors.Join(ErrHandoffRecord, ErrHandoffProtected)
 		}
 		derived := derivedRules(authority)
-		if !derived && len(companion) != 0 {
+		if !derived && !registry && len(companion) != 0 {
 			return nil, fmt.Errorf("%w: %w: %s", ErrHandoffRecord, ErrPrepareCompanion, "a Prepare carries no companion")
 		}
 		if (previous.Phase == "idle" && r.Attempt != 0) ||
 			(previous.Phase != "idle" && (previous.Attempt == ^uint64(0) || r.Attempt != previous.Attempt+1)) {
-			return nil, fmt.Errorf("%w: %s", ErrHandoffRecord, fmt.Sprintf("the Prepare's attempt %d does not follow the previous attempt %d from phase %s", r.Attempt, previous.Attempt, previous.Phase))
+			return nil, fmt.Errorf("%w: %s", ErrHandoffRecord, fmt.Sprintf("the record's attempt %d does not follow the previous attempt %d from phase %s", r.Attempt, previous.Attempt, previous.Phase))
 		}
 		if bytes.Equal(r.NextBodyID, make([]byte, 32)) {
-			return nil, fmt.Errorf("%w: %s", ErrHandoffRecord, "the Prepare names no next body")
+			return nil, fmt.Errorf("%w: %s", ErrHandoffRecord, "the record names no next body")
+		}
+		if registry {
+			next, err := applyRegistryHandoff(previous, r, data, round, authority, companion)
+			if err != nil {
+				return nil, errors.Join(ErrRegistryHandoff, err)
+			}
+			return next, nil
 		}
 		var scaledWindow uint64
 		if derived {

@@ -39,7 +39,7 @@ func TestFrontierPartialCommitClassification(t *testing.T) {
 	t.Run("missing history is not partial mutation", func(t *testing.T) {
 		bt, _, qc := fixture(true)
 		qc.VoteInfo.ParentRoundNumber = 4
-		_, err := bt.Commit(qc)
+		_, err := commitChildless(bt, qc)
 		require.ErrorIs(t, err, ErrCommitFailed)
 		require.NotErrorIs(t, err, ErrPersistenceUncertain)
 		require.Len(t, bt.roundToNode, 2)
@@ -53,7 +53,7 @@ func TestFrontierPartialCommitClassification(t *testing.T) {
 		bt.root.data.ShardState.States[key] = &ShardInfo{LastCR: previous}
 		existing := &certification.CertificationResponse{Message: "child"}
 		child.data.ShardState.States[key] = &ShardInfo{LastCR: existing}
-		_, err := bt.Commit(qc)
+		_, err := commitChildless(bt, qc)
 		require.ErrorContains(t, err, "finding blocks to prune")
 		require.ErrorIs(t, err, ErrPersistenceUncertain)
 		require.Same(t, existing, child.data.ShardState.States[key].LastCR)
@@ -62,7 +62,7 @@ func TestFrontierPartialCommitClassification(t *testing.T) {
 	t.Run("certificate generation failure leaves the tree intact", func(t *testing.T) {
 		bt, child, qc := fixture(true)
 		child.data.RootHash = []byte{1}
-		_, err := bt.Commit(qc)
+		_, err := commitChildless(bt, qc)
 		require.ErrorContains(t, err, "generating certificates")
 		require.ErrorIs(t, err, ErrPersistenceUncertain)
 		require.Contains(t, bt.roundToNode, uint64(1))
@@ -83,7 +83,7 @@ func TestFrontierPartialCommitClassification(t *testing.T) {
 			require.Equal(t, child.data.GetRound(), block.GetRound())
 			return writeErr
 		}}
-		_, err = bt.Commit(qc)
+		_, err = commitChildless(bt, qc)
 		require.True(t, called)
 		require.ErrorIs(t, err, writeErr)
 		require.Equal(t, writeErr.Error(), err.Error(), "existing error text remains unchanged")
@@ -115,7 +115,7 @@ func TestFrontierPartialCommitClassification(t *testing.T) {
 		bt.blocksDB = store
 		release := sync.OnceFunc(func() { close(store.release) })
 		done := make(chan error, 1)
-		go func() { _, err := bt.Commit(qc); done <- err }()
+		go func() { _, err := commitChildless(bt, qc); done <- err }()
 		t.Cleanup(func() {
 			release()
 			select {

@@ -48,8 +48,9 @@ func permutations(votes []requestvectors.Vote, visit func([]requestvectors.Vote)
 	rec(0)
 }
 
-func luc() *types.UnicityCertificate {
-	return &types.UnicityCertificate{Version: 1, InputRecord: &types.InputRecord{Version: 1, Hash: []byte{9}, RoundNumber: 1}, UnicitySeal: &types.UnicitySeal{Version: 1, RootChainRoundNumber: 1}}
+// prev is the shard's current record; its reference round is 1
+func prev() *types.InputRecord {
+	return &types.InputRecord{Version: 1, Hash: []byte{9}, RoundNumber: 1}
 }
 
 func proofOf(votes []requestvectors.Vote, reason IRChangeReason) *IRChangeReq {
@@ -73,7 +74,7 @@ func TestVerifyProofAgreesWithOracle(t *testing.T) {
 					want := vec.Oracle(prefix)
 
 					// no-quorum proof over every request received so far
-					_, err := proofOf(prefix, QuorumNotPossible).Verify(tb, luc(), 5, 1)
+					_, err := proofOf(prefix, QuorumNotPossible).VerifyAgainst(tb, prev(), 1, 5, 1)
 					if want == requestvectors.Impossible {
 						require.NoError(t, err, "%v", prefix)
 					} else {
@@ -89,12 +90,12 @@ func TestVerifyProofAgreesWithOracle(t *testing.T) {
 								group = append(group, v)
 							}
 						}
-						ir, err := proofOf(group, Quorum).Verify(tb, luc(), 5, 1)
+						ir, err := proofOf(group, Quorum).VerifyAgainst(tb, prev(), 1, 5, 1)
 						require.NoError(t, err, "%v", prefix)
 						require.Equal(t, win, string(ir.Hash))
 						// a proof carrying a losing group as well is redundant info and refused
 						if len(group) < len(prefix) {
-							_, err = proofOf(prefix, Quorum).Verify(tb, luc(), 5, 1)
+							_, err = proofOf(prefix, Quorum).VerifyAgainst(tb, prev(), 1, 5, 1)
 							require.ErrorIs(t, err, ErrInvalidRequest)
 						}
 					} else {
@@ -106,7 +107,7 @@ func TestVerifyProofAgreesWithOracle(t *testing.T) {
 									group = append(group, v)
 								}
 							}
-							_, err := proofOf(group, Quorum).Verify(tb, luc(), 5, 1)
+							_, err := proofOf(group, Quorum).VerifyAgainst(tb, prev(), 1, 5, 1)
 							require.ErrorIs(t, err, quorumweight.ErrQuorumNotReached, "%v", group)
 							require.ErrorIs(t, err, ErrInvalidRequest)
 						}
@@ -131,17 +132,17 @@ func TestVerifySkewedWeights(t *testing.T) {
 	skew := mockReqVerifier{weights: map[string]uint64{"a": 6, "b": 1, "c": 1, "d": 1}, validReq: func(*certification.BlockCertificationRequest) error { return nil }}
 	require.EqualValues(t, 9, skew.TotalWeight())
 	require.EqualValues(t, 5, skew.Threshold())
-	_, err := proofOf([]requestvectors.Vote{{Signer: "a", Group: "X"}}, Quorum).Verify(skew, luc(), 5, 1)
+	_, err := proofOf([]requestvectors.Vote{{Signer: "a", Group: "X"}}, Quorum).VerifyAgainst(skew, prev(), 1, 5, 1)
 	require.NoError(t, err, "one heavy signer certifies")
-	_, err = proofOf([]requestvectors.Vote{{Signer: "b", Group: "X"}, {Signer: "c", Group: "X"}, {Signer: "d", Group: "X"}}, Quorum).Verify(skew, luc(), 5, 1)
+	_, err = proofOf([]requestvectors.Vote{{Signer: "b", Group: "X"}, {Signer: "c", Group: "X"}, {Signer: "d", Group: "X"}}, Quorum).VerifyAgainst(skew, prev(), 1, 5, 1)
 	require.ErrorIs(t, err, quorumweight.ErrQuorumNotReached, "three light identities are a count majority, not a weight quorum")
-	_, err = proofOf([]requestvectors.Vote{{Signer: "b", Group: "X"}, {Signer: "c", Group: "Y"}, {Signer: "d", Group: "Z"}}, QuorumNotPossible).Verify(skew, luc(), 5, 1)
+	_, err = proofOf([]requestvectors.Vote{{Signer: "b", Group: "X"}, {Signer: "c", Group: "Y"}, {Signer: "d", Group: "Z"}}, QuorumNotPossible).VerifyAgainst(skew, prev(), 1, 5, 1)
 	require.ErrorIs(t, err, ErrInvalidRequest, "the light identities omit the heavy signer: M=1, U=6")
 	// four unit keys: three are needed, one never certifies
 	unit := mockReqVerifier{nodeCnt: 4, validReq: func(*certification.BlockCertificationRequest) error { return nil }}
-	_, err = proofOf([]requestvectors.Vote{{Signer: "a", Group: "X"}}, Quorum).Verify(unit, luc(), 5, 1)
+	_, err = proofOf([]requestvectors.Vote{{Signer: "a", Group: "X"}}, Quorum).VerifyAgainst(unit, prev(), 1, 5, 1)
 	require.ErrorIs(t, err, quorumweight.ErrQuorumNotReached)
-	_, err = proofOf([]requestvectors.Vote{{Signer: "a", Group: "X"}, {Signer: "b", Group: "X"}, {Signer: "c", Group: "X"}}, Quorum).Verify(unit, luc(), 5, 1)
+	_, err = proofOf([]requestvectors.Vote{{Signer: "a", Group: "X"}, {Signer: "b", Group: "X"}, {Signer: "c", Group: "X"}}, Quorum).VerifyAgainst(unit, prev(), 1, 5, 1)
 	require.NoError(t, err)
 }
 
@@ -150,11 +151,11 @@ func TestVerifySkewedWeights(t *testing.T) {
 func TestVerifyExactBoundary(t *testing.T) {
 	tb := mockReqVerifier{weights: map[string]uint64{"a": 3, "b": 2, "c": 1, "d": 2, "e": 2}, validReq: func(*certification.BlockCertificationRequest) error { return nil }}
 	strict := []requestvectors.Vote{{Signer: "a", Group: "X"}, {Signer: "b", Group: "Y"}, {Signer: "c", Group: "Y"}, {Signer: "d", Group: "Z"}}
-	ir, err := proofOf(strict, QuorumNotPossible).Verify(tb, luc(), 5, 1)
+	ir, err := proofOf(strict, QuorumNotPossible).VerifyAgainst(tb, prev(), 1, 5, 1)
 	require.NoError(t, err)
-	require.Equal(t, luc().InputRecord.NewRepeatIR(), ir, "the strict boundary certifies a repeat UC")
+	require.Equal(t, prev().NewRepeatIR(), ir, "the strict boundary certifies a repeat UC")
 	equal := []requestvectors.Vote{{Signer: "a", Group: "X"}, {Signer: "b", Group: "Y"}, {Signer: "d", Group: "Y"}, {Signer: "c", Group: "Z"}}
-	_, err = proofOf(equal, QuorumNotPossible).Verify(tb, luc(), 5, 1)
+	_, err = proofOf(equal, QuorumNotPossible).VerifyAgainst(tb, prev(), 1, 5, 1)
 	require.ErrorIs(t, err, ErrInvalidRequest, "M+U == Q is still possible")
 	require.ErrorContains(t, err, "it is possible to get 6 votes, quorum is 6")
 }
@@ -164,10 +165,10 @@ func TestVerifyMatchingHashIncludesSizes(t *testing.T) {
 	tb := mockReqVerifier{nodeCnt: 3, validReq: func(*certification.BlockCertificationRequest) error { return nil }}
 	require.NotEqual(t, groupHash(t, vReq("a", "X", 1)), groupHash(t, vReq("a", "X", 2)))
 	x := &IRChangeReq{Partition: testPartition, CertReason: Quorum, Requests: []*certification.BlockCertificationRequest{vReq("a", "X", 1), vReq("b", "X", 2)}}
-	_, err := x.Verify(tb, luc(), 5, 1)
+	_, err := x.VerifyAgainst(tb, prev(), 1, 5, 1)
 	require.ErrorIs(t, err, ErrInvalidRequest, "same IR, different sizes: two groups")
 	x.Requests[1].BlockSize = 1
-	_, err = x.Verify(tb, luc(), 5, 1)
+	_, err = x.VerifyAgainst(tb, prev(), 1, 5, 1)
 	require.NoError(t, err)
 }
 
@@ -175,7 +176,7 @@ func TestVerifyMatchingHashIncludesSizes(t *testing.T) {
 func TestVerifyBoundIsMemberCount(t *testing.T) {
 	tb := mockReqVerifier{weights: map[string]uint64{"a": 100, "b": 100}, validReq: func(*certification.BlockCertificationRequest) error { return nil }}
 	x := proofOf([]requestvectors.Vote{{Signer: "a", Group: "X"}, {Signer: "b", Group: "X"}, {Signer: "c", Group: "X"}}, Quorum)
-	_, err := x.Verify(tb, luc(), 5, 1)
+	_, err := x.VerifyAgainst(tb, prev(), 1, 5, 1)
 	require.ErrorIs(t, err, ErrInvalidRequest)
 	require.EqualError(t, err, "IR Change Request contains more requests than registered partition nodes")
 }
@@ -189,21 +190,21 @@ func TestVerifyRejectsBadRequests(t *testing.T) {
 		}
 		return nil
 	}}
-	_, err := (&IRChangeReq{Partition: testPartition, CertReason: Quorum, Requests: []*certification.BlockCertificationRequest{vReq("a", "X", 0), vReq("b", "X", 0)}}).Verify(tb, luc(), 5, 1)
+	_, err := (&IRChangeReq{Partition: testPartition, CertReason: Quorum, Requests: []*certification.BlockCertificationRequest{vReq("a", "X", 0), vReq("b", "X", 0)}}).VerifyAgainst(tb, prev(), 1, 5, 1)
 	require.ErrorIs(t, err, quorumweight.ErrInvalidSignature)
 
 	tb.validReq = func(*certification.BlockCertificationRequest) error { return nil }
-	_, err = (&IRChangeReq{Partition: testPartition, CertReason: Quorum, Requests: []*certification.BlockCertificationRequest{vReq("zz", "X", 0)}}).Verify(tb, luc(), 5, 1)
+	_, err = (&IRChangeReq{Partition: testPartition, CertReason: Quorum, Requests: []*certification.BlockCertificationRequest{vReq("zz", "X", 0)}}).VerifyAgainst(tb, prev(), 1, 5, 1)
 	require.ErrorIs(t, err, quorumweight.ErrUnknownSigner)
-	_, err = (&IRChangeReq{Partition: testPartition, CertReason: Quorum, Requests: []*certification.BlockCertificationRequest{vReq("a", "X", 0), vReq("a", "X", 0)}}).Verify(tb, luc(), 5, 1)
+	_, err = (&IRChangeReq{Partition: testPartition, CertReason: Quorum, Requests: []*certification.BlockCertificationRequest{vReq("a", "X", 0), vReq("a", "X", 0)}}).VerifyAgainst(tb, prev(), 1, 5, 1)
 	require.ErrorIs(t, err, quorumweight.ErrDuplicateSigner)
 	require.ErrorIs(t, err, ErrInvalidRequest)
 	require.EqualError(t, err, "invalid partition 00000008 proof: contains duplicate request from node a")
-	_, err = (&IRChangeReq{Partition: testPartition, CertReason: Quorum, Requests: []*certification.BlockCertificationRequest{nil}}).Verify(tb, luc(), 5, 1)
+	_, err = (&IRChangeReq{Partition: testPartition, CertReason: Quorum, Requests: []*certification.BlockCertificationRequest{nil}}).VerifyAgainst(tb, prev(), 1, 5, 1)
 	require.ErrorIs(t, err, ErrInvalidRequest)
 	other := vReq("a", "X", 0)
 	other.PartitionID = 9
-	_, err = (&IRChangeReq{Partition: testPartition, CertReason: Quorum, Requests: []*certification.BlockCertificationRequest{other}}).Verify(tb, luc(), 5, 1)
+	_, err = (&IRChangeReq{Partition: testPartition, CertReason: Quorum, Requests: []*certification.BlockCertificationRequest{other}}).VerifyAgainst(tb, prev(), 1, 5, 1)
 	require.ErrorIs(t, err, ErrInvalidRequest)
 }
 
@@ -242,13 +243,13 @@ func (smallTotal) SignerWeight(string) (uint64, error) { return 5, nil }
 // An inconsistent context never certifies and never proves impossibility, whatever the proof.
 func TestVerifyRefusesInconsistentContext(t *testing.T) {
 	tb := inconsistentVerifier{mockReqVerifier{weights: map[string]uint64{"a": 3, "b": 2, "c": 1}, validReq: func(*certification.BlockCertificationRequest) error { return nil }}}
-	_, err := proofOf([]requestvectors.Vote{{Signer: "a", Group: "X"}}, Quorum).Verify(tb, luc(), 5, 1)
+	_, err := proofOf([]requestvectors.Vote{{Signer: "a", Group: "X"}}, Quorum).VerifyAgainst(tb, prev(), 1, 5, 1)
 	require.ErrorIs(t, err, quorumweight.ErrInconsistentTally, "threshold 1 would let one request certify")
 	require.ErrorIs(t, err, ErrInvalidRequest)
-	_, err = proofOf([]requestvectors.Vote{{Signer: "a", Group: "X"}, {Signer: "b", Group: "Y"}, {Signer: "c", Group: "Z"}}, QuorumNotPossible).Verify(tb, luc(), 5, 1)
+	_, err = proofOf([]requestvectors.Vote{{Signer: "a", Group: "X"}, {Signer: "b", Group: "Y"}, {Signer: "c", Group: "Z"}}, QuorumNotPossible).VerifyAgainst(tb, prev(), 1, 5, 1)
 	require.ErrorIs(t, err, quorumweight.ErrInconsistentTally)
 	// weight never affects time: a timeout proof does not read the weights
-	_, err = proofOf(nil, T2Timeout).Verify(tb, luc(), 5, 1)
+	_, err = proofOf(nil, T2Timeout).VerifyAgainst(tb, prev(), 1, 5, 1)
 	require.NoError(t, err)
 }
 
@@ -259,7 +260,7 @@ func (inconsistentVerifier) Threshold() uint64 { return 1 }
 // A no-quorum proof over a set where a group already has quorum is refused as such.
 func TestVerifyNoQuorumProofOfAnAchievedQuorum(t *testing.T) {
 	tb := mockReqVerifier{weights: map[string]uint64{"a": 3, "b": 2, "c": 1}, validReq: func(*certification.BlockCertificationRequest) error { return nil }}
-	_, err := proofOf([]requestvectors.Vote{{Signer: "a", Group: "X"}, {Signer: "b", Group: "X"}}, QuorumNotPossible).Verify(tb, luc(), 5, 1)
+	_, err := proofOf([]requestvectors.Vote{{Signer: "a", Group: "X"}, {Signer: "b", Group: "X"}}, QuorumNotPossible).VerifyAgainst(tb, prev(), 1, 5, 1)
 	require.ErrorIs(t, err, ErrInvalidRequest)
 	require.ErrorContains(t, err, "one input already does have quorum (5 votes, quorum is 4)")
 }
@@ -309,19 +310,19 @@ func (zeroWeights) SignerWeight(string) (uint64, error) { return 0, nil }
 func TestProofMalformedSentinels(t *testing.T) {
 	tb := mockReqVerifier{nodeCnt: 3, validReq: func(*certification.BlockCertificationRequest) error { return nil }}
 	x := proofOf([]requestvectors.Vote{{Signer: "a", Group: "X"}}, 255)
-	_, err := x.Verify(tb, luc(), 5, 1)
+	_, err := x.VerifyAgainst(tb, prev(), 1, 5, 1)
 	require.ErrorIs(t, err, ErrInvalidRequest)
 
 	underlying := types.ErrInputRecordIsNil
 	bad := mockReqVerifier{nodeCnt: 3, validReq: func(*certification.BlockCertificationRequest) error { return underlying }}
-	_, err = proofOf([]requestvectors.Vote{{Signer: "a", Group: "X"}}, Quorum).Verify(bad, luc(), 5, 1)
+	_, err = proofOf([]requestvectors.Vote{{Signer: "a", Group: "X"}}, Quorum).VerifyAgainst(bad, prev(), 1, 5, 1)
 	require.ErrorIs(t, err, ErrInvalidRequest)
 	require.ErrorIs(t, err, underlying)
 
 	// an unknown signer and a forged signature are not reclassified as malformed
 	for _, id := range []error{quorumweight.ErrUnknownSigner, quorumweight.ErrInvalidSignature} {
 		tb := mockReqVerifier{nodeCnt: 3, validReq: func(*certification.BlockCertificationRequest) error { return id }}
-		_, err = proofOf([]requestvectors.Vote{{Signer: "a", Group: "X"}}, Quorum).Verify(tb, luc(), 5, 1)
+		_, err = proofOf([]requestvectors.Vote{{Signer: "a", Group: "X"}}, Quorum).VerifyAgainst(tb, prev(), 1, 5, 1)
 		require.ErrorIs(t, err, id)
 		require.NotErrorIs(t, err, ErrInvalidRequest)
 	}

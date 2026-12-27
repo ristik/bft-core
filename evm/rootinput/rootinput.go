@@ -256,5 +256,6 @@ func own(uc *types.UnicityCertificate, tr *certification.TechnicalRecord) (*type
 	if err := types.Cbor.Unmarshal(trBytes, ownedTR); err != nil {
 		return nil, nil, fmt.Errorf("decoding the technical record: %w", err)
 	}
+	ownedTR.QualityPair = bytes.Clone(tr.QualityPair)
 	return ownedUC, ownedTR, nil
 }

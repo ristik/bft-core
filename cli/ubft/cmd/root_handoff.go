@@ -18,6 +18,8 @@ import (
 	"github.com/spf13/cobra"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/core/quorumweight"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-go-base/types"
 	basehex "github.com/unicitynetwork/bft-go-base/types/hex"
 )
@@ -135,6 +137,13 @@ func rootHandoffIntentHandler(operator rootHandoffOperator) http.HandlerFunc {
 	}
 }
 
+// rootNodeIDHeader names the root that accepted an endorsement request.
+const rootNodeIDHeader = "Unicity-Root-Node-Id"
+
+type namedRoot interface{ NodeID() string }
+
+var _ namedRoot = (*consensus.ConsensusManager)(nil)
+
 func rootHandoffEndorseHandler(operator rootHandoffOperator) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !localOperatorRequest(w, r) {
@@ -145,9 +154,30 @@ func rootHandoffEndorseHandler(operator rootHandoffOperator) http.HandlerFunc {
 			http.Error(w, "invalid handoff endorsement", http.StatusBadRequest)
 			return
 		}
+		if r.URL.Query().Get("receipt") == "1" {
+			endorser, ok := operator.(interface {
+				EndorseRecovery(context.Context, abdrc.HandoffApprovalMsg) (consensus.RecoveryEndorsement, error)
+			})
+			if !ok {
+				http.Error(w, "this root cannot return a recovery endorsement", http.StatusUnprocessableEntity)
+				return
+			}
+			receipt, err := endorser.EndorseRecovery(r.Context(), plan)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(receipt)
+			return
+		}
 		if err := operator.EndorseHandoff(r.Context(), plan); err != nil {
 			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
 			return
+		}
+		// who endorsed, so that `propose` can weigh the answer
+		if named, ok := operator.(namedRoot); ok {
+			w.Header().Set(rootNodeIDHeader, named.NodeID())
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}
@@ -232,8 +262,16 @@ func newRootCmd() *cobra.Command {
 			return errors.New("root RPC endpoints required")
 		}
 		client := &http.Client{Timeout: 5 * time.Second}
+		// A VR recovery authenticates the incumbent committee from its own receipts; every other handover weighs the endorsers by the
+		// committee being left, read before anything is planned.
+		var committee *types.RootTrustBaseV1
+		if !vrRecovery {
+			if committee, err = currentCommittee(cmd.Context(), endpoints, epoch); err != nil {
+				return err
+			}
+		}
 		for attemptNo := 1; ; attemptNo++ {
-			accepted, err := proposeOnce(cmd.Context(), client, endpoints, request, prepareTimeout, attemptNo > 1)
+			accepted, err := proposeOnce(cmd.Context(), client, endpoints, request, committee, prepareTimeout, attemptNo > 1, vrRecovery)
 			if err == nil {
 				if vrRecovery {
 					_, err = fmt.Fprintf(cmd.OutOrStdout(), "submitted %d root endorsements for the VR recovery\n", accepted)
@@ -406,24 +444,30 @@ func handoffPost(ctx context.Context, client *http.Client, url string, body []by
 }
 
 func handoffPostWithLimit(ctx context.Context, client *http.Client, url string, body []byte, out any, maxResponseBytes int64) error {
+	_, err := handoffExchange(ctx, client, url, body, out, maxResponseBytes)
+	return err
+}
+
+// handoffExchange is handoffPostWithLimit that also returns the response headers.
+func handoffExchange(ctx context.Context, client *http.Client, url string, body []byte, out any, maxResponseBytes int64) (http.Header, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	request.Header.Set("Content-Type", "application/json")
 	response, err := client.Do(request)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		data, _ := io.ReadAll(io.LimitReader(response.Body, 1024))
-		return fmt.Errorf("%s: %s: %s", url, response.Status, string(data))
+		return response.Header, fmt.Errorf("%s: %s: %s", url, response.Status, string(data))
 	}
 	if out != nil {
-		return json.NewDecoder(io.LimitReader(response.Body, maxResponseBytes)).Decode(out)
+		return response.Header, json.NewDecoder(io.LimitReader(response.Body, maxResponseBytes)).Decode(out)
 	}
-	return nil
+	return response.Header, nil
 }
 
 const vrRecoveryFlagHelp = "plan the exact recovery of a VR chain's committed, unacknowledged primary (#1221): the root derives the successor (K of the retained authorization) from its own committed state; no trust base, assignment or receipts are given"
@@ -505,14 +549,25 @@ var ErrHandoffLapsed = errors.New("root handoff: the Prepare lapsed before it wa
 // for the Prepare. It returns the number of endorsements, or ErrHandoffLapsed when the validators report that the attempt's Prepare
 // lapsed. A re-plan right after a lapse may find a validator that has not yet committed far enough to see the lapse, so its plan
 // request is retried briefly.
-func proposeOnce(ctx context.Context, client *http.Client, endpoints []string, request []byte, prepareTimeout time.Duration, replan bool) (int, error) {
+func proposeOnce(ctx context.Context, client *http.Client, endpoints []string, request []byte, committee *types.RootTrustBaseV1,
+	prepareTimeout time.Duration, replan, vrRecovery bool) (int, error) {
 	var plan abdrc.HandoffApprovalMsg
 	planDeadline := time.Now()
 	if replan {
 		planDeadline = planDeadline.Add(30 * time.Second)
 	}
+	planner := 0
 	for {
-		err := handoffPost(ctx, client, endpoints[0]+"/api/v1/handoff/plan", request, &plan)
+		var err error
+		// A governed recovery can proceed with an available weighted quorum.
+		// A missing first endpoint need not prevent reaching that quorum.
+		for i, endpoint := range endpoints {
+			planner = i
+			err = handoffPost(ctx, client, endpoint+"/api/v1/handoff/plan", request, &plan)
+			if err == nil || !vrRecovery || (replan && time.Now().After(planDeadline)) {
+				break
+			}
+		}
 		if err == nil {
 			break
 		}
@@ -529,53 +584,139 @@ func proposeOnce(ctx context.Context, client *http.Client, endpoints []string, r
 	if err != nil {
 		return 0, err
 	}
-	for _, endpoint := range endpoints[1:] {
-		if err = handoffPost(ctx, client, endpoint+"/api/v1/handoff/intent", data, nil); err != nil {
-			return 0, fmt.Errorf("validator %s refused the plan: %w", endpoint, err)
+	var refusals []error
+	endorsers := []string{endpoints[planner]}
+	for i, endpoint := range endpoints {
+		// Preserve each configured endpoint for duplicate-author detection.
+		// Only the selected planning request already registered an intent.
+		if i == planner {
+			continue
 		}
+		// Ordinary handoffs still register every intent before endorsing.
+		if !vrRecovery {
+			if err := handoffPost(ctx, client, endpoint+"/api/v1/handoff/intent", data, nil); err != nil {
+				return 0, fmt.Errorf("validator %s refused the plan: %w", endpoint, err)
+			}
+		}
+		endorsers = append(endorsers, endpoint)
 	}
 	deadline := time.Now().Add(prepareTimeout)
 	var wg sync.WaitGroup
-	results := make(chan error, len(endpoints))
-	for _, endpoint := range endpoints {
+	type endorsementResult struct {
+		receipt consensus.RecoveryEndorsement
+		signer  string // the root that accepted an ordinary endorsement request
+		err     error
+		lapsed  bool
+	}
+	results := make(chan endorsementResult, len(endorsers))
+	for i, endpoint := range endorsers {
 		wg.Add(1)
-		go func(endpoint string) {
+		go func(endpoint string, needsIntent bool, deadline time.Time) {
 			defer wg.Done()
+			// The planner already holds the intent. In VR recovery each other
+			// endpoint accepts the intent and endorses independently, so an
+			// unavailable endpoint cannot consume the healthy roots' Prepare window.
+			if needsIntent {
+				if err := handoffPost(ctx, client, endpoint+"/api/v1/handoff/intent", data, nil); err != nil {
+					results <- endorsementResult{err: fmt.Errorf("validator %s refused the plan: %w", endpoint, err)}
+					return
+				}
+				deadline = time.Now().Add(prepareTimeout)
+			}
 			for {
-				err := handoffPost(ctx, client, endpoint+"/api/v1/handoff/endorse", data, nil)
+				var receipt consensus.RecoveryEndorsement
+				url := endpoint + "/api/v1/handoff/endorse"
+				var out any
+				if vrRecovery {
+					url += "?receipt=1"
+					out = &receipt
+				}
+				header, err := handoffExchange(ctx, client, url, data, out, 1<<20)
 				if err == nil || !strings.Contains(err.Error(), "before the handoff is prepared") || time.Now().After(deadline) {
-					results <- err
+					results <- endorsementResult{receipt: receipt, signer: header.Get(rootNodeIDHeader), err: err,
+						lapsed: err != nil && strings.Contains(err.Error(), "the Prepare's freeze has lapsed")}
 					return
 				}
 				select {
 				case <-ctx.Done():
-					results <- ctx.Err()
+					results <- endorsementResult{err: ctx.Err()}
 					return
 				case <-time.After(time.Second):
 				}
 			}
-		}(endpoint)
+		}(endpoint, vrRecovery && i != 0, deadline)
 	}
 	wg.Wait()
 	close(results)
 	accepted, lapsed := 0, false
-	var refusals []error
+	var recovery recoveryEndorsementTally
+	var votes quorumweight.Tally
 	for result := range results {
-		switch {
-		case result == nil:
-			accepted++
-		default:
-			lapsed = lapsed || strings.Contains(result.Error(), "the Prepare's freeze has lapsed")
-			refusals = append(refusals, result)
+		if result.err != nil {
+			lapsed = lapsed || result.lapsed
+			refusals = append(refusals, result.err)
+			continue
 		}
+		if vrRecovery {
+			if err := recovery.add(plan, result.receipt); err != nil {
+				return accepted, err
+			}
+		} else if err := addEndorser(&votes, committee, result.signer); err != nil {
+			refusals = append(refusals, err)
+			continue
+		}
+		accepted++
 	}
-	if accepted < len(endpoints)*2/3+1 {
+	var quorum bool
+	if vrRecovery {
+		quorum = recovery.votes.Reached(recovery.threshold)
+	} else {
+		quorum = votes.Reached(committee.QuorumThreshold)
+	}
+	if !quorum {
 		if lapsed {
 			return accepted, fmt.Errorf("%w: %w", ErrHandoffLapsed, errors.Join(refusals...))
 		}
-		return accepted, fmt.Errorf("only %d/%d validators endorsed: %w", accepted, len(endpoints), errors.Join(refusals...))
+		if vrRecovery {
+			if recovery.threshold == 0 {
+				return accepted, errors.Join(errors.New("no authenticated recovery endorsements"), errors.Join(refusals...))
+			}
+			return accepted, errors.Join(fmt.Errorf("only %d distinct validators endorsed with %d votes (incumbent quorum %d)", accepted, recovery.votes.Weight(), recovery.threshold), errors.Join(refusals...))
+		}
+		return accepted, fmt.Errorf("only %d/%d validators endorsed, with weight %d of the %d the committee's quorum needs: %w",
+			accepted, len(endpoints), votes.Weight(), committee.QuorumThreshold, errors.Join(refusals...))
 	}
 	return accepted, nil
+}
+
+// currentCommittee is the trust base of the committee being left by a handoff into epoch next, from the first root that serves it.
+func currentCommittee(ctx context.Context, endpoints []string, next uint64) (*types.RootTrustBaseV1, error) {
+	if next < 2 {
+		return nil, fmt.Errorf("the next trust base is of epoch %d, a handoff leads to epoch 2 or later", next)
+	}
+	var failures []error
+	for _, endpoint := range endpoints {
+		committee, err := fetchTrustBase(ctx, endpoint, next-1)
+		if err == nil {
+			return committee, nil
+		}
+		failures = append(failures, err)
+	}
+	return nil, fmt.Errorf("reading the current committee: %w", errors.Join(failures...))
+}
+
+// addEndorser counts one root's endorsement at its weight in the committee, once however many endpoints reach that root.
+func addEndorser(votes *quorumweight.Tally, committee *types.RootTrustBaseV1, signer string) error {
+	for _, node := range committee.RootNodes {
+		if node.NodeID == signer {
+			if err := votes.Add(signer, node.Stake); err != nil {
+				return fmt.Errorf("endorsement of %q: %w", signer, err)
+			}
+			return nil
+		}
+	}
+	return fmt.Errorf("an endpoint accepted the endorsement as %q, which is not in the committee of epoch %d (a root older than this command names none)",
+		signer, committee.Epoch)
 }
 
 // abortOutcomeNote names how a committed Abort was authorized when the root reports it: expiry_abort is the old root QC's mandatory Abort of

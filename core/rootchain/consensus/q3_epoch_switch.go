@@ -9,6 +9,7 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/handoff"
+	"github.com/unicitynetwork/bft-core/core/steptrace"
 )
 
 // Q3EpochSwitch is the EpochSwitch of a root wired to a verified Q3 history (#1086): it captures the activation bundle from this root's
@@ -178,7 +179,10 @@ func (c *capturedQ3) Install(ctx context.Context) error {
 		return fmt.Errorf("activation of epoch %d: %w", c.epoch, err)
 	}
 	if c.s.After != nil {
-		if err := c.s.After(ctx, c.epoch); err != nil {
+		endAfter := steptrace.From(ctx).Phase("installAfter")
+		err := c.s.After(ctx, c.epoch)
+		endAfter()
+		if err != nil {
 			return fmt.Errorf("after the activation of epoch %d: %w", c.epoch, err)
 		}
 	}

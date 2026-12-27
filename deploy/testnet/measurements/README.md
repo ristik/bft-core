@@ -1,6 +1,104 @@
 # Sixteen-seat PoS hook measurement
 
-## Regen13 election clocks
+## Regen13 governed execution
+
+The regen13 tag pins ureth
+`4deacd8dc3fac2c89dc415ac67b32b2d83af75dc` and governed contracts
+`6504a1a722052d053cd96e7a2025d47522ed55e6`. The original three VR
+measurements used the fixtures from
+`c3962a906e79e7d3933e0c2acf5cd412f8e92f93`. Each recorded SHA-256
+matches the fixture in both release checkouts.
+
+After that tag, the package moved to ureth
+`33926ff1b7fd0f67c093a94aef5bb88abbb96ab3` for the restart CPU fix.
+The download change leaves the execution rules and measured fixtures
+unchanged. The forwarding test feature stays off in release builds.
+
+The portable build paired ureth `d5ab7e4dda2e4766f1605602cf90d5c04ba8ac6d`
+with governed contracts `aca1eb3ae3a81a239e1a3123de3ef295c6aa4236`.
+Ureth #156 enables portable blst through Cargo features. The lockfile,
+execution rules and measured hook fixtures are unchanged. The two issuer
+calibrations retain their measured bounds and name the new ureth commit.
+The shard time reference changes the shared closure fixture and requires
+a fresh genesis.
+
+The #1822 package paired ureth `529f8002635e9c9f8c21bcc35c467cb8b0299f23`
+with governed contracts `92e3781ddb95d532010dc13edb541b18bcc5167e`.
+Ureth #157 updates the shared quality vectors and the manifest hash asserted
+by their test. The contracts revision updates the native closure fixture and
+its cross-repository reference. Neither change affects the measured code or
+hook fixtures. Both issuer calibrations retain their bounds under the new
+ureth revision. Use a fresh genesis with the new root order.
+
+The separate 16-seat governed replay used contracts
+`bb454dce47cf2a0c0e023834eece72e1161e902c` and ureth
+`674d2143835ae182a70ed5e39b9ff78407bf4312`. The tag preserves the
+same production contract sources and the same ureth tree.
+
+## Block-hash history in the SealRegistry
+
+The package pairs contracts `edc51f19be6b8ccd86b2e3d69e67e90f559447af`
+with ureth `95eba8b6f0d3a1c7248ab8f68c62a6725a9a0616`. The governed
+SealRegistry is now
+`0x0907f0e1f8657d243b055053d2200fd3703cb450900f9cbffe15ab32b3653257`.
+Every `open` also stores the parent block's hash, so the allowance beside
+the entries' own writes is 1,350,000 + 300,000 for each epoch an update
+can install. With two epochs the governed envelope needs 251,252,168 gas,
+so 256,000,000 stays. The validator registry contracts and the hook
+fixtures did not change, so the table below still applies. Both issuer
+measurements still apply: a certificate batch without the new flag runs
+and costs as before. Use a fresh genesis.
+
+## Counted members in service evidence
+
+The package pairs contracts `39eba7fb235c0d7fa5590c571d3aa58bf16c5f2e`
+with ureth `9137a57125fc2982d33683fa57711be46d75df36`. The service
+evidence has a new field, so the four quality facets, the selection
+engine, the reader, the election and its adapter have new code. The
+adapter is now
+`0xb71347140923caa2174ef394f62d4d2873f6728f9205105486c3767469176bf0`.
+Both PoS builds were measured twice again with that hash. Only the hash
+changed, so the table below still applies. The costliest 16-seat cold
+replay now needs 62,985,663 election gas instead of 62,990,335, so the
+budgets stay. Both issuer measurements still apply: ureth changed only
+the length checks and evidence encoding of the service history, and its
+dependencies are the same. Use a fresh genesis.
+
+## Fine voting at 16 seats
+
+The fine-voting package paired contracts
+`4a2ca6c242aab3d3009a99691a78c24552eab700` with ureth
+`e4ed4a2a9b7fe2a7d5c57964b1f12a7e225b4c82`. Only ureth tests
+and test data changed from #157. Both issuer measurements
+remain applicable. The PoA hook fixture is unchanged. The governed
+allocation verifies the queue and selection separately.
+Use the vr_hook_measurement command below on each build twice. Set
+VR_HOOK_MODULE_CODE_HASH to the deployed adapter for both PoS builds. It
+was `0x9608bec6efa152d5db0dccc80aac2673e376c3ff75116837cbd3940454155763`
+for fine voting. Each pair matched byte for byte after updating
+the first run's source description to the final contracts revision.
+The fixture hashes and measurements matched as emitted.
+
+| Build | Batch minimum | Amortized per record | Repair-inclusive elect |
+|---|---:|---:|---:|
+| poa | 70,609,330 | 2,758,177 | 15,890,148 |
+| pos | 63,904,440 | 4,992,535 | 31,370,118 |
+| pos-standing | 101,308,930 | 7,914,761 | 31,370,118 |
+
+Both PoS builds measured 21,686,093 on the module path. The standing
+build peaked at 25,062,314 with native repair. The repair model sets
+the larger requirement of 25,096,094 for both builds before the 25%
+allowance. Governed elections also run the quality gate and reader.
+The checked-in 16-seat ureth fixture requires 62,990,335 election gas
+for a cold replay, including nested call reserves. The separate replay
+with uneven raises, four applicants and a full queue required 62,614,038.
+At 1.5 times the higher threshold the minimum is 94,485,503. Reserve 96M for
+the election, including the 16M adapter. Reserve another 16 × 8M for
+records and 150,000 for the cursor, giving 224,150,000 for the hook.
+B1 and record import take the requirement to 250,952,168. Allocate 256M
+system gas with ordinary gas on top.
+
+## Historical election clocks
 
 These measurements use the three hook fixtures from `unicity-pos-contracts` at
 `c875c01b1e2a2bc3dc1524e387c3338cda0b1451`. The two PoS builds use
@@ -57,11 +155,11 @@ VR_HOOK_BUILD=pos VR_HOOK_MODULE_CODE_HASH="$MODULE_CODE_HASH" \
 
 The hook fixture drives the real VR runtime with cap-bounded module paths. The matching contracts revision's `PosCompactSixteenTest` exercises the real adapter. For genesis and the live lane, use `vr-hook-pos16.json` as the recorded measurement and pass the independently generated file as `VR_FRESH_MEASUREMENT`. The run uses 15 genesis validators plus one joiner, `VR_POS16=1`, `VR_POS_RECOVERY=1`, `SIGNING=authority` and `VR_UTB=1`.
 
-The Compose ceremony in package CI uses `vr-hook-pos16-independent.json`,
+The earlier Compose ceremony used `vr-hook-pos16-independent.json`,
 the independently recorded #1215 rerun from
 `~/evidence/1215/vr-hook-measurement-pos16-fresh.json` on the dev host. The two
-runs produced identical bytes. CI rechecks both against a newly generated
-four-member genesis and the pinned contracts build.
+runs produced identical bytes. Current package CI uses the independent
+standing measurement for the governed four-, five- and eight-seat checks.
 
 bft-core#1303 re-measured both files twice: for the parking adapter (contracts#102, `0x307acec9…`) and then for contracts main `d86eb106` (the contracts#103 merge: the adapter emits `ParkSkipped` when a park fails), whose PosElectionAdapter is `0x64e35cd3…` (`script/vr-pos-genesis.sh` on the sample input). The ureth revision, the patch, the VR runtime (`0xbd919cb8…`) and `vr-hook-pos.json` (sha256 `0xe2273a50…`) are unchanged. Each time the two runs are byte-identical and every gas figure equals the #1286 measurement; only the module code hash moved.
 
@@ -99,47 +197,3 @@ of all sets M_H (standing-foreign-split-staged, 100,988,938). The standing measu
 independent copy `vr-hook-pos16-standing-independent.json`; `generate.py` selects them for a successor-derivation (standing) generation.
 
 The #141 re-measurement (the package's `vr-contracts` pin `40897069d`, the contracts #126 merge, test-only over `e0a918fa5`, so the runtimes and module code hashes are unchanged) took all five files at ureth `c810e615b` (the #141 merge), each twice on the dev host; every pair is byte-identical. ureth #141 raises the custody repair step's pre-step allowance to 900,000 (861,682 measured with contracts #126's native-stall tail, ForceRemoves last in pending order, plus 38,318 margin) and adds `standing-foreign-split-staged` (the foreign split with 16 staged consent clears) to the standing build's combined fixtures: it is the new standing maximum. The PoA and PoS16 measurements move only in their `source` strings. For pos16-standing, E moved from 15,664,348 to 15,747,848 (the native-stall-tail elect scenario of contracts #126), and M_H from 100,675,968 to 100,988,938. The E increase alone leaves its election pin where it was, because the custody repair pin dominates ceil(5 E / 4) = 19,684,810. The pins still rise, for the other two changes. The 900,000 allowance raises every build's repair pin, and so `ElectGas`, by 125,000: poa 15,765,148 to 15,890,148, pos16 and pos16-standing 19,635,140 to 19,760,140. The hook envelopes rise with it, poa 103,766,028 to 103,891,028 and pos16 99,255,188 to 99,380,188. The staged fixture raises pos16-standing's `HookRecordGas`, 7,865,310 to 7,889,761. Its envelope takes all of these changes together with the new E and M_H: 145,630,100 to 146,146,316. The module code hashes were supplied unchanged (PosElectionAdapter `0xb17984b4…`, PoaElection `0x78f5c739…`).
-
-## Four-validator PoA recovery
-
-The Compose generator's `--vr-pos` flag selects the PoS adapter. For a PoA VR
-generation, use the paired devnet with a private contracts checkout at the
-`vr-contracts` pin in `deploy/testnet/pins.json`. The paired lane calls
-`script/vr-genesis.sh` to install the PoA VR runtime and PoaElection. Its
-recorded hook measurement is `deploy/testnet/vr-hook-measurement.json`.
-
-Generate the independent measurement in a private ureth checkout at the
-package's `ureth` pin. Use the PoA fixture `test/vr/fixtures/vr-hook.json` from
-the pinned contracts as `crates/unicity/execution/testdata/vr-hook.json` in ureth.
-Set `MODULE_CODE_HASH` to the PoaElection hash in the recorded measurement and
-`FRESH_MEASUREMENT` to an absolute output path.
-
-```sh
-VR_HOOK_BUILD=poa VR_HOOK_MODULE_CODE_HASH="$MODULE_CODE_HASH" \
-  VR_HOOK_MEASUREMENT="$FRESH_MEASUREMENT" CARGO_BUILD_JOBS=4 \
-  cargo test -p reth-unicity-execution --features test-utils --test vr_hook -- --ignored --exact vr_hook_measurement --nocapture
-```
-
-From a private BFT checkout after acquiring a lane slot (see
-[Lane slots](../../../docs/lane-slots.md)), run the following with
-`PRIVATE_CONTRACTS`, `URETH_BINARY`, `EVIDENCE` and `LOG_DIR` set to absolute
-paths. Set `URETH_COMMIT` to the package's ureth pin and point
-`VR_FORGE_HOME` at a Forge home with the contracts' solc version if it differs
-from the default home.
-
-```sh
-CARGO_BUILD_JOBS=4 VR_LANE=1 Q3_B1=1 M2_PROFILE2=1 \
-  VR_POS=0 VR_JOINER=0 VR_ARCHIVE=0 VR_UTB=0 VR_AGG=0 SIGNING=local \
-  VR_POA_RECOVERY=1 VR_STEPS=scripts/vr-boundary-steps.sh \
-  VR_CONTRACTS="$PRIVATE_CONTRACTS" VR_FRESH_MEASUREMENT="$FRESH_MEASUREMENT" \
-  POST_M2A_URETH_BIN="$URETH_BINARY" POST_M2A_URETH_COMMIT="$URETH_COMMIT" \
-  VR_EVIDENCE="$EVIDENCE" M2_RUN_LOG_DIR="$LOG_DIR" \
-  ./scripts/reth-paired-devnet.sh 4 10
-```
-
-The stage rotates identity 4's payee to create a successor, then pauses two
-shard processes so the successor cannot acknowledge. It checks the committed
-recovery into root epoch 3, resumes both processes with their signing state
-intact and verifies that all four incumbent nodes serve and vote. It also
-compares the complete recovered committee to genesis and polls the EVM's
-finalized block number after recovery.

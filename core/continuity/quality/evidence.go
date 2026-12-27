@@ -11,14 +11,14 @@ import (
 )
 
 const (
-	SummaryHeaderBytes = 68
+	SummaryHeaderBytes = 70
 	SummaryRowBytes    = 18
 	MinSummaryBytes    = SummaryHeaderBytes + SummaryRowBytes*MinMembers
 	MaxSummaryBytes    = SummaryHeaderBytes + SummaryRowBytes*MaxMembers
-	MinRecordBytes     = 150
-	MaxRecordBytes     = 423
-	MinPairBytes       = 302
-	MaxPairBytes       = 848
+	MinRecordBytes     = 152
+	MaxRecordBytes     = 425
+	MinPairBytes       = 306
+	MaxPairBytes       = 852
 )
 
 // Fraction is an exact reduced unsigned rate. Canonical zero and one are 0/1
@@ -61,7 +61,10 @@ type Summary struct {
 	AssignmentDigest                        [32]byte
 	Samples                                 uint16
 	CollectorWeight                         uint64
-	Rows                                    []Row
+	// Counted names the members counted without the collector group that
+	// explains the failures; bit i is row i. See State.CountedMembers.
+	Counted uint16
+	Rows    []Row
 }
 
 func (s Summary) validate() error {
@@ -72,6 +75,9 @@ func (s Summary) validate() error {
 	n := len(s.Rows)
 	if n < MinMembers || n > MaxMembers || int(s.Samples) > n*l || (int(s.Samples) < q && s.CollectorWeight != 0) {
 		return fmt.Errorf("%w: summary size or sample count", ErrBounds)
+	}
+	if uint32(s.Counted)>>n != 0 {
+		return fmt.Errorf("%w: counted member outside the assignment", ErrBounds)
 	}
 	for i, row := range s.Rows {
 		if row.Inclusions > s.Samples || !row.Lower.valid(max(1, s.Samples)) || !row.Upper.valid(max(1, s.Samples)) || row.Upper.less(row.Lower) ||
@@ -108,7 +114,7 @@ func (s Summary) ValidateAssignment(a *Assignment) error {
 	if included < uint64(s.Samples)*(2*a.total/3+1) {
 		return fmt.Errorf("%w: total weighted inclusions below quorum", ErrBounds)
 	}
-	return nil
+	return s.validateCounted(a)
 }
 
 func (s Summary) Encode() ([]byte, error) {
@@ -124,6 +130,7 @@ func (s Summary) Encode() ([]byte, error) {
 	b[57] = uint8(len(s.Rows))
 	binary.BigEndian.PutUint16(b[58:60], s.Samples)
 	binary.BigEndian.PutUint64(b[60:68], s.CollectorWeight)
+	binary.BigEndian.PutUint16(b[68:70], s.Counted)
 	for _, row := range s.Rows {
 		for _, v := range []uint16{row.Inclusions, row.Lower.Num, row.Lower.Den, row.Upper.Num, row.Upper.Den} {
 			b = binary.BigEndian.AppendUint16(b, v)
@@ -147,7 +154,7 @@ func DecodeSummary(b []byte) (Summary, error) {
 	if _, _, err := p.limits(); err != nil {
 		return Summary{}, err
 	}
-	s := Summary{Profile: p, RootEpoch: read64(b, 1), ShardEpoch: read64(b, 9), ObservationRound: read64(b, 17), Samples: read16(b, 58), CollectorWeight: read64(b, 60), Rows: make([]Row, n)}
+	s := Summary{Profile: p, RootEpoch: read64(b, 1), ShardEpoch: read64(b, 9), ObservationRound: read64(b, 17), Samples: read16(b, 58), CollectorWeight: read64(b, 60), Counted: read16(b, 68), Rows: make([]Row, n)}
 	copy(s.AssignmentDigest[:], b[25:57])
 	for i := range n {
 		row := b[SummaryHeaderBytes+i*SummaryRowBytes:][:SummaryRowBytes]
@@ -316,7 +323,7 @@ func checkContext(s Summary, c RecordContext) error {
 }
 
 func (s Summary) empty() bool {
-	if s.Samples != 0 || s.CollectorWeight != 0 {
+	if s.Samples != 0 || s.CollectorWeight != 0 || s.Counted != 0 {
 		return false
 	}
 	for _, row := range s.Rows {

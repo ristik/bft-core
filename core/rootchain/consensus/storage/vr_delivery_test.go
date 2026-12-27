@@ -24,19 +24,18 @@ func boltStore(t *testing.T) (storage.BoltDB, *storage.BlockStore) {
 
 // Production delivery to a recovering root (#1181 review F4): the root that admitted the Freeze v5 retains it as the block store does,
 // serves the committed candidate its evidence, bundles and request history read (the candidate v6, never the v5 view), and a root that
-// missed the Freeze retains exactly that delivery and installs the identical configurations from its own store. The v5 view, which these
+// missed the block retains exactly that delivery and installs the identical configurations from its own store. The v5 view, which these
 // sources served before, does not install.
 func TestVRDeliveryCarriesTheCandidateV6ToARecoveringRoot(t *testing.T) {
 	f := newVXPartitions(t, nil, false)
 	checkpoint, commit, retained := f.committed(t)
 	id := commit.NextBodyID
 
-	// the admitting root: the Freeze block's retention, then its committed-candidate source
+	// the admitting root: the retention of the block that orders the handoff, then its committed-candidate source
 	g := f.genesis()
-	prep := f.must(g, f.block(g, 11, 1_010, [][]byte{f.record("prepare", 0, 11).Bytes()}))
-	fz := f.must(prep, f.block(prep, 12, 1_020, [][]byte{f.record("freeze", 0, 12).Bytes(), f.freezeV5(0)}))
+	h := f.must(g, f.handoff(g, 11, 1_010, f.freezeV5(0)))
 	_, leader := boltStore(t)
-	require.NoError(t, storage.RetainVRFreezeForTest(leader, fz.BlockData, fz))
+	require.NoError(t, storage.RetainVRFreezeForTest(leader, h.BlockData, h))
 	served, err := leader.HandoffCommittedPreimage(id)
 	require.NoError(t, err)
 	require.Equal(t, retained.v6[string(id)], served, "the source serves the candidate v6")

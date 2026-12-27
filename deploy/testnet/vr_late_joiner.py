@@ -46,6 +46,7 @@ import time
 import handoff_ops
 import joiner as joiner_lib
 import pos_join
+import service_lifecycle
 import vr_recover
 
 
@@ -120,7 +121,7 @@ def vr_late_joiner(r):
               'authorized': [{'action': 'register', 'owner': owner, 'payee': owner, 'rootNodeId': root_info['nodeId'], 'rootKey': root_info['sigKey']}]}
     standing = vr_recover.standing_pin(gen)
     if standing is not None:
-        # a revision-4 (standing-consent) generation: VR.register is refused; the joiner's authority pins the same standing deployment as the
+        # a revision-5 (standing-consent) generation: VR.register is refused; the joiner's authority pins the same standing deployment as the
         # genesis authorities (its root lineage is the generation's), and `validator apply` authorizes exactly its allocated id's offer
         policy = {**policy, 'authorized': [], 'standing': {**standing, 'authorized': []}}
     (auth / 'registration.json').write_text(json.dumps(policy) + '\n')
@@ -358,6 +359,10 @@ def install_joiner_root(rec, j, override_path, epoch, *, probe=False):
     elif root.get('restart') == 'no':
         root['restart'] = 'unless-stopped'
     override_path.write_text(json.dumps(override, indent=1, sort_keys=True) + '\n')
+    if probe and (watch := service_lifecycle.active.get()):
+        # This invocation disables the restart policy and must exit. Exempt
+        # only its new container ID, until the ordinary follower is recreated.
+        watch.allow_next_probe(service)
     rec.dc('up', '-d', '--no-deps', service)
 
 

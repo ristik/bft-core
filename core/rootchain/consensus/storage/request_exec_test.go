@@ -34,19 +34,15 @@ func (h fixedHistory) RootIdentity(uint64) (uint64, []byte, error) {
 type viewVerifier struct {
 	t       *testing.T
 	history RequestHistory
-	pending *types.InputRecord
 	tamper  bool
 	calls   int
 }
 
-func (v *viewVerifier) VerifyIRChangeReq(uint64, uint64, *drctypes.IRChangeReq) (*types.InputRecord, error) {
+func (v *viewVerifier) VerifyIRChangeReq(uint64, *ShardInfo, *drctypes.IRChangeReq) (*types.InputRecord, error) {
 	v.t.Fatal("the legacy round-only verifier was used under a request history")
 	return nil, nil
 }
 func (v *viewVerifier) RequestHistory() RequestHistory { return v.history }
-func (v *viewVerifier) PendingChange(uint64, types.PartitionID, types.ShardID) *types.InputRecord {
-	return v.pending
-}
 func (v *viewVerifier) VerifyIRChangeReqView(view *RequestRoundView, req *drctypes.IRChangeReq) (*VerifiedRequest, error) {
 	v.calls++
 	res, err := view.VerifyIRChangeReq(req, t2Rounds)
@@ -74,8 +70,8 @@ func newExecFixture(t *testing.T) *execFixture {
 	key := types.PartitionShardID{PartitionID: 1, ShardID: types.ShardID{}.Key()}
 	st := f.shardAt(pdr, certificationTR(5, 0, f.id(0)))
 	si := parent.ShardState.States[key]
-	si.RootHash, si.TR, si.LastCR, si.IR = st.RootHash, st.TR, st.LastCR, st.IR
-	si.LastCR.UC.UnicitySeal.RootChainRoundNumber = 1 // the block executes at root round 2
+	si.RootHash, si.TR, si.IR = st.RootHash, st.TR, st.IR
+	si.Reference = drctypes.ShardReference{Round: 1, Time: fxTimestamp} // the block executes at root round 2
 	anchor, err := NewRequestAnchor(pdr, crypto.SHA256, 3, fxBody0, fxVersion)
 	require.NoError(t, err)
 	return &execFixture{f: f, pdr: pdr, parent: parent, key: key, orc: orchestrationOf(pdr), hist: fixedHistory{chain: []*RequestActivation{anchor}}}
@@ -154,9 +150,10 @@ func TestExecutionJudgesRequestsUnderTheResolvedView(t *testing.T) {
 	t.Run("a change already in the pipeline is part of the snapshot", func(t *testing.T) {
 		first, err := e.extend(t, v, e.req(0, 0, 0), e.req(1, 1, 0))
 		require.NoError(t, err)
-		pending := first.ShardState.States[e.key].IR
-		_, err = e.extend(t, &viewVerifier{t: t, history: e.hist, pending: pending}, e.req(0, 0, 0), e.req(1, 1, 0))
-		require.ErrorIs(t, err, ErrDuplicateChangeReq)
+		next := e.block(e.req(0, 0, 0), e.req(1, 1, 0))
+		next.Round, next.Qc = first.GetRound()+1, qcFor(first.GetRound(), e.parent.GetRound(), first.RootHash, e.parent.GetRound())
+		_, err = first.Extend(next, v, e.orc, crypto.SHA256, logger.New(t))
+		require.ErrorIs(t, err, ErrPendingChange)
 	})
 
 	t.Run("a verifier without history keeps the legacy dispatch", func(t *testing.T) {

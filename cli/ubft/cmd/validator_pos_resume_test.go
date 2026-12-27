@@ -99,7 +99,8 @@ type fakePosChain struct {
 	nonces              []uint64
 	holdFinalize        bool
 	heldFinalize        common.Hash
-	staleFinalizedReads int // number of publication reads that lag the receipt
+	staleFinalizedReads int  // number of publication reads that lag the receipt
+	headBehind          bool // the node's head never reaches the block of a receipt
 	startNonce          uint64
 }
 
@@ -131,6 +132,11 @@ func (f *fakePosChain) serve(t *testing.T, members uint32) *rpc.Client {
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 		var res any
 		switch req.Method {
+		case "eth_blockNumber": // the head has the block of every receipt
+			res = "0x1"
+			if f.headBehind {
+				res = "0x0"
+			}
 		case "eth_getBlockByNumber":
 			f.mu.Lock()
 			res = map[string]any{"baseFeePerGas": "0x7", "number": "0x1", "hash": common.Hash{1}, "transactions": append([]common.Hash(nil), sentHashes...)}
@@ -249,6 +255,33 @@ func TestPosPublishCommandRequiresEachEffect(t *testing.T) {
 		_, err := runFakePosPublish(t, f, 4, noPops)
 		require.ErrorContains(t, err, "Invalidated")
 		require.Empty(t, f.sent)
+	})
+}
+
+// A node that does not confirm the receipt's block: a command with further steps stops there, a single command warns.
+func TestValidatorStepsOnAnUnconfirmedHead(t *testing.T) {
+	defer func(d time.Duration) { vrclient.HeadWait = d }(vrclient.HeadWait)
+	vrclient.HeadWait = 20 * time.Millisecond
+
+	t.Run("several steps", func(t *testing.T) {
+		f := &fakePosChain{vrState: 1, publishState: 2, headBehind: true}
+		_, err := runFakePosPublish(t, f, 4, func() ([]vrclient.PoPInput, error) { return []vrclient.PoPInput{{Id: 1}}, nil })
+		require.ErrorContains(t, err, "is mined in block 1")
+		require.ErrorContains(t, err, "run again to continue")
+		require.Equal(t, []string{"submit"}, f.sent)
+	})
+	t.Run("one step", func(t *testing.T) {
+		f := &fakePosChain{headBehind: true}
+		key, err := ethcrypto.GenerateKey()
+		require.NoError(t, err)
+		s := vrclient.Sender{RPC: f.serve(t, 4), Key: key, ChainID: big.NewInt(1), Poll: time.Millisecond}
+		data, err := vrclient.PosCalldata(vrclient.PosPublishABI, "finalizeCandidate", [32]byte{1})
+		require.NoError(t, err)
+		var out strings.Builder
+		require.NoError(t, runSteps(context.Background(), &out, s, false, []step{{what: "the only step", tx: vrclient.Tx{To: common.Address{1}, Data: data}}}, nil))
+		require.Contains(t, out.String(), "warning: transaction ")
+		require.Contains(t, out.String(), "is mined in block 1")
+		require.Equal(t, []string{"finalize"}, f.sent)
 	})
 }
 

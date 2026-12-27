@@ -897,7 +897,7 @@ apply (deposit) -> the Foundation admits (activation at the next boundary) -> ex
 Reads and transactions go to a public JSON-RPC endpoint only. Every transaction is previewed decoded and simulated first;
 --dry-run stops there.`,
 	}
-	cmd.AddCommand(validatorInitCmd(base), validatorDoctorCmd(base), validatorStatusCmd(base), validatorExporterCmd(base), validatorApplyCmd(base),
+	cmd.AddCommand(validatorInitCmd(base), validatorDoctorCmd(base), validatorStatusCmd(base), validatorExporterCmd(base), validatorApplyCmd(base), validatorTopUpCmd(base),
 		validatorUpgradeCmd(base), validatorExitCmd(base), validatorRejoinCmd(base), validatorRotateCmd(base), validatorRecoverCmd(base), validatorClaimCmd(base), validatorPosPublishCmd(base), validatorTxCmd(base), validatorLastUCCmd(), validatorProgressCmd())
 	return cmd
 }

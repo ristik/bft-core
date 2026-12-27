@@ -247,7 +247,7 @@ func (db BoltDB) CommitBlockReplayWithHandoffCheckpoint(block *ExecutedBlock, be
 			return err
 		}
 		if below != 0 {
-			return writeRootReplayTx(tx, block, data, below)
+			return writeRootReplayTx(tx, meta, block, data, below)
 		}
 		return writeBlockTx(tx, block, data, true)
 	})
@@ -309,7 +309,10 @@ func (db BoltDB) commitBlock(block *ExecutedBlock, recs []rootrecords.Record, cu
 			}
 		}
 		if pruneEpoch != 0 {
-			if err := pruneStagedFreezes(meta, pruneEpoch, pruneAttempt, closed); err != nil {
+			if closed {
+				pruneAttempt++
+			}
+			if err := pruneStagedFreezes(meta, pruneEpoch, pruneAttempt, block.GetRound()); err != nil {
 				return err
 			}
 		}
@@ -321,7 +324,7 @@ func (db BoltDB) commitBlock(block *ExecutedBlock, recs []rootrecords.Record, cu
 			return err
 		}
 		if below != 0 {
-			if err := mergeReplayGapTx(tx, belowEpoch, below, block.GetRound()); err != nil {
+			if err := mergeReplayGapTx(tx, meta, belowEpoch, below, block.GetRound()); err != nil {
 				return err
 			}
 		}

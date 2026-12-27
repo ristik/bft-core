@@ -50,7 +50,7 @@ func (v *RequestRoundView) assignmentDigest() ([sha256.Size]byte, error) {
 	return out, nil
 }
 
-// contentDigest is the canonical content of the whole view: the assignment, the expected record, the anchor and the pending change.
+// contentDigest is the canonical content of the whole view: the assignment, the expected record, the previous record with its reference and whether the shard is pending.
 func (v *RequestRoundView) contentDigest() ([sha256.Size]byte, error) {
 	a, err := v.assignmentDigest()
 	if err != nil {
@@ -63,14 +63,7 @@ func (v *RequestRoundView) contentDigest() ([sha256.Size]byte, error) {
 	lp(h, []byte(v.expectedTR.Leader))
 	lp(h, v.expectedTR.StatHash)
 	lp(h, v.expectedTR.FeeHash)
-	lp(h, v.ucDigest)
-	if v.pending != nil {
-		raw, err := v.pending.Bytes()
-		if err != nil {
-			return a, fmt.Errorf("encoding pending change: %w", err)
-		}
-		lp(h, raw)
-	}
+	lp(h, v.refDigest)
 	if v.collection {
 		lpu(h, 1)
 	}

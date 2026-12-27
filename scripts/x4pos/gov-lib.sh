@@ -1,5 +1,5 @@
 # X4 B6e: the governance steps of the PoS campaign, as lane steps (p85_step): x4g_queue (right after the baseline), x4g_execute and x4g_check (late, after the delays). Definitions only: sourcing
-# this file starts nothing. Contract: unicity-pos-contracts b17829ca src/p85/GovernanceParams.sol. `queue` is by the fixed AUTHORITY only (here a key the lane holds: the genesis plan sets the
+# this file starts nothing. Contract: unicity-pos-contracts src/p85/GovernanceParams.sol. `queue` is by the fixed AUTHORITY only (here a key the lane holds: the genesis plan sets the
 # authority to its address when X4_GOV_LANE=1); `execute` is permissionless after BOTH delays (2000 progress rounds, 3600 UC seconds) and only SCHEDULES the proposal; it becomes the policy in
 # force only when ElectionPolicy.elect calls activateDue at its next eligible, due boundary (no unresolved election). The first campaign run could not reach that (an election result was open from
 # the recovery on, bft-core#856); with the X4 handoff lane (X4_H2_LANE) the open results are resolved (the second handoff's Ack, offence 2's lost result rejected by the roots), so x4g_check
@@ -7,19 +7,19 @@
 
 X4G_DIR=${X4G_DIR:-$H3_DIR/x4pos/steps/gov}
 X4G_WAIT=${X4G_WAIT:-1800}
-POLICY_T='(uint16,uint16,uint16,uint128,uint64,uint64,uint64,uint64,uint64,uint64)'
+POLICY_T='(uint16,uint16,uint16,uint128,uint64,uint64,uint64,uint64,uint64,uint64,uint128)'
 
 x4g_gov() { jq -r .policy "$P85_DIR/genesis/deployment.json"; }
 x4g_uint() { p85_call "$@" | awk 'NR==1{print $1}'; }   # one unsigned integer answer (annotations like "[1e18]" dropped)
 x4g_roots() { jq -r .registry "$P85_DEPLOY"; }
 
-# the ten Policy fields of the policy in force, as the tuple literal cast wants
+# the eleven Policy fields of the policy in force, as the tuple literal cast wants
 x4g_policy_tuple() {
   p85_call "$(x4g_gov)" "policy()($POLICY_T)" | python3 -c "
 import re,sys
 s=re.sub(r'\[[^\]]*\]','',sys.stdin.read())
 n=re.findall(r'\d+',s)
-if len(n)!=10: sys.exit('policy() did not answer ten numbers: '+s)
+if len(n)!=11: sys.exit('policy() did not answer eleven numbers: '+s)
 print('('+','.join(n)+')')"
 }
 

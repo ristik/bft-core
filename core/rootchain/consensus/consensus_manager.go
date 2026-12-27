@@ -2,7 +2,6 @@ package consensus
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto"
 	"crypto/sha256"
@@ -33,7 +32,9 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
+	"github.com/unicitynetwork/bft-core/core/rootchain/signerjournal"
 	"github.com/unicitynetwork/bft-core/core/rootevidence"
+	"github.com/unicitynetwork/bft-core/core/steptrace"
 	"github.com/unicitynetwork/bft-core/core/trustbase/checkpoint"
 	"github.com/unicitynetwork/bft-core/core/trustbase/history"
 	"github.com/unicitynetwork/bft-core/core/trustbase/store"
@@ -114,12 +115,16 @@ type (
 		voting *votingGate
 		// duties derives the gate's duty report in the background, one committed head at a time; nil without custody (or with a test's own)
 		duties *dutyDeriver
-		follow checkpointFollow
-		// backfillMu guards the suffix sources, the outcome of the last reconstruction attempt and its retry backoff; the sources are fixed
-		// at startup, the outcome is local (it is what the status endpoint reports, never a durable claim), and a failure is retried from the
+		// heldBack is what this root owes the current round because its gate was closed when it was asked (loop-owned, checkpoint_duties.go)
+		heldBack *silencedRound
+		follow   checkpointFollow
+		states   stateRequests
+		// backfillMu guards the suffix sources, the outcome of the last reconstruction attempt and its retry backoff; the peers are listed
+		// anew for each attempt, the outcome is local (it is what the status endpoint reports, never a durable claim), and a failure is retried from the
 		// first round it owes on the next install, backing off so an unreachable source costs one attempt per interval.
 		backfillMu      sync.Mutex
-		backfillSources []SuffixSource
+		backfillSources []SuffixSource        // configured by the operator
+		backfillPeers   func() []SuffixSource // the roots to ask at this moment
 		backfillErr     string
 		backfillTries   int
 		backfillNext    time.Time
@@ -141,12 +146,16 @@ type (
 		custodyFailedAt    time.Time
 		custodyProvenHead  custodyProofPosition
 		custodyFailedHead  custodyProofPosition
+		custodyRefreshes   uint64 // counts RefreshVRDuties: a proof that was running during one does not start the cooldown
 		net                RootNet
 		pacemaker          *Pacemaker
 		leaderSelector     Leader
 		retained           map[types.PartitionShardID]*retainedRequest // the ingress copies of shard requests; owned by the manager loop
-		leaderCheckedRound uint64                                      // the last round timeoutUnknownLeader looked at; owned by the manager loop
-		trustBase          atomic.Pointer[types.RootTrustBaseV1]       // valid in current round
+		leaderCheckedRound uint64                                      // last round checked by the manager loop
+		activity           *leaderActivity
+		links              *links                                // which members hear each other, #1828; owned by the manager loop
+		unheard            prometheus.Gauge                      // how many members this root does not hear
+		trustBase          atomic.Pointer[types.RootTrustBaseV1] // valid in current round
 		trustBaseStore     *trustbase.TrustBaseStore
 		irReqBuffer        *IrReqBuffer
 		safety             *SafetyModule
@@ -163,8 +172,11 @@ type (
 		// the votes. voteBuffer maps author id to vote, so we do not buffer same vote
 		// multiple times (votes are buffered for single round only)
 		voteBuffer map[string]*abdrc.VoteMsg
+		// voteVariants holds the same votes with the endorsement the buffered one lacks, or without the one it has (see authorVote)
+		voteVariants map[string]*abdrc.VoteMsg
 		// the unicity_* metrics (VT-12, docs/operations/monitoring/metrics-catalogue.md); nil-safe
 		mon          *monitoring.Registry
+		clockOffsets *clockOffsets
 		votesMissed  *prometheus.CounterVec
 		proposals    prometheus.Counter
 		roundTimeout prometheus.Counter
@@ -186,7 +198,10 @@ type (
 		utbConfig        func(epoch uint64) (votesig.Config, error) // test seam: the authenticated signing configuration the binding consults; nil is the trust base store's
 		recoveryHistory  *trusthistorystore.Store
 		// stageRecovery, when set (tests), replaces the staged validation of a recovery state
-		stageRecovery func(*abdrc.StateMsg, *drctypes.QuorumCert) error
+		stageRecovery func(*storage.RecoveryReplay, *drctypes.QuorumCert) error
+		lockCerts     []*drctypes.QuorumCert // the certificates in the signing records at the start, highest first (restoreLock)
+		// recoveryBeforeSwap, when set (tests), runs after a recovered head is written and before its store replaces the one in memory
+		recoveryBeforeSwap atomic.Pointer[func() error]
 		// stageEvidence and retainEvidence, when set (tests), replace the fetch of a recovery head's handoff evidence and its promotion
 		stageEvidence  func(context.Context, *drctypes.BlockData, *handoffstate.ControlState) storage.StagedEvidence
 		retainEvidence func(storage.StagedEvidence) error
@@ -204,7 +219,7 @@ type (
 		// handoffSource, when set (tests), replaces handoffRecordsForRound as the source of the proposal's handoff records
 		handoffSource func(round uint64, parentQC *drctypes.QuorumCert) ([][]byte, error)
 		// proposalRequestCheck, when set (tests), replaces the verification requestStillValid applies
-		proposalRequestCheck func(round, parentRound uint64, r *drctypes.IRChangeReq) error
+		proposalRequestCheck func(round uint64, r *drctypes.IRChangeReq) error
 		posPrefetching       atomic.Int32
 		posQueue             posSubmissions   // submitted Retirement and RejectResult controls waiting for a leader
 		witnesses            WitnessFetcher   // nil: control witnesses are only what the store already holds
@@ -249,7 +264,14 @@ type (
 		resume             atomic.Pointer[resumeCheck]
 		workerRunning      atomic.Bool
 		switchCheckedRound uint64
-		future             futureMessages
+		// step is the trace of the step of the loop (or of an epoch switch) now running, nil outside one; arrived is when the message being
+		// handled has waited in the queue, handover the times of the handover out of the installed epoch and sends the proposals still being sent. Only read
+		// to log the time of slow steps (step_trace.go, handover_marks.go).
+		step     *steptrace.Trace
+		waited   time.Duration
+		handover handoverMarks
+		sends    proposalSends
+		future   futureMessages
 		// residence and deferred are the HandoffView live-vote residence rule of a VR chain (vr_residence.go); deferredReady wakes the loop
 		// when a deferred vote's wait ends.
 		residence       *vrResidence
@@ -265,20 +287,25 @@ type (
 		log    *slog.Logger
 		tracer trace.Tracer
 
-		leaderCnt   metric.Int64Counter
-		execMsgCnt  metric.Int64Counter
-		execMsgDur  metric.Float64Histogram
-		voteCnt     metric.Int64Counter
-		proposedCR  metric.Int64Counter
-		qcSize      metric.Int64Counter
-		qcVoters    metric.Int64Counter
-		susVotes    metric.Int64Counter
-		recoveryReq metric.Int64Counter
+		leaderCnt     metric.Int64Counter
+		execMsgCnt    metric.Int64Counter
+		execMsgDur    metric.Float64Histogram
+		voteCnt       metric.Int64Counter
+		withheldCerts metric.Int64Counter // shard certificates held back, see late_certificates.go
+		proposedCR    metric.Int64Counter
+		qcSize        metric.Int64Counter
+		qcVoters      metric.Int64Counter
+		susVotes      metric.Int64Counter
+		recoveryReq   metric.Int64Counter
 		// frontierFault counts the latch of the frontier fault (once per process)
 		frontierFault metric.Int64Counter
 		addBlockDur   metric.Float64Histogram
 	}
 )
+
+// ErrScheduledTrustBase refuses a root without the handoff profile that has the trust base of a later epoch: only a committed handoff changes
+// the root committee.
+var ErrScheduledTrustBase = errors.New("a root committee change needs the handoff profile")
 
 // NewConsensusManager creates new "Atomic Broadcast" protocol based distributed consensus manager
 func NewConsensusManager(
@@ -434,13 +461,22 @@ func NewConsensusManager(
 	if err != nil {
 		return nil, fmt.Errorf("block verifier construct error: %w", err)
 	}
-	t2TimeoutGen, err := NewLucBasedT2TimeoutGenerator(cParams, bStore)
+	t2TimeoutGen, err := NewT2TimeoutGenerator(cParams)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create T2 timeout generator: %w", err)
 	}
 	trustBase, err := trustBaseStore.LoadFirst()
 	if err != nil {
 		return nil, err
+	}
+	if cParams.NetworkProfileVersion != storage.ProfileHandoff {
+		last, err := trustBaseStore.LoadLast()
+		if err != nil {
+			return nil, err
+		}
+		if last.Epoch != trustBase.Epoch {
+			return nil, fmt.Errorf("%w: trust bases of epochs %d to %d", ErrScheduledTrustBase, trustBase.Epoch, last.Epoch)
+		}
 	}
 	var installedAnchor *drctypes.EpochAnchor
 	if cParams.NetworkProfileVersion == storage.ProfileHandoff {
@@ -473,21 +509,11 @@ func NewConsensusManager(
 		}
 	}
 	if _, err := store.ReadProposalRecord(); errors.Is(err, storage.ErrLegacyProposalStore) {
-		// Handoff roots sign only in the durably installed epoch. Roots
-		// driven by configured trust bases could have signed in any epoch
-		// in their local history, even if the recovered round is earlier.
-		legacyEpoch := trustBase.Epoch
-		if cParams.NetworkProfileVersion != storage.ProfileHandoff {
-			lastTrustBase, err := trustBaseStore.LoadLast()
-			if err != nil {
-				return nil, fmt.Errorf("finding last configured proposal epoch: %w", err)
-			}
-			legacyEpoch = lastTrustBase.Epoch
-		}
-		if err := store.FenceLegacyProposals(legacyEpoch); err != nil {
+		// A root signs only in its installed epoch.
+		if err := store.FenceLegacyProposals(trustBase.Epoch); err != nil {
 			return nil, fmt.Errorf("fencing legacy proposal slots: %w", err)
 		}
-		log.Warn("legacy proposal signing fenced until a successor epoch", "epoch", legacyEpoch)
+		log.Warn("legacy proposal signing fenced until a successor epoch", "epoch", trustBase.Epoch)
 	} else if err != nil {
 		return nil, fmt.Errorf("reading durable proposal record: %w", err)
 	}
@@ -521,7 +547,8 @@ func NewConsensusManager(
 		}))
 		bStore.SetUTBBinding(utbBindingFor(trustBaseStore.SigningConfig, bStore, optional.UTBPrevious,
 			func() (checkpoint.Profile, error) { return manager.utbProfile() })) // manager is set once constructed
-		bStore.SetUTBRetention(utbRetentionFor(trustBaseStore.SigningConfig, trustBaseStore, bStore, optional.UTBStore, log))
+		bStore.SetUTBRetention(timedUTBRetention(func() *ConsensusManager { return manager },
+			utbRetentionFor(trustBaseStore.SigningConfig, trustBaseStore, bStore, optional.UTBStore, log)))
 	}
 	// the in-process epoch switch's fence is in front of every signature (#1086); without a switch it never refuses
 	safetyOptions = append(safetyOptions, WithSigningFence(func(epoch uint64) error { return manager.signingFence(epoch) }))
@@ -642,6 +669,7 @@ func NewConsensusManager(
 		consensusManager.mon = monitoring.New(p.PrometheusRegisterer())
 	}
 
+	bStore.SetLockRound(safetyModule.storage.GetHighestQcRound)
 	consensusManager.storeRef.Store(bStore)
 	if voting != nil {
 		// a key in signer custody signs its handoff statements and readiness through the gate, not the safety module: the same signing fence
@@ -651,12 +679,10 @@ func NewConsensusManager(
 	// Probably not the correct trust base, but we start with it and update as we discover current round
 	consensusManager.trustBase.Store(trustBase)
 	// what a manager that may switch epoch in process keeps of the next epoch's unverified messages is accounted to their authenticated
-	// senders (#1086 review); every received message's origin is then taken by the loop
-	if optional.EpochSwitch != nil || checkpointEntry != ([32]byte{}) {
-		if origins, ok := net.(MessageOrigins); ok {
-			origins.TrackOrigins()
-			consensusManager.origins = origins
-		}
+	// senders (#1086 review), and a state is an answer only from the root that was asked; the loop takes every received message's origin
+	if origins, ok := net.(MessageOrigins); ok {
+		origins.TrackOrigins()
+		consensusManager.origins = origins
 	}
 
 	// a root consensus network admits proposals only from the roots this manager names, and keeps part of its proposal budget for the
@@ -747,6 +773,11 @@ func (x *ConsensusManager) initMetrics(observe Observability) (err error) {
 	x.frontierFault, err = m.Int64Counter("frontier.fault", metric.WithDescription("Latched frontier faults: 1 once the root refuses frontier replies until it restarts"))
 	if err != nil {
 		return fmt.Errorf("creating counter for frontier faults: %w", err)
+	}
+
+	x.withheldCerts, err = m.Int64Counter("shard.certificate.withheld", metric.WithDescription("Shard certificates not sent because their seal is at or after the start of the next root epoch"))
+	if err != nil {
+		return fmt.Errorf("creating counter for withheld shard certificates: %w", err)
 	}
 
 	x.initUnicityMetrics()
@@ -888,11 +919,16 @@ func (x *ConsensusManager) runWorker(ctx context.Context, started bool) (*errEpo
 // (beginContext) and the loop.
 func (x *ConsensusManager) startAndLoop(ctx context.Context, started bool) error {
 	if !started {
+		if err := x.restoreLock(ctx); err != nil {
+			return err
+		}
 		if err := x.startContext(ctx); err != nil {
 			return err
 		}
 	}
 	x.beginContext(ctx)
+	// Forward any retained requests before the first network or timer event.
+	x.forwardOnRoundEntry(ctx)
 	return x.loop(ctx)
 }
 
@@ -919,18 +955,27 @@ func (x *ConsensusManager) startContext(ctx context.Context) error {
 		}
 		highRound = max(highRound, x.epochAnchor.Slot)
 	}
+	// The root starts in the round it signed in last, as far as its signing records hold the certificate that led there. In an earlier round its
+	// marks would let it sign nothing, and the others may need its signature to leave that round.
+	if len(x.lockCerts) > 0 { // the block of this one can be missing
+		highRound = max(highRound, x.lockCerts[0].GetRound())
+	}
+	if tc := x.signedRoundTC(ctx, max(highRound, lastTC.GetRound())); tc != nil {
+		if err := x.blockStore().ProcessTc(tc); err != nil {
+			return fmt.Errorf("restoring the last timeout certificate: %w", err)
+		}
+		lastTC = tc
+	}
 	logRecoveredVote(ctx, x.log, vote)
 	x.pacemaker.Reset(ctx, highRound, lastTC, vote)
-
-	// Now that we have a better idea of current round, let's see if we need to update our trust base.
-	x.updateTrustBase()
+	x.resetLeaderActivity()
 
 	err = x.leaderSelector.UpdateWithTrustBase(x.trustBase.Load(), x.pacemaker.GetCurrentRound())
 	if err != nil {
 		return fmt.Errorf("failed to update leader from trust base: %w", err)
 	}
 
-	leader, err := x.leaderSelector.GetLeaderForRound(x.pacemaker.GetCurrentRound())
+	leader, err := x.proposalLeader(x.pacemaker.GetCurrentRound(), x.blockStore().GetHighQc())
 	if err != nil {
 		// start CM even if leader selection failed
 		x.log.WarnContext(ctx, "Failed to select leader when starting consensus manager", logger.Error(err))
@@ -979,6 +1024,8 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 	defer stopCheckpointTick()
 	resumeTick, stopResumeTick := x.resumeTicker()
 	defer stopResumeTick()
+	linkTick, stopLinkTick := x.linkTicker()
+	defer stopLinkTick()
 	acquired := x.acquiredResults()
 	for {
 		// a committed activation this root switches into ends the context here, before anything else is handled in it (#1086)
@@ -996,31 +1043,61 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 			if !ok {
 				return fmt.Errorf("root network received channel has been closed")
 			}
+			origin, now := x.takeOrigin(msg), time.Now()
+			// A message that lacks a part every message of its type has, or carries an oversized identifier, is dropped before anything
+			// reads it: the log line below, the parking of a later epoch's messages, the handlers and the evidence tap all rely on the
+			// structure. The root consensus network refuses such a message itself, right after decoding; this is the same check for
+			// every other network a manager is given.
+			if err := network.CheckStructure(msg); err != nil {
+				x.log.WarnContext(ctx, fmt.Sprintf("dropping a malformed %T", msg), logger.Error(err))
+				if _, ok := msg.(*abdrc.StateMsg); ok {
+					x.states.answered(origin.from, now) // it was the answer: a recovery need not wait for it any longer
+				}
+				continue
+			}
 			x.log.LogAttrs(ctx, logger.LevelTrace, fmt.Sprintf("received %T", msg), logger.Data(msg))
 			// a proposal, vote or timeout of the next epoch, sent by a member that switched into it first, waits for this root's own
 			// switch unverified, within the bounds its authenticated sender has; it is handled by the successor's worker or dropped (#1086).
 			// Any later epoch's message from an authenticated root also tells a root that is behind to acquire the activation (PR 2).
-			origin, now := x.takeOrigin(msg), time.Now()
+			if x.passOn(ctx, msg, origin, now) {
+				continue
+			}
 			x.noteAhead(msg, origin, now)
 			if x.parkFuture(msg, origin, now) {
 				continue
 			}
 			x.msgSeq++
+			if !origin.arrived.IsZero() {
+				x.waited = time.Since(origin.arrived) // the time in the queue, not what the handling does before its step begins
+			}
 			x.shadow.begin(msg, x.msgSeq, x.pacemaker.GetCurrentRound())
 			handled := time.Now()
-			var polledRecovery bool
+			var used bool
 			var err error
-			if rsp, ok := msg.(*abdrc.StateMsg); ok {
+			switch rsp := msg.(type) {
+			case *abdrc.StateMsg:
 				x.checkResumeState(ctx, rsp, origin) // a resume cross-check reads every peer state it is given, solicited or not (#1611)
-				polledRecovery, err = x.beginCheckpointRecovery(rsp, origin, now)
+				if x.states.answered(origin.from, now) {
+					_, err = x.beginPolledRecovery(rsp, origin)
+				}
+			case *abdrc.StateRequestMsg:
+				err = origin.names(rsp.NodeId)
+			case *abdrc.CommitCertRequestMsg:
+				err = origin.names(rsp.NodeId)
+			case *abdrc.CommitCertMsg:
+				used = true
+				if err = x.onCommitCert(ctx, rsp, origin, now); errors.Is(err, errRecoveryWrite) {
+					return err
+				}
 			}
-			if err == nil {
+			if rsp, ok := msg.(*abdrc.StateMsg); ok && err == nil {
+				used = true
+				err = x.acceptAnswer(ctx, &recoveryAnswer{state: rsp, sender: origin.from, done: make(chan error, 1)})
+			}
+			if err == nil && !used {
 				err = x.handleRootNetMsg(ctx, msg)
 			}
-			if polledRecovery && err != nil {
-				x.recovery.Clear()
-			}
-			if errors.Is(err, errCheckpointRecoveryWrite) {
+			if errors.Is(err, errRecoveryWrite) && x.IsCheckpointFollower() {
 				return err
 			}
 			if err != nil {
@@ -1034,6 +1111,7 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 			}
 			x.shadow.end()
 			x.profile.observe(msg, time.Since(handled))
+			x.waited = 0
 		case req := <-x.certReqCh:
 			ctx := trace.ContextWithRemoteSpanContext(ctx, req.rsc)
 			if req.gen != x.contextGen() {
@@ -1054,9 +1132,22 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 		case <-acquireTick:
 		case now := <-checkpointTick:
 			x.pollCheckpointState(ctx, now)
+		case now := <-linkTick:
+			x.checkLinks(ctx, now)
 		case now := <-resumeTick:
 			x.pollResumeState(ctx, now)
+		case err := <-x.recovery.results():
+			if err = x.finishFetch(ctx, err); err != nil {
+				if errors.Is(err, errRecoveryWrite) && x.IsCheckpointFollower() {
+					return err
+				}
+				x.log.WarnContext(ctx, "processing recovery answer", logger.Error(err))
+			}
 		case <-recoveryTick:
+			if x.states.arriving(time.Now()) {
+				x.recovery.postpone(recoveryTick)
+				break
+			}
 			if err := x.sendRecoveryBatch(ctx, x.recovery.retry(recoveryTick)); err != nil {
 				x.log.WarnContext(ctx, "retrying recovery request", logger.Error(err))
 			}
@@ -1064,8 +1155,10 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 			x.handleFrontierRequest(ctx, req)
 		case <-x.deferredReady:
 			x.voteDeferred(ctx)
+		case <-x.dutiesReady():
+			x.resumeSilenced(ctx)
 		}
-		x.timeoutUnknownLeader(ctx)
+		x.forwardOnRoundEntry(ctx)
 		x.profile.report(x.log, time.Now())
 		x.shadow.report(x.log, time.Now())
 		x.backoff.report(x.log, time.Now())
@@ -1073,21 +1166,15 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 	}
 }
 
-// timeoutUnknownLeader is the one entry action of a certified round whose leader the committed state cannot name yet (#886 B1), whichever
-// path entered it: the node cannot vote in the round, so it sends its ordinary timeout at once, once for the round, through the same
-// durable signing path as a local timeout. A stretch of such rounds then advances at certificate speed, one real TC at a time, and never
-// jumps; a TC still needs a quorum and a lone lagging node forces nothing. The ordinary timer goes on retransmitting. This is not state
-// recovery (B2): nobody may have the missing history, so it asks no peer and leaves the node's APIs available. Every new round, known leader
-// or not, ends with the retained requests forwarded to its next leader.
-func (x *ConsensusManager) timeoutUnknownLeader(ctx context.Context) {
+// forwardOnRoundEntry checks for silence and retries held requests once per round.
+func (x *ConsensusManager) forwardOnRoundEntry(ctx context.Context) {
 	round := x.pacemaker.GetCurrentRound()
 	if round == x.leaderCheckedRound {
 		return
 	}
 	x.leaderCheckedRound = round
-	if _, err := x.leaderSelector.GetLeaderForRound(round); errors.Is(err, drctypes.ErrHistoryUnavailable) {
-		x.log.DebugContext(ctx, "the round's leader is not known yet: timing the round out", "round", round)
-		x.sendTimeoutVote(ctx, "leader_history_unavailable")
+	if x.silentLeader(round) {
+		x.sendTimeoutVote(ctx, "silent_leader")
 	}
 	x.forwardRetained(ctx)
 }
@@ -1128,6 +1215,8 @@ func (x *ConsensusManager) handleRootNetMsg(ctx context.Context, msg any) (rErr 
 		return x.onTimeoutMsg(ctx, mt)
 	case *abdrc.StateRequestMsg:
 		return x.onStateReq(ctx, mt)
+	case *abdrc.CommitCertRequestMsg:
+		return x.onCommitCertReq(ctx, mt)
 	case *abdrc.StateMsg:
 		return x.onStateResponse(ctx, mt)
 	case *abdrc.HandoffApprovalMsg:
@@ -1147,38 +1236,13 @@ func (x *ConsensusManager) handlePacemakerEvent(ctx context.Context, event paceM
 
 	switch event {
 	case pmsRoundMatured:
-		nextLeader, err := x.leaderAfter(currentRound)
-		if err != nil {
-			if !errors.Is(err, drctypes.ErrHistoryUnavailable) {
-				x.log.WarnContext(ctx, "could not determine next leader", logger.Error(err))
-			}
+		qc := x.pacemaker.RoundQC()
+		if qc == nil && currentRound != 2 {
 			return
 		}
-		x.log.DebugContext(ctx, fmt.Sprintf("round has lasted minimum required duration; next leader %s", nextLeader.ShortString()))
-		// round 2 is system bootstrap and is a special case - as there is no proposal no one is sending votes
-		// and thus leader won't achieve quorum and doesn't make next proposal (and the round would time out).
-		// So we just have the round 2 leader to trigger next round when it's mature (root genesis QC will be
-		// used as HighQc in the proposal).
-		isLeader := nextLeader == x.id
-		if !isLeader && currentRound == 2 {
-			round2Leader, err := x.leaderSelector.GetLeaderForRound(2)
-			if err != nil {
-				x.log.WarnContext(ctx, "could not determine leader for round 2", logger.Error(err))
-			} else if x.id == round2Leader {
-				isLeader = true
-			}
-		}
-
-		if isLeader {
-			if qc := x.pacemaker.RoundQC(); qc != nil || currentRound == 2 {
-				if err := x.processQC(ctx, qc); err != nil {
-					// no proposal on top of a QC which the local state does not match
-					x.log.WarnContext(ctx, "not proposing", logger.Error(err))
-					return
-				}
-				x.processNewRoundEvent(ctx)
-				x.updateQCMetrics(ctx, qc)
-			}
+		// Round 2 bootstraps from the genesis QC without collecting votes.
+		if err := x.finishCollection(ctx, qc); err != nil {
+			x.log.WarnContext(ctx, "not proposing", logger.Error(err))
 		}
 	case pmsRoundTimeout:
 		x.onLocalTimeout(ctx)
@@ -1191,13 +1255,21 @@ func (x *ConsensusManager) onLocalTimeout(ctx context.Context) {
 	ctx, span := x.tracer.Start(ctx, "ConsensusManager.onLocalTimeout")
 	defer span.End()
 	x.log.InfoContext(ctx, "local timeout", "round", x.pacemaker.GetCurrentRound(), monitoring.Event(monitoring.EvRootRoundTimeout))
+	x.askWhenStuck(ctx, time.Now())
 	x.noteRoundTimeout(x.pacemaker.GetCurrentRound())
 	x.sendTimeoutVote(ctx, "pacemaker")
 }
 
+// Recovery may participate in ordinary timeouts under the same lock,
+// last-vote and recorded-timeout checks. A proposal vote requires catch-up
+// or local execution of its certified parent, checked by onProposalMsg.
 // sendTimeoutVote signs, stores and broadcasts the node's timeout vote of the current round, or sends the one it holds.
 func (x *ConsensusManager) sendTimeoutVote(ctx context.Context, trigger string) {
 	if x.checkpointSilent() {
+		x.holdBack(func(s *silencedRound) { s.timeout = true })
+		if x.voting != nil {
+			x.requestLock(ctx) // a missing lock certificate is one of the things that silence a key in custody
+		}
 		return
 	}
 	// has the validator voted in this round, if true send the same (timeout)vote
@@ -1247,6 +1319,7 @@ func (x *ConsensusManager) sendTimeoutVote(ctx context.Context, trigger string) 
 					return
 				}
 				x.log.WarnContext(ctx, "failed to sign timeout", logger.Error(err))
+				x.requestLock(ctx) // if a missing certificate is the reason
 				return
 			}
 			x.log.InfoContext(ctx, "signed timeout vote", "epoch", timeout.Epoch, "round", timeout.Round, "messageID", timeoutMessageID(timeoutVoteMsg), "trigger", trigger)
@@ -1274,9 +1347,15 @@ func (x *ConsensusManager) sendTimeoutVote(ctx context.Context, trigger string) 
 	// broadcast timeout vote
 	x.log.LogAttrs(ctx, logger.LevelTrace, "broadcasting timeout vote")
 	x.log.InfoContext(ctx, "broadcast timeout vote", "round", x.pacemaker.GetCurrentRound(), "messageID", timeoutMessageID(timeoutVoteMsg))
+	if x.backoff != nil {
+		// The optional rebroadcast model compares against this round's actual retry interval.
+		x.backoff.T = x.pacemaker.roundTimeout()
+	}
 	x.backoff.attempt(x.pacemaker.GetCurrentRound(), rebroadcast)
 	if err := x.net.Send(ctx, timeoutVoteMsg, x.Validators()...); err != nil {
 		x.log.WarnContext(ctx, "error on broadcasting timeout vote", logger.Error(err))
+	} else {
+		x.pacemaker.timeoutBroadcast = true
 	}
 	x.voteCnt.Add(ctx, 1, attrSetVoteForTC)
 }
@@ -1345,9 +1424,8 @@ func (x *ConsensusManager) SelectRequestHistory(h storage.RequestHistory) error 
 	}
 	// the committed parent: the shard's state and the identity of its block from one read of the committed root (#1032), never two
 	// reads a commit can fall between
-	parent := func(p types.PartitionID, s types.ShardID) (*storage.ShardInfo, []byte, *types.InputRecord, error) {
-		si, id, err := x.blockStore().CommittedShardParent(p, s)
-		return si, id, nil, err
+	parent := func(p types.PartitionID, s types.ShardID) (*storage.ShardInfo, []byte, error) {
+		return x.blockStore().CommittedShardParent(p, s)
 	}
 	resolver, err := NewRequestViewResolver(h, crypto.SHA256, parent, nil)
 	if err != nil {
@@ -1489,9 +1567,6 @@ func (x *ConsensusManager) onIRChangeMsg(ctx context.Context, irChangeMsg *abdrc
 	}
 	nextLeader, err := x.leaderAfter(x.pacemaker.GetCurrentRound())
 	if err != nil {
-		if errors.Is(err, drctypes.ErrHistoryUnavailable) {
-			return nil // the ingress keeps the request and sends it again when a leader is known
-		}
 		return fmt.Errorf("failed to get next leader of an IR change request: %w", err)
 	}
 	// A recipient that is not the next leader drops it: its ingress holds the request and sends it again next round, so a forward here
@@ -1501,10 +1576,6 @@ func (x *ConsensusManager) onIRChangeMsg(ctx context.Context, irChangeMsg *abdrc
 		return nil
 	}
 	if err := x.bufferIRChange(irChangeMsg.IrChangeReq); err != nil {
-		// if duplicate - the same is already in progress, then it is ok; this is just most likely a delayed request
-		if errors.Is(err, ErrDuplicateChangeReq) {
-			return nil
-		}
 		return fmt.Errorf("failed to add IR change request from %s into buffer: %w", irChangeMsg.Author, err)
 	}
 	x.log.DebugContext(ctx, fmt.Sprintf("IR change request from node %s buffered", irChangeMsg.Author), logger.Shard(irChangeMsg.IrChangeReq.Partition, irChangeMsg.IrChangeReq.Shard))
@@ -1531,13 +1602,20 @@ func (x *ConsensusManager) refuseFrozenIR(req *drctypes.IRChangeReq) error {
 
 // onVoteMsg handle votes messages from other root validators
 func (x *ConsensusManager) onVoteMsg(ctx context.Context, vote *abdrc.VoteMsg) error {
+	return x.handleVote(ctx, vote, false)
+}
+
+func (x *ConsensusManager) handleVote(ctx context.Context, vote *abdrc.VoteMsg, replay bool) error {
 	ctx, span := x.tracer.Start(ctx, "ConsensusManager.onVoteMsg", trace.WithAttributes(observability.Round(vote.VoteInfo.RoundNumber)))
 	defer span.End()
 
-	// the evidence tap sees the vote before the stale, epoch, leader and duplicate filters below: those decide what consensus uses, not what a
+	// the evidence tap sees the vote before the stale, epoch and duplicate filters below: those decide what consensus uses, not what a
 	// voter signed
 	x.evidence.Offer(vote)
 	if vote.VoteInfo.RoundNumber < x.pacemaker.GetCurrentRound() {
+		if !replay {
+			x.observeSignature(vote.Author, vote.VoteInfo.Epoch, vote.VoteInfo.RoundNumber, func() error { return vote.Verify(x.trustBaseStore) })
+		}
 		x.susVotes.Add(ctx, 1, attrSetQCVoteStale)
 		return fmt.Errorf("stale vote for round %d from %s", vote.VoteInfo.RoundNumber, vote.Author)
 	}
@@ -1566,6 +1644,9 @@ func (x *ConsensusManager) onVoteMsg(ctx context.Context, vote *abdrc.VoteMsg) e
 	} else if vote.Anchor != nil {
 		return drctypes.ErrEpochAnchor
 	}
+	if !replay {
+		x.observeSignature(vote.Author, vote.VoteInfo.Epoch, vote.VoteInfo.RoundNumber, nil)
+	}
 	// if a vote is received for future round it is intended for the node which is going to be the
 	// leader. Cache the vote and wait for more one vote is not enough to trigger recovery.
 	// If the node has received at least f+1 votes, then at least 1 honest node also agrees that this node
@@ -1577,7 +1658,7 @@ func (x *ConsensusManager) onVoteMsg(ctx context.Context, vote *abdrc.VoteMsg) e
 		// or we have received the vote more than once.
 		x.susVotes.Add(ctx, 1, attrSetQCVoteEarly)
 		x.log.DebugContext(ctx, "received vote for future round")
-		x.voteBuffer[vote.Author] = vote
+		x.bufferVote(vote)
 		// if we have received quorum votes, but no proposal yet or otherwise behind, then try and recover.
 		// other nodes seem to think we are the next leader
 		// NB! it seems that it's quite common that votes arrive before proposal and going into recovery
@@ -1601,7 +1682,7 @@ func (x *ConsensusManager) onVoteMsg(ctx context.Context, vote *abdrc.VoteMsg) e
 			// we need to buffer the vote(s) so that when recovery succeeds we can "replay"
 			// them - otherwise there might not be enough votes to achieve quorum and round
 			// will time out
-			x.voteBuffer[vote.Author] = vote
+			x.bufferVote(vote)
 			err = fmt.Errorf("vote triggers recovery: %w", err)
 			if e := x.sendRecoveryRequests(ctx, vote); e != nil {
 				err = errors.Join(err, fmt.Errorf("sending recovery requests failed: %w", e))
@@ -1610,29 +1691,45 @@ func (x *ConsensusManager) onVoteMsg(ctx context.Context, vote *abdrc.VoteMsg) e
 		}
 	}
 
-	// Normal votes are only sent to the next leader (timeout votes are broadcast) is it us?
-	// NB! we assume vote.VoteInfo.RoundNumber == x.pacemaker.GetCurrentRound() but it also could be that VVR > CR+1
-	nextLeader, err := x.leaderAfter(vote.VoteInfo.RoundNumber)
-	if err != nil {
-		return fmt.Errorf("could not determine leader for the round after %d: %w", vote.VoteInfo.RoundNumber, err)
-	}
-	if nextLeader != x.id {
-		return fmt.Errorf("validator is not the leader for the round after %d", vote.VoteInfo.RoundNumber)
-	}
-
+	// Until the certificate forms, the collector may not have executed the
+	// proposal. Register verified votes by block identity, even before X arrives.
 	qc, mature, err := x.pacemaker.RegisterVote(vote, x.voteQuorumInfo())
 	if err != nil {
 		return fmt.Errorf("failed to register vote: %w", err)
 	}
 	x.log.LogAttrs(ctx, logger.LevelTrace, fmt.Sprintf("processed vote, quorum: %t, mature: %t", qc != nil, mature))
 	if qc != nil && mature {
-		if err := x.processQC(ctx, qc); err != nil {
-			return err
-		}
-		x.processNewRoundEvent(ctx)
-		x.updateQCMetrics(ctx, qc)
+		return x.finishCollection(ctx, qc)
 	}
 	return nil
+}
+
+// finishCollection handles immediate and timer-delayed quorum alike. Process
+// the QC even if we cannot propose. This also handles a missing X through
+// normal recovery. The leader check belongs to the resulting certified branch.
+func (x *ConsensusManager) finishCollection(ctx context.Context, qc *drctypes.QuorumCert) error {
+	defer x.handover.arrivesFrom(certificateCollected)()
+	// the votes come to the leader of the next round: its step begins with their certificate
+	_, done := x.beginStep("proposalBuild")
+	defer func() { done(ctx, true, slog.Uint64("round", x.pacemaker.GetCurrentRound())) }()
+	if err := x.processQC(ctx, qc); err != nil {
+		return err
+	}
+	x.processNewRoundEvent(ctx)
+	x.updateQCMetrics(ctx, qc)
+	return nil
+}
+
+// bufferVote keeps a vote for replay. A copy of it that was passed on with another endorsement does not replace it.
+func (x *ConsensusManager) bufferVote(vote *abdrc.VoteMsg) {
+	if prev := x.voteBuffer[vote.Author]; prev != nil && prev.VoteInfo.RoundNumber == vote.VoteInfo.RoundNumber && (prev.UTB == nil) != (vote.UTB == nil) {
+		if x.voteVariants == nil {
+			x.voteVariants = make(map[string]*abdrc.VoteMsg)
+		}
+		x.voteVariants[vote.Author] = vote
+		return
+	}
+	x.voteBuffer[vote.Author] = vote
 }
 
 // bufferedVoteWeight is the weight of the authors of the buffered future-round votes, under the same weighting as QC
@@ -1689,7 +1786,15 @@ var errStaleTimeoutVote = errors.New("stale timeout vote")
 func (x *ConsensusManager) onTimeoutMsg(ctx context.Context, vote *abdrc.TimeoutMsg) error {
 	ctx, span := x.tracer.Start(ctx, "ConsensusManager.onTimeoutMsg")
 	defer span.End()
+	defer x.handover.arrivesFrom(certificateTimeout)()
+	trace, done := x.beginStep("timeoutVote")
+	defer func() {
+		done(ctx, true, slog.Uint64("round", vote.Timeout.Round), slog.Uint64("epoch", vote.Timeout.Epoch))
+	}()
+	endCheck := trace.Phase("check")
 	if vote.Timeout.Round < x.pacemaker.GetCurrentRound() {
+		trace.ExcuseQueued() // the votes behind the quorum one of a round wait while it is handled, and then change nothing
+		x.observeSignature(vote.Author, vote.Timeout.Epoch, vote.Timeout.Round, func() error { return x.verifyTimeoutVote(vote) })
 		return fmt.Errorf("%w for round %d from %s", errStaleTimeoutVote, vote.Timeout.Round, vote.Author)
 	}
 	// A message that is byte for byte one already verified and counted in this round (a retransmission) is not verified again: only vote.Verify
@@ -1722,6 +1827,8 @@ func (x *ConsensusManager) onTimeoutMsg(ctx context.Context, vote *abdrc.Timeout
 	if err := x.validateTimeoutCert(vote.LastTC); err != nil {
 		return err
 	}
+	x.observeSignature(vote.Author, vote.Timeout.Epoch, vote.Timeout.Round, nil)
+	endCheck()
 	// SyncState, compare last handled QC
 	if vote.Timeout.HighQc != nil {
 		if err := x.checkRecoveryNeeded(vote.Timeout.HighQc); err != nil {
@@ -1748,7 +1855,7 @@ func (x *ConsensusManager) onTimeoutMsg(ctx context.Context, vote *abdrc.Timeout
 		// #1194: this root has entered a new round by a certificate it did not collect itself; as the leader of that round it proposes
 		// now, as it would had it collected the certificate: only the votes of a collector would otherwise end the round, and with
 		// exactly a quorum live and lossy links the leader's round only timed out
-		x.proposeIfLeader(ctx)
+		x.processNewRoundEvent(ctx)
 	}
 
 	// the register remembers the exact message once it is verified, counted and its weight accounted (before processTC below can end the round)
@@ -1770,25 +1877,9 @@ func (x *ConsensusManager) onTimeoutMsg(ctx context.Context, vote *abdrc.Timeout
 	x.log.DebugContext(ctx, fmt.Sprintf("timeout quorum for round %d achieved", vote.Timeout.Round))
 	// process timeout certificate to advance to next the view/round; the leader of the new round proposes when it was entered by this certificate
 	if x.processTC(ctx, tc) {
-		x.proposeIfLeader(ctx)
+		x.processNewRoundEvent(ctx)
 	}
 	return nil
-}
-
-// proposeIfLeader issues the proposal of the current round when this root is its leader.
-func (x *ConsensusManager) proposeIfLeader(ctx context.Context) {
-	l, err := x.leaderSelector.GetLeaderForRound(x.pacemaker.GetCurrentRound())
-	if err != nil {
-		if !errors.Is(err, drctypes.ErrHistoryUnavailable) { // the loop's entry action times this round out
-			x.log.WarnContext(ctx, "could not determine leader for new round, waiting for proposal", logger.Error(err))
-		}
-		return
-	}
-	if l == x.id {
-		x.processNewRoundEvent(ctx)
-	} else {
-		x.log.LogAttrs(ctx, logger.LevelTrace, fmt.Sprintf("new leader is %s, waiting for proposal", l.String()))
-	}
 }
 
 /*
@@ -1818,13 +1909,23 @@ func (x *ConsensusManager) checkRecoveryNeeded(qc *drctypes.QuorumCert) error {
 func (x *ConsensusManager) onProposalMsg(ctx context.Context, proposal *abdrc.ProposalMsg) error {
 	ctx, span := x.tracer.Start(ctx, "ConsensusManager.onProposalMsg")
 	defer span.End()
-	if proposal.Block.Round < x.pacemaker.GetCurrentRound() {
+	trace, done := x.beginStep("proposal")
+	defer func() {
+		done(ctx, true, slog.Uint64("round", proposal.Block.Round), slog.Uint64("epoch", proposal.Block.Epoch))
+	}()
+	endCheck := trace.Phase("check")
+	defer x.handover.arrivesFrom(certificateProposal)()
+	joins := x.recovery.joins()
+	if !joins && proposal.Block.Round < x.pacemaker.GetCurrentRound() {
 		return fmt.Errorf("stale proposal for round %d from %s", proposal.Block.Round, proposal.Block.Author)
 	}
 	// verify signature on proposal (does not verify partition request signatures)
 	if err := proposal.Verify(x.trustBaseStore); err != nil {
 		return fmt.Errorf("invalid proposal: %w", err)
 	}
+	// measured before anything can refuse the proposal: a root whose clock is behind refuses them and still has to learn why
+	x.noteClockOffset(ctx, proposal.Block)
+	x.observeSignature(proposal.Block.Author, proposal.Block.Epoch, proposal.Block.Round, nil)
 	if err := x.noteOwnProposal(proposal); err != nil {
 		return err
 	}
@@ -1848,8 +1949,27 @@ func (x *ConsensusManager) onProposalMsg(ctx context.Context, proposal *abdrc.Pr
 		}
 	}
 	// Check current state against new QC
+	if proposal.Block.Qc == nil && joins {
+		if err := x.recovery.buffer(proposal, len(x.Validators())); err != nil {
+			return err
+		}
+		return x.tryJoin(ctx)
+	}
 	if proposal.Block.Qc != nil {
-		if err := x.checkRecoveryNeeded(proposal.Block.Qc); err != nil {
+		if err := x.checkRecoveryNeeded(proposal.Block.Qc); err != nil || joins {
+			// A fixed schedule can identify the leader even without the parent.
+			switch x.leaderSelector.(type) {
+			case *leader.Weighted, *leader.RoundRobin:
+				if l, e := x.proposalLeader(proposal.Block.Round, proposal.Block.Qc); e != nil || l.String() != proposal.Block.Author {
+					return fmt.Errorf("invalid recovery proposal leader for round %d", proposal.Block.Round)
+				}
+			}
+			if err == nil {
+				if err = x.sendRecoveryRequests(ctx, proposal); err != nil {
+					return err
+				}
+				return x.tryJoin(ctx)
+			}
 			err = fmt.Errorf("proposal triggers recovery: %w", err)
 			if e := x.sendRecoveryRequests(ctx, proposal); e != nil {
 				err = errors.Join(err, fmt.Errorf("sending recovery requests failed: %w", e))
@@ -1858,7 +1978,7 @@ func (x *ConsensusManager) onProposalMsg(ctx context.Context, proposal *abdrc.Pr
 		}
 	}
 	// Is from valid leader
-	l, err := x.leaderSelector.GetLeaderForRound(proposal.Block.Round)
+	l, err := x.proposalLeader(proposal.Block.Round, proposal.Block.Qc)
 	if err != nil {
 		return fmt.Errorf("could not determine leader for round %d to verify proposal: %w", proposal.Block.Round, err)
 	}
@@ -1871,20 +1991,29 @@ func (x *ConsensusManager) onProposalMsg(ctx context.Context, proposal *abdrc.Pr
 	}
 	// Every proposal must carry a QC or TC for previous round
 	// Process QC first, update round
+	endCheck()
 	if err = x.processQC(ctx, proposal.Block.Qc); err != nil {
 		// recovery was requested, nothing is executed or voted on top of a QC which was not accepted
 		return fmt.Errorf("proposal QC: %w", err)
 	}
 	x.processTC(ctx, proposal.LastRoundTc)
 	// the witnesses of the block's controls are not in the proposal: fetch what is missing from the root nodes, the author first
-	if err := x.fetchWitnesses(ctx, x.blockStore(), proposal.Block); err != nil {
+	endWitnesses := trace.Phase("witnessFetch")
+	batch := witnessBatch{store: x.blockStore()}
+	err = x.fetchWitnesses(ctx, &batch, proposal.Block)
+	endWitnesses()
+	if err != nil {
 		return fmt.Errorf("proposal controls: %w", err)
 	}
 	// a handoff's evidence this root lacks: the candidate a Commit's endorsed parent binds, the body a committing vote derives its entry from (#1381)
-	_ = x.ensureBlockEvidence(ctx, x.blockStore(), proposal.Block) // logged; the executor refuses what still lacks its evidence
+	endEvidence := trace.Phase("evidenceFetch")
+	_ = x.ensureBlockEvidence(ctx, x.blockStore(), proposal.Block, x.witnessFetchBudget()) // logged; the executor refuses what still lacks its evidence
+	endEvidence()
 	// execute proposed payload
 	start := time.Now()
-	execStateId, err := x.blockStore().Add(proposal.Block, x.irReqVerifier)
+	endExecute := trace.Phase("execute")
+	execStateId, err := x.blockStore().AddTimed(proposal.Block, x.irReqVerifier, func() func() { return trace.Phase("blockStore") }, batch.data)
+	endExecute()
 	x.addBlockDur.Record(ctx, time.Since(start).Seconds())
 	if err != nil {
 		// wait for timeout, if others make progress this node will need to recover
@@ -1892,14 +2021,22 @@ func (x *ConsensusManager) onProposalMsg(ctx context.Context, proposal *abdrc.Pr
 		return fmt.Errorf("failed to execute proposal: %w", err)
 	}
 	// the block is the candidate parent of the next proposal: collect the Retirement proofs against the EVM state it certified
+	endProofs := trace.Phase("retirementProofs")
 	x.prepareRetirements(ctx, proposal.Block)
 	x.prepareRejection(ctx, proposal.Block)
+	endProofs()
 	// the block that orders H in protocol revision 4: the successor's signed trust-base entry must be derivable before the vote (#1511 ruling 3)
-	if err := x.checkSuccessorEntry(proposal.Block, execStateId); err != nil {
+	endEntry := trace.Phase("successorEntry")
+	err = x.checkSuccessorEntry(proposal.Block, execStateId)
+	endEntry()
+	if err != nil {
 		return fmt.Errorf("vote withheld: %w", err)
 	}
 	// a HandoffView of a validator-registry chain waits for the live-vote residence rule: a deferred vote, never an invalid block
-	if deferred, err := x.residenceDefers(proposal.Block, execStateId); deferred || err != nil {
+	endResidence := trace.Phase("residenceRule")
+	deferred, err := x.residenceDefers(proposal.Block, execStateId)
+	endResidence()
+	if deferred || err != nil {
 		if err != nil {
 			return fmt.Errorf("vote withheld: %w", err)
 		}
@@ -1926,29 +2063,49 @@ func (x *ConsensusManager) WouldVote(block *drctypes.BlockData, execStateID []by
 
 func (x *ConsensusManager) castVote(ctx context.Context, block *drctypes.BlockData, execStateId []byte) error {
 	if x.checkpointSilent() {
+		x.holdBack(func(s *silencedRound) { s.vote = &deferredVote{block: block, stateID: execStateId} })
 		return nil
 	}
+	endStage := x.step.Phase("voteStage")
+	err := x.stageVote(block)
+	endStage()
+	if err != nil {
+		return fmt.Errorf("vote withheld: %w", err)
+	}
+	endSign := x.step.Phase("voteSign")
 	voteMsg, err := x.safety.MakeVote(block, execStateId, x.blockStore().GetHighQc(), x.pacemaker.LastRoundTC())
+	endSign()
 	if err != nil {
 		// wait for timeout, if others make progress this node will need to recover
 		return fmt.Errorf("failed to sign vote: %w", err)
 	}
+	if voteMsg.UTB != nil && !x.handover.final.IsZero() && x.handover.signed.IsZero() {
+		x.handover.signed = time.Now()
+	}
 	x.log.InfoContext(ctx, "signed vote", "round", block.Round, "messageID", voteMessageID(voteMsg))
 	// stored before it is sent, and not sent if it cannot be stored (see onLocalTimeout); the round then ends by timeout
-	if err = x.blockStore().StoreLastVote(voteMsg); err != nil {
+	endStore := x.step.Phase("voteStore")
+	err = x.blockStore().StoreLastVote(voteMsg)
+	endStore()
+	if err != nil {
 		return fmt.Errorf("vote not sent: storing it failed: %w", err)
 	}
 	x.pacemaker.SetVoted(voteMsg)
-	nextLeader, err := x.leaderAfter(x.pacemaker.GetCurrentRound())
+	nextLeader, err := x.voteCollector(voteMsg.VoteInfo)
 	if err != nil {
 		return fmt.Errorf("could not determine next leader to send vote: %w", err)
 	}
 	x.log.LogAttrs(ctx, logger.LevelTrace, fmt.Sprintf("sending vote to next leader %s, round %d", nextLeader.String(), block.Round))
 	x.voteCnt.Add(ctx, 1, attrSetVoteForQC)
-	if err = x.net.Send(ctx, voteMsg, nextLeader); err != nil {
+	endSend := x.step.Phase("voteSend")
+	err = x.sendVote(ctx, voteMsg, nextLeader)
+	endSend()
+	if err != nil {
 		return fmt.Errorf("failed to send vote to next leader: %w", err)
 	}
+	endBuffered := x.step.Phase("bufferedVotes")
 	x.replayVoteBuffer(ctx)
+	endBuffered()
 	return nil
 }
 
@@ -1958,6 +2115,7 @@ func (x *ConsensusManager) castVote(ctx context.Context, block *drctypes.BlockDa
 func (x *ConsensusManager) processQC(ctx context.Context, qc *drctypes.QuorumCert) error {
 	ctx, span := x.tracer.Start(ctx, "ConsensusManager.processQC")
 	defer span.End()
+	defer x.step.Phase("certificate")()
 	if qc == nil {
 		return nil
 	}
@@ -1976,7 +2134,9 @@ func (x *ConsensusManager) processQC(ctx context.Context, qc *drctypes.QuorumCer
 			return fmt.Errorf("QC of round %d does not match the executed block: %w", qc.GetRound(), err)
 		}
 	}
+	endCommit := x.step.Phase("certificateApply")
 	certs, err := x.blockStore().ProcessQc(qc)
+	endCommit()
 	if x.duties != nil {
 		x.duties.kick() // a new committed head: derive its duties off the signing path, before the gate asks
 	}
@@ -2004,23 +2164,22 @@ func (x *ConsensusManager) processQC(ctx context.Context, qc *drctypes.QuorumCer
 	}
 	x.forgetOrderedRetirements()
 	x.forgetResolvedRejections()
+	endOpening := x.step.Phase("committedOpening")
 	x.observeVR() // the residence rule's clock starts when this root first holds a committed opening
+	endOpening()
+	x.noteHandoffFinal()
 	// a checkpoint-started root that follows consensus names the rounds it owes from its own commits, not only from installs
 	x.continueBackfill(ctx)
-	if shouldSendCertificateBatch(x.params.NetworkProfileVersion, certs) {
-		select {
-		case <-ctx.Done():
-			return nil // node is exiting certificates have been stored and we are done
-		case x.ucSink <- certs: // trigger update to partition nodes
-		}
+	endHandOver := x.step.Phase("certificateSenderWait")
+	handedOver := x.handOverCertificates(ctx, certs)
+	endHandOver()
+	if !handedOver {
+		return nil // node is exiting certificates have been stored and we are done
 	}
 
 	if !x.pacemaker.AdvanceRoundQC(ctx, qc) {
 		return nil
 	}
-
-	// Round was advanced, we could have a new trust base.
-	x.updateTrustBase()
 
 	// in the "DiemBFT v4" pseudocode the process_certificate_qc first calls
 	// leaderSelector.Update and after that pacemaker.AdvanceRound - we do it the
@@ -2066,6 +2225,7 @@ func (x *ConsensusManager) admitTCParent(ctx context.Context, tc *drctypes.Timeo
 func (x *ConsensusManager) processTC(ctx context.Context, tc *drctypes.TimeoutCert) (entered bool) {
 	_, span := x.tracer.Start(ctx, "ConsensusManager.processTC")
 	defer span.End()
+	defer x.step.Phase("certificate")()
 	if tc == nil {
 		return false
 	}
@@ -2079,8 +2239,6 @@ func (x *ConsensusManager) processTC(ctx context.Context, tc *drctypes.TimeoutCe
 		x.log.WarnContext(ctx, "processing timeout certificate", logger.Error(err))
 	}
 	if x.pacemaker.AdvanceRoundTC(ctx, tc) {
-		// Round was advanced, we could have a new trust base.
-		x.updateTrustBase()
 		if !durable {
 			x.log.WarnContext(ctx, "not proposing on a round entered by a timeout certificate that was not stored", "round", x.pacemaker.GetCurrentRound())
 		}
@@ -2190,12 +2348,16 @@ func (x *ConsensusManager) replayVoteBuffer(ctx context.Context) {
 	for _, v := range x.voteBuffer {
 		snapshot = append(snapshot, v)
 	}
+	for _, v := range x.voteVariants {
+		snapshot = append(snapshot, v)
+	}
 	clear(x.voteBuffer)
+	clear(x.voteVariants)
 
 	x.log.DebugContext(ctx, fmt.Sprintf("replaying %d buffered votes", voteCnt))
 	var errs []error
 	for _, v := range snapshot {
-		if err := x.onVoteMsg(ctx, v); err != nil {
+		if err := x.handleVote(ctx, v, true); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -2212,24 +2374,80 @@ func (x *ConsensusManager) replayVoteBuffer(ctx context.Context) {
 	// (votes are buffered for one round only), unless the replay started a recovery which they belong to
 	if !x.recovery.InRecovery() {
 		clear(x.voteBuffer)
+		clear(x.voteVariants)
 	}
 }
 
-// processNewRoundEvent handled new view event, is called when either QC or TC is reached locally and
-// triggers a new round. If this node is the leader in the new view/round, then make a proposal otherwise
-// wait for a proposal from a leader in this round/view
 // errRoundOverflow is returned when the successor of a round does not exist in uint64.
 var errRoundOverflow = errors.New("round has no successor")
 
-// leaderAfter is the leader of the round after the given one. The successor is overflow-checked before the lookup, so a round at the top
-// of the space is refused instead of wrapping to round 0. The lookup itself is O(1), read-only and allocation-free (the weighted selector
-// is a period table), so it needs no further guard; the selector asked is always the current epoch's, which is built only from verified
-// context.
+// proposalLeader uses the proposal QC (or the installed epoch anchor). A
+// local proposal chooses its admissible HighQC before this lookup, also on TC.
+func (x *ConsensusManager) proposalLeader(round uint64, qc *drctypes.QuorumCert) (peer.ID, error) {
+	var parent *drctypes.RoundInfo
+	if qc != nil {
+		if qc.VoteInfo == nil {
+			return "", drctypes.ErrLeaderState
+		}
+		parent = qc.VoteInfo
+	}
+	return x.leaderOn(round, parent, false)
+}
+
+// voteCollector routes using X as the prospective certified parent, even
+// when its execution has made a newer consecutive pair than its own parent.
+func (x *ConsensusManager) voteCollector(v *drctypes.RoundInfo) (peer.ID, error) {
+	if v.RoundNumber == math.MaxUint64 {
+		return "", errRoundOverflow
+	}
+	return x.leaderOn(v.RoundNumber+1, v, false)
+}
+
+func (x *ConsensusManager) leaderOn(round uint64, parent *drctypes.RoundInfo, predict bool) (peer.ID, error) {
+	e, ok := x.leaderSelector.(*leader.EpochReputation)
+	if !ok {
+		return x.leaderSelector.GetLeaderForRound(round)
+	}
+	if parent == nil {
+		if x.epochAnchor == nil {
+			return "", ErrReputationProfile
+		}
+		return e.LeaderForParent(nil, round)
+	}
+	b, err := x.blockStore().Block(parent.RoundNumber)
+	if err != nil {
+		return "", err
+	}
+	if err = storage.CheckVoteOfBlock(parent, b); err != nil {
+		return "", err
+	}
+	// Governed genesis has a pinned QC but no ordinary history yet.
+	if b.ShardState.Leader == nil && (parent.RoundNumber != drctypes.GenesisRootRound || parent.Epoch != drctypes.GenesisRootEpoch) {
+		return "", drctypes.ErrLeaderState
+	}
+	if predict && (b.ShardState.Control == nil || b.ShardState.Control.Phase != "committed") {
+		return e.PredictCollector(b.ShardState.Leader, round)
+	}
+	return e.LeaderForParent(b.ShardState.Leader, round)
+}
+
+// A change of certified parent can change either ingress hint in place.
+func (x *ConsensusManager) hintParent() *drctypes.QuorumCert {
+	if _, ok := x.leaderSelector.(*leader.EpochReputation); ok {
+		return x.blockStore().GetHighQc()
+	}
+	return nil
+}
+
 func (x *ConsensusManager) leaderAfter(round uint64) (peer.ID, error) {
 	if round == math.MaxUint64 {
 		return "", errRoundOverflow
 	}
-	return x.leaderSelector.GetLeaderForRound(round + 1)
+	var parent *drctypes.RoundInfo
+	if qc := x.hintParent(); qc != nil {
+		parent = qc.VoteInfo
+	}
+	return x.leaderOn(round+1, parent, true)
 }
 
 // recoveryRunStart reports the first slot of a recovery run, for a selector that has them.
@@ -2238,44 +2456,55 @@ func (x *ConsensusManager) recoveryRunStart(round uint64) bool {
 	return ok && r.RecoveryRunStart(round)
 }
 
-// refreshProposers publishes, for the proposal ingress priority (#1113, EligibleProposer), the leaders of the pacemaker's round and of the
-// round after it, on every root: the loop calls it before each event. The publication is kept only while the round and the trust base
-// store are the same and both leaders are known: a leader the selector could not name yet (its committed history unavailable) is asked
-// again, a trust base stored meanwhile (the legacy selector reads the store by round) asks both again, and a recovery or an epoch switch
-// (resetVolatile) clears the publication, since either can change what the selector answers for the same round.
+// Ingress hints expire when the parent, round or trust base changes.
+// Recovery and epoch installation also clear them. Retry missing hints.
 func (x *ConsensusManager) refreshProposers() {
 	round, gen := x.pacemaker.GetCurrentRound(), x.trustBaseStore.VerifyGeneration() // the generation before the lookups that depend on it
-	if p := x.proposers.Load(); p != nil && p.round == round && p.storeGen == gen && p.ids[0] != "" && p.ids[1] != "" {
+	qc := x.hintParent()
+	if p := x.proposers.Load(); p != nil && p.parent == qc && p.round == round && p.storeGen == gen && p.ids[0] != "" && p.ids[1] != "" {
 		return
 	}
-	l, err := x.leaderSelector.GetLeaderForRound(round)
+	l, err := x.proposalLeader(round, qc)
 	next, nextErr := x.leaderAfter(round)
-	x.proposers.Store(&proposerSet{round: round, storeGen: gen, ids: [2]peer.ID{leaderIf(err == nil, l), leaderIf(nextErr == nil, next)}})
+	x.proposers.Store(&proposerSet{round: round, parent: qc, storeGen: gen, ids: [2]peer.ID{leaderIf(err == nil, l), leaderIf(nextErr == nil, next)}})
 }
 
 func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 	if x.checkpointSilent() {
+		x.holdBack(func(s *silencedRound) { s.propose = true })
 		return
+	}
+	// A historical QC can advance the pacemaker between two join steps.
+	if a := x.recovery.active; a != nil && a.state == nil && x.CurrentRound() <= x.recovery.ToRound() {
+		return
+	}
+	trace, leading := x.step, false
+	if !trace.Is("proposalBuild") { // else the collection's step, which began with the certificate, goes on
+		var done func(context.Context, bool, ...slog.Attr)
+		trace, done = x.beginStep("proposalBuild")
+		defer func() { done(ctx, leading, slog.Uint64("round", x.pacemaker.GetCurrentRound())) }()
 	}
 	ctx, span := x.tracer.Start(ctx, "ConsensusManager.processNewRoundEvent")
 	defer span.End()
 	round := x.pacemaker.GetCurrentRound()
 
-	l, err := x.leaderSelector.GetLeaderForRound(round)
+	highQc := x.blockStore().GetHighQc()
+	l, err := x.proposalLeader(round, highQc)
 	if err != nil {
-		if !errors.Is(err, drctypes.ErrHistoryUnavailable) {
-			x.log.WarnContext(ctx, "could not determine leader for new round, awaiting proposal", "round", round, logger.Error(err))
-		}
+		x.log.WarnContext(ctx, "cannot establish proposal parent or leader", logger.Error(err))
 		return
 	}
 	if l != x.id {
 		x.log.InfoContext(ctx, fmt.Sprintf("new round start, not leader, awaiting proposal from %s", l.ShortString()))
 		return
 	}
+	leading = true
 
 	// Check before taking requests out of the buffer. The signing path reserves
 	// the proposal atomically after constructing and validating its final payload.
+	endRecord := trace.Phase("proposalRecordRead")
 	prior, err := x.safety.proposalRecord()
+	endRecord()
 	if err != nil {
 		x.log.WarnContext(ctx, "cannot read durable proposal record", "round", round, logger.Error(err))
 		return
@@ -2288,9 +2517,7 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 	x.leaderCnt.Add(ctx, 1)
 	// x.log.InfoContext(ctx, "new round start, node is leader")
 
-	// the proposal extends the block of the high QC (the epoch's anchor for its first block), only changes in that branch are in the way
-	// of new ones
-	highQc := x.blockStore().GetHighQc()
+	// Extend the exact parent used for the leader check above.
 	var branch uint64
 	switch {
 	case highQc != nil:
@@ -2298,17 +2525,15 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 	case x.epochAnchor != nil:
 		branch = x.epochAnchor.Slot
 	}
-	inProgress := func(partition types.PartitionID, shard types.ShardID) *types.InputRecord {
-		return x.blockStore().IsChangeInProgress(branch, partition, shard)
-	}
+	endShards := trace.Phase("shardStates")
 	// find shards with T2 timeouts
 	profile := x.params.NetworkProfileVersion
 	if profile == 0 {
 		profile = storage.ProfileLegacy
 	}
 	oldSuffix := false
-	if highQC := x.blockStore().GetHighQc(); profile == storage.ProfileHandoff && highQC != nil {
-		oldSuffix, err = x.blockStore().SuffixParent(highQC.GetRound(), x.trustBase.Load().Epoch)
+	if profile == storage.ProfileHandoff && highQc != nil {
+		oldSuffix, err = x.blockStore().SuffixParent(highQc.GetRound(), x.trustBase.Load().Epoch)
 		if err != nil {
 			x.log.WarnContext(ctx, "cannot establish parent control state", logger.Error(err))
 			return
@@ -2327,15 +2552,26 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 			x.irReqBuffer.Drop(switching)
 		}
 	}
-	var timedOutShards []*types.UnicityCertificate
+	// Requests and timeouts are selected on one snapshot: the exact parent and the certificate the proposal carries for it. Whatever this
+	// root has committed besides that does not enter.
+	parents, err := x.blockStore().RequestParents(branch, highQc)
+	if err != nil {
+		x.log.WarnContext(ctx, "cannot read the shard states of the proposal parent", logger.Error(err))
+		return
+	}
+	resolver := x.resolver()
+	if resolver != nil {
+		resolver = resolver.ForParent(ProposalParents(parents))
+	}
+	var timedOutShards []*storage.ShardInfo
 	// A recovery run's first proposal carries no T2 timeout requests (rev's binding note on #886): any stall has burned past T2, so it would
 	// time out every shard, and a retained request reaching this leader for the next slot would lose to that pending change and wait for
 	// the next live run. A leader-local choice of payload: validity does not change.
 	if !oldSuffix && !x.recoveryRunStart(round) {
-		if resolver := x.resolver(); resolver != nil {
-			timedOutShards, err = x.t2Timeouts.GetT2TimeoutsView(round, branch, resolver, switching)
+		if resolver != nil {
+			timedOutShards, err = x.t2Timeouts.GetT2TimeoutsView(round, parents, resolver, switching)
 		} else {
-			timedOutShards, err = x.t2Timeouts.GetT2Timeouts(round, branch, switching)
+			timedOutShards, err = x.t2Timeouts.GetT2Timeouts(round, parents, switching)
 		}
 	}
 	if err != nil {
@@ -2343,11 +2579,12 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 		// requests for partitions this node failed to query
 		x.log.WarnContext(ctx, "failed to check timeouts for some partitions", logger.Error(err))
 	}
+	endShards()
 	payload := &drctypes.Payload{}
 	if profile == storage.ProfileHandoff {
 		payload.Version = profile
 	}
-	parentQC := x.blockStore().GetHighQc()
+	parentQC := highQc
 	var handoffRecords [][]byte
 	if profile == storage.ProfileHandoff && !oldSuffix {
 		source := func(round uint64, parentQC *drctypes.QuorumCert) ([][]byte, error) {
@@ -2356,7 +2593,9 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 		if x.handoffSource != nil {
 			source = x.handoffSource
 		}
+		endRecords := trace.Phase("handoffRecords")
 		handoffRecords, err = source(round, parentQC)
+		endRecords()
 		if err != nil {
 			if parent, perr := x.blockStore().Block(parentQC.GetRound()); perr == nil && parent != nil && storage.EndorsedHandoffExpired(parent.ShardState.Control, round) {
 				x.logExpiryAbortFault(ctx, "cannot construct mandatory handoff Abort", round, parent.ShardState.Control, err)
@@ -2387,6 +2626,7 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 	case parentQC != nil:
 		parentRound = parentQC.GetRound()
 	}
+	endPayload := trace.Phase("payload")
 	var closures []drctypes.PosControl
 	if profile == storage.ProfileHandoff && !oldSuffix && (parentQC != nil || parentAnchor != nil) {
 		// a closed epoch's CloseLiability is mandatory in the first ordinary block after its freeze, and in every block until it is in
@@ -2401,7 +2641,7 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 		x.log.WarnContext(ctx, "cannot read proposal parent timestamp", logger.Error(err))
 		return
 	}
-	timestamp := proposalTimestamp(types.NewTimestamp(), parent.BlockData.Timestamp)
+	timestamp := proposalTimestamp(x.safety.now(), parent.EarliestChildTime())
 	if oldSuffix && x.blockStore().DerivedRules() { // the time stands still from the final handoff record on (storage.ErrHandoffSuffixTime)
 		timestamp = parent.BlockData.Timestamp
 	}
@@ -2425,8 +2665,11 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 		// rules refuse, so re-proposing it would time out every round. A refused record is left out and the block is an ordinary one.
 		payload.HandoffRecords = handoffRecords
 		payload.PosControls = slices.Clone(closures)
+		endTrial := trace.Phase("handoffTrial")
 		if mustAbort {
-			if err := x.admitOwnHandoff(ctx, block); err != nil {
+			err := x.admitOwnHandoff(ctx, block)
+			endTrial()
+			if err != nil {
 				x.logExpiryAbortFault(ctx, "mandatory handoff Abort refused by local trial", round, parent.ShardState.Control, err)
 				return
 			}
@@ -2434,10 +2677,11 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 			payload.HandoffRecords, payload.PosControls = nil, nil
 			handoffRecords = nil
 		}
+		endTrial()
 	}
 	if len(handoffRecords) == 0 && !oldSuffix {
 		var ok bool
-		if payload, ok = x.ordinaryPayload(ctx, round, branch, timedOutShards, inProgress, profile, parentQC); !ok {
+		if payload, ok = x.ordinaryPayload(ctx, round, parents, timedOutShards, resolver, profile, parentQC); !ok {
 			return
 		}
 		payload.PosControls = append(slices.Clone(closures), payload.PosControls...)
@@ -2474,8 +2718,16 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 		x.log.InfoContext(ctx, "proposal construction stopped before signing", logger.Error(err))
 		return
 	}
+	if err := x.blockStore().PinProposal(block); err != nil {
+		x.log.WarnContext(ctx, "cannot serve proposal witnesses", logger.Error(err))
+		return
+	}
+	endPayload()
 	// Safety validates and reserves the exact proposal before signing.
-	if err = x.safety.Sign(proposalMsg.Block.Epoch, proposalMsg); err != nil {
+	endSign := trace.Phase("proposalSign")
+	err = x.safety.Sign(proposalMsg.Block.Epoch, proposalMsg)
+	endSign()
+	if err != nil {
 		x.log.WarnContext(ctx, "failed to send proposal message, signing failed", logger.Error(err))
 		return
 	}
@@ -2483,21 +2735,13 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 	span.AddEvent(proposalMsg.Block.String())
 	x.log.LogAttrs(ctx, slog.LevelDebug, "broadcast proposal", logger.Data(proposalMsg.Block.String()))
 
+	defer trace.Phase("proposalSend")()
 	sendTo := make(map[peer.ID]struct{})
 	addAll(sendTo, x.Validators())
 	// the roots of the staged successor follow the committed chain from the intent's derivation on (a joiner derives the handoff intent from
 	// committed state itself, VT-09): they are sent the proposals too, and sign nothing
 	addAll(sendTo, x.stagedRootPeers())
-	if profile != storage.ProfileHandoff && round == x.trustBase.Load().EpochStart {
-		// New epoch was activated in this round. Also send the proposal to previous epoch
-		// validators so that they can generae UCs for the round they voted to commit.
-		prevTrustBase, err := x.trustBaseStore.GetByEpoch(x.trustBase.Load().Epoch - 1)
-		if err != nil {
-			x.log.WarnContext(ctx, "failed to get trust base for previous epoch", logger.Error(err))
-		}
-		addAll(sendTo, toIDSlice(prevTrustBase.RootNodes, x.log))
-	}
-	if err = x.net.Send(ctx, proposalMsg, slices.Collect(maps.Keys(sendTo))...); err != nil {
+	if err = x.net.Send(network.WithSendWatch(ctx, &x.sends), proposalMsg, slices.Collect(maps.Keys(sendTo))...); err != nil {
 		x.log.WarnContext(ctx, "error on broadcasting proposal message", logger.Error(err))
 	} else {
 		x.noteProposal() // signed and sent (unicity_root_proposals_total)
@@ -2509,26 +2753,19 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 
 // ordinaryPayload is the payload of a proposal that orders no handoff record: the buffered change requests and the T2 timeouts, without
 // the stale ones and, while the EVM is frozen, without the EVM shard's. False when it cannot be built (logged).
-func (x *ConsensusManager) ordinaryPayload(ctx context.Context, round, branch uint64, timedOutShards []*types.UnicityCertificate,
-	inProgress func(types.PartitionID, types.ShardID) *types.InputRecord, profile uint64, parentQC *drctypes.QuorumCert) (*drctypes.Payload, bool) {
+func (x *ConsensusManager) ordinaryPayload(ctx context.Context, round uint64, parents *storage.RequestParents, timedOutShards []*storage.ShardInfo,
+	resolver ViewResolver, profile uint64, parentQC *drctypes.QuorumCert) (*drctypes.Payload, bool) {
 	var payload *drctypes.Payload
-	if resolver := x.resolver(); resolver != nil {
+	if resolver != nil {
 		var perr error
-		if payload, perr = x.irReqBuffer.GeneratePayloadView(round, timedOutShards, inProgress, resolver, x.irReqVerifier); perr != nil {
+		if payload, perr = x.irReqBuffer.GeneratePayloadView(round, timedOutShards, resolver, x.irReqVerifier); perr != nil {
 			x.log.WarnContext(ctx, "cannot resolve the request views of the proposal", logger.Error(perr))
 			return nil, false
 		}
 	} else {
-		payload = x.irReqBuffer.GeneratePayload(round, timedOutShards, inProgress)
 		// buffered requests were verified against the state at the time they arrived, a commit since then can have made them
 		// stale - leave out the requests the validators (this node included) would reject
-		payload.Requests = slices.DeleteFunc(payload.Requests, func(r *drctypes.IRChangeReq) bool {
-			if err := x.requestStillValid(round, branch, r); err != nil {
-				x.log.WarnContext(ctx, "change request left out of the proposal", logger.Shard(r.Partition, r.Shard), logger.Error(err))
-				return true
-			}
-			return false
-		})
+		payload = x.irReqBuffer.GeneratePayload(timedOutShards, func(r *drctypes.IRChangeReq) error { return x.requestStillValid(round, parents, r) })
 	}
 	if profile == storage.ProfileHandoff {
 		payload.Version = profile
@@ -2554,14 +2791,15 @@ func (x *ConsensusManager) ordinaryPayload(ctx context.Context, round, branch ui
 }
 
 func (x *ConsensusManager) onStateReq(ctx context.Context, req *abdrc.StateRequestMsg) error {
-	if x.recovery.InRecovery() {
+	// A root that only looks for the block of its own lock answers: two such roots can hold what the other one needs.
+	if target := x.recovery.currentTarget(); target.qc != nil && !target.lock {
 		return fmt.Errorf("node is in recovery: %s", x.recovery)
 	}
 	peerID, err := peer.Decode(req.NodeId)
 	if err != nil {
 		return fmt.Errorf("invalid receiver identifier %q: %w", req.NodeId, err)
 	}
-	stateMsg, err := x.blockStore().GetState()
+	stateMsg, err := x.blockStore().RecoveryAnswer(req.Round)
 	if err != nil {
 		return fmt.Errorf("creating state message: %w", err)
 	}
@@ -2571,86 +2809,118 @@ func (x *ConsensusManager) onStateReq(ctx context.Context, req *abdrc.StateReque
 	return nil
 }
 
-func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.StateMsg) (rErr error) {
+// A reply can name an anchor we have already left. In that case the
+// checkpoint in the reply is discarded. Only the installed epoch identity
+// matters. A checkpoint that can become the replay base still has to pass
+// the full snapshot verification.
+type recoverySource struct{ manager *ConsensusManager }
+
+func (s recoverySource) RootAnchor() *drctypes.EpochAnchor { return s.manager.epochAnchor }
+
+func (s recoverySource) VerifyRecoveryAnchor(h *abdrc.CommittedBlock) error {
+	store := s.manager.blockStore()
+	if h.GetRound() < store.CommittedRound() && s.manager.matchesInstalledAnchor(h.Anchor) {
+		return nil
+	}
+	return store.VerifyRecoveryAnchor(h)
+}
+
+// Locally retained votes are restored synchronously before the loop starts.
+func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.StateMsg) error {
+	return x.acceptAnswer(ctx, &recoveryAnswer{state: rsp})
+}
+
+func (x *ConsensusManager) acceptAnswer(ctx context.Context, a *recoveryAnswer) (rErr error) {
+	rsp := a.state
+	defer x.recovery.finishRequests()
+	defer x.handover.arrivesFrom(certificateRecovery)()
 	ctx, span := x.tracer.Start(ctx, "ConsensusManager.onStateResponse")
 	defer span.End()
 	x.log.LogAttrs(ctx, logger.LevelTrace, "received state response; recoveryState: "+x.recovery.String())
+	_, done := x.beginStep("recovery")
+	defer func() { done(ctx, true, slog.Uint64("round", x.pacemaker.GetCurrentRound())) }()
 	target := x.recovery.currentTarget()
 	if target.qc == nil {
 		// we do send out multiple state recovery request so do not return error when we ignore the ones after successful recovery...
 		return nil
 	}
-	if x.epochAnchor != nil && !x.recoveryProfile2 {
-		return fmt.Errorf("recovery response verification failed: %w", abdrc.ErrRecoveryEpoch)
-	}
-	var verifyErr error
-	if x.recoveryProfile2 {
-		if x.recoveryHistory == nil {
-			return fmt.Errorf("recovery response verification failed: %w", abdrc.ErrHistoricalTrustBase)
+	if a.rank == 0 {
+		if x.epochAnchor != nil && !x.recoveryProfile2 {
+			return fmt.Errorf("recovery response verification failed: %w", abdrc.ErrRecoveryEpoch)
 		}
-		verifyErr = rsp.VerifyWithAnchorSigning(x.params.HashAlgorithm, x.trustBase.Load(), x.stateHistory(), x.blockStore(), x.trustBaseStore, x.trustBaseStore.GenesisPin())
-	} else {
-		verifyErr = rsp.VerifySigning(x.params.HashAlgorithm, x.trustBase.Load(), x.trustBaseStore, x.trustBaseStore.GenesisPin())
+		var verifyErr error
+		if x.recoveryProfile2 {
+			if x.recoveryHistory == nil {
+				return fmt.Errorf("recovery response verification failed: %w", abdrc.ErrHistoricalTrustBase)
+			}
+			verifyErr = rsp.VerifyWithAnchorSigning(x.params.HashAlgorithm, x.trustBase.Load(), x.stateHistory(), recoverySource{x}, x.trustBaseStore, x.trustBaseStore.GenesisPin())
+		} else {
+			verifyErr = rsp.VerifySigning(x.params.HashAlgorithm, x.trustBase.Load(), x.trustBaseStore, x.trustBaseStore.GenesisPin())
+		}
+		if err := verifyErr; err != nil {
+			return fmt.Errorf("recovery response verification failed: %w", err)
+		}
+		// every certificate of the verified state is judged before anything is installed or signed: a jump carries this root over rounds whose
+		// certificates it never processes live, and they are where a copy of its custody home sees the votes its original made after the copy
+		if err := x.noteOwnState(rsp); err != nil {
+			return fmt.Errorf("recovery state held: %w", err)
+		}
+		a.rank = a.ahead()
 	}
-	if err := verifyErr; err != nil {
-		return fmt.Errorf("recovery response verification failed: %w", err)
-	}
-	// every certificate of the verified state is judged before anything is installed or signed: a jump carries this root over rounds whose
-	// certificates it never processes live, and they are where a copy of its custody home sees the votes its original made after the copy
-	if err := x.noteOwnState(rsp); err != nil {
-		return fmt.Errorf("recovery state held: %w", err)
-	}
-	if err := x.blockStore().CheckRecoveryHead(rsp.CommittedHead); err != nil {
+	// Verify and account for the complete reply above, but install only
+	// the replay selected against our own committed position.
+	goal, step := x.recoveryGoal(target, rsp)
+	replay, err := x.blockStore().PrepareRecovery(rsp, goal.GetRound())
+	if err != nil {
 		return fmt.Errorf("recovery head: %w", err)
 	}
-	if err := rsp.CanRecoverToRound(target.qc.GetRound()); err != nil {
-		return fmt.Errorf("state message not suitable for recovery: %w", err)
+	if step {
+		replay.AdvanceFrom = x.blockStore().CommittedRound()
 	}
-	// sort blocks by round
-	slices.SortFunc(rsp.Pending, func(a, b *drctypes.BlockData) int {
-		return cmp.Compare(a.GetRound(), b.GetRound())
-	})
-	// the complete recovery is staged and validated in memory first: nothing is written, installed or advanced unless the head and every
-	// pending block are consistent with the QCs and with what executing them gives, including a suffix over a verified epoch anchor.
-	// The staging executes the pending blocks as the replay will, so the witnesses of their controls must be held when it does, exactly as the replay
-	// fetches them before each Add (witnesses are content-addressed and hash-checked: holding them early changes nothing else). Without this a root that
-	// lacks a witness would refuse a state it could recover from.
-	for i, block := range rsp.Pending {
-		if err := x.fetchWitnesses(ctx, x.blockStore(), block); err != nil {
-			return fmt.Errorf("recovery block %d controls: %w", i, err)
+	rsp = replay.State
+	if active := x.recovery.active; active != nil {
+		if a.rank > active.rank && (x.recovery.waiting == nil || a.rank > x.recovery.waiting.rank) {
+			x.recovery.waiting = a
+		}
+		return nil
+	}
+	a.batch = x.recovery.cached
+	a.batch.store = x.blockStore()
+	pull, err := x.preparePull(a, replay)
+	if err != nil {
+		return err
+	}
+	if pull != nil {
+		if a.localOnly {
+			return errRecoveryNeedsPeer
+		}
+		if a.done != nil {
+			worker, cancel := context.WithCancel(ctx)
+			a.cancel = cancel
+			x.recovery.active = a
+			go func() { a.done <- pull(worker) }()
+			return nil
+		}
+		if err := pull(ctx); err != nil {
+			return err
 		}
 	}
-	// A head past a Freeze names a body (and, assignment-bearing, a candidate) this root may never have retained: it did not execute the
-	// Freeze. They are fetched into memory, the staging reads them as the replay will, and they are retained only once the staging has
-	// authenticated the head (#1381).
-	var evidence storage.StagedEvidence
-	if rsp.CommittedHead.Anchor == nil {
-		evidence = x.recoveryEvidenceFor(ctx, rsp)
-	}
-	stage := func(m *abdrc.StateMsg, qc *drctypes.QuorumCert) error {
-		return x.validateRecoveryState(m, qc, evidence)
-	}
+	replay.Witnesses, replay.Companion = a.batch.data, a.companion
+	evidence := x.checkedEvidence(ctx, a.evidence)
 	if x.stageRecovery != nil {
-		stage = x.stageRecovery
+		err = x.stageRecovery(replay, goal)
+	} else {
+		err = x.validateRecoveryState(replay, goal, evidence)
 	}
-	if err := stage(rsp, target.qc); err != nil {
-		return fmt.Errorf("recovery state validation failed: %w", err)
-	}
-	companion, err := x.fetchCheckpointFreeze(ctx, rsp.CommittedHead)
 	if err != nil {
-		return fmt.Errorf("recovery: committed Freeze companion: %w", err)
+		return fmt.Errorf("recovery state validation failed: %w", err)
 	}
 	recoveryWriteStarted := true
 	defer func() {
 		if !recoveryWriteStarted || rErr == nil {
 			return
 		}
-		if x.frontier != nil {
-			x.frontier.latchFault(fmt.Errorf("recovery failed after its first write: %w", rErr))
-		}
-		if x.IsCheckpointFollower() {
-			rErr = errors.Join(errCheckpointRecoveryWrite, rErr)
-		}
+		rErr = x.recoveryWriteError(rErr)
 	}()
 	var blockStore *storage.BlockStore
 	// The head commits a source log this root may not retain in full (the records committed while it was away): complete it from the
@@ -2667,26 +2937,20 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 		recoveryWriteStarted = false
 		return err
 	}
-	if len(companion) != 0 {
-		if err := x.blockStore().StoreWitness(companion); err != nil {
-			recoveryWriteStarted = false
-			return fmt.Errorf("recovery: retaining the committed Freeze companion: %w", err)
-		}
-	}
 	// The round this store stands at before the head replaces it: the head's install commits it together with the fact that a head above
 	// below+1 was reached over rounds this store never executed, so a crash cannot separate the two and a restart cannot claim a jump was
 	// replayed. A failed write writes neither, and the recovery fails closed.
 	_, below := x.blockStore().CommittedPosition()
 	checkpointBefore := x.checkpointJumpPosition()
-	if x.recoveryProfile2 && rsp.CommittedHead.Anchor != nil {
-		blockStore, err = x.blockStore().NewFromAnchorStateAt(rsp.CommittedHead, below)
-	} else {
-		blockStore, err = x.blockStore().RecoverFromStateAt(rsp.CommittedHead, below)
-	}
+	// The voting gate opens again once the new store is in place, or if the state is refused before any write. After a failed write it stays
+	// closed: the store in memory is no longer the one on disk, and the process ends.
+	x.voting.setInstalling(true)
+	blockStore, err = x.blockStore().InstallReplay(replay, below)
 	if err != nil {
 		if errors.Is(err, storage.ErrRefusedBeforeWrite) {
 			// The state was refused before the first write: the store is untouched, so there is no uncertainty to latch.
 			recoveryWriteStarted = false
+			x.voting.setInstalling(false)
 		}
 		return fmt.Errorf("recovery, new block store init failed: %w", err)
 	}
@@ -2707,19 +2971,26 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 		blockStore.CopyObserversFrom(x.blockStore())
 	}
 	blockStore.SetLeaderInputs(x.blockStore().LeaderInputs())
+	blockStore.SetLockRound(x.safety.storage.GetHighestQcRound)
 	if err := blockStore.ValidateQualityReplay(); err != nil {
 		return err
 	}
 	blockStore.SetSuccessorRequestHistory(x.blockStore().SuccessorRequestHistory())
 	if x.utbPrevious != nil {
 		blockStore.SetUTBBinding(utbBindingFor(x.utbSigningConfig(), blockStore, x.utbPrevious, x.utbProfile))
-		blockStore.SetUTBRetention(utbRetentionFor(x.utbSigningConfig(), x.trustBaseStore, blockStore, x.utbStore, x.log))
+		blockStore.SetUTBRetention(timedUTBRetention(func() *ConsensusManager { return x },
+			utbRetentionFor(x.utbSigningConfig(), x.trustBaseStore, blockStore, x.utbStore, x.log)))
 	}
 	recoveryRound := blockStore.GetHighQc().GetRound()
 	if a := blockStore.RootAnchor(); a != nil && recoveryRound < a.Slot {
 		recoveryRound = a.Slot
 	}
-	x.pacemaker.Reset(ctx, recoveryRound, nil, nil)
+	// A running root can already be in a later round, entered by a timeout certificate or the certificate of the round before. It stays there
+	// with the votes it has collected: it must not propose in a round it has left. The certificates of the replay below move it on. At a start,
+	// also that of the next epoch, it is in no round yet.
+	if x.pacemaker.GetCurrentRound() <= recoveryRound {
+		x.pacemaker.Reset(ctx, recoveryRound, nil, nil)
+	}
 
 	for i, block := range rsp.Pending {
 		// if received block has QC then process it first as with a block received normally
@@ -2732,21 +3003,41 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 				x.log.DebugContext(ctx, "processing QC from recovery block", logger.Error(err))
 			}
 			x.pacemaker.AdvanceRoundQC(ctx, block.Qc)
-			x.updateTrustBase()
 		}
-		if err = x.fetchWitnesses(ctx, blockStore, block); err != nil {
-			return fmt.Errorf("recovery block %d controls: %w", i, err)
-		}
-		if _, err = blockStore.Add(block, reqVerifier); err != nil {
+		if _, err = blockStore.AddReplay(block, reqVerifier, replay.Own, replay.Witnesses); err != nil {
 			return fmt.Errorf("failed to add recovery block %d: %w", i, err)
 		}
+		if first := replay.First; first != nil && block.GetRound() == first.CommitQc.GetRound() {
+			if _, err := blockStore.ProcessQc(first.CommitQc); err != nil {
+				return fmt.Errorf("recovery, first successor commit: %w", err)
+			}
+			x.pacemaker.AdvanceRoundQC(ctx, first.CommitQc)
+		}
 	}
-	t2TimeoutGen, err := NewLucBasedT2TimeoutGenerator(x.params, blockStore)
+	if step {
+		if _, err := blockStore.ProcessQc(goal); err != nil {
+			return fmt.Errorf("recovery step: %w", err)
+		}
+		x.pacemaker.AdvanceRoundQC(ctx, goal)
+	}
+	if replay.Own != nil {
+		if _, err := blockStore.ProcessQc(replay.Own); err != nil {
+			return fmt.Errorf("recovery, own highest certificate: %w", err)
+		}
+		x.pacemaker.AdvanceRoundQC(ctx, replay.Own)
+	}
+	t2TimeoutGen, err := NewT2TimeoutGenerator(x.params)
 	if err != nil {
 		return fmt.Errorf("recovery T2 timeout generator init failed: %w", err)
 	}
+	if hook := x.recoveryBeforeSwap.Load(); hook != nil {
+		if err := (*hook)(); err != nil {
+			return err
+		}
+	}
 	// all ok
 	x.storeRef.Store(blockStore)
+	x.voting.setInstalling(false)
 	x.irReqVerifier = reqVerifier
 	x.t2Timeouts = t2TimeoutGen
 	x.logCheckpointJump(ctx, checkpointBefore)
@@ -2761,9 +3052,7 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	if inv, ok := reqVerifier.RequestHistory().(interface{ Invalidate() }); ok {
 		inv.Invalidate()
 	}
-	// exit recovery status and replay buffered messages
-	x.log.DebugContext(ctx, "completed recovery")
-	triggerMsg := x.recovery.Clear()
+	// Keep the target and buffered votes while the reply falls short.
 	// in the "DiemBFT v4" pseudocode the process_certificate_qc first calls
 	// leaderSelector.Update and after that pacemaker.AdvanceRound - we do it the
 	// other way around as otherwise current leader goes out of sync with peers...
@@ -2778,13 +3067,35 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	}
 	// the recovered state and the updated selector can name other leaders for the same round: they are published afresh (#1113)
 	x.proposers.Store(nil)
-	// Replay is complete. Ordinary live admission errors of the trigger below are not uncertain writes: the latch is armed again once the
-	// trigger is admitted (a proposal executed and signed after a recovery can fail after it has written).
+	defer x.resetLeaderActivity() // include any advance by the trigger and buffered votes
+	// Replay is complete. From here on only a write marked as uncertain latches (finishInstalled).
 	recoveryWriteStarted = false
+	if len(x.recovery.proposals) != 0 && !target.lock {
+		return x.startJoin(ctx, a)
+	}
+	if step {
+		x.recovery.cached = witnessBatch{}
+		// Let the loop handle a waiting answer in its own turn.
+		if next := x.recovery.waiting; next != nil {
+			x.recovery.active, x.recovery.waiting = next, nil
+			next.done <- nil
+		}
+		x.dropStaleBufferedVotes()
+		return x.sendRecoveryBatch(ctx, x.recovery.retry(x.recovery.tick()))
+	}
+	return x.finishInstalled(ctx, target.trigger, replay.Witnesses)
+}
+
+func (x *ConsensusManager) finishInstalled(ctx context.Context, triggerMsg any, witnesses storage.Witnesses) error {
+	x.log.DebugContext(ctx, "completed recovery")
+	x.recovery.Clear()
 	// Once the validated state is installed, the buffer housekeeping is not skipped by whatever the trigger handling ends with (identity, leader,
 	// safety or send error): the error is returned, the votes are still replayed.
-	admitted, err := x.completeRecovery(ctx, triggerMsg)
-	recoveryWriteStarted = admitted
+	admitted, err := x.completeRecovery(ctx, triggerMsg, witnesses)
+	// Only a write whose outcome isn't known is a fault: a proposal which is refused or does not execute is not.
+	if admitted && (errors.Is(err, storage.ErrPersistenceUncertain) || errors.Is(err, signerjournal.ErrWriteUncertain)) {
+		err = x.recoveryWriteError(err)
+	}
 	if x.recovery.InRecovery() {
 		// the handling of the trigger started a new recovery: its trigger and the votes buffered for it stay. The votes which are already stale cannot
 		// belong to it (a replay would refuse them), they are dropped so that they do not count toward the "votes but no proposal" recovery trigger.
@@ -2795,6 +3106,13 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	return err
 }
 
+func (x *ConsensusManager) recoveryWriteError(err error) error {
+	if x.frontier != nil {
+		x.frontier.latchFault(fmt.Errorf("recovery failed after its first write: %w", err))
+	}
+	return errors.Join(errRecoveryWrite, err)
+}
+
 // dropStaleBufferedVotes removes the buffered votes of rounds before the current one.
 func (x *ConsensusManager) dropStaleBufferedVotes() {
 	current := x.pacemaker.GetCurrentRound()
@@ -2803,13 +3121,18 @@ func (x *ConsensusManager) dropStaleBufferedVotes() {
 			delete(x.voteBuffer, author)
 		}
 	}
+	for author, v := range x.voteVariants {
+		if v.VoteInfo.RoundNumber < current {
+			delete(x.voteVariants, author)
+		}
+	}
 }
 
 // completeRecovery handles the message which triggered the recovery on top of the installed state. admitted reports that a proposal passed its
 // admission and was handled on (so a failure after it may follow a write).
-func (x *ConsensusManager) completeRecovery(ctx context.Context, triggerMsg any) (admitted bool, _ error) {
+func (x *ConsensusManager) completeRecovery(ctx context.Context, triggerMsg any, witnesses ...storage.Witnesses) (admitted bool, _ error) {
 	if prop, ok := triggerMsg.(*abdrc.ProposalMsg); ok {
-		err := x.voteAfterRecovery(ctx, prop)
+		err := x.voteAfterRecovery(ctx, prop, witnesses...)
 		var refused recoveryAdmissionRefused
 		return !errors.As(err, &refused), err
 	}
@@ -2827,13 +3150,18 @@ func (x *ConsensusManager) completeRecovery(ctx context.Context, triggerMsg any)
 		}
 		if x.processTC(ctx, tmo.LastTC) && parentKnown {
 			// the lagging leader of the round the certificate ended proposes now (#1210): a retransmission carries a stale certificate
-			x.proposeIfLeader(ctx)
+			x.processNewRoundEvent(ctx)
 		}
 	}
 	if qc, ok := triggerMsg.(*drctypes.QuorumCert); ok {
 		// the QC which failed to be processed, its block should be there now
 		if err := x.processQC(ctx, qc); err != nil {
 			return false, fmt.Errorf("QC after recovery: %w: %w", errTriggerQCNotAccepted, err)
+		}
+		// Non-governed genesis still uses a local election for QC+1 that recovery can miss.
+		// Only the table can resume the collector's turn from the certified block alone.
+		if _, ok := x.leaderSelector.(*leader.EpochReputation); ok && qc.GetRound() != math.MaxUint64 && qc.GetRound()+1 == x.pacemaker.GetCurrentRound() {
+			x.processNewRoundEvent(ctx)
 		}
 	}
 	if vote, ok := triggerMsg.(*abdrc.VoteMsg); ok {
@@ -2849,16 +3177,14 @@ func (x *ConsensusManager) completeRecovery(ctx context.Context, triggerMsg any)
 // errTriggerQCNotAccepted marks a recovery whose state was installed but whose trigger QC was not accepted on top of it.
 var errTriggerQCNotAccepted = errors.New("the QC which triggered the recovery is not accepted")
 
-// requestStillValid is the verification a buffered request must still pass when a proposal on the branch ending with the block of round "branch" is
-// made: the one the validators will apply to the block. A timeout request is generated from that very state a moment before and is not re-judged.
-func (x *ConsensusManager) requestStillValid(round, branch uint64, r *drctypes.IRChangeReq) error {
-	if r.CertReason == drctypes.T2Timeout {
-		return nil
-	}
+// requestStillValid is the verification a buffered request must still pass when a proposal on the given parent is made: the one the validators
+// will apply to the block.
+func (x *ConsensusManager) requestStillValid(round uint64, parents *storage.RequestParents, r *drctypes.IRChangeReq) error {
 	if x.proposalRequestCheck != nil {
-		return x.proposalRequestCheck(round, branch, r)
+		return x.proposalRequestCheck(round, r)
 	}
-	_, err := x.irReqVerifier.VerifyIRChangeReq(round, branch, r)
+	si, _ := parents.Shard(r.Partition, r.Shard)
+	_, err := x.irReqVerifier.VerifyIRChangeReq(round, si, r)
 	return err
 }
 
@@ -2873,19 +3199,12 @@ func admissionRefused(err error) error { return recoveryAdmissionRefused{err} }
 
 // voteAfterRecovery executes and votes on the proposal which triggered the recovery, with the admission rules of an ordinary proposal: it is not
 // stale, it is made by the leader of its round, its QC is authenticated against the executed parent and its time is admissible now.
-func (x *ConsensusManager) voteAfterRecovery(ctx context.Context, prop *abdrc.ProposalMsg) error {
+func (x *ConsensusManager) voteAfterRecovery(ctx context.Context, prop *abdrc.ProposalMsg, witnesses ...storage.Witnesses) error {
 	// the proposal was verified (signature, membership) when it was received. That does not make its author the leader of the round: the leader is
 	// checked as in onProposalMsg, with the round of the proposal, before the proposal is executed or any vote state is touched. A lookup error
 	// means no vote either.
 	if prop.Block.Round < x.pacemaker.GetCurrentRound() {
 		return admissionRefused(fmt.Errorf("stale proposal for round %d from %s after recovery", prop.Block.Round, prop.Block.Author))
-	}
-	l, err := x.leaderSelector.GetLeaderForRound(prop.Block.Round)
-	if err != nil {
-		return admissionRefused(fmt.Errorf("could not determine leader for round %d to verify the proposal after recovery: %w", prop.Block.Round, err))
-	}
-	if l.String() != prop.Block.Author {
-		return admissionRefused(fmt.Errorf("expected %s to be leader of the round %d but got proposal from %s, no vote after recovery", l, prop.Block.Round, prop.Block.Author))
 	}
 	// Authenticate the trigger QC against its executed parent before live time admission.
 	if prop.Block.Qc != nil {
@@ -2898,6 +3217,13 @@ func (x *ConsensusManager) voteAfterRecovery(ctx context.Context, prop *abdrc.Pr
 			return admissionRefused(err)
 		}
 	}
+	l, err := x.proposalLeader(prop.Block.Round, prop.Block.Qc)
+	if err != nil {
+		return admissionRefused(fmt.Errorf("could not determine leader for round %d to verify the proposal after recovery: %w", prop.Block.Round, err))
+	}
+	if l.String() != prop.Block.Author {
+		return admissionRefused(fmt.Errorf("expected %s to be leader of the round %d but got proposal from %s, no vote after recovery", l, prop.Block.Round, prop.Block.Author))
+	}
 	// Recheck after recovery with the current store and current clock.
 	if err := x.safety.validateVoteTimestamp(prop.Block); err != nil {
 		return admissionRefused(fmt.Errorf("recovery proposal timestamp: %w", err))
@@ -2905,7 +3231,16 @@ func (x *ConsensusManager) voteAfterRecovery(ctx context.Context, prop *abdrc.Pr
 	// A handoff's evidence this root lacks is fetched for the proposal, stored tip or not, and unavailable evidence refuses the proposal here,
 	// before anything is written (#1381 review): the candidate a Commit's endorsed parent binds, and the successor body a committing vote
 	// derives its entry from. The node waits for the timeout or the next proposal and asks again, never latching the frontier fault for it.
-	if err := x.ensureBlockEvidence(ctx, x.blockStore(), prop.Block); err != nil {
+	budget := outsideRoundFetchBudget
+	if len(witnesses) != 0 {
+		budget = 0
+		for _, c := range prop.Block.Payload.PosControls {
+			if c.CarriesWitness() && witnesses[0][c.WitnessHash] == nil && !x.blockStore().HasWitness(c.WitnessHash) {
+				return admissionRefused(storage.ErrWitnessUnavailable)
+			}
+		}
+	}
+	if err := x.ensureBlockEvidence(ctx, x.blockStore(), prop.Block, budget); err != nil {
 		return admissionRefused(fmt.Errorf("recovery proposal evidence: %w", err))
 	}
 	if err := x.safety.CommittingEntryReady(prop.Block); err != nil {
@@ -2922,17 +3257,16 @@ func (x *ConsensusManager) voteAfterRecovery(ctx context.Context, prop *abdrc.Pr
 	// is the proposed block: Add compares the hashes of the complete blocks if the round exists, returns the stored root for the same block,
 	// executes the proposal if the round is not there, and fails otherwise. In case of failure the node does not vote (the vote state is not
 	// touched) and waits for the timeout or the next proposal, as the node cannot sign the proposal with a state it did not compute for it.
-	if _, berr := x.blockStore().Block(prop.Block.Round); berr != nil {
-		// not stored: the witnesses of its payload are fetched before it is executed
-		if err := x.fetchWitnesses(ctx, x.blockStore(), prop.Block); err != nil {
-			return fmt.Errorf("recovery failed to execute proposal: %w", err)
-		}
+	var data storage.Witnesses
+	if len(witnesses) != 0 {
+		data = witnesses[0]
 	}
-	stateHash, err := x.blockStore().Add(prop.Block, x.irReqVerifier)
+	stateHash, err := x.blockStore().AddTimed(prop.Block, x.irReqVerifier, nil, data)
 	if err != nil {
 		return fmt.Errorf("recovery failed to execute proposal: %w", err)
 	}
 	if x.checkpointSilent() {
+		x.holdBack(func(s *silencedRound) { s.vote = &deferredVote{block: prop.Block, stateID: stateHash} })
 		return nil
 	}
 	// the residence rule applies after recovery as well; a recovered root re-learns the view at its re-learning time
@@ -2943,6 +3277,9 @@ func (x *ConsensusManager) voteAfterRecovery(ctx context.Context, prop *abdrc.Pr
 		return nil
 	}
 	// send a vote message to next leader
+	if err := x.stageVote(prop.Block); err != nil {
+		return fmt.Errorf("vote after recovery withheld: %w", err)
+	}
 	voteMsg, err := x.safety.MakeVote(prop.Block, stateHash, x.blockStore().GetHighQc(), x.pacemaker.LastRoundTC())
 	if err != nil {
 		// wait for timeout, if others make progress this node will need to recover
@@ -2952,22 +3289,26 @@ func (x *ConsensusManager) voteAfterRecovery(ctx context.Context, prop *abdrc.Pr
 	// restart, and the vote-store-before-send rule holds on the recovery path too). Upstream warns here and sends: MakeVote has advanced the voting
 	// rounds durably before it signed, so this node does not sign the round twice either way; ours keeps the stricter rule.
 	if err = x.blockStore().StoreLastVote(voteMsg); err != nil {
-		return fmt.Errorf("vote not sent after recovery: storing it failed: %w", err)
+		return storage.PersistenceUncertain(fmt.Errorf("vote not sent after recovery: storing it failed: %w", err))
 	}
 	x.pacemaker.SetVoted(voteMsg)
 	// send vote to the next leader
-	nextLeader, err := x.leaderSelector.GetLeaderForRound(x.pacemaker.GetCurrentRound() + 1)
+	nextLeader, err := x.voteCollector(voteMsg.VoteInfo)
 	if err != nil {
 		return fmt.Errorf("could not determine next leader to send vote after recovery: %w", err)
 	}
 	x.log.LogAttrs(ctx, logger.LevelTrace, fmt.Sprintf("sending block %d vote after recovery to next leader %s", prop.Block.Round, nextLeader.String()))
-	if err = x.net.Send(ctx, voteMsg, nextLeader); err != nil {
+	if err = x.sendVote(ctx, voteMsg, nextLeader); err != nil {
 		return fmt.Errorf("failed to send vote to next leader: %w", err)
 	}
 	return nil
 }
 
 func (x *ConsensusManager) sendRecoveryRequests(ctx context.Context, triggerMsg any) error {
+	return x.requestRecovery(ctx, triggerMsg, false)
+}
+
+func (x *ConsensusManager) requestRecovery(ctx context.Context, triggerMsg any, lock bool) error {
 	ctx, span := x.tracer.Start(ctx, "ConsensusManager.sendRecoveryRequests")
 	defer span.End()
 
@@ -2978,13 +3319,23 @@ func (x *ConsensusManager) sendRecoveryRequests(ctx context.Context, triggerMsg 
 	if qc.VoteInfo.Epoch != x.trustBase.Load().Epoch {
 		return fmt.Errorf("recovery QC is outside the installed epoch: %w", ErrVoteEpoch)
 	}
-	if qc.GetRound() < x.blockStore().CommittedRound() || qc.GetRound() <= x.recovery.ToRound() {
+	current := x.recovery.currentTarget()
+	if qc.GetRound() < x.blockStore().CommittedRound() {
 		return nil
 	}
 	if err := qc.VerifyWith(x.trustBaseStore); err != nil {
 		return fmt.Errorf("verifying recovery QC: %w", err)
 	}
-	if !x.recovery.setTarget(recoveryTarget{qc: qc, trigger: triggerMsg}) {
+	if p, ok := triggerMsg.(*abdrc.ProposalMsg); ok {
+		if err := x.recovery.buffer(p, len(x.Validators())); err != nil {
+			return err
+		}
+		triggerMsg = nil
+	}
+	if !current.lock && qc.GetRound() <= current.qc.GetRound() {
+		return nil
+	}
+	if !x.recovery.setTarget(recoveryTarget{qc: qc, trigger: triggerMsg, lock: lock}) {
 		return nil
 	}
 	return x.sendRecoveryBatch(ctx, x.recovery.startRequests(x.Validators(), x.id))
@@ -2995,7 +3346,7 @@ func (x *ConsensusManager) sendRecoveryBatch(ctx context.Context, peers []peer.I
 		return nil
 	}
 	x.recoveryReq.Add(ctx, 1)
-	if err := x.net.Send(ctx, &abdrc.StateRequestMsg{NodeId: x.id.String()}, peers...); err != nil {
+	if err := x.askForState(ctx, peers); err != nil {
 		return fmt.Errorf("failed to send recovery request: %w", err)
 	}
 	return nil
@@ -3009,6 +3360,26 @@ func (x *ConsensusManager) IsShardValidator(partition types.PartitionID, shard t
 		return false
 	}
 	return si.IsMember(nodeID)
+}
+
+// ShardValidators lists the validators of all shards: the members of the installed configurations, which IsShardValidator answers for one
+// shard, and the validators of the candidate staged on this root (IsStagedValidator).
+func (x *ConsensusManager) ShardValidators() (nodeIDs []string, err error) {
+	if err := x.shardFacing(context.Background(), func() error {
+		if x.recovery.InRecovery() {
+			return fmt.Errorf("node is in recovery: %s", x.recovery)
+		}
+		nodeIDs = x.blockStore().ShardMembers()
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	if staged := x.pendingStaged(); staged != nil {
+		for id := range staged.ids {
+			nodeIDs = append(nodeIDs, id)
+		}
+	}
+	return nodeIDs, nil
 }
 
 // IsStagedValidator reports whether nodeID is an EVM validator of the successor assignment of the candidate staged on this root, while that
@@ -3155,28 +3526,6 @@ func (x *ConsensusManager) HandoffProfileEnabled() bool {
 	return x.params.NetworkProfileVersion == storage.ProfileHandoff
 }
 
-func (x *ConsensusManager) updateTrustBase() {
-	// Profile 2 keeps the old committee voting on an empty suffix until the
-	// typed epoch anchor path installs the successor committee.
-	if x.params.NetworkProfileVersion == storage.ProfileHandoff {
-		return
-	}
-	trustBase, err := x.trustBaseStore.GetByRound(x.pacemaker.GetCurrentRound())
-	if err != nil {
-		if x.frontier != nil {
-			x.frontier.latchFault(fmt.Errorf("trust base of round %d: %w", x.pacemaker.GetCurrentRound(), err))
-		}
-		x.log.Error("failed to update trust base", logger.Error(err))
-		return
-	}
-	if x.trustBase.Load().Epoch != trustBase.Epoch {
-		x.log.Info(fmt.Sprintf("Activated trust base epoch %d", trustBase.Epoch))
-		x.trustBase.Store(trustBase)
-		x.recovery.Clear()
-		x.retained = nil // no root queue crosses an epoch
-	}
-}
-
 // "constant" (ie without variable part) attribute sets for observability
 var (
 	attrSetQCVoteStale = metric.WithAttributeSet(attribute.NewSet(attribute.String("reason", "stale")))
@@ -3217,27 +3566,49 @@ func messageID(msg any) string {
 	return fmt.Sprintf("%x", sum)
 }
 
-// witnessHolder is the part of the block store that retains control witnesses.
+// A batch is private to the proposal or replay. It never writes to the store.
+type witnessBatch struct {
+	store *storage.BlockStore
+	data  storage.Witnesses
+	size  int
+}
+
+func (b *witnessBatch) HasWitness(hash [32]byte) bool {
+	if b.data[hash] != nil {
+		return true
+	}
+	if data := b.store.OfferedWitness(hash); data != nil {
+		return b.StoreWitness(data) == nil
+	}
+	return b.store.HasWitness(hash)
+}
+
+func (b *witnessBatch) StoreWitness(data []byte) error {
+	if b.size+len(data) > abdrc.MaxStateFrame {
+		return storage.ErrWitnessUnavailable
+	}
+	b.size += len(data)
+	if b.data == nil {
+		b.data = make(storage.Witnesses)
+	}
+	b.data[sha256.Sum256(data)] = data
+	return nil
+}
+
 type witnessHolder interface {
 	HasWitness(hash [32]byte) bool
 	StoreWitness(data []byte) error
 }
 
-// fetchWitnesses makes the witnesses of the block's controls available to the store before the block is executed. The block's author
-// is asked first (it built the controls and retains their witnesses), then the other root nodes of the block's epoch. A witness that
-// cannot be had refuses the block as unavailable, never as invalid: the node does not vote, and asks again when it recovers.
-//
-// It runs on the consensus loop, so the whole step has one deadline, half the local timeout: a peer that trickles bytes cannot keep the
-// node from voting on, or timing out, the round. A control whose envelope cannot be valid in this block (another deployment, another
-// position, a malformed item) is refused before anything is fetched or stored, so a Byzantine author cannot make voters retain bytes
-// for a block the executor would refuse anyway.
+// A block shares one deadline across its controls. An unavailable witness
+// prevents execution until it can be obtained.
 func (x *ConsensusManager) fetchWitnesses(ctx context.Context, store witnessHolder, block *drctypes.BlockData) error {
+	return x.fetchWitnessesWithin(ctx, store, block, x.witnessFetchBudget())
+}
+
+func (x *ConsensusManager) fetchWitnessesWithin(ctx context.Context, store witnessHolder, block *drctypes.BlockData, budget time.Duration) error {
 	if x.witnesses == nil || block == nil || block.Payload == nil || len(block.Payload.PosControls) == 0 {
 		return nil
-	}
-	budget := 5 * time.Second
-	if x.params != nil && x.params.LocalTimeout > 0 {
-		budget = x.params.LocalTimeout / 2
 	}
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
@@ -3254,19 +3625,26 @@ func (x *ConsensusManager) fetchWitnesses(ctx context.Context, store witnessHold
 		if peers == nil {
 			peers = x.witnessPeers(block)
 		}
-		data, err := x.witnesses(ctx, c.WitnessHash, peers, storage.WitnessBound(c.Op))
-		if err != nil {
-			return errors.Join(storage.ErrWitnessUnavailable, err)
-		}
-		// the fetcher checks the hash too; the executor reads by this hash, so bytes under another key would only read as missing later
-		if sha256.Sum256(data) != c.WitnessHash {
-			return errors.Join(storage.ErrWitnessUnavailable, errors.New("the fetched bytes are not the committed witness"))
-		}
-		if err := store.StoreWitness(data); err != nil {
+		if err := pullWitness(ctx, x.witnesses, store, c, peers); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func pullWitness(ctx context.Context, fetch WitnessFetcher, store witnessHolder, c drctypes.PosControl, peers []peer.ID) error {
+	limit := storage.WitnessBound(c.Op)
+	data, err := fetch(ctx, c.WitnessHash, peers, limit)
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return errors.Join(storage.ErrWitnessUnavailable, context.DeadlineExceeded)
+	}
+	if err != nil {
+		return errors.Join(storage.ErrWitnessUnavailable, err)
+	}
+	if len(data) == 0 || len(data) > limit || sha256.Sum256(data) != c.WitnessHash {
+		return fmt.Errorf("%w: invalid witness", storage.ErrWitnessUnavailable)
+	}
+	return store.StoreWitness(data)
 }
 
 // checkControlEnvelope is the part of a control's validity that needs neither its witness nor the root state.
@@ -3340,8 +3718,8 @@ func (x *ConsensusManager) utbSigningConfig() func(uint64) (votesig.Config, erro
 // validateRecoveryState stages the recovery in memory with the collaborators the real one installs (the handoff authority of the committee the
 // root runs in, the control services, the UTB binding without its durable retention): the head and every pending block must execute and be
 // certified as the state message says before anything is written.
-func (x *ConsensusManager) validateRecoveryState(rsp *abdrc.StateMsg, target *drctypes.QuorumCert, evidence storage.StagedEvidence) error {
-	return x.blockStore().StageRecoveryResponse(rsp, target, evidence,
+func (x *ConsensusManager) validateRecoveryState(replay *storage.RecoveryReplay, target *drctypes.QuorumCert, evidence storage.StagedEvidence) error {
+	return x.blockStore().StageReplay(replay, target, evidence,
 		func(bs *storage.BlockStore) (storage.IRChangeReqVerifier, error) {
 			if x.params.NetworkProfileVersion == storage.ProfileHandoff {
 				if err := configureHandoffAuthorities(bs, x.trustBase.Load(), x.epochAnchor, x.q3, x.recoveryHistory); err != nil {

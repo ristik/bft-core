@@ -133,7 +133,8 @@ func (s *Store) installReplayedTip(ctx context.Context, c Context, limits Journa
 		resultUC.GetRoundNumber() > tipUC.GetRoundNumber() {
 		return ErrConflict
 	}
-	if _, err := rootinput.AuthenticateHistoricalObservationV2(ctx, c.Observation, candidate.AuthorizingUC, candidate.AuthorizingTR); err != nil {
+	authorizing, err := rootinput.AuthenticateHistoricalObservationV2(ctx, c.Observation, candidate.AuthorizingUC, candidate.AuthorizingTR)
+	if err != nil {
 		return err
 	}
 	result, err := rootinput.AuthenticateHistoricalObservationV2(ctx, c.Observation, resultUC, resultTR)
@@ -166,23 +167,25 @@ func (s *Store) installReplayedTip(ctx context.Context, c Context, limits Journa
 	if err != nil {
 		return err
 	}
-	cr := journalCandidateWire{Version: journalVersion, Descriptor: state.i.descriptorDigest[:], Status: 1,
+	cr := journalCandidateWire{Version: journalQualityVersion, Descriptor: state.i.descriptorDigest[:], Status: 1,
 		Round: candidate.Round, Number: candidate.Number, ParentNumber: candidate.ParentNumber, Hash: bytes.Clone(candidate.Hash), StateRoot: bytes.Clone(candidate.StateRoot),
 		ParentHash: bytes.Clone(candidate.ParentHash), ParentState: bytes.Clone(candidate.ParentState), Raw: bytes.Clone(candidate.Raw), BlockSize: candidate.BlockSize, StateSize: candidate.StateSize,
-		AuthorizingUC: au, AuthorizingTR: at, ResultingUC: ru, ResultingTR: rt}
+		AuthorizingUC: au, AuthorizingTR: at, ResultingUC: ru, ResultingTR: rt, AuthorizingQuality: len(authorizing.TechnicalRecord().QualityPair) != 0, ResultingQuality: len(result.TechnicalRecord().QualityPair) != 0}
 	candidateRaw, err := encodeCandidate(cr)
 	if err != nil {
 		return err
 	}
 	observations := make(map[string][]byte)
 	type observationPair struct {
-		uc    *types.UnicityCertificate
-		u, tr []byte
+		uc      *types.UnicityCertificate
+		u, tr   []byte
+		quality bool
 	}
-	pairs := []observationPair{{resultUC, ru, rt}, {tipUC, tipPair.UC, tipPair.TR}}
+	pairs := []observationPair{{resultUC, ru, rt, len(result.TechnicalRecord().QualityPair) != 0}, {tipUC, tipPair.UC, tipPair.TR, len(tip.TechnicalRecord().QualityPair) != 0}}
 	archivePair := pairWire{UC: ru, TR: rt}
 	cw := state.i.control
 	cw.Revision, cw.First, cw.Observed = 1, &tipPair, &tipPair
+	var firstObservation rootinput.VerifiedObservationV2
 	if firstUC != nil {
 		if firstUC.GetRootEpoch() != c.Observation.RootEpoch ||
 			resultUC.GetRootEpoch() != firstUC.GetRootEpoch() || tipUC.GetRootEpoch() != firstUC.GetRootEpoch() {
@@ -192,6 +195,7 @@ func (s *Store) installReplayedTip(ctx context.Context, c Context, limits Journa
 		if err != nil {
 			return err
 		}
+		firstObservation = first
 		if first.Class() != observation.OriginBootstrapV2 || result.Class() == observation.OriginBootstrapV2 {
 			return ErrConflict
 		}
@@ -219,11 +223,11 @@ func (s *Store) installReplayedTip(ctx context.Context, c Context, limits Journa
 		if err != nil {
 			return err
 		}
-		pairs = append(pairs, observationPair{firstUC, fu, ft})
+		pairs = append(pairs, observationPair{firstUC, fu, ft, len(firstObservation.TechnicalRecord().QualityPair) != 0})
 	}
 	for _, pair := range pairs {
-		w := journalObservationWire{Version: journalVersion, Descriptor: state.i.descriptorDigest[:], Round: pair.uc.GetRoundNumber(), RootRound: pair.uc.GetRootRoundNumber(),
-			TargetHash: bytes.Clone(pair.uc.InputRecord.BlockHash), UC: pair.u, TR: pair.tr}
+		w := journalObservationWire{Version: journalQualityVersion, Descriptor: state.i.descriptorDigest[:], Round: pair.uc.GetRoundNumber(), RootRound: pair.uc.GetRootRoundNumber(),
+			TargetHash: bytes.Clone(pair.uc.InputRecord.BlockHash), UC: pair.u, TR: pair.tr, Quality: pair.quality}
 		if len(w.TargetHash) != 0 && !bytes.Equal(w.TargetHash, candidate.Hash) {
 			return ErrConflict
 		}
@@ -263,6 +267,14 @@ func (s *Store) installReplayedTip(ctx context.Context, c Context, limits Journa
 		b := tx.Bucket(bucketName)
 		if !imageMatches(b, state.i) || b.Get(restoreAnchorKey) != nil || b.Get(journalCoverageBaseKey) != nil {
 			return ErrStale
+		}
+		for _, o := range []rootinput.VerifiedObservationV2{authorizing, result, tip, firstObservation} {
+			if !o.Valid() {
+				continue
+			}
+			if err := retainQualityPair(b, o.Certificate(), o.TechnicalRecord()); err != nil {
+				return err
+			}
 		}
 		storedCheckpoint, err := readRestoreCheckpoint(b)
 		if err != nil {

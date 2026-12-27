@@ -9,11 +9,14 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	libp2pnetwork "github.com/libp2p/go-libp2p/core/network"
 	libp2ppeer "github.com/libp2p/go-libp2p/core/peer"
+	"github.com/unicitynetwork/bft-core/evm/engineapi"
 	"github.com/unicitynetwork/bft-core/evm/registry/projection/authority"
 	"os"
 	"sort"
@@ -27,6 +30,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/zkverifier"
 	"github.com/unicitynetwork/bft-core/core/rootrecords/feed"
 	"github.com/unicitynetwork/bft-core/evm/registry/artifact"
@@ -190,6 +194,12 @@ func checkRecordedVRHookGas(f b1ProfileFile, p b1state.Profile) error {
 	if err != nil {
 		return err
 	}
+	if p.RuntimeHash == common.HexToHash(b1registry.QualityCodeHashHex) {
+		if m.Caps != b1state.VRCapsPos16 || m.H != 16 || per > b1state.GovernedRecordGas || elect > b1state.GovernedElectGas {
+			return b1state.ErrHookGas
+		}
+		per, elect = b1state.GovernedRecordGas, b1state.GovernedElectGas
+	}
 	if p.HookRecordGas != per || p.ElectGas != elect {
 		return fmt.Errorf("hookRecordGas %d and electGas %d are not the measurement's pins %d and %d", p.HookRecordGas, p.ElectGas, per, elect)
 	}
@@ -276,7 +286,7 @@ func bindB1Profile(p b1state.Profile, tb *types.RootTrustBaseV1, conf *types.Par
 	if err := b1state.CheckExecutionRevision(p.ExecutionRevision); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrB1Profile, err)
 	}
-	h, err := q3format.NewHistory(tb)
+	h, err := registrygenesis.HistoryForShard(tb, conf)
 	if err != nil {
 		return nil, fmt.Errorf("%w: the root trust base has no verifiable history: %v", ErrB1Profile, err)
 	}
@@ -288,12 +298,16 @@ func bindB1Profile(p b1state.Profile, tb *types.RootTrustBaseV1, conf *types.Par
 	if !ok || chainID != p.ExecutionChainID {
 		return nil, fmt.Errorf("%w: execution chain %d against the shard configuration's chain_id (%d, present=%v)", ErrB1Profile, p.ExecutionChainID, chainID, ok)
 	}
+	quality, err := assignment.QualityProfile(conf)
+	if err != nil || (quality != 0) != (p.RuntimeHash == common.HexToHash(b1registry.QualityCodeHashHex)) {
+		return nil, fmt.Errorf("%w: quality profile and SealRegistry disagree", ErrB1Profile)
+	}
 	return h, nil
 }
 
 // deriveB1Profile builds the profile of this deployment with the oracle's frozen envelope for the certificate window.
 func deriveB1Profile(tb *types.RootTrustBaseV1, conf *types.PartitionDescriptionRecord, maxEpochs, deltaEV, deltaHold, ordinaryCapacity, genesisUCTime uint64, hooks ...b1Hooks) (b1state.Profile, error) {
-	h, err := q3format.NewHistory(tb)
+	h, err := registrygenesis.HistoryForShard(tb, conf)
 	if err != nil {
 		return b1state.Profile{}, fmt.Errorf("the root trust base has no verifiable history: %w", err)
 	}
@@ -307,12 +321,26 @@ func deriveB1Profile(tb *types.RootTrustBaseV1, conf *types.PartitionDescription
 		MaxEpochsPerUpdate: maxEpochs, DeltaEV: deltaEV, DeltaHold: deltaHold,
 		RestGas: b1registry.MinRestGas(maxEpochs), CompanionBytes: 1 << 20, OtherCompanionBytes: 65536, OrdinaryCapacity: ordinaryCapacity, GenesisUCTime: genesisUCTime,
 	}
+	quality, err := assignment.QualityProfile(conf)
+	if err != nil {
+		return b1state.Profile{}, err
+	}
+	if quality != 0 {
+		if len(hooks) != 1 || hooks[0].VR == nil || hooks[0].VR.Caps != b1state.VRCapsPos16 || hooks[0].VR.H != 16 {
+			return b1state.Profile{}, b1state.ErrHookGas
+		}
+		p.RuntimeHash = common.HexToHash(b1registry.QualityCodeHashHex)
+		p.RestGas = b1registry.MinRestGasFor(p.RuntimeHash, maxEpochs)
+	}
 	for _, h := range hooks {
 		p.RecordsCustody, p.HRecords, p.HookRecordGas = h.RecordsCustody, h.HRecords, h.HookRecordGas
 		if h.VR != nil {
 			p.ElectionContract = h.ElectionContract
 			if p.ElectGas, err = b1state.VRElectGas(*h.VR); err != nil {
 				return b1state.Profile{}, err
+			}
+			if quality != 0 {
+				p.HookRecordGas, p.ElectGas = b1state.GovernedRecordGas, b1state.GovernedElectGas
 			}
 			if err := b1state.CheckVRHookGas(p, h.VR.RegistryCodeHash, h.VR.ModuleCodeHash, *h.VR); err != nil {
 				return b1state.Profile{}, err
@@ -341,6 +369,12 @@ func deriveB1Profile(tb *types.RootTrustBaseV1, conf *types.PartitionDescription
 	}
 	if p.SystemGas, err = p.RequiredSystemGas(); err != nil {
 		return b1state.Profile{}, err
+	}
+	if quality != 0 {
+		if p.SystemGas > b1state.GovernedSystemGas {
+			return b1state.Profile{}, b1state.ErrHookGas
+		}
+		p.SystemGas = b1state.GovernedSystemGas
 	}
 	if p.MaxGas, err = b1state.MaxGasFor(p.SystemGas, p.ForcedGas, p.OrdinaryCapacity); err != nil {
 		return b1state.Profile{}, err
@@ -642,6 +676,14 @@ unicity-pos-contracts script/measure-elect.sh, and the profile file records the 
 			if err != nil {
 				return err
 			}
+			hash, err := p.Hash()
+			if err != nil {
+				return err
+			}
+			ureth, err := urethFlags(p, hash)
+			if err != nil {
+				return err
+			}
 			file := b1ProfileFileOf(p)
 			file.ElectMeasurement, file.ElectCaps = hooks.Measurement, hooks.Caps
 			file.HookMeasurement, file.HookCaps = hooks.HookMeasurement, hooks.HookCaps
@@ -653,11 +695,10 @@ unicity-pos-contracts script/measure-elect.sh, and the profile file records the 
 			if err := os.WriteFile(out, append(enc, '\n'), 0o644); err != nil { // #nosec G306 -- public configuration
 				return fmt.Errorf("writing %q: %w", out, err)
 			}
-			hash, _ := p.Hash()
 			w := cmd.OutOrStdout()
 			fmt.Fprintf(w, "wrote %s\n", out)
 			fmt.Fprintf(w, "profile hash:    %s\n", hexutil.Encode(hash[:]))
-			fmt.Fprintf(w, "ureth flags:     %s\n", urethFlags(p, hash))
+			fmt.Fprintf(w, "ureth flags:     %s\n", ureth)
 			return nil
 		},
 	}
@@ -735,7 +776,15 @@ func newB1PairConfig(p b1state.Profile, rt *q3active.Runtime, ethURL string, tim
 func attachRecordsFeed(cfg *b1paired.Config, host recordsfeed.Libp2p, roots []libp2ppeer.AddrInfo, role *rootFreeRole, cuts recordsfeed.CutStore, onPersistErr func(error)) error {
 	opener := recordsfeed.FromLibp2p(host)
 	remotes := make([]recordsfeed.Remote, 0, len(roots)+recordsMirrorSlots)
-	for _, r := range roots {
+	// Spread the first requests across the configured roots, preserving the
+	// cyclic order and leaving mirrors as backup.
+	var start uint64
+	if self, ok := host.(interface{ ID() libp2ppeer.ID }); ok && len(roots) > 0 {
+		hash := sha256.Sum256([]byte(self.ID()))
+		start = binary.BigEndian.Uint64(hash[:8]) % uint64(len(roots))
+	}
+	for i := range roots {
+		r := roots[(int(start)+i)%len(roots)]
 		remotes = append(remotes, recordsfeed.RoleRemote{Opener: opener, Roots: []libp2ppeer.ID{r.ID}, NonActive: role.nonActive})
 	}
 	for i := range recordsMirrorSlots {
@@ -886,24 +935,19 @@ func validateB1RunFlags(flags *shardNodeRunFlags) error {
 	return nil
 }
 
-// urethTxInputBytes is the pool's per-transaction encoded-size bound for the paired ureth (--txpool.max-tx-input-bytes, 4 MiB), the
-// only place a generation sets it (bft-core#1124): ureth refuses a second --txpool.max-tx-input-bytes ("cannot be used multiple times"),
-// so a deployment must not add its own. It must stay at or above native bridge v2's L_max (nb2LMaxBytes, the wallets' pinned limit, which
-// the NB2 release manifest refuses a pool below); the stock 128 KiB default would not. The value is the one the protocol 6/7 bridge
-// derived from its envelope (twice 2 MiB), kept unchanged as an explicit limit when that bridge was removed (bft-core#1106); narrowing it
-// towards L_max, chosen together with the gateway's raw-transaction body bound, is a separate decision.
-const urethTxInputBytes = 4 << 20
-
-// nb2LMaxBytes is native bridge v2's L_max (524,288 encoded bytes, deploy/testnet/bridge/nb2/release_nb2.py L_MAX): the floor of
-// urethTxInputBytes.
-const nb2LMaxBytes = 512 << 10
-
 // urethFlags are the flags that pin the paired ureth to the profile: the B1 bindings, and every mandatory hook the profile (and so its
 // hash) commits to. A ureth started without a hook flag the hash commits to would run a different chain under the same hash. The
-// pool is aligned with the profile's capacity: a transaction may use the whole ordinary capacity and a 4 MiB encoding (urethTxInputBytes).
-func urethFlags(p b1state.Profile, hash [32]byte) string {
-	s := fmt.Sprintf("--unicity.network-id=%d --unicity.root-genesis-id=%s --unicity.chain-id=%d --unicity.profile-hash=%s --unicity.max-epochs-per-update=%d --unicity.max-gas=%d --unicity.system-gas=%d --txpool.max-tx-gas=%d --txpool.max-tx-input-bytes=%d",
-		p.Network, hexutil.Encode(p.RootGenesisID[:]), p.ExecutionChainID, hexutil.Encode(hash[:]), p.MaxEpochsPerUpdate, p.MaxGas, p.SystemGas, p.OrdinaryCapacity, urethTxInputBytes)
+// pool is aligned with the profile's capacity: a transaction may use the whole ordinary capacity. The block and the pool's transaction
+// size (--unicity.max-block-bytes, --txpool.max-tx-input-bytes) are derived from what the execution journal retains
+// (engineapi.DeriveBuildLimits). This is the only place a generation sets them (bft-core#1124): ureth refuses a repeated flag, so a
+// deployment must not add its own.
+func urethFlags(p b1state.Profile, hash [32]byte) (string, error) {
+	limits, err := engineapi.DeriveBuildLimits(p.CompanionBytes, p.OrdinaryCapacity)
+	if err != nil {
+		return "", err
+	}
+	s := fmt.Sprintf("--unicity.network-id=%d --unicity.root-genesis-id=%s --unicity.chain-id=%d --unicity.profile-hash=%s --unicity.max-epochs-per-update=%d --unicity.max-gas=%d --unicity.system-gas=%d --txpool.max-tx-gas=%d --txpool.max-tx-input-bytes=%d --unicity.max-block-bytes=%d",
+		p.Network, hexutil.Encode(p.RootGenesisID[:]), p.ExecutionChainID, hexutil.Encode(hash[:]), p.MaxEpochsPerUpdate, p.MaxGas, p.SystemGas, p.OrdinaryCapacity, limits.Transaction, limits.Block)
 	if p.RecordsCustody != ([20]byte{}) {
 		s += fmt.Sprintf(" --unicity.records-custody=%s --unicity.h-records=%d --unicity.hook-record-gas=%d",
 			strings.ToLower(common.Address(p.RecordsCustody).Hex()), p.HRecords, p.HookRecordGas)
@@ -911,5 +955,5 @@ func urethFlags(p b1state.Profile, hash [32]byte) string {
 	if p.ElectionContract != ([20]byte{}) {
 		s += fmt.Sprintf(" --unicity.election=%s --unicity.elect-gas=%d", strings.ToLower(common.Address(p.ElectionContract).Hex()), p.ElectGas)
 	}
-	return s
+	return s, nil
 }

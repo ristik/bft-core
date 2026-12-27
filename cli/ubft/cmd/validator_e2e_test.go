@@ -8,10 +8,12 @@ package cmd
 //	UBFT_VALIDATOR_E2E_ANVIL=$(which anvil) go test ./cli/ubft/cmd -run TestValidatorE2E -v
 //
 // It covers apply -> (Foundation multisig Admit, by the test helper) -> status Admitted, an exit of an Active genesis member, the
-// owner's refusal to exit while Admitted, and a key rotation verified by VR's own KeyLib. To regenerate the fixture:
+// owner's refusal to exit while Admitted, and a key rotation verified by VR's own KeyLib. To regenerate the fixture,
+// use the contracts revision in xrepo/fixtures.json and the Foundry version in scripts/ci/lane-pins.json:
 //
-//	UBFT_VALIDATOR_E2E_INPUT=<dir> go test ./cli/ubft/cmd -run TestValidatorE2EInput   # writes <dir>/input.json
-//	unicity-pos-contracts$ script/vr-genesis.sh <dir>/input.json <dir>                     # writes alloc.json, deployment.json
+//	UBFT_VALIDATOR_E2E_INPUT=<dir> go test -count=1 ./cli/ubft/cmd -run '^TestValidatorE2EInput$'
+//	unicity-pos-contracts$ script/vr-genesis.sh <dir>/input.json <dir>
+//	unicity-pos-contracts$ forge inspect test/vr/VRMocks.sol:MockSeal deployedBytecode > <dir>/mockseal.hex
 
 import (
 	"context"
@@ -59,11 +61,17 @@ func TestValidatorE2EInput(t *testing.T) {
 		signers = append(signers, e2eAddr(t, fmt.Sprintf("signer-%d", i)))
 	}
 	sort.Strings(signers)
+	nodeID := func(name string) string {
+		conf := KeyConf{AuthKey: Key{PrivateKey: ethcrypto.FromECDSA(e2eKey(t, name))}}
+		id, err := conf.NodeID()
+		require.NoError(t, err)
+		return id.String()
+	}
 	var ids []map[string]any
 	for i := 1; i <= 4; i++ {
 		rk, ek := e2eKey(t, fmt.Sprintf("root-%d", i)), e2eKey(t, fmt.Sprintf("evm-%d", i))
-		ids = append(ids, map[string]any{"id": i, "owner": e2eAddr(t, fmt.Sprintf("owner-%d", i)), "rootNodeID": fmt.Sprintf("e2e-root-%d", i),
-			"rootKey": hexutil.Encode(ethcrypto.CompressPubkey(&rk.PublicKey)), "evmNodeID": fmt.Sprintf("e2e-evm-%d", i),
+		ids = append(ids, map[string]any{"id": i, "owner": e2eAddr(t, fmt.Sprintf("owner-%d", i)), "rootNodeID": nodeID(fmt.Sprintf("root-auth-%d", i)),
+			"rootKey": hexutil.Encode(ethcrypto.CompressPubkey(&rk.PublicKey)), "evmNodeID": nodeID(fmt.Sprintf("evm-auth-%d", i)),
 			"evmKey": hexutil.Encode(ethcrypto.CompressPubkey(&ek.PublicKey)), "payee": e2eAddr(t, fmt.Sprintf("payee-%d", i)), "rawWeight": 1})
 	}
 	in := map[string]any{"format": "unicity.vr.genesis-input.v1", "chainId": 3,
@@ -141,7 +149,7 @@ func (a *anvilChain) load(dir string) {
 		Storage map[string]string `json:"storage"`
 	}
 	require.NoError(a.t, json.Unmarshal(raw, &alloc))
-	require.Len(a.t, alloc, 7)
+	require.Len(a.t, alloc, 12) // includes the views contract and four quality facets
 	for addr, acct := range alloc {
 		require.NoError(a.t, a.rpc.Call(nil, "anvil_setCode", addr, acct.Code))
 		if acct.Nonce != "" && acct.Nonce != "0x0" {

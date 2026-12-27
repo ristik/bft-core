@@ -38,6 +38,8 @@ import sys
 import tempfile
 from pathlib import Path, PurePosixPath
 
+import generation_ports
+
 # A wallet page fires its reads in parallel (a plan's return: about fifteen eth_getCode at once, then eth_getBlockByNumber; the aggregator and
 # trust-base calls likewise), so the routes admit a burst of 60 from one address, as the gateway does (gateway.RPC_LIMIT, AGG_LIMIT), and many
 # requests at once: /rpc 32 (20 parallel calls from one page all pass; the gateway holds gateway.SOCKETS), the other routes on tn_conn 16.
@@ -56,19 +58,20 @@ WEB_ROOT = re.compile(r'/[A-Za-z0-9._/-]+')
 
 def loopback_port(compose, service, container_port):
     """The host port SERVICE publishes for CONTAINER_PORT, which must be bound to 127.0.0.1 (the package never publishes anything else)."""
-    for spec in compose['services'][service].get('ports', []):
-        parts = str(spec).split(':')
-        if len(parts) == 3 and parts[2] == str(container_port):
-            if parts[0] != '127.0.0.1':
-                raise SystemExit(f'{service} publishes {container_port} on {parts[0]}, not on the host loopback')
-            return int(parts[1])
-    raise SystemExit(f'{service} publishes no port {container_port}')
+    if generation_ports.SERVICES.get(service, {}).get('container') != container_port:
+        raise SystemExit(f'{service} publishes no port {container_port}')
+    try:
+        return int(generation_ports.published_port_in(compose, service, service).rsplit(':', 1)[1])
+    except RuntimeError as error:
+        raise SystemExit(str(error))
 
 
 def upstreams(gen):
     """{'rpc', 'faucet'}: the loopback ports of GEN's compose file."""
-    compose = json.loads((gen / 'compose.yaml').read_text())
-    return {'rpc': loopback_port(compose, 'rpc', 8545), 'faucet': loopback_port(compose, 'faucet', 8080)}
+    try:
+        return {service: int(generation_ports.resolve_port(gen, service).rsplit(':', 1)[1]) for service in ('rpc', 'faucet')}
+    except RuntimeError as error:
+        raise SystemExit(str(error))
 
 
 def routes(ports, web_root, generation, chain_id):

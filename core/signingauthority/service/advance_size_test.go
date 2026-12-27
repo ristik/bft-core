@@ -13,11 +13,9 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
-// The largest legitimate activation a signing authority is handed fits the operator frame (astra on #1087): a coupled handoff to the
-// largest committee admission allows, with its assignment (every member an EVM validator with its proof of possession and binding,
-// every member's readiness receipt), encoded as the root serves it and wrapped in the operator request, is below MaxAdvanceProofBytes and
-// MaxFrameBytes, and the transport carries it to the authority (which refuses it here only because this authority has no lineage pin).
-// The B1 registry ceiling (16) is the deployed bound; the Q3 body's own (256) is measured too.
+// The largest legitimate activation a signing authority is handed fits the operator frame. The B1 registry ceiling (16) tests a coupled
+// EVM assignment with every possession proof, binding and readiness receipt. The Q3 body ceiling (256) tests the independent root body
+// and readiness-receipt bound. Both are carried to the authority, which refuses them here because it has no lineage pin.
 func TestTheLargestLegitimateActivationFitsTheOperatorFrame(t *testing.T) {
 	for name, members := range map[string]int{"B1 registry ceiling": assignment.B1MaxValidators, "Q3 body ceiling": q3format.MaxMembers} {
 		t.Run(name, func(t *testing.T) {
@@ -28,7 +26,7 @@ func TestTheLargestLegitimateActivationFitsTheOperatorFrame(t *testing.T) {
 			for i := range weights {
 				weights[i] = 1
 			}
-			fx := q3fixture.New(t, q3fixture.Options{Assignment: true, Weights: weights})
+			fx := q3fixture.New(t, q3fixture.Options{Assignment: members <= assignment.B1MaxValidators, Weights: weights})
 			raw, err := q3active.EncodeBundle(q3active.Bundle{Envelope: fx.EnvelopeBytes, Snapshot: fx.Snapshot, Candidate: fx.Candidate})
 			require.NoError(t, err)
 			frame, err := types.Cbor.Marshal(wireRequest{Version: protocolVersion, Op: uint64(opAdvanceWithProof), Credential: make([]byte, CredentialBytes), Payload: raw})

@@ -8,10 +8,21 @@ FROM ${GO_IMAGE} AS go
 COPY bft /src
 RUN cd /src && go build -trimpath -o /dnb-tool ./scripts/dnb-tool
 
-FROM ${NODE_IMAGE} AS build
+FROM ${NODE_IMAGE} AS debian
+# Signed Bookworm indexes for the pinned December base, including the security update.
+RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/debian.sources \
+    && printf '%s\n' \
+        'deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/20261226T000000Z/ bookworm main' \
+        'deb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/20261226T000000Z/ bookworm-security main' \
+        > /etc/apt/sources.list
+RUN apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o APT::Update::Error-Mode=any update && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+
+FROM debian AS build
 ARG FOUNDRY_URL
 ARG FOUNDRY_SHA256
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git jq && rm -rf /var/lib/apt/lists/*
+RUN apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o APT::Update::Error-Mode=any update \
+    && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 install -y --no-install-recommends curl git jq \
+    && rm -rf /var/lib/apt/lists/*
 RUN curl -fsSL "$FOUNDRY_URL" -o /tmp/foundry.tar.gz && echo "$FOUNDRY_SHA256  /tmp/foundry.tar.gz" | sha256sum -c - \
     && mkdir /foundry && tar -xzf /tmp/foundry.tar.gz -C /foundry && /foundry/forge --version
 ENV HOME=/home/bridge
@@ -25,8 +36,7 @@ RUN cd /opt/bridge/contracts \
 COPY native-bridge-plugins /opt/bridge/native-bridge-plugins
 RUN cd /opt/bridge/native-bridge-plugins && npm ci --no-audit --no-fund && npm run build && npx --no-install tsx --version
 
-FROM ${NODE_IMAGE}
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+FROM debian
 COPY --from=build /foundry/forge /foundry/cast /usr/local/bin/
 COPY --from=go /dnb-tool /usr/local/bin/
 COPY --from=build --chown=10001:10001 /home/bridge /home/bridge

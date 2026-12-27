@@ -1,6 +1,7 @@
 package archivewiring
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -14,6 +15,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/archive/frontier"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
+	"github.com/unicitynetwork/bft-core/evm/admission/progress"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -30,6 +32,8 @@ type HeadFollower struct {
 	Host    shardnode.EvidenceHost
 	Sources func() []peer.ID
 	Limits  Limits
+	// QualityLookup recovers missing evidence only after native archive verification.
+	QualityLookup func(context.Context, *types.UnicityCertificate, *certification.TechnicalRecord) ([]byte, error)
 	// Active reports whether the node is an active validator; while it is, the follower offers nothing (roots are the fastest path).
 	Active func() bool
 	// Offer hands a verified certificate to the node (Node.FollowCertificate) and reports whether it was queued.
@@ -150,6 +154,81 @@ func (f *HeadFollower) Poll(ctx context.Context) bool {
 	return true
 }
 
+// CheckHandoff keeps a live follower on the bootstrap committee until
+// the first observation is durable. Q3 retries before staging a handoff.
+func (f *HeadFollower) CheckHandoff(ctx context.Context, store *configuredprogress.Store) error {
+	if f.Active != nil && f.Active() {
+		// An active validator does not wait. With an empty journal it cannot
+		// follow the change until restarted, so tell the operator.
+		if state, _, err := store.Load(ctx, f.Binding.Context); err == nil && f.Log != nil {
+			if _, ok := state.Observed(); !ok {
+				f.Log.WarnContext(ctx, "committee change while the execution journal holds no certificate: if this validator was started with empty data, restart it, or restore it with shard-node restore")
+			}
+		}
+		return nil
+	}
+	state, _, err := store.Load(ctx, f.Binding.Context)
+	if err != nil {
+		return err
+	}
+	if _, ok := state.Observed(); !ok {
+		return configuredprogress.ErrUnavailable
+	}
+	return nil
+}
+
+// RepairBootstrap is used only during startup after replaying a saved
+// handoff. A retired bootstrap cannot go through current-round admission.
+// Recover it from the same verified first block as an ordinary follower.
+func (f *HeadFollower) RepairBootstrap(ctx context.Context, store *configuredprogress.Store, limits configuredprogress.JournalLimits) error {
+	c := f.Binding.Context
+	state, _, err := store.Load(ctx, c)
+	if err != nil {
+		return err
+	}
+	if _, ok := state.Observed(); ok {
+		return nil
+	}
+	// Retry late sources under the startup context. Stop immediately on a
+	// journal error, and never publish this historical pair as a live head.
+	wait, cancel := context.WithCancel(ctx)
+	defer cancel()
+	repair := *f
+	repair.Active = nil
+	repair.NeedsBootstrap = func() bool { return true }
+	repair.Offer = func(uc *types.UnicityCertificate, tr *certification.TechnicalRecord) bool {
+		err = store.BackfillJournalObservation(ctx, c, limits, uc, tr)
+		cancel()
+		return err == nil
+	}
+	if runErr := repair.Run(wait); runErr != nil {
+		return runErr
+	}
+	return errors.Join(err, ctx.Err())
+}
+
+// The quality extension may be absent from an older archive representation.
+// A source with no usable evidence must not win over a complete one.
+func (f *HeadFollower) checkQuality(ctx context.Context, uc *types.UnicityCertificate, tr *certification.TechnicalRecord) error {
+	verify := f.Binding.Context.Observation.QualityVerifier
+	if verify == nil {
+		return nil
+	}
+	err := verify(ctx, uc, tr, tr.QualityPair)
+	if err == nil || f.QualityLookup == nil {
+		return err
+	}
+	raw, err := f.QualityLookup(ctx, uc, tr)
+	if err != nil {
+		return err
+	}
+	if err := verify(ctx, uc, tr, raw); err != nil {
+		return err
+	}
+	tr.QualityPair = bytes.Clone(raw)
+	return nil
+}
+
 // maxBootstrapRound bounds the search for the first certified record (its first block is certified in one of the first rounds).
 const maxBootstrapRound = 16
 
@@ -219,6 +298,9 @@ func (f *HeadFollower) bootstrapFrom(ctx context.Context, id peer.ID) (*types.Un
 			}
 			break
 		}
+		if err := f.checkQuality(ctx, original, originalTR); err != nil {
+			break
+		}
 		return original, originalTR
 	}
 	return nil, nil
@@ -240,6 +322,9 @@ func (f *HeadFollower) head(ctx context.Context, id peer.ID) (*types.UnicityCert
 	}
 	r := frontier.Record{Height: header.Number.Uint64(), Epoch: result.GetRootEpoch(), Round: result.GetRootRoundNumber(), StateRoot: [32]byte(header.Root), Subject: q}
 	if err := f.Binding.VerifyCertified(r, rec); err != nil {
+		return nil, nil, err
+	}
+	if err := f.checkQuality(ctx, result, resultTR); err != nil {
 		return nil, nil, err
 	}
 	return result, resultTR, nil

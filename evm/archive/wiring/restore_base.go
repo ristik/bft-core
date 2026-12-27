@@ -115,8 +115,21 @@ func (r *ArchiveRestore) installBase(ctx context.Context) error {
 	}); ok {
 		bindingCtx = adapter.HistoricalContext(ctx)
 	}
+	checkBinding := r.Base.Executor.CheckBlockBinding
+	if r.Context.Observation.QualityVerifier != nil {
+		// A governed checkpoint already holds the execution block. Check
+		// its retained proof's exact presence and bytes against the archive
+		// in addition to authenticating the native pair from history.
+		held, ok := r.Base.Executor.(interface {
+			CheckHeldBlock(context.Context, shardnode.Block, shardnode.RoundParams) error
+		})
+		if !ok {
+			return fmt.Errorf("%w: governed base requires retained companion verification", ErrRestore)
+		}
+		checkBinding = held.CheckHeldBlock
+	}
 	if err := shardnode.RetryBlockBinding(bindingCtx, func(ctx context.Context) error {
-		return r.Base.Executor.CheckBlockBinding(ctx, block, params)
+		return checkBinding(ctx, block, params)
 	}); err != nil {
 		return restoreCause(err, "block %d does not carry this node's derivation of its root input: %v", block.Number, err)
 	}
@@ -147,6 +160,9 @@ func (r *ArchiveRestore) installBase(ctx context.Context) error {
 		Hash: block.Hash, StateRoot: block.StateRoot, ParentHash: block.ParentHash, ParentState: parent.StateRoot, Raw: block.Raw,
 		BlockSize: block.BlockSize, StateSize: block.StateSize, AuthorizingUC: original, AuthorizingTR: originalTR}
 	anchor := configuredprogress.RestoreAnchor{Height: block.Number, Hash: target, StateRoot: [32]byte(block.StateRoot), RootRound: result.GetRootRoundNumber()}
+	if len(r.TipTR.QualityPair) == 0 && bytes.Equal(result.TRHash, r.TipUC.TRHash) {
+		r.TipTR.QualityPair = bytes.Clone(resultTR.QualityPair)
+	}
 	if err := r.Journal.InstallCertifiedBase(ctx, r.Context, r.JournalLimits, candidate, result, resultTR, r.TipUC, r.TipTR, anchor, checkpoint, manifest, r.Base.Ordinary); err != nil {
 		return fmt.Errorf("%w: installing the certified base: %w", ErrRestore, err)
 	}

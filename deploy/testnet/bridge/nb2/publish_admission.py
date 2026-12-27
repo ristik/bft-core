@@ -10,20 +10,19 @@ import sys
 
 from release_nb2 import (TESTNET, active_services, admission_envelope, deployment_spacing,
                          is_vr_package, peer_signed_limit, seal_spacing, vault_deployment_pins)
-from admission_envelopes import (MAX_FRAME, RETIRED_FIELDS, SCHEMA, checked_execution, checked_ranges,
+from admission_envelopes import (MAX_FRAME, RETIRED_FIELDS, SCHEMA, checked_execution, checked_ordinary, checked_ranges,
                                  covers_required_shapes, digest, funding_disabled, integer,
                                  release_specifications, valid_bounds, valid_ingress, verify_block_profile, word)
 
 sys.path.insert(0, str(TESTNET))
+from bridge_receipts import require_wallet_release
 
 ISSUER_TEMPLATES = ('FixedSupplyToken', 'CappedMintToken')
 ISSUER_SCHEMA = 'unicity-nb2-issuer-network-v1'
 CALIBRATION_SCHEMA = 'unicity-nb2-issuer-calibration-v1'
 ISSUER_PLANNER = '3444c89fc0039115bbc335ff4dfc07c439dbba2d'
 ISSUER_BATCH_PLANNER = '80bcb180cfe310050246f84a076b44f38b52769b'
-ISSUER_CONTRACTS = 'e54a0225a3ecc70941bc190e94c7e37fcdf3d985'
-# Both source pins produce the same factory and bridge artifacts in the approved build descriptor.
-ISSUER_BRIDGE_SOURCES = {ISSUER_CONTRACTS, '5bf66e3b34089542fb50321abdf1f75c15bc4d78'}
+ISSUER_CONTRACTS = 'edc51f19be6b8ccd86b2e3d69e67e90f559447af'
 
 
 def verify_issuer_measurements(calibration, scope, ingress):
@@ -39,15 +38,21 @@ def verify_issuer_measurements(calibration, scope, ingress):
     measurements = {}
     for template in ISSUER_TEMPLATES:
         measured = calibration['measurements'][template]
-        if not isinstance(measured, dict) or set(measured) != {'bounds', 'ranges', 'payoutLogs', 'runAndGapWork'}:
+        required = {'bounds', 'ranges', 'payoutLogs', 'runAndGapWork'}
+        if not isinstance(measured, dict) or set(measured) not in (required, required | {'ordinaryRanges', 'ordinaryWork'}):
             raise SystemExit(f'invalid issuer calibration entry for {template}')
         bounds, ranges = measured['bounds'], measured['ranges']
+        ordinary = measured.get('ordinaryRanges', [])
         if (not valid_bounds(bounds, True) or not checked_ranges(ranges, ingress) or
                 not covers_required_shapes(ranges, bounds['advanceBatch']) or
+                not checked_ordinary(ordinary, ingress) or
+                not checked_execution(ordinary, measured.get('ordinaryWork', [])) or
+                bool(bounds['ordinaryAttempts']) != bool(ordinary) or
+                (ordinary and planner != ISSUER_BATCH_PLANNER) or
                 not checked_execution(ranges, measured['runAndGapWork']) or
                 bounds['maxRunCalls'] < 3 or
                 bounds['maxCalls'] < bounds['maxRunCalls'] + (bounds['reserveSegments'] + 2) // bounds['advanceBatch']
-                + 1 + bounds['settlementRetries'] or
+                + 1 + bounds['settlementRetries'] + bounds['ordinaryAttempts'] or
                 measured['payoutLogs'] != [{'topics': 3, 'dataLength': 32}]):
             raise SystemExit(f'incomplete issuer calibration or payout policy for {template}')
         batch_rows = [row for row in ranges if row['max']['entry'] == 'run' and row['max']['operations'] > 1]
@@ -62,6 +67,18 @@ def verify_issuer_measurements(calibration, scope, ingress):
             if int(row['maxGas']) < gas or row['maxSignedBytes'] < signed_call_bytes(shape['calldataBytes'], row['maxGas']):
                 raise SystemExit(f'issuer calibration caps are smaller than the full signed call for {template}')
         measurements[template] = {key: measured[key] for key in ('bounds', 'ranges', 'payoutLogs')}
+        if ordinary:
+            for row in ordinary:
+                # The issuer vault uses K=64. An empty history has no start head.
+                gaps = int(row['maxGaps'])
+                history = 32 + 257 * gaps if gaps else 0
+                calldata = 196 + 32 * ((row['maxEvidenceBytes'] + 31) // 32 + (history + 31) // 32)
+                gas = 21_000 + 16 * calldata + (6 * int(row['execution']) + 4) // 5 + 500_000
+                if (row['maxOperations'] < 2 or calldata > ingress['calldataBytes'] or
+                        not gas <= int(row['maxGas']) <= 16_777_216 or
+                        row['maxSignedBytes'] < signed_call_bytes(calldata, row['maxGas'])):
+                    raise SystemExit(f'ordinary payout outside the issuer limits for {template}')
+            measurements[template]['ordinaryRanges'] = ordinary
     return measurements
 
 
@@ -81,6 +98,7 @@ def issuer_network(gen, native, calibration_bytes, calibration_sha256):
     if hashlib.sha256(calibration_bytes).hexdigest() != calibration_sha256:
         raise SystemExit('issuer calibration digest differs')
     package = json.loads((gen / 'manifest.json').read_bytes())
+    require_wallet_release(gen / 'network', package, native)
     graph = native['deployment']
     verified_native_vault(gen, package, graph)
     record = json.loads((gen / 'bridge/nb2/deployment.json').read_bytes())
@@ -129,7 +147,7 @@ def issuer_network(gen, native, calibration_bytes, calibration_sha256):
             native['pins'].get('maxEncodedTxBytes') != ingress['signedBytes'] or
             native['limits']['calldataBytes']['value'] != ingress['calldataBytes']):
         raise SystemExit('issuer network ingress or B1 block profile differs from the verified release')
-    if native['bridge']['sources']['contracts'] not in ISSUER_BRIDGE_SOURCES:
+    if native['bridge']['sources']['contracts'] != ISSUER_CONTRACTS:
         raise SystemExit('issuer network uses an unmeasured factory source')
     calibration = json.loads(calibration_bytes)
     measured_scope = calibration.get('scope') if isinstance(calibration, dict) else None
@@ -182,6 +200,7 @@ def publish(gen, release, qualification):
     profile_bytes = (gen / 'network/b1-profile.json').read_bytes()
     profile = '0x' + hashlib.sha256(profile_bytes).hexdigest()
     verify_block_profile(profile_bytes, '0x' + package.get('config_sha256', {}).get('b1-profile.json', ''))
+    require_wallet_release(gen / 'network', package, release)
     graph = release['deployment']
     if graph.get('erc20') or 'erc20' in release['pins']:
         raise SystemExit('publish an issuer network profile for ERC20 deployments')

@@ -68,9 +68,14 @@ func (x *IRChangeReq) IsValid() error {
 	return nil
 }
 
-func (x *IRChangeReq) Verify(tb RequestVerifier, luc *types.UnicityCertificate, rootRound, t2InRounds uint64) (*types.InputRecord, error) {
+// VerifyAgainst returns the input record the change leads to for the block of rootRound. prev is the shard's current record, which a repeat
+// repeats, and referenceRound the root round of its seal as the chain shows it (ShardReference), which T2 is counted from.
+func (x *IRChangeReq) VerifyAgainst(tb RequestVerifier, prev *types.InputRecord, referenceRound, rootRound, t2InRounds uint64) (*types.InputRecord, error) {
 	if tb == nil {
 		return nil, errors.New("RequestVerifier is unassigned")
+	}
+	if prev == nil {
+		return nil, errors.New("the shard has no record to build on")
 	}
 	if err := x.IsValid(); err != nil {
 		return nil, fmt.Errorf("invalid IR Change Request: %w", err)
@@ -147,7 +152,7 @@ func (x *IRChangeReq) Verify(tb RequestVerifier, luc *types.UnicityCertificate, 
 				tb.TotalWeight()-tally.Received()+tally.Matching(), tb.Threshold()), []error{ErrInvalidRequest}}
 		}
 		// initiate repeat UC
-		return luc.InputRecord.NewRepeatIR(), nil
+		return prev.NewRepeatIR(), nil
 	case T2Timeout:
 		// timeout does not carry proof in form of certification requests
 		// again this is not fatal in itself, but we should not encourage redundant info
@@ -155,14 +160,17 @@ func (x *IRChangeReq) Verify(tb RequestVerifier, luc *types.UnicityCertificate, 
 			return nil, withSentinels{fmt.Errorf("invalid partition %s timeout proof: proof contains requests", x.Partition), []error{ErrInvalidRequest}}
 		}
 
-		// validate timeout against LUC age
-		idleRounds := rootRound - luc.GetRootRoundNumber()
+		// validate timeout against the age of the reference
+		if rootRound < referenceRound {
+			return nil, withSentinels{fmt.Errorf("invalid partition %s timeout proof: round %d is before the reference round %d", x.Partition, rootRound, referenceRound), []error{ErrInvalidRequest}}
+		}
+		idleRounds := rootRound - referenceRound
 		if idleRounds < t2InRounds {
 			return nil, withSentinels{fmt.Errorf("invalid partition %s timeout proof: time from latest UC %v, timeout in rounds %v",
 				x.Partition, idleRounds, t2InRounds), []error{ErrInvalidRequest}}
 		}
 		// initiate repeat UC
-		return luc.InputRecord.NewRepeatIR(), nil
+		return prev.NewRepeatIR(), nil
 	}
 	// should be unreachable, since validate method already makes sure that reason is known
 	return nil, fmt.Errorf("invalid request: unknown certification reason %v", x.CertReason)

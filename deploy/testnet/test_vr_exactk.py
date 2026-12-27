@@ -48,6 +48,12 @@ class Stall(unittest.TestCase):
                          {'round': 3, 'switch.targetRound': 9})
 
 
+class HeldSuccessor(unittest.TestCase):
+    def test_only_roots_that_report_a_complete_certificate_count(self):
+        held = f'root1 | {{"msg":"{x.CERTIFICATE_HELD} (I-RET)"}}'
+        self.assertEqual(x.certified_roots({1: ['VR handoff: other', held], 2: [], 3: ['VR handoff: assembled'], 4: [held]}), {1, 4})
+
+
 class StallProbes(unittest.TestCase):
     @staticmethod
     def window(end=180, every=15, **change):

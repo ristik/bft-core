@@ -344,6 +344,9 @@ func (x *VoteMsg) verifySignatures(tbs *trustbase.TrustBaseStore) error {
 	if x.LedgerCommitInfo == nil {
 		return fmt.Errorf("vote from '%s' ledger commit info (unicity seal) is missing", x.Author)
 	}
+	if err := x.canonicalSeal(); err != nil {
+		return err
+	}
 	// The wire form must be the scheme the vote's epoch signs with: a legacy vote is never accepted in a domain-bound
 	// epoch, a domain-bound one never before it, and neither is reinterpreted as the other.
 	cfg, cfgErr := tbs.SigningConfig(x.VoteInfo.Epoch)
@@ -383,6 +386,17 @@ func (x *VoteMsg) verifySignatures(tbs *trustbase.TrustBaseStore) error {
 	}
 	if _, err := voteTrustBase.VerifySignature(bs, x.Signature, x.Author); err != nil {
 		return fmt.Errorf("vote from '%s' signature verification error: %w", x.Author, votesig.BadSignature(err))
+	}
+	return nil
+}
+
+// canonicalSeal refuses a commit info that is not as a voter writes it where the signatures leave that open: another root may have passed the
+// vote on, and a changed copy that verifies would be taken for a different vote of the same author.
+func (x *VoteMsg) canonicalSeal() error {
+	seal := x.LedgerCommitInfo
+	open := x.signingScheme() == votesig.SchemeDomainBound && len(seal.Hash) == 0 && seal.RootChainRoundNumber == 0
+	if len(seal.Signatures) != 0 || open && (seal.Version != 1 || seal.Hash != nil) {
+		return fmt.Errorf("%w: vote from '%s' is not in the form voters sign", votesig.ErrStatement, x.Author)
 	}
 	return nil
 }

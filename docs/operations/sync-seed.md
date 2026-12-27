@@ -161,34 +161,26 @@ Also not available with a pinned database: exports, bundles and seeds need the c
 
 ## Publishing execution checkpoints
 
-For networks that ship `checkpoint-export` in `unicity-reth` and certified-base restore in `ubft`, run the publisher on a dedicated, full-history following replica. Its shard archive must reach back to block 1. Keep `--archive-prune` enabled on the shard follower so acknowledged entries leave the bounded execution journal. The publisher reads the separate on-disk archive. Give the static web server read access to the catalog directory and serve `index.json` and the digest-named subdirectories. Disable directory listings and access to dotfiles. Allow the index to revalidate on each request. The digest directories are immutable.
+Execution checkpoints use `unicity.seed.v3`. Start the service after the generation is running and its verified release is served through the [generated testnet routes](../../deploy/testnet/README.md). Use a build with `shard-node run --snapshot-source` and `seed publish --activation-rpc`. The release must belong to this generation. Keep the release, replica state and catalog on persistent storage. Allow room for the execution database, full shard archive, shared activations, three retained snapshots, staging and six hours of reader grace. The per-export limit does not cap that total.
 
-For a testnet release, use the opt-in launcher from the source checkout. Give the publisher account write access to the served `release/checkpoints` directory and read access to the release and the shard archive. Run the exporter as the replica's execution user. In a container, mount the execution datadir writable so MDBX can register its reader. The exporter opens the state read-only. Use a generation-specific release directory and the `SHA256SUMS` digest from an independently verified release. Stop its publisher before switching the web server to another generation. Start without `--watch` for the first publication. Add `--watch` to run continuously under an existing supervisor, or use one-shot mode on a six-hour scheduler. The generation does not start the launcher automatically.
-
-```bash
-python3 deploy/testnet/publish_checkpoints.py \
-  --release "$WEB_ROOT/release" --release-sha256 "$VERIFIED_RELEASE_SHA256" \
-  --ubft "$UBFT" --ureth "$URETH" --archive "$REPLICA_ARCHIVE" \
-  --eth-rpc http://localhost:8545 --datadir "$REPLICA_EXECUTION" \
-  --utb-bundle "$SIGNED_UTB_HISTORY" --max-checkpoint-bytes "$EXPORT_BUDGET"
-```
-
-Refresh the signed history file atomically as its tip advances, or select `--bundle-url` for an existing read-only UTB bundle listener. The launcher checks the generation's pins against the release checksum and passes them to `ubft seed publish`. The publisher chooses the newest complete certified shard block at or below the replica's finalized height minus the persistence margin. The generated testnet nginx routes serve a fresh catalog at `/release/checkpoints/index.json` and keep publisher work files private. The release checksum manifest covers the immutable bootstrap artifacts. Root-boundary archives under `/release/checkpoints/root/` have their own publication procedure.
-
-The validator container's `follow` action discovers the catalog under its release URL. For validator duty, select the catalog with `init --seed-url URL --utb-genesis-id ID` and complete the validator quick start. The node follows while it verifies the live suffix. The admission checks use the installed shard configuration and current UTB, then the node uses its signing authority once eligible. The history below the checkpoint remains absent. An independent operator can publish the same way on their own static server and followers can select that catalog with `follow --seed-url URL`. Followers verify a checkpoint against their own generation pins before using it. To rehearse, publish twice on an isolated generation as finality advances, check catalog order and continued availability of the prior digest, then check that a fresh follower selects and installs the newer certified execution height. Check disk and I/O during export before scheduling the job.
-
-To tune the interval, retention or persistence margin, use `ubft seed publish` directly with the verified configuration:
-
-For a release with a protocol config ID, use the same `NODE_UTB_PROTOCOL` arguments verified in the [validator handbook](validator-handbook.md#2-create-the-operator-identity-and-start-the-authority) for `seed publish`, `seed fetch --checkpoint`, `seed restore-pin` and `shard-node restore`. The ID comes from the authenticated release.
+Run from the package checkout. Set `GEN` to the generation directory under `/srv/testnet`, `RELEASE` to the served local release directory, `DIGEST` to the independently verified SHA-256 of its `SHA256SUMS`, and `BUDGET` to the maximum bytes per export. For the public generation use:
 
 ```bash
-nice -n 10 ubft seed publish --watch \
-  --bundle-url http://127.0.0.1:8001 --eth-rpc http://127.0.0.1:8545 \
-  --utb-genesis-id "$PIN" "${NODE_UTB_PROTOCOL[@]}" --trust-base ./trust-base.json \
-  --full-shard-conf ./full-shard-conf.json --archive ./replica-archive \
-  --chain ./genesis.json --datadir ./replica-execution --out ./checkpoint-catalog
+sudo python3 deploy/testnet/publish_checkpoints.py --generation "$GEN" --public \
+  --release "$RELEASE" --release-sha256 "$DIGEST" --max-checkpoint-bytes "$BUDGET"
 ```
 
-The job exports every six hours and indexes the latest three generations by default. `--interval` and `--keep` change those settings. Allow another six hours of storage for generations already removed from the index so downloads can finish. The next publication attempt also reclaims publisher-owned staging and retired data left by an interrupted attempt. Omit `--watch` for one run from an existing scheduler. The publisher reads replica data with the checkpoint exporter’s read-only access. It defaults to a 128-block margin behind the replica’s reported finality for persistence. Adjust `--lag-blocks` for the replica’s persistence settings. A refused export leaves the catalog on its last published generation.
+For a private rehearsal use the same command without `--public`. Set `--interval 15` for a 15-second publication interval during the rehearsal. The default interval is six hours.
 
-Set `--max-checkpoint-bytes` to the intended snapshot budget. Publication checks that much free space before export, then checks the completed export against the budget. Use a dedicated filesystem or quota to enforce a hard limit on the execution exporter’s writes. The catalog is untrusted. A downloader checks its remaining disk requirement and reuses previously verified files. If the selected generation becomes unavailable, retry with `--from` pointing to a mirror that still has it. Use `--new-checkpoint` to discard the current seed and choose the newest verified checkpoint from the catalog. If that checkpoint is older, the command shows both heights and the new snapshot’s age.
+The launcher verifies the release and starts the replica, publisher and catalog observer in the generation's Compose project. They have their own network namespace. The follower connects to shard peers, replays from genesis and retains its own archive under `$GEN/snapshot-replica`. It serves signed UTB history and installed activations on loopback. The publisher uses that evidence and the replica's execution database. The first publication needs at least 72 finalized blocks and an archive covering block 1. Publication selects a certified block at least 70 blocks behind finality to allow for execution persistence. A failed attempt leaves the previous index available. Docker restarts the services after a crash or daemon restart unless explicitly stopped. Enable Docker at boot.
+
+The existing nginx routes serve `/release/checkpoints/index.json`, the digest directories and `activations/` directly from `$RELEASE/checkpoints`. No release checksum changes are needed. Keep this catalog separate from the root boundary archive under `checkpoints/root/`. The observer logs an alert for a missing index or an age over nine hours. Inspect the alerts and publisher with:
+
+```bash
+docker logs --tail 30 "${GEN##*/}-snapshot-observer-1"
+docker logs --tail 30 "${GEN##*/}-snapshot-publisher-1"
+```
+
+Before switching generations, stop the old services with `sudo python3 deploy/testnet/publish_checkpoints.py --generation "$GEN" --public --stop`. Omit `--public` on a private generation. Use a fresh release directory for the new generation.
+
+The [validator quick start](validator-handbook.md#start-a-candidate-from-a-checkpoint) uses the catalog URL ending in `/release/checkpoints`. The client verifies the signed UTB and opens each earlier activation in order. It retains verified records beside the downloaded seed in `<seed>.activations` for offline checks. The snapshot contains only its own epoch's activation, or none at genesis. A fresh restore still needs the earlier evidence.

@@ -587,7 +587,7 @@ func TestStateMsg_Verify(t *testing.T) {
 				{"pending block carrying an anchor the head does not", func(sm *StateMsg) {
 					sm.Pending[0].Anchor = &rctypes.EpochAnchor{GenesisID: make([]byte, 32), Epoch: 1, Slot: 1, StateRoot: make([]byte, 32)}
 				}, nil},
-				{"a head that is the first successor of an anchor (anchor set, no QC): wait for the next state", func(sm *StateMsg) {
+				{"first successor without a local anchor verifier", func(sm *StateMsg) {
 					a := &rctypes.EpochAnchor{GenesisID: bytes.Repeat([]byte{1}, 32), Epoch: 2, Slot: 4, StateRoot: bytes.Repeat([]byte{2}, 32)}
 					sm.CommittedHead.Block.Version, sm.CommittedHead.Block.Payload.Version = 3, 3
 					sm.CommittedHead.Block.Anchor, sm.CommittedHead.Block.Qc = a, nil

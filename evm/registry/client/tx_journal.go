@@ -225,6 +225,13 @@ func (s Sender) confirm(ctx context.Context, tx Tx, floor func(*Receipt) error) 
 	if mined == nil {
 		return nil
 	}
+	if call, err := DecodeCall(tx.Data); err == nil && call.Contract == "StakeCustody" && call.Method == "topUp" {
+		record, err := s.acknowledgeEffect(ctx, tx, mined)
+		if err != nil {
+			return err
+		}
+		floor = func(*Receipt) error { return record() }
+	}
 	if floor != nil {
 		if _, err := s.finalizedReceipt(ctx, mined, 0); err != nil {
 			return s.handleReceiptError(err)
@@ -315,7 +322,17 @@ func (s Sender) Reconcile(ctx context.Context) error {
 				return err
 			}
 		} else if mined.Receipt.Status == 0 {
-			return s.finalizeRevert(ctx, mined)
+			tx, err := s.originalCall(s.journal.pending)
+			if err != nil {
+				return err
+			}
+			if err := s.finalizeRevert(ctx, mined); err != nil {
+				return err
+			}
+			if call, err := DecodeCall(tx.Data); err == nil && call.Contract == "StakeCustody" && call.Method == "topUp" {
+				return errors.New("the previous top-up reverted. Check the current principal before deciding on a new payment")
+			}
+			return nil
 		} else {
 			return s.handleReceiptError(s.checkCanonicalReceipt(ctx, mined))
 		}

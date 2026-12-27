@@ -300,7 +300,7 @@ func xrepoNativeBuild(t *testing.T) xreponative.Vector {
 			PolicyDigest: vrschema.Keccak([]byte("xrepo/native-closure/policy"))}, vrschema.CommitteeLimits{NMin: 4, NTarget: 4, NMax: 7}),
 		a.Proof.Record.ActivationRound)
 	require.NoError(t, store.InstallDerivedShardConfig(primary.conf, xrepoProvenance(t, primary, 0x51, 2)))
-	b := q3fixture.New(t, q3fixture.Options{Assignment: true, DeterministicSeed: 4_300, After: a, Installed: primary.conf})
+	b := q3fixture.New(t, q3fixture.Options{Assignment: true, DeterministicSeed: 4_300, After: a, Installed: primary.conf, InstalledIdentities: primary.identities})
 
 	lifecycleJ, err := storage.LifecycleFor(store, q3fixture.PartitionID, types.ShardID{}, 1, primary.conf)
 	require.NoError(t, err)
@@ -313,7 +313,7 @@ func xrepoNativeBuild(t *testing.T) xreponative.Vector {
 		Attempt: xrepoNativeAttempt, AttemptOpenRound: 10, Installed: primary.conf, Lifecycle: lifecycleJ, Fold: fold(primary.conf, 3)},
 		nativeOut, b.Proof.Record.ActivationRound)
 	require.NoError(t, store.InstallDerivedShardConfig(nativeAssignment.conf, xrepoProvenance(t, nativeAssignment, 0x4a, 3)))
-	c := q3fixture.New(t, q3fixture.Options{Assignment: true, DeterministicSeed: 4_400, After: b, Installed: nativeAssignment.conf})
+	c := q3fixture.New(t, q3fixture.Options{Assignment: true, DeterministicSeed: 4_400, After: b, Installed: nativeAssignment.conf, InstalledIdentities: nativeAssignment.identities})
 
 	genesisIDs, genesisHash, err := store.AcknowledgedIdentities(q3fixture.PartitionID, types.ShardID{}, 0)
 	require.NoError(t, err)

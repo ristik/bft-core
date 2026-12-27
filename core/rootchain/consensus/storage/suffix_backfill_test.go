@@ -463,7 +463,9 @@ func TestSuffixReplayContinuesWhereTheRecordEnds(t *testing.T) {
 func epochGapStore(t *testing.T, belowEpoch, below, round uint64) (BoltDB, *BlockStore) {
 	t.Helper()
 	db, store := suffixStore(t, 0, 0)
-	require.NoError(t, db.db.Update(func(tx *bbolt.Tx) error { return mergeReplayGapTx(tx, belowEpoch, below, round) }))
+	require.NoError(t, db.db.Update(func(tx *bbolt.Tx) error {
+		return mergeReplayGapTx(tx, tx.Bucket(bucketMetadata), belowEpoch, below, round)
+	}))
 	return db, store
 }
 
@@ -517,43 +519,50 @@ func TestSuffixReplayCrossesAnEpochOnlyFromAnAccountedPosition(t *testing.T) {
 	require.ErrorIs(t, err, ErrSuffixReplay)
 }
 
-// The live run's case: the reconstruction covered the first jump, so the observer was not held back and consumed the rounds the follower then
-// executed one at a time - across the switch, S_e and epoch 2's tail included, into epoch 3. A second jump in epoch 3 reopens the range above
-// what the record covers. The run that crosses from S_e is then at a position the cursor has passed in a later epoch: consumed, in order. It is
-// accounted for, and the reconstruction continues into epoch 3 instead of being refused for good.
+// A completed gap followed by consumed live observations across an epoch switch
+// accounts for the live bridge. The second jump only owes its own new rounds,
+// and the old physical gap continues to report the original boundary.
 func TestSuffixReplayCrossesFromAPositionTheCursorPassedIntoTheNextEpoch(t *testing.T) {
 	db, store := epochGapStore(t, 2, 40, 45)
 	require.NoError(t, db.MarkCheckpointFollower([32]byte{1}))
 	_, err := db.StageSuffixReplay(2, 40, 2, 45, replaySet(2, 41, 45))
 	require.NoError(t, err)
-	// the first jump is covered: the follower executes 46..60 one at a time, across the switch (S_2 at 50, epoch 3 anchored at 53)
 	_, err = db.StageObservations(append(replaySet(2, 46, 53), replaySet(3, 54, 60)...))
 	require.NoError(t, err)
 	ackThrough(t, db, 60)
 	cur, err := store.ObservationCursor()
 	require.NoError(t, err)
-	require.Equal(t, [2]uint64{3, 60}, [2]uint64{cur.ID.Epoch, cur.ID.Round}, "the observer consumed into epoch 3")
+	require.Equal(t, [2]uint64{3, 60}, [2]uint64{cur.ID.Epoch, cur.ID.Round})
 
-	// the second jump, in epoch 3
-	_, err = db.RecordCheckpointReplayGap(60, 70)
-	require.NoError(t, err)
+	// Write the actual old and new committed positions of the second jump:
+	// the epochs must be known, rather than inferred from the numeric rounds.
+	before := mockExecutedBlock(60, 59)
+	before.BlockData.Epoch = 3
+	before.CommitQc = before.BlockData.Qc
+	require.NoError(t, db.WriteBlock(&before, true))
+	after := mockExecutedBlock(70, 69)
+	after.BlockData.Epoch = 3
+	after.CommitQc = after.BlockData.Qc
+	require.NoError(t, db.CommitBlockReplay(&after, 60, []ObservationInput{observation(3, 70)}))
+
 	status := store.SuffixBackfill()
-	require.Equal(t, &SuffixBackfillStatus{FromEpoch: 2, From: 41, ToEpoch: 2, To: 70, ReplayedEpoch: 2, Replayed: 45, ConsumedEpoch: 2, Consumed: 45, State: "replayed",
+	require.Equal(t, &SuffixBackfillStatus{FromEpoch: 2, From: 41, ToEpoch: 3, To: 70, ReplayedEpoch: 3, Replayed: 60, ConsumedEpoch: 3, Consumed: 60, State: "replayed",
 		CursorEpoch: 3, CursorRound: 60}, status)
-
-	_, err = db.StageSuffixReplay(2, 45, 2, 50, replaySet(2, 46, 50))
-	require.NoError(t, err, "epoch 2's part up to S_2: every position of it is at or below the cursor")
-	require.Equal(t, &SuffixBackfillStatus{FromEpoch: 2, From: 41, ToEpoch: 2, To: 70, ReplayedEpoch: 2, Replayed: 50, ConsumedEpoch: 2, Consumed: 50,
-		State: "replayed", CursorEpoch: 3, CursorRound: 60}, store.SuffixBackfill(),
-		"the live run's status: replayed and consumed through S_2, the rest owed; the cursor says where the observer really stands")
-	_, err = db.StageSuffixReplay(2, 50, 3, 70, replaySet(3, 54, 70))
-	require.NoError(t, err, "S_2 was consumed on the way into epoch 3: the crossing is accounted for")
+	gap, err := db.ReadCheckpointReplayGap()
+	require.NoError(t, err)
 	replay, err := store.SuffixReplay()
 	require.NoError(t, err)
-	require.Equal(t, []uint64{2, 40, 3, 70}, []uint64{replay.BelowEpoch, replay.Below, replay.ToEpoch, replay.To})
-	require.Equal(t, []UnverifiedReplay{{FromEpoch: 2, FromRound: 51, ToEpoch: 2, ToRound: 53}}, replay.Tails)
+	owed, ok := OwedReplay(replay, gap, gap.BelowEpoch, 3, 60, 3, 70)
+	require.True(t, ok)
+	require.Equal(t, SuffixRange{BelowEpoch: 3, Below: 60, ToEpoch: 3, To: 70}, owed)
+	_, err = db.StageSuffixReplay(3, 60, 3, 70, replaySet(3, 61, 70))
+	require.NoError(t, err)
+	require.False(t, store.SuffixBackfill().Complete())
 	ackThrough(t, db, 70)
-	require.True(t, store.SuffixBackfill().Complete(), "the rounds the second jump passed over are consumed: the gap is closed")
+	require.True(t, store.SuffixBackfill().Complete())
+	replay, err = store.SuffixReplay()
+	require.NoError(t, err)
+	require.Equal(t, []uint64{2, 40, 3, 70}, []uint64{replay.BelowEpoch, replay.Below, replay.ToEpoch, replay.To})
 }
 
 // A cursor in a later epoch vouches for a position only where the observer is held back over the rounds jumps passed over: a store started
@@ -576,7 +585,7 @@ func TestSuffixReplayTrustsALaterEpochCursorOnlyWhereTheObserverIsHeldBack(t *te
 	t.Run("a gap that names no epoch", func(t *testing.T) {
 		db, _ := suffixStore(t, 0, 0)
 		require.NoError(t, db.MarkCheckpointFollower([32]byte{1}))
-		require.NoError(t, db.db.Update(func(tx *bbolt.Tx) error { return mergeReplayGapTx(tx, 0, 40, 70) }))
+		require.NoError(t, db.db.Update(func(tx *bbolt.Tx) error { return mergeReplayGapTx(tx, tx.Bucket(bucketMetadata), 0, 40, 70) }))
 		gap, err := db.ReadCheckpointReplayGap()
 		require.NoError(t, err)
 		require.Zero(t, gap.BelowEpoch)
@@ -592,7 +601,7 @@ func TestSuffixReplayTrustsALaterEpochCursorOnlyWhereTheObserverIsHeldBack(t *te
 		require.False(t, held(db), "an ordinary root")
 		require.NoError(t, db.MarkCheckpointFollower([32]byte{1}))
 		require.False(t, held(db), "a checkpoint store that never jumped stages nothing, and nothing is assumed of it")
-		require.NoError(t, db.db.Update(func(tx *bbolt.Tx) error { return mergeReplayGapTx(tx, 2, 40, 70) }))
+		require.NoError(t, db.db.Update(func(tx *bbolt.Tx) error { return mergeReplayGapTx(tx, tx.Bucket(bucketMetadata), 2, 40, 70) }))
 		require.True(t, held(db), "a checkpoint store whose gap names its epoch")
 	})
 }

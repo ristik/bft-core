@@ -3,12 +3,10 @@ package activationproof_test
 import (
 	"bytes"
 	"crypto"
-	"os"
 	"testing"
 	"time"
 
 	"github.com/unicitynetwork/bft-go-base/types"
-	"github.com/unicitynetwork/bft-go-base/util"
 
 	"github.com/stretchr/testify/require"
 
@@ -75,13 +73,13 @@ func TestTheBundleDecodersAgree(t *testing.T) {
 	}
 }
 
-// bft-core#1091: the genesis trust base and the first activation bundle of a real --utb generation (tn-pos-staging-20261115i): its roots
-// activate epoch 2 with the UTB tuple, which extends only a lineage whose genesis epoch is a UTB epoch. An authority pinned to the same
-// trust base without --lineage-utb-genesis refuses it, as all four did on staging (they were started from a compose without the flag).
-func TestARealUTBGenerationsFirstActivationExtendsOnlyAUTBLineage(t *testing.T) {
-	tb, err := util.ReadJsonFile("testdata/utb-generation-trust-base.json", &types.RootTrustBaseV1{})
-	require.NoError(t, err)
-	raw, err := os.ReadFile("testdata/utb-generation-bundle-2.cbor")
+// bft-core#1091: the roots of a --utb generation activate epoch 2 with the UTB tuple, which extends only a lineage whose genesis epoch is a
+// UTB epoch. An authority pinned to the same trust base without --lineage-utb-genesis refuses it, as all four did on staging (they were
+// started from a compose without the flag).
+func TestAUTBGenerationsFirstActivationExtendsOnlyAUTBLineage(t *testing.T) {
+	f := q3fixture.New(t, q3fixture.Options{UTBFinal: true, Assignment: true})
+	tb := f.Old
+	raw, err := q3active.EncodeBundle(q3active.Bundle{Envelope: f.EnvelopeBytes, Snapshot: f.Snapshot, Candidate: f.Candidate})
 	require.NoError(t, err)
 
 	l, err := activationproof.NewLineage(tb, true)
@@ -95,7 +93,7 @@ func TestARealUTBGenerationsFirstActivationExtendsOnlyAUTBLineage(t *testing.T) 
 	require.NoError(t, err)
 	_, _, err = plain.Extend(raw)
 	require.ErrorIs(t, err, activationproof.ErrLineage)
-	require.ErrorContains(t, err, "the body's tuple (revision 3, vote codec 3) is not the chain's", "the staging refusal, reproduced")
+	require.ErrorContains(t, err, "the body's tuple (revision 3, vote codec 4) is not the chain's", "the staging refusal, reproduced")
 }
 
 // On a chain of the amended revision 4 a shard's verifier (a restore pin, a signing authority) holds the snapshot of H, so ShardTransition and

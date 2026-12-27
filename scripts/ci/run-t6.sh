@@ -22,6 +22,8 @@ export AGRE_ROOT=$work/agre DEVNET_LOCK_DIR=$work/agre/.devnet-lock
 export T6_SECRETS_DIR=$work/t6-secrets; mkdir -p "$T6_SECRETS_DIR"
 mkdir -p "$AGRE_ROOT/builds" "$AGRE_ROOT/briefs/devnet-runs"
 rc=0; lane_rc=; finalized=0
+LANE_LIFECYCLE_DIR=$(mktemp -d "$out/lifecycle.XXXXXX") || exit 1
+export LANE_LIFECYCLE_DIR
 
 finalize() {
   [ "$finalized" = 0 ] || return 0; finalized=1
@@ -45,7 +47,7 @@ finalize() {
   [ -z "$iso" ] || [ ! -d "$iso/bft-core/test-nodes" ] || scripts/ci/t6-secrets.sh "$T6_SECRETS_DIR" "$iso/bft-core/test-nodes" "$(sed -n 's/^T6_TREASURY_TEST_KEY=//p' scripts/t6/lane-actions.sh | head -1)" || log "saving the devnet secrets failed"
   st=${lane_rc:-1}; [ "$rc" -eq 0 ] || st=$rc
   scripts/ci/publish-evidence.sh --evidence "$evdir" --out "$out/upload" --kind t6 --status "$st" --min-node-logs 0 --nodes "$T6_SECRETS_DIR" \
-    --extra "$out/run-lane.log" --extra "$out/lane-stdout.log" --extra "$out/host-before.log.gz" --extra "$out/host-after.log.gz" --extra "$out/oom-lines.txt" >"$out/publish.log" 2>&1
+    --extra "$out/run-lane.log" --extra "$out/lane-stdout.log" --extra "$out/host-before.log.gz" --extra "$out/host-after.log.gz" --extra "$out/oom-lines.txt" --extra "$LANE_LIFECYCLE_DIR" >"$out/publish.log" 2>&1
   pub_rc=$?; log "publish-evidence exit $pub_rc"; tail -n 8 "$out/publish.log"
   return 0
 }
@@ -84,4 +86,4 @@ lane_rc=${PIPESTATUS[0]}
 log "t6 exit $lane_rc"
 tail -n 6 "$out/lane-stdout.log" | cut -c1-200
 finalize
-[ "$lane_rc" -eq 0 ] && [ "${pub_rc:-1}" -eq 0 ]
+[ "$lane_rc" -eq 0 ] && [ "$rc" -eq 0 ] && [ "${pub_rc:-1}" -eq 0 ]

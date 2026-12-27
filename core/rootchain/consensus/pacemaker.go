@@ -26,20 +26,23 @@ next leader or votes sent if follower).
 type Pacemaker struct {
 	// minimum round duration, ie rounds shouldn't advance faster than that
 	minRoundLen time.Duration
-	// max round duration, after that round is considered to be timed out
-	maxRoundLen time.Duration
+	// Initial deadline. Only a round advanced by a TC counts towards backoff.
+	maxRoundLen   time.Duration
+	timeoutStreak int
 	// Last commit.
 	lastQcToCommitRound uint64
 	// Current round is max(highest QC, highest TC) + 1.
 	currentRound atomic.Uint64
+	roundStart   time.Time
 	// Collection of votes (when node is the next leader)
 	pendingVotes *VoteRegister
 	// Last round timeout certificate
 	lastRoundTC *types.TimeoutCert
 	// Store for votes sent in the ongoing round.
-	voteSent    *abdrc.VoteMsg
-	timeoutVote *abdrc.TimeoutMsg
-	currentQC   *types.QuorumCert
+	voteSent         *abdrc.VoteMsg
+	timeoutVote      *abdrc.TimeoutMsg
+	timeoutBroadcast bool // the manager handed this round's timeout to the network since the last reset
+	currentQC        *types.QuorumCert
 
 	statusUpd      sync.Mutex // lock to sync status (status and statusChan) update
 	status         atomic.Uint32
@@ -59,7 +62,7 @@ type Pacemaker struct {
 NewPacemaker initializes new Pacemaker instance (zero value is not usable).
 
   - minRoundLen is the minimum round duration, rounds shouldn't advance faster than that;
-  - maxRoundLen is maximum round duration, after that round is considered to be timed out;
+  - maxRoundLen is the initial timeout before consecutive timeout certificates extend it.
 
 The maxRoundLen must be greater than minRoundLen or the Pacemaker will crash at some point!
 */
@@ -75,12 +78,10 @@ func NewPacemaker(minRoundLen, maxRoundLen time.Duration, observe Observability)
 
 	var err error
 	m := observe.Meter("pacemaker")
-	// we expect that the minRoundLen is relatively short (~0.25s) while maxRoundLen is
-	// relatively long (~10s). We hope that most rounds last only little bit longer than
-	// minRoundLen so generate few buckets between min and max with finer steps near the min end.
+	// Most rounds finish close to minRoundLen. Use finer buckets near that end.
 	step := (25 * time.Millisecond).Seconds()
 	buckets := []float64{minRoundLen.Seconds()}
-	for i := 0; buckets[i] < 2*maxRoundLen.Seconds(); i++ {
+	for i := 0; buckets[i] < 2*max(maxRoundLen, maxRoundTimeout).Seconds(); i++ {
 		n := time.Duration((buckets[i] + step) * float64(time.Second)).Truncate(time.Millisecond)
 		buckets = append(buckets, n.Seconds())
 		step *= 2
@@ -111,6 +112,7 @@ func (x *Pacemaker) Reset(ctx context.Context, highQCRound uint64, lastTc *types
 	defer span.End()
 
 	x.lastRoundTC = nil
+	x.timeoutStreak = 0 // restart or recovery, even when restoring a TC
 	x.lastQcToCommitRound = highQCRound
 	lastRound := highQCRound
 	// If TC is from a more recent round then use it instead
@@ -144,10 +146,12 @@ func (x *Pacemaker) Quiesce() {
 	}
 	x.status.Store(uint32(pmsRoundNone))
 	x.lastQcToCommitRound = 0
+	x.timeoutStreak = 0
 	x.lastRoundTC = nil
 	x.currentQC = nil
 	x.voteSent = nil
 	x.timeoutVote = nil
+	x.timeoutBroadcast = false
 	x.pendingVotes.Reset()
 	x.currentRound.Store(0)
 }
@@ -228,7 +232,10 @@ func (x *Pacemaker) RegisterTimeoutVote(ctx context.Context, vote *abdrc.Timeout
 	}
 	if tc == nil && voteCnt > maxFaultyWeight(quorum) && x.status.Load() != uint32(pmsRoundTimeout) {
 		// there is f+1 votes for TO - jump to TO state as quorum shouldn't be possible now
-		x.setState(ctx, pmsRoundTimeout)
+		// Still enter timeout so the round clock retries on schedule. A root
+		// that already broadcast has nothing to amplify. A restored or held
+		// vote by itself does not establish that the message went out.
+		x.updateState(ctx, pmsRoundTimeout, !x.timeoutBroadcast)
 	}
 	return tc, nil
 }
@@ -249,6 +256,7 @@ func (x *Pacemaker) AdvanceRoundQC(ctx context.Context, qc *types.QuorumCert) bo
 	}
 
 	x.lastRoundTC = nil
+	x.timeoutStreak = 0
 	// only increment high committed round if QC commits a state
 	if qc.LedgerCommitInfo.RootChainRoundNumber != 0 {
 		x.lastQcToCommitRound = qc.VoteInfo.RoundNumber
@@ -269,9 +277,30 @@ func (x *Pacemaker) AdvanceRoundTC(ctx context.Context, tc *types.TimeoutCert) b
 	}
 
 	x.lastRoundTC = tc
+	if x.roundTimeout() < maxRoundTimeout {
+		x.timeoutStreak++
+	}
 	x.startNewRound(ctx, tc.Timeout.Round+1)
 	x.roundCnt.Add(ctx, 1, attrSetNextRoundTC)
 	return true
+}
+
+const maxRoundTimeout = 10 * time.Second
+
+// roundTimeout is local to the manager loop. The first six rounds use the
+// base deadline. Six consecutive TCs extend the seventh round, then each
+// further TC adds another half until the deadline reaches ten seconds.
+func (x *Pacemaker) roundTimeout() time.Duration {
+	d := x.maxRoundLen
+	for i := 6; i <= x.timeoutStreak; i++ {
+		d = min(maxRoundTimeout, d+d/2)
+	}
+	return d
+}
+
+// overdue reports that the round has been open for two deadlines. The timeout events do not tell: the timeouts of others cause them early.
+func (x *Pacemaker) overdue(now time.Time) bool {
+	return now.Sub(x.roundStart) >= 2*x.roundTimeout()
 }
 
 /*
@@ -284,17 +313,19 @@ func (x *Pacemaker) startNewRound(ctx context.Context, round uint64) {
 
 	x.stopRoundClock()
 	start := time.Now()
+	x.roundStart = start
 	if prev := x.currentRound.Load(); x.roundEnded != nil && prev != 0 && round > prev {
 		x.roundEnded(prev, x.voteSent != nil, x.timeoutVote != nil)
 	}
 	x.currentQC = nil
 	x.voteSent = nil
 	x.timeoutVote = nil
+	x.timeoutBroadcast = false
 	x.pendingVotes.Reset()
 	x.currentRound.Store(round)
 
 	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx)) // #nosec G118 cancel is called via x.stopRoundClock closure
-	stopped := x.startRoundClock(ctx, x.minRoundLen, x.maxRoundLen)
+	stopped := x.startRoundClock(ctx, x.minRoundLen, x.roundTimeout())
 	x.stopRoundClock = func() {
 		cancel()
 		<-stopped
@@ -357,26 +388,35 @@ func (x *Pacemaker) startRoundClock(ctx context.Context, minRoundLen, maxRoundLe
 }
 
 func (x *Pacemaker) setState(ctx context.Context, state paceMakerStatus) {
+	x.updateState(ctx, state, true)
+}
+
+func (x *Pacemaker) updateState(ctx context.Context, state paceMakerStatus, notify bool) {
 	_, span := x.tracer.Start(ctx, "Pacemaker.setState", trace.WithAttributes(attribute.Stringer("status", state)))
 	defer span.End()
 
 	x.statusUpd.Lock()
 	defer x.statusUpd.Unlock()
 
+	if !notify && x.status.Load() == uint32(state) {
+		return // the clock got here first, keep its pending retry
+	}
 	select {
 	case <-x.statusChan:
 	default:
 	}
 
 	x.status.Store(uint32(state))
-	x.statusChan <- state
+	if notify {
+		x.statusChan <- state
+	}
 }
 
 /*
 StatusEvents returns channel into which events are posted when round state changes.
 
-Events are produced once per state change, except pmsRoundTimeout which will be repeated
-every time maxRoundLen elapses and new round hasn't been started yet.
+The clock repeats pmsRoundTimeout while the round is open. Timeout amplification
+also signals it immediately unless this root already broadcast in the round.
 
 pmsRoundInProgress (ie new round started) event is never produced!
 */

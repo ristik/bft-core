@@ -22,11 +22,12 @@ import (
 // proposal's execution (ExecutedBlock.Extend, which BlockStore.Add, TrialExecute and the replay run) with the real IRChangeReqVerifier.
 
 type legacyProofRig struct {
-	nodes []*testutils.TestNode
-	infos []*types.NodeInfo
-	conf  *types.PartitionDescriptionRecord
-	orch  *partitions.Orchestration
-	ver   *IRChangeReqVerifier
+	parent *storage.ShardInfo
+	nodes  []*testutils.TestNode
+	infos  []*types.NodeInfo
+	conf   *types.PartitionDescriptionRecord
+	orch   *partitions.Orchestration
+	ver    *IRChangeReqVerifier
 }
 
 func newLegacyProofRig(t *testing.T, prev [32]byte) *legacyProofRig {
@@ -36,22 +37,14 @@ func newLegacyProofRig(t *testing.T, prev [32]byte) *legacyProofRig {
 		T2Timeout: 2000 * time.Millisecond, Validators: infos, EpochStart: 1, PartitionParams: rsmtParams}
 	orch := testpartition.NewOrchestration(t, logger.New(t))
 	require.NoError(t, orch.AddShardConfig(conf))
-	state := &MockState{shardInfo: func(id types.PartitionID, _ types.ShardID) *storage.ShardInfo {
-		if id != conf.PartitionID {
-			return nil
-		}
-		si, err := storage.NewShardInfo(conf, crypto.SHA256)
-		require.NoError(t, err)
-		si.LastCR = &certification.CertificationResponse{
-			UC:        types.UnicityCertificate{UnicitySeal: &types.UnicitySeal{RootChainRoundNumber: 2, Timestamp: 1}, InputRecord: &types.InputRecord{}},
-			Technical: certification.TechnicalRecord{Round: 2},
-		}
-		si.RootHash = prev[:]
-		return si
-	}}
+	parent, err := storage.NewShardInfo(conf, crypto.SHA256)
+	require.NoError(t, err)
+	parent.IR, parent.TR.Round, parent.RootHash = &types.InputRecord{Version: 1, RoundNumber: 1, Hash: prev[:]}, 2, prev[:]
+	parent.Reference = abtypes.ShardReference{Round: 2, Time: 1}
+	state := &MockState{shardInfo: func(types.PartitionID, types.ShardID) *storage.ShardInfo { return parent }}
 	ver, err := NewIRChangeReqVerifier(&Parameters{BlockRate: 500 * time.Millisecond, HashAlgorithm: crypto.SHA256}, state)
 	require.NoError(t, err)
-	return &legacyProofRig{nodes: nodes, infos: infos, conf: conf, orch: orch, ver: ver}
+	return &legacyProofRig{nodes: nodes, infos: infos, conf: conf, orch: orch, ver: ver, parent: parent}
 }
 
 func (r *legacyProofRig) request(t *testing.T, i int, prev [32]byte, proof, hash []byte) *certification.BlockCertificationRequest {
@@ -69,9 +62,9 @@ func TestLegacyChangeWithSeveralRequestsChecksEachProof(t *testing.T) {
 		return &abtypes.IRChangeReq{Partition: partitionID1, CertReason: abtypes.Quorum, Requests: []*certification.BlockCertificationRequest{
 			rig.request(t, 0, valid.prev, valid.envelope, valid.next[:]), rig.request(t, 1, valid.prev, second, valid.next[:])}}
 	}
-	_, err := rig.ver.VerifyIRChangeReq(2, 1, change(valid.envelope))
+	_, err := rig.ver.VerifyIRChangeReq(4, rig.parent, change(valid.envelope))
 	require.NoError(t, err, "control: both carried proofs hold")
-	_, err = rig.ver.VerifyIRChangeReq(2, 1, change([]byte{1, 2, 3}))
+	_, err = rig.ver.VerifyIRChangeReq(4, rig.parent, change([]byte{1, 2, 3}))
 	require.ErrorIs(t, err, ErrProofInvalid, "the first request's valid proof is no reason to skip the second's")
 	require.ErrorIs(t, err, zkverifier.ErrInvalidProofFormat)
 }
@@ -91,7 +84,7 @@ func TestNoQuorumChangeChecksTheProofsOfItsRequests(t *testing.T) {
 	}
 
 	t.Run("legacy branch", func(t *testing.T) {
-		tr := transitions(1) // the legacy rig's previous UC time
+		tr := transitions(1) // the legacy rig's reference time
 		rig := newLegacyProofRig(t, tr[0].prev)
 		change := func(third []byte) *abtypes.IRChangeReq {
 			reqs := []*certification.BlockCertificationRequest{
@@ -101,15 +94,15 @@ func TestNoQuorumChangeChecksTheProofsOfItsRequests(t *testing.T) {
 			}
 			return &abtypes.IRChangeReq{Partition: partitionID1, CertReason: abtypes.QuorumNotPossible, Requests: reqs}
 		}
-		_, err := rig.ver.VerifyIRChangeReq(2, 1, change(tr[2].envelope))
+		_, err := rig.ver.VerifyIRChangeReq(4, rig.parent, change(tr[2].envelope))
 		require.NoError(t, err, "control: three different transitions, each proved")
-		_, err = rig.ver.VerifyIRChangeReq(2, 1, change([]byte{1, 2, 3}))
+		_, err = rig.ver.VerifyIRChangeReq(4, rig.parent, change([]byte{1, 2, 3}))
 		require.ErrorIs(t, err, ErrProofInvalid)
 		require.ErrorIs(t, err, zkverifier.ErrInvalidProofFormat)
 	})
 
 	t.Run("view branch", func(t *testing.T) {
-		tr := transitions(1000) // the view's previous UC time
+		tr := transitions(1000) // the view's reference time
 		ver, err := NewIRChangeReqVerifier(&Parameters{BlockRate: 900 * time.Millisecond}, &MockState{})
 		require.NoError(t, err)
 		v := newViewTargetWith(t, 12, storage.PurposeCertify, rsmtParams, tr[0].prev[:])
@@ -135,8 +128,7 @@ func TestNoQuorumChangeChecksTheProofsOfItsRequests(t *testing.T) {
 func TestProposalExecutionRefusesABadProof(t *testing.T) {
 	valid := newProofTransition(t, 1)
 	rig := newLegacyProofRig(t, valid.prev)
-	si, err := storage.NewShardInfo(rig.conf, crypto.SHA256)
-	require.NoError(t, err)
+	si := rig.parent
 	psID := types.PartitionShardID{PartitionID: si.PartitionID, ShardID: si.ShardID.Key()}
 	genesis := &abtypes.BlockData{Version: 1, Author: "testgenesis", Round: abtypes.GenesisRootRound, Epoch: abtypes.GenesisRootEpoch, Timestamp: types.GenesisTime}
 	qc := &abtypes.QuorumCert{

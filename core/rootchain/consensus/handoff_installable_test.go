@@ -46,7 +46,7 @@ func TestTheLimitsOfTheFreezeAreThoseOfTheInstallation(t *testing.T) {
 		}
 		threshold, err := quorumweight.Threshold(total)
 		require.NoError(t, err)
-		cfg := q3format.Q3ConfigUTB(5, [32]byte{1})
+		cfg := q3format.Q3ConfigUTBFinal(5, [32]byte{1})
 		b := q3format.BodyV3{Network: 5, Epoch: 2, EarliestActivation: 40, Members: ws, RootThreshold: threshold, StateSummary: bytes.Repeat([]byte{2}, 32),
 			ChangeRecordHash: bytes.Repeat([]byte{3}, 32), PredecessorHash: bytes.Repeat([]byte{4}, 32), Config: cfg}
 		_, err = q3active.FreezeRules{Config: cfg}.VerifyBody(b.Encode())

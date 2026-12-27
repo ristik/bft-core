@@ -123,7 +123,7 @@ CHECKPOINT_PROFILE = "D3-checkpoint-consent-v2"
 
 
 def config_preimage(revision, network, root_genesis, codec, selector):  # section 4
-    order = "root-reputation-v1" if (revision, codec) == (3, 3) else "root-reputation-v2"
+    order = "root-reputation-v3"
     return enc(["UNICITY_Q3_PROTOCOL_CONFIG", [revision, network, root_genesis, 2, codec, selector, order, "mirrored-root-v1", "unit-v1"]])
 
 
@@ -148,7 +148,7 @@ def decode_descriptor(raw):  # section 1
         if (not 1 <= len(d[name]) <= 33) if name == "shardId" else len(d[name]) != 32:
             raise Refused("length")
     ok = (1 <= d["networkId"] <= 0xffff and d["previousEntryId"] != ZERO and d["oldEpoch"] >= 1 and d["nextEpoch"] == d["oldEpoch"] + 1
-          and d["orderedRound"] >= 1 and d["activationRound"] >= d["orderedRound"] + 3 and 1 <= d["partitionId"] <= 0xfffffffd
+          and d["orderedRound"] >= 1 and d["activationRound"] >= d["orderedRound"] + 3 and 1 <= d["partitionId"] <= 0xfffffffc
           and d["shardId"][-1] != 0 and d["shardRound"] >= 1 and d["timestamp"] >= 1)
     if not ok:
         raise Refused("value")
@@ -191,8 +191,8 @@ def profile_of(c):  # section 4
     network, want = genesis_entry(trust_base)
     need(entry == want and sha(entry) == entry_pin and decode_entry(entry)["stateHash"] is None, "genesis entry", "profile")
     for revision, codec, selector, profile in (
-        (3, 3, "D3", "intent-summary"), (3, 4, "D3", "intent-summary"),
-        (4, 4, CHECKPOINT_PROFILE, "checkpoint"),
+        (3, 4, "D3", "intent-summary"),
+        (5, 4, CHECKPOINT_PROFILE, "checkpoint"),
     ):
         if config_pin == sha(config_preimage(revision, network, sha(trust_base), codec, selector)):
             return profile
@@ -447,7 +447,7 @@ def check_evidence(c):
     proof = dec(raw["commitProof"])
     need(len(proof) == 7 and proof[0] == 2 and proof[5] is None, "activation proof")
     r, m = proof[1], proof[2]
-    need(len(m.get("FreezeCompanionHash") or b"") == 32, "revision 4 Freeze companion hash")
+    need(len(m.get("FreezeCompanionHash") or b"") == 32, "Freeze companion hash")
     record, control = record_bytes(r), control_bytes(m)
     assert (record, control, enc(proof[3])) == (raw["record"], raw["control"], raw["controlPath"]), "intermediate values"
     need(sha(record) == d["recordId"] and r["Kind"] == "commit", "record")
@@ -512,7 +512,7 @@ def check_body(raw, record, e, d, descriptor, config_id, signing):
     ordered = sorted(members, key=lambda m: m[1].encode())
     need([[m[1], m[2], m[3]] for m in ordered] == [[m[0], m[1], m[2]] for m in e["members"]] and threshold == e["threshold"], "body members")
     need((change or None) == e["changeRecordHash"] and sha(descriptor) == e["stateHash"], "body change record and state commitment")
-    need(isinstance(config, list) and len(config) == 9 and config[0] == 4 and config[1] == network and config[5] == CHECKPOINT_PROFILE, "body tuple")
+    need(isinstance(config, list) and len(config) == 9 and config[0] == 5 and config[1] == network and config[5] == CHECKPOINT_PROFILE, "body tuple")
     need(sha(enc([CONFIG_DOMAIN, config])) == config_id, "body tuple identity")
 
 
@@ -546,9 +546,9 @@ def main():
         revision, codec, selector = int(c["revision"]), int(c["voteCodec"]), c["quorumProfile"]
         raw = config_preimage(revision, int(c["networkId"]), hx(c["rootGenesisId"]), codec, selector)
         assert raw == hx(c["preimage"]) and sha(raw) == hx(c["configId"]), c["name"]
-        older = selector == "D3" and (revision, codec) in ((2, 2), (3, 3), (3, 4))
-        assert c["current"] == (older or (revision, codec) == (4, 4) and selector in ("D3", CHECKPOINT_PROFILE))
-        assert c["amended"] == (older or (revision, codec, selector) == (4, 4, CHECKPOINT_PROFILE))
+        older = selector == "D3" and (revision, codec) in ((2, 2), (3, 4))
+        assert c["current"] == (older or (revision, codec) == (5, 4) and selector in ("D3", CHECKPOINT_PROFILE))
+        assert c["amended"] == (older or (revision, codec, selector) == (5, 4, CHECKPOINT_PROFILE))
     for c in v["deployments"]:
         assert expect(c, lambda: profile_of(c)) == c.get("profile")
     for c in v["sizes"]:

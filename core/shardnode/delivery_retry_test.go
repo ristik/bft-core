@@ -412,6 +412,8 @@ func (n *recordingNet) Send(_ context.Context, msg any, _ ...peer.ID) error {
 
 func (n *recordingNet) ReceivedChannel() <-chan any { return nil }
 
+func (*recordingNet) Delivered(any) {}
+
 func (n *recordingNet) handshakes() int {
 	n.mu.Lock()
 	defer n.mu.Unlock()

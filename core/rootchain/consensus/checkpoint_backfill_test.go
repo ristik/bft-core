@@ -76,6 +76,9 @@ func (s suffixClusterSource) SuffixObservations(_ context.Context, fromEpoch, fr
 type flakySource struct {
 	suffixClusterSource
 	fail atomic.Bool
+	// Once set, the source has evicted every earlier epoch and round.
+	floorEpoch atomic.Uint64
+	floorRound atomic.Uint64
 
 	mu    sync.Mutex
 	asked []suffixRange
@@ -87,6 +90,10 @@ func (s *flakySource) SuffixObservations(ctx context.Context, fromEpoch, fromRou
 	s.mu.Unlock()
 	if s.fail.Load() {
 		return storage.ReplayInputs{}, fmt.Errorf("%w: the source is not answering", storage.ErrObservationHistory)
+	}
+	if epoch := s.floorEpoch.Load(); epoch != 0 &&
+		(fromEpoch < epoch || fromEpoch == epoch && fromRound <= s.floorRound.Load()) {
+		return storage.ReplayInputs{}, fmt.Errorf("%w: the older observations were evicted", storage.ErrObservationHistory)
 	}
 	return s.suffixClusterSource.SuffixObservations(ctx, fromEpoch, fromRound, toEpoch, toRound)
 }
@@ -123,7 +130,8 @@ func drainObservationsRecording(t *testing.T, cm *ConsensusManager) (stop func()
 				return
 			default:
 			}
-			pending, _, err := cm.blockStore().PendingObservations(64)
+			store := cm.blockStore()
+			pending, _, err := store.PendingObservations(64)
 			if err != nil || len(pending) == 0 {
 				time.Sleep(10 * time.Millisecond)
 				continue
@@ -136,6 +144,7 @@ func drainObservationsRecording(t *testing.T, cm *ConsensusManager) (stop func()
 				seen = append(seen, o.ID())
 				mu.Unlock()
 			}
+			cm.RefreshVRDuties(store) // like the registry coordinator after acknowledging observations
 		}
 	}()
 	var once sync.Once
@@ -792,7 +801,9 @@ func TestCheckpointFollowerReportsTheGapWhenNoSourceCanProveIt(t *testing.T) {
 			require.Greater(t, st.Backfill.To, run.h+1, "the gap names the head the jump installed")
 			require.LessOrEqual(t, st.Backfill.To, st.Round)
 			require.Zero(t, st.Backfill.Replayed)
-			require.NotEmpty(t, st.BackfillAttempt, "the report says why the range could not be reconstructed")
+			require.Eventually(t, func() bool {
+				return strings.Contains(run.follower.cm.CheckpointStatus().BackfillAttempt, "configure a source retaining that history")
+			}, 10*time.Second, 20*time.Millisecond, "the failed reconstruction names the operator recovery options")
 			require.Less(t, st.ContiguousRound, st.Round)
 			require.False(t, run.signed.Load())
 		})
@@ -1368,55 +1379,49 @@ func TestCheckpointFollowerKeepsAGapAcrossAnUnverifiedActivationOutstanding(t *t
 // votingFollower is a checkpoint-started root with signer custody and its gate on, observing the EVM shard and reconstructing from its peers,
 // in a cluster that also observes it: a returning validator that votes in the chain it follows.
 type votingFollower struct {
-	rc     *returningCustody
-	source *flakySource
-	acks   func() []storage.ObservationID
+	rc           *returningCustody
+	source       *flakySource
+	acks         func() []storage.ObservationID
+	holdAfterCut func(uint64)
+	// stopObserver ends the stand-in for the registry's observer, for a test that decides itself when duties are derived
+	stopObserver func()
 }
+
+// replayWait bounds a wait for a checkpoint-started root's gate to open, or for what it signs then: its catch-up may pass over rounds, and the
+// sources may have to be asked again for them.
+const replayWait = 2*backfillRetryMax + 60*time.Second
 
 func startVotingFollower(t *testing.T) *votingFollower {
 	t.Helper()
-	var key basetypes.PartitionShardID
 	v := &votingFollower{}
-	v.rc = startReturningCustody(t, custodyHooks{
+	v.rc = startReturningCustody(t, v.replaysJumps(t))
+	require.NoError(t, v.rc.journal.SetGate(true, v.rc.generation))
+	require.Eventually(t, func() bool { return v.rc.fresh.cm.CheckpointVoting().Voting }, replayWait, 20*time.Millisecond)
+	return v
+}
+
+// replaysJumps wires the returning root as the registry coordinator and a list of sources do: the rounds a jump passes over, the one of its first
+// catch-up included, are reconstructed and consumed. Without it the voting gate stays closed from the first jump on.
+func (v *votingFollower) replaysJumps(t *testing.T) custodyHooks {
+	var key basetypes.PartitionShardID
+	return custodyHooks{
 		cluster: func(c *rulesCluster) { key = observeEVMShard(t, c, c.roots...) },
 		fresh: func(c *rulesCluster, fresh *rulesRoot) {
 			fresh.cm.blockStore().SetObservedShard(key)
 			v.source = &flakySource{suffixClusterSource: suffixClusterSource{roots: slices.Clone(c.roots)}}
 			fresh.cm.SetSuffixSources(v.source)
-			var stop func()
-			stop, v.acks = drainObservationsRecording(t, fresh.cm)
-			t.Cleanup(stop)
+			v.stopObserver, v.acks = drainObservationsRecording(t, fresh.cm)
+			t.Cleanup(v.stopObserver)
 		},
-	})
-	require.NoError(t, v.rc.journal.SetGate(true, v.rc.generation))
-	require.Eventually(t, func() bool { return v.rc.fresh.cm.CheckpointVoting().Voting }, 30*time.Second, 20*time.Millisecond)
-	return v
+	}
 }
 
 // jump cuts the root off while the chain commits past it and releases it: it is handed a peer's head, and the gap that install records is
 // returned. It keeps following consensus from there, committing by the certificates it receives.
 func (v *votingFollower) jump(t *testing.T) *storage.CheckpointReplayGap {
 	t.Helper()
-	const missedRounds = 10
 	fresh, reference := v.rc.fresh, v.rc.c.roots[0]
-	v.rc.cut.Store(true)
-	defer v.rc.cut.Store(false)
-
-	// The network filter drops new sends, but the follower can still process
-	// messages queued before the cut. Require new progress during the cut as
-	// well as a lead over the follower's current committed head.
-	cutRound := reference.cm.CurrentRound()
-	require.Eventually(t, func() bool {
-		head := reference.cm.blockStore().CommittedRound()
-		behind := fresh.cm.blockStore().CommittedRound()
-		return head >= max(cutRound, behind)+missedRounds
-	}, 2*missedRounds*reference.cm.params.LocalTimeout, 10*time.Millisecond,
-		"three incumbents commit at least %d rounds beyond the cut at round %d and the isolated root", missedRounds, cutRound)
-
-	// Any install from an already queued response belongs to the pre-release state.
-	jumps := fresh.cm.CheckpointStatus().RecoveryJumps
-	_, at := fresh.cm.blockStore().CommittedPosition()
-	v.rc.cut.Store(false)
+	jumps, at := v.cutAndRelease(t)
 	if !assert.Eventually(t, func() bool { return fresh.cm.CheckpointStatus().RecoveryJumps > jumps }, 60*time.Second, 20*time.Millisecond,
 		"the released root is handed a peer's head") {
 		epoch, round := fresh.cm.blockStore().CommittedPosition()
@@ -1428,6 +1433,45 @@ func (v *votingFollower) jump(t *testing.T) *storage.CheckpointReplayGap {
 	gap := fresh.cm.blockStore().CheckpointReplayGap()
 	require.NotNil(t, gap)
 	return gap
+}
+
+// cutAndRelease returns the pre-release jump count and committed round.
+// A test that interrupts installation can wait for its own hook instead.
+func (v *votingFollower) cutAndRelease(t *testing.T) (uint64, uint64) {
+	t.Helper()
+	const missedRounds = 10
+	fresh, reference := v.rc.fresh, v.rc.c.roots[0]
+	v.rc.cut.Store(true)
+	defer v.rc.cut.Store(false)
+
+	// A lagging follower can already be hundreds of rounds behind at the cut.
+	// Let it take the queued deliveries before reopening the link, so a reply
+	// to its next poll does not sit behind the old proposals.
+	inbox := fresh.cm.net.(*skewedConn).box
+	cutRound := reference.cm.CurrentRound()
+	if v.holdAfterCut != nil {
+		v.holdAfterCut(cutRound + missedRounds)
+	}
+	require.Eventually(t, func() bool {
+		inbox.mu.Lock()
+		// The loop takes the origin on receipt, including for the message
+		// already removed from the FIFO but still waiting on the channel.
+		drained := len(inbox.origins) == 0
+		inbox.mu.Unlock()
+		if !drained {
+			return false
+		}
+		head := reference.cm.blockStore().CommittedRound()
+		behind := fresh.cm.blockStore().CommittedRound()
+		return head >= max(cutRound, behind)+missedRounds
+	}, replayWait, 10*time.Millisecond,
+		"the follower drains its inbox and three incumbents commit at least %d rounds beyond the cut at round %d and the isolated root", missedRounds, cutRound)
+
+	// Any install from an already queued response belongs to the pre-release state.
+	jumps := fresh.cm.CheckpointStatus().RecoveryJumps
+	_, at := fresh.cm.blockStore().CommittedPosition()
+	v.rc.cut.Store(false)
+	return jumps, at
 }
 
 // atTheHead reports whether the root's VR duty is reconstructed and its observer has consumed its committed head.
@@ -1476,7 +1520,7 @@ func TestACheckpointVoterReconstructsAJumpWhileItKeepsVoting(t *testing.T) {
 	signed, _ := v.rc.log.snapshot()
 	require.Eventually(t, func() bool { return v.atTheHead(t) }, 2*backfillRetryMax+60*time.Second, 50*time.Millisecond,
 		"the voting root's duty is reconstructed and its observer reaches the head without another install")
-	require.Eventually(t, func() bool { n, _ := v.rc.log.snapshot(); return n > signed }, 30*time.Second, 20*time.Millisecond,
+	require.Eventually(t, func() bool { n, _ := v.rc.log.snapshot(); return n > signed }, replayWait, 20*time.Millisecond,
 		"the root keeps voting after the jump")
 	st := v.rc.fresh.cm.CheckpointStatus()
 	require.NotNil(t, st.Backfill)
@@ -1489,29 +1533,62 @@ func TestACheckpointVoterReconstructsAJumpWhileItKeepsVoting(t *testing.T) {
 	require.Empty(t, conflicts)
 }
 
-// The live run's sequence (#1589 run 5, a returning signer): the first jump is reconstructed, so the observer is no longer held back and
-// consumes what the root then commits by consensus - across the switch, S_2 and epoch 2's tail included, into epoch 3. A second jump in epoch 3
-// reopens the range above what the record covers. Epoch 2's part up to S_2 is all at or below the cursor, and the run that crosses from S_2
-// continues from a position the observer consumed on its way into epoch 3: it is accounted for, the range is reconstructed and consumed, and
-// the VR duty is reconstructed again. The observer's history is the committed chain from the first gap's start to its cursor, every round
-// linked to its parent across the switch: what it consumed while it was not held back is what the root committed, with no position skipped.
+// Let the requested round commit, then keep the next votes in flight while
+// the checkpoint voter catches up. A timeout can skip a round, so use the
+// committed head rather than the number of the next vote.
+func (c *rulesCluster) holdAfterCommit(round uint64) func() {
+	release := c.net.holdVotes(c.t, func(_ peer.ID, _ *abdrc.VoteMsg) bool {
+		return c.roots[0].cm.blockStore().CommittedRound() >= round
+	})
+	c.t.Cleanup(release)
+	return release
+}
+
+// The live run's sequence: the first jump is reconstructed, the observer consumes
+// live across the switch, and a second jump in epoch 3 has to be reconstructed
+// even if the sources have evicted every observation through the live cursor.
+// The cursor is backed by the held-back queue, not merely the root's head.
 func TestACheckpointVoterReconstructsASecondJumpAfterItsObserverCrossedTheSwitch(t *testing.T) {
 	v := startVotingFollower(t)
 	c, fresh := v.rc.c, v.rc.fresh
+	var release func()
+	v.holdAfterCut = func(round uint64) { release = c.holdAfterCommit(round) }
 	gap := v.jump(t)
 	require.EqualValues(t, 2, gap.BelowEpoch)
 	require.Eventually(t, func() bool { return v.atTheHead(t) }, 2*backfillRetryMax+60*time.Second, 50*time.Millisecond,
 		"the first jump is reconstructed and the observer reaches the head")
+	release()
 
-	// No source answers while the root commits across the switch: nothing is staged, and the observer, no longer held back, consumes the
-	// rounds the root commits by consensus into epoch 3.
-	v.source.fail.Store(true)
 	signers := map[string]abcrypto.Signer{}
 	for _, r := range c.roots {
 		signers[r.node.PeerConf.ID.String()] = r.node.Signer
 	}
+	// Give the shard request room to commit without letting the incumbents
+	// run ahead while the returning voter processes the same block.
+	release = c.holdAfterCommit(c.roots[0].cm.CurrentRound() + 6)
 	c.certifyShard()
-	require.NoError(t, c.handoff(func() abdrc.HandoffApprovalMsg { return c.planNext(signers) }))
+	require.NoError(t, c.handoff(func() abdrc.HandoffApprovalMsg {
+		// The plan's activation floor comes from the first root's head.
+		// Keep it still until every voter can propose from that head.
+		if release == nil {
+			release = c.holdAfterCommit(0)
+		}
+		defer func() {
+			release()
+			release = nil
+		}()
+		head := c.roots[0].cm.blockStore().CommittedRound()
+		c.all(60*time.Second, "all voters reach the planning head", func(r *rulesRoot) bool {
+			return r.cm.blockStore().CommittedRound() >= head
+		})
+		// Certification can itself cause a jump. Finish its replay before
+		// taking the sources offline for the live crossing into epoch 3.
+		require.Eventually(t, func() bool {
+			return v.atTheHead(t) && fresh.cm.CheckpointVoting().Voting
+		}, replayWait, 20*time.Millisecond, "the observer is current and the voter is ready for the handoff")
+		v.source.fail.Store(true)
+		return c.planNext(signers)
+	}))
 	c.all(60*time.Second, "every root, the custody root included, installs epoch 3", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 3 })
 	store := fresh.cm.blockStore()
 	require.Eventually(t, func() bool {
@@ -1521,11 +1598,6 @@ func TestACheckpointVoterReconstructsASecondJumpAfterItsObserverCrossedTheSwitch
 	crossing, err := fresh.cm.suffixCrossings(suffixRange{fromEpoch: 2, from: 1, toEpoch: 3, to: 1})
 	require.NoError(t, err)
 	require.Len(t, crossing, 1)
-	replay, err := store.SuffixReplay()
-	require.NoError(t, err)
-	require.EqualValues(t, 2, replay.ToEpoch, "nothing of epoch 3 was staged: the observer crossed on the rounds the root committed")
-	require.Less(t, replay.To, crossing[0].sealed, "and the record ends below S_2, as the live run's did")
-
 	// Before the second jump, from the acknowledgements themselves (staging can write positions at or below the cursor straight into the
 	// retained history, so the history read after the replay cannot show what the observer acknowledged): the observer acknowledged S_2
 	// before anything of epoch 3, and what it acknowledged from the first gap's start through a fixed cursor is exactly the history there,
@@ -1533,6 +1605,10 @@ func TestACheckpointVoterReconstructsASecondJumpAfterItsObserverCrossedTheSwitch
 	fixed, err := store.ObservationCursor()
 	require.NoError(t, err)
 	require.EqualValues(t, 3, fixed.ID.Epoch)
+	replay, err := store.SuffixReplay()
+	require.NoError(t, err)
+	require.EqualValues(t, 3, replay.ToEpoch, "the live consumed coverage crosses the switch")
+	require.GreaterOrEqual(t, replay.To, fixed.ID.Round)
 	var acked []storage.ObservationID
 	require.Eventually(t, func() bool {
 		acked = v.acks()
@@ -1566,19 +1642,28 @@ func TestACheckpointVoterReconstructsASecondJumpAfterItsObserverCrossedTheSwitch
 	require.Equal(t, beforeIDs, inGap, "what the observer acknowledged from the first gap's start through the cursor is the retained history")
 	requireLinkedAcrossTheSwitch(t, before, gap, crossing[0])
 
-	// the second jump, in epoch 3; the sources answer again
+	// The sources have evicted the already consumed history. Every request
+	// for it is refused, including any from the old epoch.
+	v.source.floorRound.Store(fixed.ID.Round)
+	v.source.floorEpoch.Store(fixed.ID.Epoch)
+	priorAsks := len(v.source.asks())
 	second := v.jump(t)
-	require.Equal(t, gap.Below, second.Below, "the range reopens from the first gap's start")
+	require.Equal(t, gap.Below, second.Below, "the physical execution gap remains recorded")
 	require.EqualValues(t, 3, second.RoundEpoch)
 	v.source.fail.Store(false)
 	require.Eventually(t, func() bool { return v.atTheHead(t) }, 2*backfillRetryMax+90*time.Second, 50*time.Millisecond,
-		"the second jump is reconstructed across the switch: %+v %q", fresh.cm.CheckpointStatus().Backfill, fresh.cm.CheckpointStatus().BackfillAttempt)
+		"the second jump is reconstructed without the evicted history: %+v %q", fresh.cm.CheckpointStatus().Backfill, fresh.cm.CheckpointStatus().BackfillAttempt)
+	requests := v.source.asks()[priorAsks:]
+	require.NotEmpty(t, requests)
+	for _, asked := range requests {
+		require.EqualValues(t, 3, asked.fromEpoch)
+		require.Greater(t, asked.from, fixed.ID.Round, "no request for the consumed live bridge")
+	}
 
 	replay, err = store.SuffixReplay()
 	require.NoError(t, err)
 	require.EqualValues(t, 3, replay.ToEpoch, "the record crosses into epoch 3")
-	require.Equal(t, []storage.UnverifiedReplay{{FromEpoch: 2, FromRound: crossing[0].sealed + 1, ToEpoch: 2, ToRound: crossing[0].anchor}},
-		replay.Tails)
+	require.Empty(t, replay.Tails, "the live epoch crossing needed no replayed tail")
 	// What the observer consumed, the window it was not held back in included, is the committed chain: from the first gap's start to its
 	// cursor every round is linked to its certified parent, except at the switch, where epoch 2's history reaches S_2 (and may go on into
 	// the tail) and epoch 3's starts at the child of its anchor. No position is skipped, so the cursor that passed S_2 did see it.
@@ -1946,4 +2031,67 @@ func TestAStoreWhoseCheckpointImportDidNotFinishNeverRuns(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, unfinished)
 	require.EqualValues(t, 2, through)
+}
+
+// A root of the committee a follower knows. gone is one that cannot be reached any more.
+type committeeSource struct {
+	suffixClusterSource
+	gone bool
+}
+
+func (s committeeSource) Connected() bool { return !s.gone }
+
+// notARoot is a bootstrap peer that is connected and is no root.
+type notARoot struct{ suffixAddress }
+
+func (notARoot) IsRoot() bool { return false }
+
+func (notARoot) Connected() bool { return true }
+
+func (s committeeSource) SuffixObservations(ctx context.Context, fromEpoch, fromRound, toEpoch, toRound uint64) (storage.ReplayInputs, error) {
+	if s.gone {
+		return storage.ReplayInputs{}, fmt.Errorf("%w: connection refused", ErrSuffixSourceUnreachable)
+	}
+	return s.suffixClusterSource.SuffixObservations(ctx, fromEpoch, fromRound, toEpoch, toRound)
+}
+
+type suffixAddress struct{}
+
+func (suffixAddress) Name() string { return "the operator's address" }
+
+func (suffixAddress) SuffixObservations(context.Context, uint64, uint64, uint64, uint64) (storage.ReplayInputs, error) {
+	return storage.ReplayInputs{}, ErrSuffixSourceUnreachable
+}
+
+func TestFailureListIsShort(t *testing.T) {
+	require.Equal(t, "[a b]", failureList{"a", "b"}.String())
+	require.Equal(t, "[a b c d] and 2 more", failureList{"a", "b", "c", "d", "e", "f"}.String())
+}
+
+// All roots a follower knew at its start are gone. It says so, and asks the roots of the committee it knows by then (#1815).
+func TestCheckpointFollowerAsksTheRootsOfTheMoment(t *testing.T) {
+	c := newGenesisRulesClusterOf(t, q3format.Q3ConfigCheckpointConsent)
+	observed := observeEVMShard(t, c, c.roots...)
+	run := openBackfillFollower(t, c, observed)
+	var roots atomic.Pointer[[]SuffixSource]
+	roots.Store(&[]SuffixSource{committeeSource{gone: true}, committeeSource{gone: true}, notARoot{}})
+	run.follower.cm.SetSuffixPeers(func() []SuffixSource { return *roots.Load() })
+	run.follower.cm.SetSuffixSources(suffixAddress{}) // an address of the operator's list, no longer in use either
+
+	run.letTheChainRunPast(t, 8)
+	require.Eventually(t, func() bool {
+		return strings.Contains(run.follower.cm.CheckpointStatus().BackfillAttempt, "no source of the missed rounds is reachable: [the operator's address:")
+	}, 60*time.Second, 20*time.Millisecond, "the operator's address is asked first")
+	require.Equal(t, &SuffixSourcesStatus{Roots: 2, Configured: 1}, run.follower.cm.CheckpointStatus().BackfillSources)
+	run.follower.cm.SetSuffixSources()
+	require.NotEmpty(t, run.follower.cm.CheckpointStatus().BackfillSources.Problem)
+
+	roots.Store(&[]SuffixSource{committeeSource{gone: true}, committeeSource{suffixClusterSource: suffixClusterSource{roots: c.roots[1:]}}})
+	run.holdTheHead(t)
+	require.Eventually(t, func() bool {
+		st := run.follower.cm.CheckpointStatus()
+		return st.Backfill != nil && st.Backfill.Complete()
+	}, 60*time.Second, 20*time.Millisecond, "the follower reconstructs the rounds the jump passed over")
+	require.Equal(t, &SuffixSourcesStatus{Roots: 2, Connected: 1}, run.follower.cm.CheckpointStatus().BackfillSources)
+	require.Nil(t, c.roots[0].cm.CheckpointStatus().BackfillSources, "a root that did not start from a checkpoint needs none")
 }

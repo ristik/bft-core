@@ -17,6 +17,7 @@ import (
 	"github.com/unicitynetwork/bft-go-base/util"
 	"go.etcd.io/bbolt"
 
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/boltdb"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
@@ -39,6 +40,8 @@ type custodyOpts struct {
 	named  bool // the generation's genesis names the node key
 	legacy bool // an incumbent store that never adopted the proposal fence
 	fresh  bool // an incumbent store that never voted
+	// noRegistry is a follower store of a chain without a validator registry
+	noRegistry bool
 }
 
 // custodyGen is one test generation: a genesis trust base whose UTB genesis entry is the generation, written as a file every home uses.
@@ -108,6 +111,15 @@ func newCustodyHomeIn(t *testing.T, home string, keys *KeyConf, g custodyGen, o 
 		entryID, err := parseCustodyHash("utb-genesis-id", g.id)
 		require.NoError(t, err)
 		require.NoError(t, db.MarkCheckpointFollower(entryID))
+		// the committed state of a chain with a validator registry, which custody needs
+		var pins storage.GenesisPins
+		if !o.noRegistry {
+			pins.Registry, err = rootregistry.GenesisRootState(1, 2).Encode()
+			require.NoError(t, err)
+		}
+		block, err := storage.NewGenesisBlock(5, crypto.SHA256, pins, storage.ProfileHandoff)
+		require.NoError(t, err)
+		require.NoError(t, db.WriteBlock(block, true))
 	case homeIncumbent:
 		if !o.fresh {
 			require.NoError(t, db.SetHighestQcRound(1, 5))
@@ -504,8 +516,8 @@ func TestSignerCustodyGate(t *testing.T) {
 	require.Equal(t, false, custodyReportOf(t, out)["gate"])
 }
 
-// The development driver refuses a home whose key is in custody: it would sign readiness outside the gate (review P1).
-func TestVRDriveRefusesCustodyHomes(t *testing.T) {
+// The VR member key loader refuses a home whose key is in custody.
+func TestVRMemberKeyLoaderRefusesCustodyHomes(t *testing.T) {
 	keys := testKeys(t)
 	g := newCustodyGen(t, keys)
 	home := newCustodyHome(t, keys, g, custodyOpts{kind: homeFollower})
@@ -514,8 +526,8 @@ func TestVRDriveRefusesCustodyHomes(t *testing.T) {
 	require.ErrorContains(t, err, "signer custody")
 }
 
-// Review round 2, P3-4: nor does it sign for a checkpoint-started home without custody, whatever its keys.json holds.
-func TestVRDriveRefusesCheckpointHomes(t *testing.T) {
+// The loader also refuses a checkpoint-started home without custody.
+func TestVRMemberKeyLoaderRefusesCheckpointHomes(t *testing.T) {
 	keys := testKeys(t)
 	g := newCustodyGen(t, keys)
 	home := newCustodyHome(t, keys, g, custodyOpts{kind: homeFollower})
@@ -799,12 +811,13 @@ func TestACustodyRootStartsOnlyOnItsOwnStore(t *testing.T) {
 	// the store's conflict record is unusable: a start that gets past the binding reads it and holds, here until its (canceled) context ends
 	own := filepath.Join(home, rootDBFileName)
 	require.NoError(t, os.WriteFile(storage.SigningFaultsPath(own), []byte("unusable"), 0o600))
+	sources := []string{"http://127.0.0.1:1"} // asked only after a jump
 	start := func(rootDB string, batched bool) error {
 		t.Helper()
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 		return rootNodeRun(ctx, &rootNodeRunFlags{baseFlags: &baseFlags{HomeDir: home, observe: testobserve.Default(t)}, RootDBFile: rootDB,
-			HandoffProfile: true, Q3Lane: true, InProcessSwitch: true, UTBGenesisFile: g.file, UTBGenesisID: g.id, SignerCustody: true,
+			HandoffProfile: true, Q3Lane: true, InProcessSwitch: true, UTBGenesisFile: g.file, UTBGenesisID: g.id, SignerCustody: true, CheckpointSuffixSources: sources,
 			NoSigningSync: batched})
 	}
 	for _, batched := range []bool{false, true} {
@@ -821,6 +834,11 @@ func TestACustodyRootStartsOnlyOnItsOwnStore(t *testing.T) {
 	for _, batched := range []bool{false, true} {
 		require.ErrorIs(t, start(twinDB, batched), ErrCustodyStoreBinding, "another home's store of the same checkpoint")
 	}
+
+	configured := sources
+	sources = nil
+	require.ErrorIs(t, start("", false), context.Canceled, "a voting root needs no list of sources")
+	sources = configured
 
 	binding := filepath.Join(home, custodyStoreFile)
 	kept, err := os.ReadFile(binding)
@@ -839,4 +857,51 @@ func TestACustodyRootStartsOnlyOnItsOwnStore(t *testing.T) {
 	require.ErrorContains(t, start("", false), "did not finish", "an unfinished admission")
 	require.NoError(t, os.WriteFile(binding, kept, 0o600))
 	require.ErrorIs(t, start("", false), context.Canceled)
+}
+
+// A home on a chain without a validator registry follows and never votes: custody is refused before the home takes a key, and a root that was
+// given custody anyway does not start.
+func TestSignerCustodyNeedsAValidatorRegistry(t *testing.T) {
+	keys := testKeys(t)
+	g := newCustodyGen(t, keys)
+	old := newCustodyHome(t, keys, g, custodyOpts{kind: homeIncumbent})
+	home := newCustodyHome(t, keys, g, custodyOpts{kind: homeFollower, noRegistry: true})
+	pkg := filepath.Join(t.TempDir(), "pkg")
+	_, err := export(t, g, old, custodyDest(t, home), pkg)
+	require.NoError(t, err)
+	statement := filepath.Join(t.TempDir(), "statement.txt")
+	require.NoError(t, os.WriteFile(statement, []byte("enrollment"), 0o600))
+	for _, args := range [][]string{
+		{"import", "--utb-genesis-id", g.id, "--package", pkg},
+		{"init-first-use", "--utb-genesis-id", g.id, "--utb-genesis", g.file, "--statement", statement},
+	} {
+		_, err = custody(t, home, args...)
+		require.ErrorIs(t, err, ErrCustodyNeedsRegistry, args[0])
+		require.NoFileExists(t, filepath.Join(home, custodyStoreFile), "the refused %s admits nothing", args[0])
+		fence, err := signerjournal.ReadFence(home)
+		require.NoError(t, err)
+		require.Equal(t, signerjournal.FenceEmpty.String(), fence.State, "the refused %s takes no key", args[0])
+	}
+
+	// a home bound by an older binary
+	own := filepath.Join(home, rootDBFileName)
+	db, err := storage.OpenRootBoltStorage(own)
+	require.NoError(t, err)
+	bound, release, err := beginCustodyAdmission(home, db)
+	require.NoError(t, err)
+	require.NoError(t, bound())
+	release()
+	require.NoError(t, db.Close())
+	_, closeHistory, err := (&signerCustodyFlags{base: &baseFlags{HomeDir: home}, UTBGenesisFile: g.file, UTBGenesisID: g.id}).history()
+	require.NoError(t, err)
+	closeHistory()
+	start := func(custody bool) error {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		return rootNodeRun(ctx, &rootNodeRunFlags{baseFlags: &baseFlags{HomeDir: home, observe: testobserve.Default(t)}, HandoffProfile: true,
+			Q3Lane: true, InProcessSwitch: true, UTBGenesisFile: g.file, UTBGenesisID: g.id, SignerCustody: custody,
+			CheckpointSuffixSources: []string{"http://127.0.0.1:1"}})
+	}
+	require.ErrorIs(t, start(true), ErrCustodyNeedsRegistry)
+	require.NotErrorIs(t, start(false), ErrCustodyNeedsRegistry, "a root that only follows is not refused for it")
 }

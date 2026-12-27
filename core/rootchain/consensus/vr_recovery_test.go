@@ -9,6 +9,7 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
+	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
@@ -227,6 +228,7 @@ func (w *recoveryWorld) idleVRParent(t *testing.T, parentHash []byte) (*rctypes.
 	w.block.ShardState.Control = &handoffstate.ControlState{Network: 5, Epoch: 2, Phase: "idle", VR: vrBytes(t, 2, 0), PredecessorBodyID: w.block.ShardState.Control.PredecessorBodyID}
 	si := w.block.ShardState.States[w.key]
 	si.IR.BlockHash = bytes.Clone(parentHash)
+	si.Reference.Inherited, si.Reference.Own = false, false // P is committed below, so no change of the shard is open
 	// the committed root block is the one CommittedFrozenParent reads
 	root, err := x.blockStore().Block(6)
 	require.NoError(t, err)
@@ -359,9 +361,19 @@ func TestVRRecoveryLeaderOrdersPrepareFreezeAndH(t *testing.T) {
 	control.Phase, control.OrderedRound, control.RecordBytes, control.FrozenParent = "prepared", prepare.OrderedRound, records[0], bytes.Clone(parentHash)
 	control.PreviousDigest = bytes.Repeat([]byte{9}, 32)
 	prepared := w.committedAt(t, &control, parentHash)
-	require.NoError(t, x.endorseHandoffAtState(ctx, plan, prepared))
+	var receipt RecoveryEndorsement
+	require.NoError(t, x.endorseHandoffAtStateWithReceipt(ctx, plan, prepared, &receipt))
 	stored := x.handoffPlans[body.id]
 	require.NotNil(t, stored)
+	incumbent, err := q3format.DecodeBody(receipt.IncumbentBody)
+	require.NoError(t, err)
+	incumbentID := incumbent.Identity()
+	require.Equal(t, stored.record.PredecessorBodyID, incumbentID[:])
+	require.Equal(t, x.trustBase.Load().QuorumThreshold, incumbent.RootThreshold)
+	require.Equal(t, stored.plan.Signer, receipt.Signer)
+	require.Equal(t, stored.plan.FrozenParent, receipt.FrozenParent)
+	require.Equal(t, []byte(stored.plan.Signature), receipt.Signature)
+	require.Equal(t, []byte(stored.plan.AbortSignature), receipt.AbortSignature)
 	domain, err := storage.EndorsementBytes(stored.record)
 	require.NoError(t, err)
 	abortDomain, err := storage.AbortEndorsementBytes(stored.record)
@@ -403,15 +415,14 @@ func TestVRRecoveryLeaderOrdersPrepareFreezeAndH(t *testing.T) {
 	candidateDigest := sha256.Sum256(plan.CandidatePreimage)
 	endorsed.CandidateDigest = candidateDigest[:] // as the executor records it for the Freeze v3 (#1381)
 	parent.ShardState.Control = &endorsed
-	// a clean miss (an ordinary primary, or nothing retained) is the VR path, which has no plan here and orders nothing, whatever plan is cached
+	// a clean miss orders nothing: only a recovery is endorsed on such a chain, and its evidence is asked for again next round
 	calls := 0
 	x.vr.retained = func([]byte) ([]byte, error) { calls++; return nil, nil }
 	records, err = x.handoffRecordsForRound(freeze.OrderedRound+2, qc)
 	require.NoError(t, err)
 	require.Empty(t, records)
 	require.Equal(t, 1, calls, "one lookup")
-	require.True(t, vrPathUsed, "missing retention falls back to the ordinary registry planner")
-	vrPathUsed = false
+	require.False(t, vrPathUsed, "the registry planner has no step after a Freeze")
 	// a failed read is reported, with no records, even with the quorum-ready plan cached
 	x.vr.retained = func([]byte) ([]byte, error) { return nil, errors.New("storage error") }
 	records, err = x.handoffRecordsForRound(freeze.OrderedRound+2, qc)

@@ -13,6 +13,7 @@ import (
 	"os"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -29,7 +30,6 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/zkverifier"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
 	"github.com/unicitynetwork/bft-core/core/weightcap"
-	"github.com/unicitynetwork/bft-core/evm/registry/artifact"
 	"github.com/unicitynetwork/bft-core/evm/registry/projection"
 
 	"github.com/unicitynetwork/bft-core/evm/bridge/receipts"
@@ -100,6 +100,7 @@ type vrInputIdentity struct {
 	EVMKey     string `json:"evmKey"`
 	Payee      string `json:"payee"`
 	RawWeight  uint64 `json:"rawWeight"`
+	Principal  string `json:"principal,omitempty"`
 }
 
 // vrGenesisInput is the contracts genesis input (script/VRGenesis.s.sol reads exactly these fields).
@@ -115,6 +116,7 @@ type vrGenesisInput struct {
 	MaxGas             uint64            `json:"maxGas"`
 	SystemGas          uint64            `json:"systemGas"`
 	Continuity         vrInputContinuity `json:"continuity"`
+	QualityProfile     uint8             `json:"qualityProfile,omitempty"`
 	IdentityCount      int               `json:"identityCount"`
 	Identities         []vrInputIdentity `json:"identities"`
 	// Pos is present on a PoS-prototype generation (VT-04, design 3.8): script/VRPosGenesis.s.sol builds the P85 stack from it.
@@ -126,17 +128,21 @@ type vrGenesisInput struct {
 // Evidence module verifies votes under, the genesis assignment id of the FULL shard configuration (the id the roots close), the reward
 // pool's funding and rate, the election cadence, and the retirement report profile. Decimal strings for the amounts (forge parses them exactly).
 type vrInputPos struct {
-	BondUnit       string `json:"bondUnit"`
-	Treasury       string `json:"treasury"`
-	RootNetwork    uint64 `json:"rootNetwork"`
-	RootGenesis    string `json:"rootGenesis"`
-	AssignmentID   string `json:"assignmentId"`
-	RewardFunding  string `json:"rewardFunding"`
-	RewardRate     string `json:"rewardRate"`
-	GenesisUCTime  uint64 `json:"genesisUcTime"`
-	CadenceRounds  uint64 `json:"cadenceRounds"`
-	CadenceSeconds uint64 `json:"cadenceSeconds"`
-	ReportProfile  string `json:"reportProfile,omitempty"`
+	BondUnit         string `json:"bondUnit"`
+	MinBond          string `json:"minBond"`
+	MinTopUp         string `json:"minTopUp"`
+	Treasury         string `json:"treasury"`
+	RootNetwork      uint64 `json:"rootNetwork"`
+	RootGenesis      string `json:"rootGenesis"`
+	AssignmentID     string `json:"assignmentId"`
+	RewardFunding    string `json:"rewardFunding"`
+	RewardRate       string `json:"rewardRate"`
+	GenesisUCTime    uint64 `json:"genesisUcTime"`
+	CadenceRounds    uint64 `json:"cadenceRounds"`
+	CadenceSeconds   uint64 `json:"cadenceSeconds"`
+	EmergencyRounds  uint64 `json:"emergencyRounds,omitempty"`
+	EmergencySeconds uint64 `json:"emergencySeconds,omitempty"`
+	ReportProfile    string `json:"reportProfile,omitempty"`
 }
 
 // vrOwner is one identity's owner and payee (the --owners file, in id order).
@@ -270,16 +276,25 @@ func devAddress(domain, nodeID string) string {
 // vrPlanInput is everything `plan` derives from: the root trust base, the coupled base EVM shard configuration, the root-to-EVM bindings,
 // the profile and the governance and fee choices.
 type vrPlanInput struct {
-	tb              *types.RootTrustBaseV1
-	conf            *types.PartitionDescriptionRecord
-	bindings        []epochtrust.Binding
-	owners          []vrOwner
-	profile         b1state.Profile
-	network         [32]byte
-	governorSigners []string
-	limits          vrInputLimits
-	fees            vrInputFees
-	pos             *vrInputPos
+	tb               *types.RootTrustBaseV1
+	conf             *types.PartitionDescriptionRecord
+	bindings         []epochtrust.Binding
+	owners           []vrOwner
+	profile          b1state.Profile
+	network          [32]byte
+	governorSigners  []string
+	limits           vrInputLimits
+	fees             vrInputFees
+	pos              *vrInputPos
+	principals       []string
+	authorQualityPin bool
+}
+
+func (l vrInputLimits) checkVotingCeiling(profile uint8) error {
+	if profile != 0 && l.VMax <= vrPosLegacyPool {
+		return fmt.Errorf("%w: governed genesis needs vMax above %d, got %d: the registry would set a voting stake ceiling the roots reject", ErrVRGenesis, vrPosLegacyPool, l.VMax)
+	}
+	return nil
 }
 
 // vrPlan builds the contracts input and the roots' genesis identity records. Ids are assigned 1..n in ascending root node id (the order
@@ -336,6 +351,13 @@ func vrPlan(in vrPlanInput) (vrGenesisInput, []assignment.Identity, error) {
 			return out, nil, fmt.Errorf("%w: a PoS generation's nMax is at most %d (the contracts' measured limit), got %d", ErrVRGenesis, vrPosMaxCommittee, l.NMax)
 		}
 	}
+	profile, err := assignment.QualityProfile(in.conf)
+	if err != nil {
+		return out, nil, err
+	}
+	if err := l.checkVotingCeiling(profile); err != nil {
+		return out, nil, err
+	}
 	if in.fees.BaseFeeFloor == 0 || in.fees.BaseFeeFloor > vrMaxBaseFee || in.fees.ChangeDenominator == 0 {
 		return out, nil, fmt.Errorf("%w: the base-fee floor must be in 1..2^62 and the change denominator positive", ErrVRGenesis)
 	}
@@ -350,7 +372,7 @@ func vrPlan(in vrPlanInput) (vrGenesisInput, []assignment.Identity, error) {
 		return out, nil, fmt.Errorf("%w: a zero fee collector burns the fees", ErrVRGenesis)
 	}
 	in.fees.FeeCollector = strings.ToLower(collector.Hex())
-	policy, err := storage.ContinuityPolicy(in.conf)
+	policy, err := storage.RegistryContinuityParams(in.conf)
 	if err != nil {
 		return out, nil, errors.Join(ErrVRGenesis, err)
 	}
@@ -375,7 +397,24 @@ func vrPlan(in vrPlanInput) (vrGenesisInput, []assignment.Identity, error) {
 		}
 		raw[i] = r.Weight
 	}
-	q, _, err := assignment.Quantize(raw, weightcap.B)
+	var q []uint64
+	var principals []*big.Int
+	if profile != 0 {
+		if in.pos == nil || in.conf.PartitionParams[assignment.QualityGenesisBondUnitParam] != in.pos.BondUnit || len(in.principals) != len(bindings) {
+			return out, nil, fmt.Errorf("%w: governed genesis needs the pinned bond unit and one principal per root in ascending node ID order", ErrVRGenesis)
+		}
+		principals, err = parseGenesisPrincipals(in.principals)
+		if err != nil {
+			return out, nil, err
+		}
+		unit, _ := new(big.Int).SetString(in.pos.BondUnit, 10)
+		raw, q, err = assignment.QualityGenesisVotes(principals, unit)
+	} else {
+		if len(in.principals) != 0 || in.authorQualityPin {
+			return out, nil, fmt.Errorf("%w: principal input requires governed genesis", ErrVRGenesis)
+		}
+		q, _, err = assignment.Quantize(raw, weightcap.B)
+	}
 	if err != nil {
 		return out, nil, errors.Join(ErrVRGenesis, err)
 	}
@@ -384,9 +423,19 @@ func vrPlan(in vrPlanInput) (vrGenesisInput, []assignment.Identity, error) {
 	ids := make([]assignment.Identity, 0, len(bindings))
 	out = vrGenesisInput{Format: vrInputFormat, ChainID: chainID, Network: lowerHex(in.network[:]), GovernorSigners: in.governorSigners, Limits: l,
 		KnownRootEpoch: in.tb.Epoch, Fees: in.fees, MaxGas: in.profile.MaxGas, SystemGas: in.profile.SystemGas,
-		Continuity: vrInputContinuity{MaxM: policy.MaxM, DistNum: policy.MaxDistNum, DistDen: policy.MaxDistDen}, IdentityCount: len(bindings)}
+		Continuity: vrInputContinuity{MaxM: policy.MaxM, DistNum: policy.MaxDistNum, DistDen: policy.MaxDistDen}, IdentityCount: len(bindings), QualityProfile: profile}
 	if in.pos != nil {
 		pos := *in.pos
+		if profile != 0 {
+			if pos.EmergencyRounds == 0 && pos.EmergencySeconds == 0 {
+				pos.EmergencyRounds, pos.EmergencySeconds = pos.CadenceRounds, pos.CadenceSeconds
+			}
+			if pos.EmergencyRounds != pos.CadenceRounds || pos.EmergencySeconds != pos.CadenceSeconds {
+				return out, nil, fmt.Errorf("%w: governed genesis regular and emergency clock pairs must agree", ErrVRGenesis)
+			}
+		} else if pos.EmergencyRounds != 0 || pos.EmergencySeconds != 0 {
+			return out, nil, fmt.Errorf("%w: emergency clock input requires governed genesis", ErrVRGenesis)
+		}
 		// Replanning independently derives the start from the profile, never from input.json.
 		pos.GenesisUCTime = in.profile.GenesisUCTime
 		if pos.GenesisUCTime == 0 {
@@ -395,6 +444,9 @@ func vrPlan(in vrPlanInput) (vrGenesisInput, []assignment.Identity, error) {
 		if err := vrCheckPos(&pos, in.tb); err != nil {
 			return out, nil, err
 		}
+		unit, _ := new(big.Int).SetString(pos.BondUnit, 10)
+		pos.MinBond = vrMinimumBond(profile, unit).String()
+		pos.MinTopUp = strconv.FormatUint(vrMinTopUp, 10)
 		out.Pos = &pos
 	}
 	for i, b := range bindings {
@@ -426,6 +478,20 @@ func vrPlan(in vrPlanInput) (vrGenesisInput, []assignment.Identity, error) {
 		ids = append(ids, assignment.Identity{StakingID: staking[:], Generation: 1, RootNodeID: r.NodeID, RootKey: bytes.Clone(r.Key),
 			EVMNodeID: v.NodeID, EVMKey: bytes.Clone(v.SigKey), Weight: q[i], RawWeight: raw[i], OperatorPayee: common.HexToAddress(payee).Bytes(),
 			ExposureDigest: exposure[:]})
+		if profile != 0 {
+			ids[i].Principal = principals[i]
+			out.Identities[i].Principal = principals[i].String()
+		}
+	}
+	if profile != 0 && in.authorQualityPin {
+		pin, err := assignment.EncodeQualityGenesisPrincipals(in.conf.Epoch, ids)
+		if err != nil {
+			return out, nil, err
+		}
+		if previous := in.conf.PartitionParams[assignment.QualityGenesisPrincipalsParam]; previous != "" && previous != pin {
+			return out, nil, fmt.Errorf("%w: existing genesis principal pin differs", ErrVRGenesis)
+		}
+		in.conf.PartitionParams[assignment.QualityGenesisPrincipalsParam] = pin
 	}
 	if err := checkGenesisIdentities(ids, in.tb, in.conf); err != nil {
 		return out, nil, errors.Join(ErrVRGenesis, err)
@@ -478,6 +544,24 @@ func vrCheckPos(p *vrInputPos, tb *types.RootTrustBaseV1) error {
 
 // vrDeploymentFile is what script/vr-genesis.sh writes next to the alloc.
 type vrDeploymentFile struct {
+	QualityProfile        uint8  `json:"qualityProfile,omitempty"`
+	Views                 string `json:"views,omitempty"`
+	ViewsCodeHash         string `json:"viewsCodeHash,omitempty"`
+	QualityFacet0         string `json:"qualityFacet0,omitempty"`
+	QualityFacet0CodeHash string `json:"qualityFacet0CodeHash,omitempty"`
+	QualityFacet1         string `json:"qualityFacet1,omitempty"`
+	QualityFacet1CodeHash string `json:"qualityFacet1CodeHash,omitempty"`
+	QualityFacet2         string `json:"qualityFacet2,omitempty"`
+	QualityFacet2CodeHash string `json:"qualityFacet2CodeHash,omitempty"`
+	QualityFacet3         string `json:"qualityFacet3,omitempty"`
+	QualityFacet3CodeHash string `json:"qualityFacet3CodeHash,omitempty"`
+	IdentityImpl          string `json:"identityImpl,omitempty"`
+	IdentityImplCodeHash  string `json:"identityImplCodeHash,omitempty"`
+	FactoryCodeHash       string `json:"factoryCodeHash,omitempty"`
+	EvidenceCodeHash      string `json:"evidenceCodeHash,omitempty"`
+	SelectionCodeHash     string `json:"selectionCodeHash,omitempty"`
+	ReaderCodeHash        string `json:"readerCodeHash,omitempty"`
+
 	Format                  string `json:"format"`
 	ChainID                 uint64 `json:"chainId"`
 	NetworkWord             string `json:"networkWord"`
@@ -671,15 +755,19 @@ func vrReplan(v vrVerifyInput) error {
 		bindings = append(bindings, epochtrust.Binding{RootNodeID: i.RootNodeID, EVMNodeID: i.EVMNodeID})
 	}
 	owners := make([]vrOwner, len(v.input.Identities))
+	var principals []string
 	for i, p := range v.input.Identities {
 		owners[i] = vrOwner{Owner: p.Owner, Payee: p.Payee}
+		if v.input.QualityProfile != 0 {
+			principals = append(principals, p.Principal)
+		}
 	}
 	word, err := vrHex("network", v.input.Network, 32)
 	if err != nil {
 		return err
 	}
 	in, ids, err := vrPlan(vrPlanInput{tb: v.tb, conf: v.full, bindings: bindings, owners: owners, profile: v.profile, network: [32]byte(word),
-		governorSigners: append([]string(nil), v.input.GovernorSigners...), limits: v.input.Limits, fees: v.input.Fees, pos: v.input.Pos})
+		governorSigners: append([]string(nil), v.input.GovernorSigners...), limits: v.input.Limits, fees: v.input.Fees, pos: v.input.Pos, principals: principals})
 	if err != nil {
 		return err
 	}
@@ -687,6 +775,9 @@ func vrReplan(v vrVerifyInput) error {
 	if !reflect.DeepEqual(in, v.input) {
 		return fmt.Errorf("%w: input.json is not the plan the generation's files re-derive", ErrVRGenesis)
 	}
+	for i := range ids {
+		ids[i].Principal = nil
+	} // the native identities file keeps its existing encoding
 	if !reflect.DeepEqual(ids, v.identities) {
 		return fmt.Errorf("%w: the roots' genesis identities are not the plan's", ErrVRGenesis)
 	}
@@ -744,7 +835,7 @@ var vrGenesisCommitmentSlot = vrschema.Keccak([]byte("unicity.seal-registry/gene
 type urethArgs map[string]string
 
 // urethUnicityFlags are the flags of the vector verify certifies: ureth's --unicity.* options (bin/unicity-reth/src/main.rs UnicityArgs),
-// the two pool bounds the profile sets, and the two runtime flags every validator of a generation runs with (#1321): the block builder's
+// the pool and block bounds the profile sets, and the two runtime flags every validator of a generation runs with (#1321): the block builder's
 // gas limit, which must be the profile's maxGas (ureth refuses to build any other next-block gas limit), and the persistence threshold.
 // true marks a value-less switch. Any other argument is not part of the certified vector.
 var urethUnicityFlags = map[string]bool{
@@ -754,7 +845,7 @@ var urethUnicityFlags = map[string]bool{
 	"--unicity.records-custody": false, "--unicity.h-records": false, "--unicity.hook-record-gas": false, "--unicity.election": false,
 	"--unicity.elect-gas": false, "--unicity.max-gas": false, "--unicity.system-gas": false, "--unicity.base-fee-floor": false,
 	"--unicity.elasticity": false, "--unicity.base-fee-change-denominator": false, "--unicity.companion-retention-depth": false,
-	"--unicity.no-proof-source": true, "--unicity.accounting-repair-limit": false, "--txpool.max-tx-gas": false, "--txpool.max-tx-input-bytes": false,
+	"--unicity.no-proof-source": true, "--unicity.accounting-repair-limit": false, "--txpool.max-tx-gas": false, "--txpool.max-tx-input-bytes": false, "--unicity.max-block-bytes": false,
 	"--unicity.bridge-receipt-release": false, "--unicity.bridge-receipt-not-before": false, "--unicity.bridge-emitter-digest": false,
 }
 
@@ -857,6 +948,14 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 	in, d := v.input, v.deployment
 	if in.Format != vrInputFormat || d.Format != vrDeploymentFormat {
 		return fail("unknown input or deployment format")
+	}
+	// A host with an ordinary plan goes straight to elect, without the
+	// quality gate that this registry requires even for the first block.
+	if in.QualityProfile == 0 && (d.QualityProfile != 0 || d.QualityFacet0 != "" || d.Views != "") {
+		return fail("VR contracts with quality rules require governed genesis (for testnet use --governed-genesis --quality-profile 1)")
+	}
+	if err := in.Limits.checkVotingCeiling(in.QualityProfile); err != nil {
+		return out, err
 	}
 	if !v.partial && (v.urethFlags == "" || v.feeCollector == "") {
 		return fail("a complete check needs the ureth arguments and the shard nodes' fee collector")
@@ -991,8 +1090,12 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 		if b, ok := bigWord(cmpOr(acct.Balance, "0x0")); !ok || b != (vrword.Word{}) {
 			return fail("%s holds a balance", a.role)
 		}
-		if n, ok := bigWord(cmpOr(acct.Nonce, "0x0")); !ok || n != (vrword.Word{}) {
-			return fail("%s has nonce %s, not the genesis construction's 0", a.role, acct.Nonce)
+		expectedNonce := vrword.Word{}
+		if a.role == "governanceFacet" && d.Views != "" {
+			expectedNonce = vrword.U64(1) // the facet constructs its immutable views module
+		}
+		if n, ok := bigWord(cmpOr(acct.Nonce, "0x0")); !ok || n != expectedNonce {
+			return fail("%s has nonce %s, expected %x", a.role, acct.Nonce, expectedNonce)
 		}
 		codes[a.role], hashes[a.role] = code, [32]byte(ethcrypto.Keccak256(code))
 		rec := accounts[a.role]
@@ -1070,7 +1173,7 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 	if in.KnownRootEpoch != v.tb.Epoch || v.profile.Network != uint16(v.tb.NetworkID) || uint64(v.full.NetworkID) != uint64(v.tb.NetworkID) {
 		return fail("the root epoch or network differs between the plan, the trust base, the profile and the shard configuration")
 	}
-	policy, err := storage.ContinuityPolicy(v.full)
+	policy, err := storage.RegistryContinuityParams(v.full)
 	if err != nil || policy.MaxM != in.Continuity.MaxM || policy.MaxDistNum != in.Continuity.DistNum || policy.MaxDistDen != in.Continuity.DistDen {
 		return fail("VR's continuity budget is not the EVM PDR's")
 	}
@@ -1097,6 +1200,9 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 
 	// 6. the allocated storage is exactly the plan's: VR, the module, the multisig; the facets and the composer hold none
 	wantVR, wantPoA, wantMultisig, committee, err := vrExpectedState(in, v.identities, hashes["module"])
+	if err != nil {
+		return out, err
+	}
 	if in.Pos != nil {
 		if err = vrPosExpectedState(in, d, v.identities, wantVR, hashes["module"]); err != nil {
 			return out, err
@@ -1117,6 +1223,11 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 	}
 	if err := vrStandingGenesis(v, wantVR); err != nil {
 		return out, err
+	}
+	if d.Views != "" || in.QualityProfile != 0 {
+		if err := vrQualityGenesis(in, d, v.identities, wantVR, alloc); err != nil {
+			return out, err
+		}
 	}
 	if bridge != nil {
 		if err := vrBridgeGenesisVR(*bridge, wantVR); err != nil {
@@ -1155,7 +1266,7 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 		return fail("the allocated storage is not the plan's:\n  %s", strings.Join(diffs, "\n  "))
 	}
 
-	sealCode, err := vrHex("SealRegistry code hash", b1registry.CodeHashHex, 32)
+	sealCode, err := vrHex("SealRegistry code hash", lowerHex(v.profile.RuntimeHash[:]), 32)
 	if err != nil {
 		return out, err
 	}
@@ -1180,13 +1291,21 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 	if bridge != nil {
 		bridgeFlags = " " + strings.Join(bridge.UrethFlags(), " ")
 	}
-	pinned, err := parseUrethArgs(urethFlags(v.profile, hash) + " --unicity.genesis-commitment=" + lowerHex(commitment[:]) +
+	profileFlags, err := urethFlags(v.profile, hash)
+	if err != nil {
+		return out, errors.Join(ErrVRGenesis, err)
+	}
+	pinned, err := parseUrethArgs(profileFlags + " --unicity.genesis-commitment=" + lowerHex(commitment[:]) +
 		" --unicity.fee-collector=" + in.Fees.FeeCollector + bridgeFlags)
 	if err != nil {
 		return out, err
 	}
 	for flag, value := range pinned {
-		if got, ok := args[flag]; !ok || !strings.EqualFold(got, value) {
+		got, ok := args[flag]
+		if !ok {
+			return fail("ureth %s is missing, the generation pins %q", flag, value)
+		}
+		if !strings.EqualFold(got, value) {
 			return fail("ureth %s is %q, the generation pins %q", flag, got, value)
 		}
 	}
@@ -1322,6 +1441,15 @@ func loadVRRootDeployment(path string, rootNetwork uint64, shardConfs []*types.P
 	if err != nil || !ok || !bytes.Equal(pr[:], reg) || !bytes.Equal(pc[:], code) {
 		return dep, pins, fmt.Errorf("%w: the VR deployment is not the one the genesis EVM PDR pins", ErrVRGenesis)
 	}
+	// Matching genesis inputs must still select a reviewed runtime. Only a
+	// PoS plan exports a cadence, and its cadence is always positive.
+	build, reviewed := b1state.VRBuildFor(pc)
+	if !reviewed {
+		return dep, pins, fmt.Errorf("%w: the VR core is not a reviewed build", ErrVRGenesis)
+	}
+	if build.Pos != (f.GenesisCadenceSeconds != 0) || (build.StandingFacet != [32]byte{}) != f.StandingConsent {
+		return dep, pins, fmt.Errorf("%w: the %s core does not match the VR deployment profile", ErrVRGenesis, build.Name)
+	}
 	if chainID, ok := zkverifier.ParseChainIDFromParams(conf.PartitionParams); !ok || chainID != f.ChainID {
 		return dep, pins, fmt.Errorf("%w: the VR deployment's chain id is not the EVM shard's", ErrVRGenesis)
 	}
@@ -1338,7 +1466,7 @@ func loadVRRootDeployment(path string, rootNetwork uint64, shardConfs []*types.P
 // newVRGenesisCmd is `ubft vr-genesis`.
 func newVRGenesisCmd() *cobra.Command {
 	root := &cobra.Command{Use: "vr-genesis", Short: "The genesis plan of a validator-registry generation (VT-14)"}
-	root.AddCommand(newVRGenesisPlanCmd(), newVRGenesisVerifyCmd(), newVRGenesisAssignmentCmd(), newVRGenesisStandingRequestCmd(), newVRGenesisStandingSignCmd())
+	root.AddCommand(newVRGenesisPlanCmd(), newVRGenesisVerifyCmd(), newVRGenesisAssignmentCmd(), newVRGenesisStandingRequestCmd(), newVRGenesisStandingSignCmd(), newQualityGenesisVotesCmd())
 	return root
 }
 
@@ -1347,7 +1475,8 @@ func newVRGenesisPlanCmd() *cobra.Command {
 	var baseFeeFloor, changeDenominator uint64
 	var pos bool
 	var posIn vrInputPos
-	var utbEntry, utbID, standingConsentFile string
+	var utbEntry, utbID, standingConsentFile, outQualityConf string
+	var principals []string
 	cmd := &cobra.Command{Use: "plan", Short: "Write the contracts genesis input and the roots' genesis identities of a VR generation",
 		Long: "Identities 1..n are the coupled genesis entities in ascending root node id; each is a member of the genesis committee with its\n" +
 			"trust-base stake as raw weight. StakingID is the VR id as a 32-byte big-endian word. MaxGas and SystemGas come from the B1 profile,\n" +
@@ -1399,9 +1528,14 @@ func newVRGenesisPlanCmd() *cobra.Command {
 			}
 			input, ids, err := vrPlan(vrPlanInput{tb: tb, conf: conf, bindings: bindings, owners: owners, profile: p, network: [32]byte(word),
 				governorSigners: strings.Split(governors, ","), limits: l,
-				fees: vrInputFees{BaseFeeFloor: baseFeeFloor, ChangeDenominator: changeDenominator, FeeCollector: feeCollector}, pos: planPos})
+				fees: vrInputFees{BaseFeeFloor: baseFeeFloor, ChangeDenominator: changeDenominator, FeeCollector: feeCollector}, pos: planPos, principals: principals, authorQualityPin: outQualityConf != ""})
 			if err != nil {
 				return err
+			}
+			if outQualityConf != "" {
+				if err := writeJSONFile(outQualityConf, conf); err != nil {
+					return err
+				}
 			}
 			if standingConsentFile != "" {
 				input.StandingConsent = new(vrInputStandingConsent)
@@ -1449,9 +1583,13 @@ func newVRGenesisPlanCmd() *cobra.Command {
 	f.StringVar(&posIn.RewardRate, "pos-reward-rate", "1000000000000000000", "PoS: the genesis operator reward rate per 1,000 progress units")
 	f.Uint64Var(&posIn.CadenceRounds, "pos-cadence-rounds", 600, "PoS: ordinary progress rounds between elections")
 	f.Uint64Var(&posIn.CadenceSeconds, "pos-cadence-seconds", 1200, "PoS: UC seconds between elections")
+	f.Uint64Var(&posIn.EmergencyRounds, "pos-emergency-rounds", 0, "governed genesis emergency minimum rounds (defaults to regular)")
+	f.Uint64Var(&posIn.EmergencySeconds, "pos-emergency-seconds", 0, "governed genesis emergency minimum UC seconds (defaults to regular)")
 	f.StringVar(&posIn.ReportProfile, "pos-report-profile", "", "PoS: retirement report profile (testnet by default, or production)")
 	f.StringVar(&outInput, "out-input", "", "the contracts genesis input to write")
 	f.StringVar(&outIDs, "out-identities", "", "the roots' genesis identities to write")
+	f.StringSliceVar(&principals, "pos-genesis-principals", nil, "governed genesis principal base units in ascending root node ID order")
+	f.StringVar(&outQualityConf, "out-quality-shard-conf", "", "write the governed PDR with its immutable genesis principal commitment")
 	vrUTBFlags(f, &utbEntry, &utbID, "write")
 	for _, n := range []string{"trust-base", "shard-conf", "bindings", "b1-profile", "network-word", "governor-signers", "fee-collector", "out-input", "out-identities"} {
 		_ = cmd.MarkFlagRequired(n)

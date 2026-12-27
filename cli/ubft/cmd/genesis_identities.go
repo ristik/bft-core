@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"sort"
 
@@ -14,6 +15,7 @@ import (
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -64,13 +66,26 @@ func bindingsOf(ids []assignment.Identity) []epochtrust.Binding {
 	return out
 }
 
-// checkGenesisIdentities verifies the records against the genesis trust base and the coupled shard's genesis validators exactly as every
-// later candidate's records are verified (evmassign.ValidateIdentities and ValidateCoupling): one record per root member and per EVM
-// validator, keys and weights equal, bound one to one.
+// checkGenesisIdentities verifies the genesis records against the pinned
+// trust base and shard configuration, including the immutable genesis
+// principal commitment for a governed network.
 func checkGenesisIdentities(ids []assignment.Identity, tb *types.RootTrustBaseV1, conf *types.PartitionDescriptionRecord) error {
 	root, bindings := genesisCommittee(tb), bindingsOf(ids)
 	if err := epochtrust.ValidateCoupling(root, conf, bindings); err != nil {
 		return errors.Join(ErrGenesisIdentities, err)
+	}
+	profile, err := assignment.QualityProfile(conf)
+	if err != nil {
+		return errors.Join(ErrGenesisIdentities, err)
+	}
+	if profile != 0 {
+		if err := assignment.ValidateIdentityProjection(ids, root, conf, bindings); err != nil {
+			return errors.Join(ErrGenesisIdentities, err)
+		}
+		if err := assignment.ValidateQualityGenesisWeights(conf, ids); err != nil {
+			return errors.Join(ErrGenesisIdentities, err)
+		}
+		return nil
 	}
 	if err := assignment.ValidateIdentities(ids, root, conf, bindings); err != nil {
 		return errors.Join(ErrGenesisIdentities, err)
@@ -81,16 +96,58 @@ func checkGenesisIdentities(ids []assignment.Identity, tb *types.RootTrustBaseV1
 // seedGenesisIdentities records the operator-provisioned genesis committee in the orchestration, once. The same records again are a
 // no-op (a restart); different records are a conflict, never an overwrite.
 func seedGenesisIdentities(orchestration *partitions.Orchestration, tb *types.RootTrustBaseV1, shardConfs []*types.PartitionDescriptionRecord, path string) error {
+	if path != "" {
+		if err := recordCoupledIdentities(orchestration, tb, shardConfs, path); err != nil {
+			return err
+		}
+	}
+	// Include configurations registered over HTTP before this restart, even
+	// when the operator supplied no files. A genesis can start after round one.
+	shards, err := orchestration.ShardConfigs(math.MaxUint64)
+	if err != nil {
+		return err
+	}
+	for _, conf := range shards {
+		if conf.PartitionTypeID != epochtrust.EVMPartitionTypeID {
+			continue
+		}
+		if conf.Epoch != 0 {
+			conf, err = orchestration.ShardConfigByEpoch(conf.PartitionID, conf.ShardID, 0)
+			if err != nil {
+				return err
+			}
+			if conf == nil {
+				return ErrGenesisIdentities
+			}
+		}
+		var ids []assignment.Identity
+		if epochtrust.CouplingRequired(conf) && len(conf.Validators) > 1 {
+			ids, _, err = orchestration.AcknowledgedIdentities(conf.PartitionID, conf.ShardID, 0)
+			if err != nil {
+				return fmt.Errorf("EVM partition %d needs genesis staking IDs from --genesis-identities or --pos-genesis-identities: %w", conf.PartitionID, err)
+			}
+		}
+		if err := storage.ValidateEVMStakingIDs(conf, ids); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func recordCoupledIdentities(orchestration *partitions.Orchestration, tb *types.RootTrustBaseV1, shardConfs []*types.PartitionDescriptionRecord, path string) error {
 	conf, err := coupledGenesisShard(shardConfs)
 	if err != nil {
 		return err
 	}
 	ids, _, err := readIdentities(path)
 	if err != nil {
-		return errors.Join(ErrGenesisIdentities, err)
+		return fmt.Errorf("%w: cannot read EVM genesis staking IDs: %w", ErrGenesisIdentities, err)
 	}
 	if err := checkGenesisIdentities(ids, tb, conf); err != nil {
 		return err
+	}
+	if err := storage.ValidateEVMStakingIDs(conf, ids); err != nil {
+		return fmt.Errorf("%w: %w", ErrGenesisIdentities, err)
 	}
 	if err := orchestration.SetGenesisIdentities(conf.PartitionID, conf.ShardID, ids); err != nil {
 		if errors.Is(err, partitions.ErrDerivedConflict) {
@@ -128,6 +185,7 @@ func poaDigest(domain string, parts ...[]byte) [32]byte {
 // a later handoff changes the entity's weight: the weight lives in the record, the identity and its payee do not.
 func poaIdentity(root epochtrust.RootMember, evm *types.NodeInfo) assignment.Identity {
 	staking := poaDigest(poaStakingDomain, []byte(root.NodeID))
+	clear(staking[:24])
 	payee := poaDigest(poaPayeeDomain, []byte(root.NodeID))
 	exposure := poaDigest(poaExposureDomain, staking[:])
 	return assignment.Identity{StakingID: staking[:assignment.StakingIDLen], Generation: 1, RootNodeID: root.NodeID, RootKey: root.Key,
@@ -156,6 +214,9 @@ func poaGenesisIdentities(tb *types.RootTrustBaseV1, conf *types.PartitionDescri
 	}
 	sort.Slice(ids, func(i, j int) bool { return bytes.Compare(ids[i].StakingID, ids[j].StakingID) < 0 })
 	if err := checkGenesisIdentities(ids, tb, conf); err != nil {
+		return nil, err
+	}
+	if err := storage.ValidateEVMStakingIDs(conf, ids); err != nil {
 		return nil, err
 	}
 	return ids, nil

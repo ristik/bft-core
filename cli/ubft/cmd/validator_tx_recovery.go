@@ -35,7 +35,8 @@ func validatorTxCmd(base *baseFlags) *cobra.Command {
 		Long: "Check tracked receipts and the finalized account nonce before resending. " +
 			"By default, resend the latest saved bytes. A sufficient --replacement-fee-cap permits one higher-priced attempt at the same nonce. " +
 			"Recheck archived attempts and verify their effects or prove a different finalized transaction used the nonce. " +
-			"Review the operation with tx status before retrying. To acknowledge a successful receipt, first verify the operation's intended effect.",
+			"Review the operation with tx status before retrying. To acknowledge a successful receipt, first verify the operation's intended effect. " +
+			"Once a top-up is confirmed the payment is complete. Changing --expected-principal authorizes another payment.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			_, _, ch, s, err := openTx(cmd, resolveFlags)
 			if err != nil {

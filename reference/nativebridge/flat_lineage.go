@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"math/big"
+	"slices"
 )
 
 // FlatConfigBytes encodes protocol 10 Γ. The legacy NB2 codec remains separate
@@ -38,9 +39,11 @@ func DecodeFlatConfig(gamma []byte) (*Config, error) {
 	return c, nil
 }
 
-// FlatVerifier is the protocol 10 oracle, pinned to a deployment and a
-// snapshot of authenticated authority. A later packet can use a newer view.
+// FlatVerifier is the oracle of protocol 10, or of protocol 11 when fresh is
+// set. It is pinned to a deployment and a snapshot of authenticated authority.
+// A later packet can use a newer view.
 type FlatVerifier struct {
+	fresh      bool
 	cfg        *Config
 	domain     [32]byte
 	deployment FlatDeployment
@@ -59,6 +62,17 @@ func NewFlatVerifier(gamma []byte, deployment FlatDeployment, authority FlatAuth
 		return nil, err
 	}
 	return &FlatVerifier{cfg: cfg, domain: HU(gamma), deployment: deployment, authority: authority}, nil
+}
+
+// NewFreshVerifier is the oracle of protocol 11 (docs/design/nb2-fresh-seals-block-history.md): packets and evidence of version
+// 0x0102, certificates of the current and the previous epoch only, and receipts by certificate or by path.
+func NewFreshVerifier(gamma []byte, deployment FlatDeployment, authority FlatAuthority) (*FlatVerifier, error) {
+	v, err := NewFlatVerifier(gamma, deployment, authority)
+	if err != nil {
+		return nil, err
+	}
+	v.fresh = true
+	return v, nil
 }
 
 func (v *FlatVerifier) Session(h FlatHeader) [32]byte {
@@ -102,12 +116,12 @@ func (r *flatRecordReader) blob(max int) ([]byte, error) {
 	}
 	return r.take(int(n))
 }
-func (r *flatRecordReader) prelude() (uint64, error) {
+func (r *flatRecordReader) prelude(fresh bool) (uint64, error) {
 	b, err := r.take(flatPreludeBytes)
 	if err != nil {
 		return 0, err
 	}
-	if string(b[:4]) != "NB2L" || binary.BigEndian.Uint16(b[4:6]) != FlatWireVersion {
+	if string(b[:4]) != "NB2L" || binary.BigEndian.Uint16(b[4:6]) != (FlatHeader{Fresh: fresh}).version() {
 		return 0, ErrEvidenceShape
 	}
 	count := binary.BigEndian.Uint64(b[6:])
@@ -122,16 +136,47 @@ type flatMint struct {
 	hash       [32]byte
 	proof      *InclusionProof
 	allocation SumProof
+	witness    *HistoryWitness // root level by path
 	transfers  uint64
 }
 
-func (r *flatRecordReader) mint(root bool) (flatMint, error) {
-	var m flatMint
-	allocationCap, mintCap := FlatMaxAllocation, FlatMaxChildMint
-	if root {
-		allocationCap, mintCap = 0, FlatMaxRootMint
+// rootAllocation reads the root level's allocation blob: nothing, or a history witness. Its length is judged before a byte of
+// the payload is read, so a page that is missing behind a refused length doesn't change the refusal.
+func (r *flatRecordReader) rootAllocation(lengths []uint32) ([]byte, error) {
+	b, err := r.take(4)
+	if err != nil {
+		return nil, err
 	}
-	alloc, err := r.blob(allocationCap)
+	n := binary.BigEndian.Uint32(b)
+	if n > slices.Max(lengths) {
+		return nil, ErrInputTooLarge
+	}
+	if !slices.Contains(lengths, n) {
+		return nil, ErrRootAllocation
+	}
+	return r.take(int(n))
+}
+
+// Lengths the root allocation can have: protocol 10, and in protocol 11 by certificate, by path, and either in the ordinary
+// verifier.
+var (
+	flatNoAllocation    = []uint32{0}
+	freshPathAllocation = []uint32{HistoryWitnessBytes}
+	freshAnyAllocation  = []uint32{0, HistoryWitnessBytes}
+)
+
+// mint reads one mint. root is nil for a child, else the lengths the root allocation can have.
+func (r *flatRecordReader) mint(root []uint32) (flatMint, error) {
+	var m flatMint
+	var alloc []byte
+	var err error
+	mintCap := FlatMaxChildMint
+	if root != nil {
+		mintCap = FlatMaxRootMint
+		alloc, err = r.rootAllocation(root)
+	} else {
+		alloc, err = r.blob(FlatMaxAllocation)
+	}
 	if err != nil {
 		return m, err
 	}
@@ -147,11 +192,13 @@ func (r *flatRecordReader) mint(root bool) (flatMint, error) {
 	if err != nil {
 		return m, err
 	}
-	if !root {
+	if root == nil {
 		m.allocation, err = decodeFlatAllocation(alloc)
-		if err != nil {
-			return m, err
-		}
+	} else if len(alloc) != 0 {
+		m.witness, err = DecodeHistoryWitness(alloc)
+	}
+	if err != nil {
+		return m, err
 	}
 	item, err := scanOne(tx)
 	if err != nil {
@@ -228,6 +275,9 @@ func (v *FlatVerifier) mint(m flatMint, parent *flatParent, insert func([32]byte
 			return holding, err
 		}
 		if _, err := verifyFundedMint(v.cfg, v.domain, tx, j, func(p *DepositProof) (*ReceiptLog, error) {
+			if m.witness != nil {
+				return v.receiptByPath(v.cfg.Vault, p, m.witness)
+			}
 			return v.receipt(v.cfg.Vault, p, use)
 		}); err != nil {
 			return holding, err
@@ -315,7 +365,7 @@ func (v *FlatVerifier) verifyWhole(evidence []byte, held bool) (FlatHolding, *Ve
 		}
 		return evidence[pos : pos+uint64(n)], nil
 	}}
-	count, err := r.prelude()
+	count, err := r.prelude(v.fresh)
 	if err != nil {
 		return holding, nil, err
 	}
@@ -334,7 +384,7 @@ func (v *FlatVerifier) verifyWhole(evidence []byte, held bool) (FlatHolding, *Ve
 			}
 			return nil
 		}
-		if err := v.authority.verify([]flatClaim{c}); err != nil {
+		if err := v.authority.verify([]flatClaim{c}, v.fresh); err != nil {
 			return err
 		}
 		claims[c.key] = c.value
@@ -342,7 +392,14 @@ func (v *FlatVerifier) verifyWhole(evidence []byte, held bool) (FlatHolding, *Ve
 	}
 	var parent *flatParent
 	for i := uint64(0); i < count; i++ {
-		m, err := r.mint(i == 0)
+		var root []uint32
+		if i == 0 {
+			root = flatNoAllocation
+			if v.fresh {
+				root = freshAnyAllocation
+			}
+		}
+		m, err := r.mint(root)
 		if err != nil {
 			return FlatHolding{}, nil, err
 		}
@@ -388,7 +445,7 @@ type FlatRunResult struct {
 }
 
 func (v *FlatVerifier) RunFlat(data []byte) (*FlatRunResult, error) {
-	packet, err := DecodeFlatRun(data)
+	packet, err := decodeFlatRun(data, v.fresh)
 	if err != nil {
 		return nil, err
 	}
@@ -413,7 +470,7 @@ func (v *FlatVerifier) RunFlat(data []byte) (*FlatRunResult, error) {
 	}
 	r := flatRecordReader{pos: s.Pos, read: pages.read}
 	if packet.Prior == nil {
-		s.LevelsLeft, err = r.prelude()
+		s.LevelsLeft, err = r.prelude(v.fresh)
 		if err != nil {
 			return nil, flatStepError(err)
 		}
@@ -421,7 +478,7 @@ func (v *FlatVerifier) RunFlat(data []byte) (*FlatRunResult, error) {
 	claims := flatPacketClaims{root: s.ClaimRoot, cache: make(map[[32]byte][32]byte)}
 	var verdict *Verdict
 	for _, op := range packet.Operations {
-		if verdict != nil || s.Phase != op.Code {
+		if verdict != nil || s.Phase != op.Code.phase() {
 			return nil, ErrFlatStep
 		}
 		verdict, err = v.stepFlat(&s, &r, op, &claims, packet.Header.Length)
@@ -432,7 +489,7 @@ func (v *FlatVerifier) RunFlat(data []byte) (*FlatRunResult, error) {
 	if len(pages.used) != len(packet.Pages) {
 		return nil, ErrFlatPage
 	}
-	if err := v.authority.verify(claims.batch); err != nil {
+	if err := v.authority.verify(claims.batch, v.fresh); err != nil {
 		return nil, flatStepError(err)
 	}
 	s.Seq, err = flatNextSeq(s.Seq)
@@ -483,7 +540,14 @@ func (v *FlatVerifier) stepFlat(s *FlatState, r *flatRecordReader, op FlatOperat
 		return claims.apply(c, proof)
 	}
 	if op.Code != FlatTransfer {
-		m, err := r.mint(op.Code == FlatRootMint)
+		var root []uint32
+		switch op.Code {
+		case FlatRootMint:
+			root = flatNoAllocation
+		case FlatRootMintByPath:
+			root = freshPathAllocation
+		}
+		m, err := r.mint(root)
 		if err != nil {
 			return nil, err
 		}

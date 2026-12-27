@@ -90,10 +90,15 @@ type Authority struct {
 	// standingRecord is the durable record of the one genesis standing statement this authority's directory may sign before its fence
 	// (WithStandingRecord; empty path: no pre-fence standing signature at all). Guarded by mu.
 	standingRecordPath string
-	// retired fences signing and sessions when an authenticated activation drops this node or changes its key.
+	// retired fences certification, sessions and handoff proofs when an authenticated activation drops this node or changes its key.
 	// recovery remembers the primary exclusion only when its committed K still names this authority and key. Guarded by mu.
 	retired  bool
 	recovery *recoveryExclusion
+	// returnID is set while a retired authority may still return: the staking identity an election removed without giving it another
+	// binding and without evidence against it (departedIdentity). Such an authority still signs what its validator returns with (a RESUME
+	// standing offer, and the delegation under a verified P85 pin), and a later ordinary election of this identity with this node and key
+	// restores its scope (verifyReturn). nil on a retired authority is final. Guarded by mu.
+	returnID []byte
 	// sessionIssued is whether a session was issued since the last scope change: an advance fences the client, and the operator's
 	// single advance operation issues the next session only when this is false (a crash between the two is then repaired by a rerun).
 	sessionIssued bool

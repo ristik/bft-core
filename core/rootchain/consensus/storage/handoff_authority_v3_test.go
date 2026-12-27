@@ -321,11 +321,8 @@ func TestTheVersionGateJudgesTheFreezeBlockOnReplay(t *testing.T) {
 		pin, body func(uint64, [32]byte) q3format.ProtocolConfig
 		admitted  bool
 	}{
-		{"revision 3 codec 3, body of codec 4", q3format.Q3ConfigUTB, q3format.Q3ConfigUTBFinal, true},
-		{"revision 3 codec 4, body of codec 3", q3format.Q3ConfigUTBFinal, q3format.Q3ConfigUTB, true},
-		{"revision 2, body of revision 3", q3format.Q3Config, q3format.Q3ConfigUTB, true},
-		{"revision 3 codec 3, body of revision 2", q3format.Q3ConfigUTB, q3format.Q3Config, true},
-		{"revision 3 codec 3, body of revision 4", q3format.Q3ConfigUTB, q3format.Q3ConfigDerived, false},
+		{"revision 2, body of revision 3", q3format.Q3Config, q3format.Q3ConfigUTBFinal, true},
+		{"revision 3 codec 4, body of revision 2", q3format.Q3ConfigUTBFinal, q3format.Q3Config, true},
 		{"revision 3 codec 4, body of revision 4", q3format.Q3ConfigUTBFinal, q3format.Q3ConfigDerived, false},
 		{"revision 2, body of revision 4", q3format.Q3Config, q3format.Q3ConfigDerived, false},
 	} {
@@ -360,7 +357,7 @@ func freezeBlock(t *testing.T, s *BlockStore, round uint64, records [][]byte) *r
 	parent, err := s.Block(round - 1)
 	require.NoError(t, err)
 	return &rctypes.BlockData{Version: 3, Round: round, Epoch: 1, Payload: &rctypes.Payload{Version: 3, HandoffRecords: records},
-		Qc: &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: round - 1, Epoch: 1, CurrentRootHash: parent.RootHash}}}
+		Qc: certOfBlock(parent)}
 }
 
 // A V3 companion's successor assignment is judged under the bounded weights; the legacy and V2 companions keep the unit rules. Freeze

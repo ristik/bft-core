@@ -156,7 +156,7 @@ func Test_IRChangeReq_Verify(t *testing.T) {
 			CertReason: Quorum,
 			Requests:   []*certification.BlockCertificationRequest{},
 		}
-		ir, err := x.Verify(nil, luc, 0, 0)
+		ir, err := x.VerifyAgainst(nil, luc.InputRecord, luc.GetRootRoundNumber(), 0, 0)
 		require.EqualError(t, err, "RequestVerifier is unassigned")
 		require.Nil(t, ir)
 	})
@@ -167,7 +167,7 @@ func Test_IRChangeReq_Verify(t *testing.T) {
 			CertReason: 16,
 			Requests:   []*certification.BlockCertificationRequest{},
 		}
-		ir, err := x.Verify(bcrVerifier, luc, 0, 0)
+		ir, err := x.VerifyAgainst(bcrVerifier, luc.InputRecord, luc.GetRootRoundNumber(), 0, 0)
 		require.EqualError(t, err, "invalid IR Change Request: unknown reason (16)")
 		require.Nil(t, ir)
 	})
@@ -180,14 +180,14 @@ func Test_IRChangeReq_Verify(t *testing.T) {
 			CertReason: Quorum,
 			Requests:   []*certification.BlockCertificationRequest{&reqS1InvalidSysId, &reqS2},
 		}
-		ir, err := x.Verify(bcrVerifier, luc, 0, 0)
+		ir, err := x.VerifyAgainst(bcrVerifier, luc.InputRecord, luc.GetRootRoundNumber(), 0, 0)
 		require.EqualError(t, err, "shard of the change request is 00000001- but block certification request is for 00000002=")
 		require.Nil(t, ir)
 
 		reqS1InvalidSysId.PartitionID = x.Partition
 		reqS1InvalidSysId.ShardID, _ = x.Shard.Split()
 		x.Requests = []*certification.BlockCertificationRequest{&reqS1InvalidSysId, &reqS2}
-		ir, err = x.Verify(bcrVerifier, luc, 0, 0)
+		ir, err = x.VerifyAgainst(bcrVerifier, luc.InputRecord, luc.GetRootRoundNumber(), 0, 0)
 		require.EqualError(t, err, "shard of the change request is 00000001- but block certification request is for 00000001=0")
 		require.Nil(t, ir)
 	})
@@ -203,7 +203,7 @@ func Test_IRChangeReq_Verify(t *testing.T) {
 			nodeCnt:  1,
 			validReq: func(req *certification.BlockCertificationRequest) error { return nil },
 		}
-		ir, err := x.Verify(verifier, luc, 0, 0)
+		ir, err := x.VerifyAgainst(verifier, luc.InputRecord, luc.GetRootRoundNumber(), 0, 0)
 		require.EqualError(t, err, "IR Change Request contains more requests than registered partition nodes")
 		require.Nil(t, ir)
 	})
@@ -218,7 +218,7 @@ func Test_IRChangeReq_Verify(t *testing.T) {
 			nodeCnt:  2,
 			validReq: func(req *certification.BlockCertificationRequest) error { return nil },
 		}
-		ir, err := x.Verify(verifier, luc, 0, 0)
+		ir, err := x.VerifyAgainst(verifier, luc.InputRecord, luc.GetRootRoundNumber(), 0, 0)
 		require.EqualError(t, err, "invalid partition 00000001 proof: contains duplicate request from node 1")
 		require.Nil(t, ir)
 	})
@@ -234,7 +234,7 @@ func Test_IRChangeReq_Verify(t *testing.T) {
 			nodeCnt:  2,
 			validReq: func(req *certification.BlockCertificationRequest) error { return expErr },
 		}
-		ir, err := x.Verify(verifier, luc, 0, 0)
+		ir, err := x.VerifyAgainst(verifier, luc.InputRecord, luc.GetRootRoundNumber(), 0, 0)
 		require.EqualError(t, err, "invalid certification request: this just won't do")
 		require.Nil(t, ir)
 	})
@@ -247,7 +247,7 @@ func Test_IRChangeReq_Verify(t *testing.T) {
 			CertReason: T2Timeout,
 			Requests:   []*certification.BlockCertificationRequest{&reqS1},
 		}
-		ir, err := x.Verify(bcrVerifier, luc, 0, 0)
+		ir, err := x.VerifyAgainst(bcrVerifier, luc.InputRecord, luc.GetRootRoundNumber(), 0, 0)
 		require.EqualError(t, err, "invalid partition 00000001 timeout proof: proof contains requests")
 		require.Nil(t, ir)
 	})
@@ -258,8 +258,23 @@ func Test_IRChangeReq_Verify(t *testing.T) {
 			CertReason: T2Timeout,
 			Requests:   nil,
 		}
-		ir, err := x.Verify(bcrVerifier, luc, 5, 5)
+		ir, err := x.VerifyAgainst(bcrVerifier, luc.InputRecord, luc.GetRootRoundNumber(), 5, 5)
 		require.EqualError(t, err, "invalid partition 00000001 timeout proof: time from latest UC 4, timeout in rounds 5")
+		require.Nil(t, ir)
+	})
+
+	t.Run("invalid, the round is before the reference", func(t *testing.T) {
+		x := &IRChangeReq{Partition: partition1, CertReason: T2Timeout}
+		ir, err := x.VerifyAgainst(bcrVerifier, luc.InputRecord, 7, 6, 5)
+		require.EqualError(t, err, "invalid partition 00000001 timeout proof: round 6 is before the reference round 7")
+		require.ErrorIs(t, err, ErrInvalidRequest)
+		require.Nil(t, ir)
+	})
+
+	t.Run("no record to repeat", func(t *testing.T) {
+		x := &IRChangeReq{Partition: partition1, CertReason: T2Timeout}
+		ir, err := x.VerifyAgainst(bcrVerifier, nil, 1, 6, 5)
+		require.EqualError(t, err, "the shard has no record to build on")
 		require.Nil(t, ir)
 	})
 
@@ -269,7 +284,7 @@ func Test_IRChangeReq_Verify(t *testing.T) {
 			CertReason: T2Timeout,
 			Requests:   nil,
 		}
-		ir, err := x.Verify(bcrVerifier, luc, 6, 5)
+		ir, err := x.VerifyAgainst(bcrVerifier, luc.InputRecord, luc.GetRootRoundNumber(), 6, 5)
 		require.NoError(t, err)
 		require.NotNil(t, ir)
 		repeatIR := luc.InputRecord.NewRepeatIR()
@@ -284,7 +299,7 @@ func Test_IRChangeReq_Verify(t *testing.T) {
 			CertReason: Quorum,
 			Requests:   []*certification.BlockCertificationRequest{&reqS1},
 		}
-		ir, err := x.Verify(bcrVerifier, luc, 0, 0)
+		ir, err := x.VerifyAgainst(bcrVerifier, luc.InputRecord, luc.GetRootRoundNumber(), 0, 0)
 		require.EqualError(t, err, "invalid partition 00000001 quorum proof: not enough requests to prove quorum (got 1, need 2)")
 		require.Nil(t, ir)
 	})
@@ -300,7 +315,7 @@ func Test_IRChangeReq_Verify(t *testing.T) {
 			CertReason: Quorum,
 			Requests:   []*certification.BlockCertificationRequest{&reqS1, &reqS2, reqS3NotMatchingIR},
 		}
-		ir, err := x.Verify(bcrVerifier, luc, 0, 0)
+		ir, err := x.VerifyAgainst(bcrVerifier, luc.InputRecord, luc.GetRootRoundNumber(), 0, 0)
 		require.EqualError(t, err, "invalid partition 00000001 quorum proof: contains proofs for different state hashes")
 		require.Nil(t, ir)
 	})
@@ -311,7 +326,7 @@ func Test_IRChangeReq_Verify(t *testing.T) {
 			CertReason: Quorum,
 			Requests:   []*certification.BlockCertificationRequest{&reqS1, &reqS2},
 		}
-		ir, err := x.Verify(bcrVerifier, luc, 0, 0)
+		ir, err := x.VerifyAgainst(bcrVerifier, luc.InputRecord, luc.GetRootRoundNumber(), 0, 0)
 		require.NoError(t, err)
 		require.NotNil(t, ir)
 		require.Equal(t, reqS1.InputRecord, ir)
@@ -325,7 +340,7 @@ func Test_IRChangeReq_Verify(t *testing.T) {
 			CertReason: QuorumNotPossible,
 			Requests:   []*certification.BlockCertificationRequest{&reqS1},
 		}
-		ir, err := x.Verify(bcrVerifier, luc, 0, 0)
+		ir, err := x.VerifyAgainst(bcrVerifier, luc.InputRecord, luc.GetRootRoundNumber(), 0, 0)
 		require.EqualError(t, err, "not enough votes to prove 'no quorum' - it is possible to get 3 votes, quorum is 2")
 		require.Nil(t, ir)
 	})
@@ -337,7 +352,7 @@ func Test_IRChangeReq_Verify(t *testing.T) {
 			CertReason: QuorumNotPossible,
 			Requests:   []*certification.BlockCertificationRequest{&reqS1, &reqS2},
 		}
-		ir, err := x.Verify(bcrVerifier, luc, 0, 0)
+		ir, err := x.VerifyAgainst(bcrVerifier, luc.InputRecord, luc.GetRootRoundNumber(), 0, 0)
 		require.EqualError(t, err, "can't certify 'no quorum' as one input already does have quorum (2 votes, quorum is 2)")
 		require.Nil(t, ir)
 	})
@@ -357,7 +372,7 @@ func Test_IRChangeReq_Verify(t *testing.T) {
 			nodeCnt:  2,
 			validReq: func(req *certification.BlockCertificationRequest) error { return nil },
 		}
-		ir, err := x.Verify(verifier, luc, 0, 0)
+		ir, err := x.VerifyAgainst(verifier, luc.InputRecord, luc.GetRootRoundNumber(), 0, 0)
 		require.NoError(t, err)
 		require.NotNil(t, ir)
 
@@ -435,21 +450,21 @@ func TestTimeoutProofMalformedSentinels(t *testing.T) {
 	reqS1 := certification.BlockCertificationRequest{PartitionID: partition1, NodeID: "1", InputRecord: &types.InputRecord{Version: 1}}
 	t.Run("unexpected proof request", func(t *testing.T) {
 		x := &IRChangeReq{Partition: partition1, CertReason: T2Timeout, Requests: []*certification.BlockCertificationRequest{&reqS1}}
-		ir, err := x.Verify(verifier, luc, 100, 5)
+		ir, err := x.VerifyAgainst(verifier, luc.InputRecord, luc.GetRootRoundNumber(), 100, 5)
 		require.ErrorIs(t, err, ErrInvalidRequest)
 		require.ErrorContains(t, err, "proof contains requests")
 		require.Nil(t, ir)
 	})
 	t.Run("premature timeout", func(t *testing.T) {
 		x := &IRChangeReq{Partition: partition1, CertReason: T2Timeout}
-		ir, err := x.Verify(verifier, luc, 5, 5)
+		ir, err := x.VerifyAgainst(verifier, luc.InputRecord, luc.GetRootRoundNumber(), 5, 5)
 		require.ErrorIs(t, err, ErrInvalidRequest)
 		require.ErrorContains(t, err, "time from latest UC 4, timeout in rounds 5")
 		require.Nil(t, ir)
 	})
 	t.Run("due timeout is accepted", func(t *testing.T) {
 		x := &IRChangeReq{Partition: partition1, CertReason: T2Timeout}
-		ir, err := x.Verify(verifier, luc, 6, 5)
+		ir, err := x.VerifyAgainst(verifier, luc.InputRecord, luc.GetRootRoundNumber(), 6, 5)
 		require.NoError(t, err)
 		require.NotNil(t, ir)
 	})

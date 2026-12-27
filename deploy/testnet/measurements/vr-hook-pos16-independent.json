@@ -1,10 +1,10 @@
 {
-  "boundary": 20259292,
+  "boundary": 20271551,
   "caps": {
     "adopt": 1000000,
     "attach": 3000000,
     "detach": 500000,
-    "elect": 7000000,
+    "elect": 16000000,
     "gov": 1000000,
     "output": 1500000,
     "record": 2500000,
@@ -22,25 +22,25 @@
     {
       "name": "mixed-first",
       "records": 16,
-      "reservation": 60243053
+      "reservation": 60256077
     },
     {
       "name": "mixed-middle",
       "records": 16,
-      "reservation": 59674210
+      "reservation": 59687234
     },
     {
       "name": "mixed-last",
       "records": 16,
-      "reservation": 59154061
+      "reservation": 59166713
     }
   ],
-  "elect": 12394237,
+  "elect": 21686093,
   "h": 16,
   "invariant": "vr-v1-single-live-output",
-  "moduleCodeHash": "0x0f3a9f957a0793c25f4604e1fc6e449fa12c49bdb6b7768c6aee90394923b2ce",
-  "records": 43627341,
+  "moduleCodeHash": "0xb71347140923caa2174ef394f62d4d2873f6728f9205105486c3767469176bf0",
+  "records": 43632889,
   "registry": "0xff00000000000000000000000000000000000003",
-  "registryCodeHash": "0x4f744e0e7adca46369ef44929f2b6ef3e4e984fa28f722c699fd7eb055c0c054",
-  "source": "ureth tests/vr_hook.rs over testdata/vr-hook-pos.json sha256 0x8beb80039302eab8d8f31a7110542d91273f1a8a889d18d16be4fd27e9fd942d (unicity-pos-contracts regen13 election clocks (PoS, H = 16)); module code hash 0x0f3a9f957a0793c25f4604e1fc6e449fa12c49bdb6b7768c6aee90394923b2ce supplied by VR_HOOK_MODULE_CODE_HASH (cap-bounded module paths)"
+  "registryCodeHash": "0x699398e39dde8128d83c0e3e84dd31a59359e936da63f6f508ae2e4d9d07b605",
+  "source": "ureth tests/vr_hook.rs over testdata/vr-hook-pos.json sha256 0x996d02ae43b6e586b4b7d920e3da7b14a27b0ebc5ee56868d3a5e5b600e676a2 (unicity-pos-contracts 5c88f257952ba7cf3e18f5a6f0f621a378f2ba50 (fine voting, PoS, H = 16)); module code hash 0xb71347140923caa2174ef394f62d4d2873f6728f9205105486c3767469176bf0 supplied by VR_HOOK_MODULE_CODE_HASH (cap-bounded module paths)"
 }

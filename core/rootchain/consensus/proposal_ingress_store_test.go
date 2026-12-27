@@ -19,7 +19,7 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
-// #1113 (astra on #1183, round 3): a successor trust base stored while the root runs (PUT /api/v1/trustbases) changes what the legacy
+// #1113 (astra on #1183, round 3): a successor trust base stored while the root runs changes what the legacy
 // selector names for the next round; the publication follows it without a round change.
 func TestProposerPriorityFollowsStoredSuccessor(t *testing.T) {
 	a, b := testnode.NewTestNode(t), testnode.NewTestNode(t)
@@ -56,7 +56,7 @@ func TestProposerPriorityFollowsStoredSuccessor(t *testing.T) {
 		types.WithEpoch(2), types.WithEpochStart(10), types.WithPreviousTrustBaseHash(prev))
 	require.NoError(t, err)
 	require.NoError(t, second.Sign(a.PeerConf.ID.String(), a.Signer))
-	require.NoError(t, store.Store(second)) // same write as PUT /api/v1/trustbases
+	require.NoError(t, store.Store(second))
 	require.Same(t, first, cm.trustBase.Load())
 	require.True(t, cm.KnownRoot(b.PeerConf.ID))
 	next, err = cm.leaderAfter(9)

@@ -3,6 +3,7 @@ package quality
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
 	"math"
 	"slices"
@@ -22,7 +23,8 @@ type sample struct {
 type turn struct {
 	slot          uint64
 	success       bool
-	nextCollector uint8 // used only for root misses
+	nextCollector uint8 // root turns only
+	passed        bool  // EVM turns only: the member was passed over, no result
 }
 
 type memberTurns struct{ root, evm []turn }
@@ -37,6 +39,8 @@ type State struct {
 	rootEpoch, rootSlot, evmSlot uint64
 	samples                      []sample
 	turns                        []memberTurns
+	health                       []health
+	passedOver                   uint16 // members passed over for the authorized EVM turn
 }
 
 func NewState(profile Profile, rootEpoch uint64, a *Assignment) (*State, error) {
@@ -46,17 +50,37 @@ func NewState(profile Profile, rootEpoch uint64, a *Assignment) (*State, error) 
 	if a == nil || a.Size() < MinMembers || a.Size() > MaxMembers {
 		return nil, ErrBounds
 	}
-	return &State{profile: profile, assignment: a, rootEpoch: rootEpoch, turns: make([]memberTurns, a.Size())}, nil
+	return &State{profile: profile, assignment: a, rootEpoch: rootEpoch, turns: make([]memberTurns, a.Size()), health: make([]health, a.Size())}, nil
 }
 
 // Reset creates the successor's empty windows. The caller derives the empty
 // recertification summary before applying the first ordinary child. No
 // predecessor history is changed, including on an alternative branch.
-func (s *State) Reset(profile Profile, rootEpoch uint64, a *Assignment) (*State, error) {
+//
+// Members with the same identity, nodes and keys keep their health, all others
+// start as healthy. If the shard keeps its assignment, its authorized turn goes
+// on, and so do the members passed over for it. A new assignment starts with a
+// turn of the plain order, as its record is fixed before the epoch closes.
+func (s *State) Reset(profile Profile, rootEpoch uint64, a *Assignment, sameShardEpoch bool) (*State, error) {
 	if rootEpoch <= s.rootEpoch {
 		return nil, ErrBounds
 	}
-	return NewState(profile, rootEpoch, a)
+	next, err := NewState(profile, rootEpoch, a)
+	if err != nil {
+		return nil, err
+	}
+	for i, id := range a.ids {
+		if old, err := s.assignment.index(id); err == nil && s.assignment.credentials[old] == a.credentials[i] {
+			next.health[i] = s.health[old]
+		}
+	}
+	if sameShardEpoch {
+		if a.digest != s.assignment.digest {
+			return nil, ErrMismatch
+		}
+		next.passedOver = s.passedOver
+	}
+	return next, nil
 }
 
 func (s *State) Clone() *State {
@@ -69,6 +93,7 @@ func (s *State) Clone() *State {
 	for i, m := range s.turns {
 		r.turns[i] = memberTurns{root: slices.Clone(m.root), evm: slices.Clone(m.evm)}
 	}
+	r.health = slices.Clone(s.health)
 	return &r
 }
 
@@ -78,12 +103,15 @@ func (s *State) Slots() (root, evm uint64) { return s.rootSlot, s.evmSlot }
 // its history. ParentRound is epoch start minus one for the initial parent.
 // ParentVoters contains distinct ordinary signers of the carried parent QC;
 // it contributes only for an ordinary parent in this epoch without a gap.
+// NextCollector leads ChildRound+1 on the child's own history. Its schedule
+// belongs to this epoch even if the next round doesn't.
 // No alternate QC, seal signature, or suffix/anchor event is supplied here.
 type OrdinaryChild struct {
 	ParentRound, ChildRound uint64
 	ParentEpoch, ChildEpoch uint64
 	ParentOrdinary          bool
 	Leader, MissedLeader    uint64
+	NextCollector           uint64
 	ParentVoters            []uint64
 }
 
@@ -142,6 +170,10 @@ func (s *State) ApplyOrdinary(e OrdinaryChild) error {
 	if err != nil {
 		return err
 	}
+	next, err := s.assignment.index(e.NextCollector)
+	if err != nil {
+		return err
+	}
 	gap := advance - 1
 	scoreMiss := gap > 0 && gap <= uint64(4*s.assignment.Size()+4)
 	var missed uint8
@@ -172,12 +204,13 @@ func (s *State) ApplyOrdinary(e OrdinaryChild) error {
 			s.samples[len(s.samples)-1] = sample{}
 			s.samples = s.samples[:capSamples]
 		}
+		s.observeVotes()
 	}
 	s.rootSlot += advance
 	if scoreMiss {
 		s.turns[missed].root = append(s.turns[missed].root, turn{slot: s.rootSlot - 1, nextCollector: leader})
 	}
-	s.turns[leader].root = append(s.turns[leader].root, turn{slot: s.rootSlot, success: true})
+	s.turns[leader].root = append(s.turns[leader].root, turn{slot: s.rootSlot, success: true, nextCollector: next})
 	s.expire(true)
 	return nil
 }
@@ -195,7 +228,9 @@ const (
 	Recertified  Resolution = "recertified"
 )
 
-func (s *State) ApplyEVMResolution(kind Resolution, oldTRLeader uint64) error {
+// Owner is the member whose turn it was by the fixed order. It differs from the
+// leader only if it was passed over; it then gets an entry without a result.
+func (s *State) ApplyEVMResolution(kind Resolution, oldTRLeader, owner uint64) error {
 	switch kind {
 	case NoResolution, Cancelled, Recertified:
 		return nil
@@ -210,8 +245,21 @@ func (s *State) ApplyEVMResolution(kind Resolution, oldTRLeader uint64) error {
 	if err != nil {
 		return err
 	}
+	own, err := s.assignment.index(owner)
+	if err != nil {
+		return err
+	}
+	if s.passedOver&(1<<i) != 0 || (own != i && s.passedOver&(1<<own) == 0) {
+		return fmt.Errorf("%w: EVM leader and members passed over", ErrMismatch)
+	}
 	s.evmSlot++
 	s.turns[i].evm = append(s.turns[i].evm, turn{slot: s.evmSlot, success: kind == Block})
+	s.scoreTurn(i, kind == Block)
+	if own != i {
+		s.turns[own].evm = append(s.turns[own].evm, turn{slot: s.evmSlot, passed: true})
+		// Only a success clears the failures, so this member still has one.
+		s.health[own].passed = min(s.health[own].passed+1, maxPassed)
+	}
 	s.expire(false)
 	return nil
 }
@@ -234,14 +282,20 @@ func trimTurns(rows []turn, lower uint64, limit int) []turn {
 	return append(rows[:0], rows[start:]...)
 }
 
+// expire keeps twice as many root turns as the summary counts. The older half
+// is only history: it lets a member be judged without one group's collectors.
 func (s *State) expire(root bool) {
 	l, _, _ := s.profile.limits()
 	h := uint64(2 * s.assignment.Size() * l)
 	for i := range s.turns {
 		if root {
-			s.turns[i].root = trimTurns(s.turns[i].root, lowerSlot(s.rootSlot, h), l)
+			s.turns[i].root = trimTurns(s.turns[i].root, lowerSlot(s.rootSlot, h), 2*l)
 		} else {
-			s.turns[i].evm = trimTurns(s.turns[i].evm, lowerSlot(s.evmSlot, h), l)
+			// The turns waiting for a trial mustn't push out results.
+			evm := trimTurns(s.turns[i].evm, lowerSlot(s.evmSlot, h), l+maxPassed)
+			k := scored(evm)
+			first, waiting := max(0, k-l), max(k, len(evm)-maxPassed)
+			s.turns[i].evm = append(evm[first:k:k], evm[waiting:]...)
 		}
 	}
 }
@@ -251,7 +305,7 @@ func (s *State) expire(root bool) {
 func (s *State) Summary(shardEpoch, observationRound uint64) Summary {
 	a := s.assignment
 	n := a.Size()
-	_, q, _ := s.profile.limits()
+	l, q, _ := s.profile.limits()
 	out := Summary{Profile: s.profile, RootEpoch: s.rootEpoch, ShardEpoch: shardEpoch, ObservationRound: observationRound, AssignmentDigest: a.Digest(), Samples: uint16(len(s.samples)), Rows: make([]Row, n)}
 	var samples [MaxMembers]uint16
 	var inclusions [MaxMembers][MaxMembers]uint16 // collector, voter
@@ -303,10 +357,13 @@ func (s *State) Summary(shardEpoch, observationRound uint64) Summary {
 				}
 			}
 		}
-		row.RootTurns = uint8(len(s.turns[i].root))
-		row.EVMTurns = uint8(len(s.turns[i].evm))
+		root := s.turns[i].root
+		root = root[max(0, len(root)-l):]
+		row.RootTurns = uint8(len(root))
+		evm := s.countedEVM(i, l)
+		row.EVMTurns = uint8(len(evm))
 		var seen [MaxMembers]bool
-		for _, t := range s.turns[i].root {
+		for _, t := range root {
 			if t.success {
 				row.RootSuccesses++
 			} else if !seen[t.nextCollector] {
@@ -314,25 +371,42 @@ func (s *State) Summary(shardEpoch, observationRound uint64) Summary {
 				row.NextCollectorWeight += uint32(a.weights[t.nextCollector])
 			}
 		}
-		for _, t := range s.turns[i].evm {
+		for _, t := range evm {
 			if t.success {
 				row.EVMSuccesses++
 			}
 		}
 	}
+	out.Counted = s.CountedMembers(out)
 	return out
 }
 
-func encodeTurns(turns []turn, root bool) canonicalcbor.Array {
+const rootTurnSize = 4
+
+// encodeRootTurns writes the age in slots, the next collector and the result
+// of each turn, oldest first. The horizon is at most 2048 slots.
+func encodeRootTurns(turns []turn, counter uint64) canonicalcbor.Bytes {
+	out := make(canonicalcbor.Bytes, 0, rootTurnSize*len(turns))
+	for _, t := range turns {
+		out = binary.BigEndian.AppendUint16(out, uint16(counter-t.slot))
+		out = append(out, t.nextCollector, 0)
+		if t.success {
+			out[len(out)-1] = 1
+		}
+	}
+	return out
+}
+
+func encodeEVMTurns(turns []turn) canonicalcbor.Array {
 	out := make(canonicalcbor.Array, len(turns))
 	for i, t := range turns {
-		a := canonicalcbor.Array{canonicalcbor.Uint(t.slot), canonicalcbor.Uint(0)}
+		success := canonicalcbor.Uint(0)
 		if t.success {
-			a[1] = canonicalcbor.Uint(1)
-		} else if root {
-			a = append(a, canonicalcbor.Uint(t.nextCollector))
+			success = 1
+		} else if t.passed {
+			success = 2
 		}
-		out[i] = a
+		out[i] = canonicalcbor.Array{canonicalcbor.Uint(t.slot), success}
 	}
 	return out
 }
@@ -346,15 +420,15 @@ func (s *State) Encode() []byte {
 	}
 	turns := make(canonicalcbor.Array, len(s.turns))
 	for i, m := range s.turns {
-		turns[i] = canonicalcbor.Array{encodeTurns(m.root, true), encodeTurns(m.evm, false)}
+		turns[i] = canonicalcbor.Array{encodeRootTurns(m.root, s.rootSlot), encodeEVMTurns(m.evm)}
 	}
-	return canonicalcbor.Marshal(canonicalcbor.Array{canonicalcbor.Uint(s.rootEpoch), canonicalcbor.Bytes(s.assignment.digest[:]), canonicalcbor.Uint(s.rootSlot), canonicalcbor.Uint(s.evmSlot), samples, turns})
+	return canonicalcbor.Marshal(canonicalcbor.Array{canonicalcbor.Uint(s.rootEpoch), canonicalcbor.Bytes(s.assignment.digest[:]), canonicalcbor.Uint(s.rootSlot), canonicalcbor.Uint(s.evmSlot), samples, turns, canonicalcbor.Bytes(s.encodeHealth()), canonicalcbor.Uint(s.passedOver)})
 }
 
 // LeaderDigest extends the already verified canonical six-field native
 // scheduler encoding by appending service inline, with the new leaf domain.
 // Scheduler ordering, bitmaps, quorum and head validation remain the native
-// scheduler's responsibility. The maximum legacy ring has 4n+6 records.
+// scheduler's responsibility. At 16 members the ring holds at most 71 records.
 func (s *State) LeaderDigest(scheduler []byte) ([32]byte, error) {
 	if len(scheduler) == 0 || len(scheduler) > 2048 || scheduler[0] != 0x86 {
 		return [32]byte{}, ErrCanonical
@@ -370,36 +444,63 @@ func (s *State) LeaderDigest(scheduler []byte) ([32]byte, error) {
 	return sha256.Sum256(preimage), nil
 }
 
-func readTurns(r *reader, root bool, n, l int, counter, horizon uint64, seen map[uint64]bool) []turn {
-	size := r.array(l)
+func readRootTurns(r *reader, n, l int, counter, horizon uint64, seen map[uint64]bool) []turn {
+	raw := r.bstr(2 * l * rootTurnSize)
+	if r.err != nil {
+		return nil
+	}
+	if len(raw)%rootTurnSize != 0 {
+		r.fail(ErrLength)
+		return nil
+	}
+	out := make([]turn, len(raw)/rootTurnSize)
+	for i := range out {
+		b := raw[i*rootTurnSize:]
+		age := uint64(binary.BigEndian.Uint16(b))
+		if age >= min(counter, horizon) || int(b[2]) >= n || b[3] > 1 {
+			r.fail(ErrBounds)
+			return nil
+		}
+		t := turn{slot: counter - age, nextCollector: b[2], success: b[3] == 1}
+		if (i > 0 && t.slot <= out[i-1].slot) || seen[t.slot] {
+			r.fail(ErrBounds)
+			return nil
+		}
+		seen[t.slot] = true
+		out[i] = t
+	}
+	return out
+}
+
+func readEVMTurns(r *reader, l int, counter, horizon uint64, seen, passed map[uint64]bool) []turn {
+	size := r.array(l + maxPassed)
 	if r.err != nil {
 		return nil
 	}
 	out := make([]turn, size)
+	wasPassed := false
 	for i := range out {
-		arity := r.array(3)
+		r.exactArray(2)
 		t := turn{slot: r.uint()}
 		success := r.uint()
-		if success > 1 {
+		if success > 2 {
 			r.fail(ErrBounds)
 		}
-		t.success = success == 1
-		if root && !t.success {
-			if arity != 3 {
-				r.fail(ErrCanonical)
-			}
-			t.nextCollector = r.u8()
-			if int(t.nextCollector) >= n {
-				r.fail(ErrBounds)
-			}
-		} else if arity != 2 {
-			r.fail(ErrCanonical)
+		t.success, t.passed = success == 1, success == 2
+		// One member at most is passed over in its own turn, and a success
+		// deletes the member's earlier entries of this kind.
+		kind := seen
+		if t.passed {
+			kind, wasPassed = passed, true
 		}
-		if t.slot <= lowerSlot(counter, horizon) || t.slot > counter || (i > 0 && t.slot <= out[i-1].slot) || seen[t.slot] {
+		if t.slot <= lowerSlot(counter, horizon) || t.slot > counter || (i > 0 && t.slot <= out[i-1].slot) || (t.success && wasPassed) || kind[t.slot] {
 			r.fail(ErrBounds)
 		}
-		seen[t.slot] = true
+		kind[t.slot] = true
 		out[i] = t
+	}
+	if k := scored(out); k > l || size-k > maxPassed {
+		r.fail(ErrBounds)
 	}
 	return out
 }
@@ -416,7 +517,7 @@ func DecodeState(raw []byte, profile Profile, epoch uint64, a *Assignment) (*Sta
 		return nil, err
 	}
 	r := reader{data: raw}
-	r.exactArray(6)
+	r.exactArray(8)
 	rootEpoch := r.uint()
 	digest := r.bstr(32)
 	if r.err != nil {
@@ -453,12 +554,16 @@ func DecodeState(raw []byte, profile Profile, epoch uint64, a *Assignment) (*Sta
 		s.samples[i] = sample{c, bytes.Clone(v)}
 	}
 	r.exactArray(n)
-	rootSeen, evmSeen := make(map[uint64]bool), make(map[uint64]bool)
+	rootSeen, evmSeen, passedSeen := make(map[uint64]bool), make(map[uint64]bool), make(map[uint64]bool)
 	for i := range s.turns {
 		r.exactArray(2)
-		s.turns[i] = memberTurns{readTurns(&r, true, n, l, s.rootSlot, h, rootSeen), readTurns(&r, false, n, l, s.evmSlot, h, evmSeen)}
+		s.turns[i] = memberTurns{readRootTurns(&r, n, l, s.rootSlot, h, rootSeen), readEVMTurns(&r, l, s.evmSlot, h, evmSeen, passedSeen)}
 	}
+	memberHealth, passedOver := r.bstr(healthSize*n), r.uint()
 	if err := r.done(); err != nil {
+		return nil, err
+	}
+	if err := s.readHealth(memberHealth, passedOver); err != nil {
 		return nil, err
 	}
 	if (s.rootSlot != 0 && !rootSeen[s.rootSlot]) || (s.evmSlot != 0 && !evmSeen[s.evmSlot]) {

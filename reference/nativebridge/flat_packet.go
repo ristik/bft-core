@@ -56,15 +56,27 @@ type FlatOperation struct {
 	Claims []FlatClaimOpening
 }
 
-func (o FlatOpcode) claimCount() int {
+// claimCount is the number of claim openings after the SID opening, zero for an unknown opcode.
+func (o FlatOpcode) claimCount(fresh bool) int {
 	switch o {
 	case FlatRootMint:
 		return 2
 	case FlatChildMint, FlatTransfer:
 		return 1
-	default:
-		return 0
+	case FlatRootMintByPath:
+		if fresh {
+			return 1
+		}
 	}
+	return 0
+}
+
+// phase is the state phase in which the operation is valid.
+func (o FlatOpcode) phase() FlatOpcode {
+	if o == FlatRootMintByPath {
+		return FlatRootMint
+	}
+	return o
 }
 
 type FlatRunPacket struct {
@@ -105,7 +117,7 @@ func (p FlatRunPacket) Calldata() ([]byte, error) {
 	}
 	out = append(out, byte(len(p.Operations)))
 	for _, op := range p.Operations {
-		if !op.SID.shape() || op.Code.claimCount() == 0 || op.Code.claimCount() != len(op.Claims) {
+		if n := op.Code.claimCount(p.Header.Fresh); !op.SID.shape() || n == 0 || n != len(op.Claims) {
 			return nil, ErrFlatPacket
 		}
 		out = op.SID.appendTo(append(out, byte(op.Code)))
@@ -120,13 +132,17 @@ func (p FlatRunPacket) Calldata() ([]byte, error) {
 	return FlatRun.Calldata(out)
 }
 
-func DecodeFlatRun(data []byte) (FlatRunPacket, error) {
+// DecodeFlatRun decodes a run call of protocol 10, DecodeFreshRun one of protocol 11.
+func DecodeFlatRun(data []byte) (FlatRunPacket, error)  { return decodeFlatRun(data, false) }
+func DecodeFreshRun(data []byte) (FlatRunPacket, error) { return decodeFlatRun(data, true) }
+
+func decodeFlatRun(data []byte, fresh bool) (FlatRunPacket, error) {
 	raw, err := FlatRun.DecodeCalldata(data)
 	if err != nil {
 		return FlatRunPacket{}, err
 	}
 	r := flatReader{raw: raw}
-	p := FlatRunPacket{Header: r.header()}
+	p := FlatRunPacket{Header: r.header(fresh)}
 	switch r.u8() {
 	case 0:
 	case 1:
@@ -163,7 +179,7 @@ func DecodeFlatRun(data []byte) (FlatRunPacket, error) {
 	}
 	for range n {
 		op := FlatOperation{Code: FlatOpcode(r.u8())}
-		claims := op.Code.claimCount()
+		claims := op.Code.claimCount(fresh)
 		if claims == 0 {
 			return FlatRunPacket{}, ErrFlatPacket
 		}
@@ -295,7 +311,16 @@ func (p FlatGapPacket) Calldata(entry FlatEntry, k uint64) ([]byte, error) {
 	return entry.Calldata(out)
 }
 
+// DecodeFlatGap decodes an advanceGaps or redeemRecovered call of protocol 10, DecodeFreshGap one of protocol 11.
 func DecodeFlatGap(data []byte, entry FlatEntry, k uint64) (FlatGapPacket, error) {
+	return decodeFlatGap(data, entry, k, false)
+}
+
+func DecodeFreshGap(data []byte, entry FlatEntry, k uint64) (FlatGapPacket, error) {
+	return decodeFlatGap(data, entry, k, true)
+}
+
+func decodeFlatGap(data []byte, entry FlatEntry, k uint64, fresh bool) (FlatGapPacket, error) {
 	if entry != FlatAdvanceGaps && entry != FlatRedeemRecovered {
 		return FlatGapPacket{}, ErrFlatPacket
 	}
@@ -304,7 +329,7 @@ func DecodeFlatGap(data []byte, entry FlatEntry, k uint64) (FlatGapPacket, error
 		return FlatGapPacket{}, err
 	}
 	r := flatReader{raw: raw}
-	p := FlatGapPacket{Header: r.header(), Kind: FlatEventKind(r.u8()), Receipt: r.blob(FlatMaxReceipt)}
+	p := FlatGapPacket{Header: r.header(fresh), Kind: FlatEventKind(r.u8()), Receipt: r.blob(FlatMaxReceipt)}
 	n := int(r.u16())
 	if r.err != nil || n > FlatMaxGaps || (entry == FlatAdvanceGaps && n == 0) ||
 		(p.Kind != FlatCompleteEvent && p.Kind != FlatGapEvent) {

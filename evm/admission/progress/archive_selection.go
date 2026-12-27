@@ -29,24 +29,26 @@ func archiveSelectionKey(hash []byte) []byte {
 }
 
 type journalArchiveSelectionWire struct {
-	_          struct{} `cbor:",toarray"`
-	Version    uint64
-	Descriptor []byte
-	Hash       []byte
-	OldDigest  []byte
-	NewDigest  []byte
-	UC, TR     []byte
+	_                                 struct{} `cbor:",toarray"`
+	Version                           uint64
+	Descriptor                        []byte
+	Hash                              []byte
+	OldDigest                         []byte
+	NewDigest                         []byte
+	UC, TR                            []byte
+	OriginalQuality, ResultingQuality bool
 }
 
 // ArchiveSelection is a selected resulting pair for the archive representation of one block.
 type ArchiveSelection struct {
-	BlockHash [32]byte
-	OldDigest [32]byte // the manifest of the representation built from the journal's own association
-	NewDigest [32]byte // the manifest of the selected one
-	UC        *types.UnicityCertificate
-	TR        *certification.TechnicalRecord
-	rawUC     []byte
-	rawTR     []byte
+	BlockHash                         [32]byte
+	OldDigest                         [32]byte // the manifest of the representation built from the journal's own association
+	NewDigest                         [32]byte // the manifest of the selected one
+	UC                                *types.UnicityCertificate
+	TR                                *certification.TechnicalRecord
+	rawUC                             []byte
+	rawTR                             []byte
+	OriginalQuality, ResultingQuality bool
 }
 
 // Raw returns the selected pair as stored.
@@ -55,11 +57,12 @@ func (a ArchiveSelection) Raw() (uc, tr []byte) { return bytes.Clone(a.rawUC), b
 // ArchiveSelectionRequest is a request to select a pair. Prior identifies the association the selection was planned against (a hash of its pair); a journal whose association
 // is another one refuses. The pair is authenticated here, under the journal's historical trust, whatever the caller checked.
 type ArchiveSelectionRequest struct {
-	BlockHash [32]byte
-	Prior     [32]byte
-	OldDigest [32]byte
-	NewDigest [32]byte
-	UC, TR    []byte
+	BlockHash                         [32]byte
+	Prior                             [32]byte
+	OldDigest                         [32]byte
+	NewDigest                         [32]byte
+	UC, TR                            []byte
+	OriginalQuality, ResultingQuality []byte
 }
 
 // PairID is the identity a selection request names its Prior by: a hash of the journal's resulting pair bytes.
@@ -101,7 +104,7 @@ func readArchiveSelection(ctx context.Context, b *bolt.Bucket, c Context, descri
 	if err != nil {
 		return nil, err
 	}
-	if sw.Version != journalVersion || !bytes.Equal(sw.Descriptor, descriptor[:]) || !bytes.Equal(sw.Hash, w.Hash) || len(sw.OldDigest) != sha256.Size || len(sw.NewDigest) != sha256.Size {
+	if sw.Version != journalQualityVersion || !bytes.Equal(sw.Descriptor, descriptor[:]) || !bytes.Equal(sw.Hash, w.Hash) || len(sw.OldDigest) != sha256.Size || len(sw.NewDigest) != sha256.Size {
 		return nil, fmt.Errorf("%w: archive selection", ErrUntrusted)
 	}
 	if w.Status != 1 {
@@ -114,7 +117,8 @@ func readArchiveSelection(ctx context.Context, b *bolt.Bucket, c Context, descri
 	if err != nil {
 		return nil, fmt.Errorf("%w: archive selection: %v", ErrUntrusted, err)
 	}
-	out := &ArchiveSelection{UC: uc, TR: tr, rawUC: bytes.Clone(sw.UC), rawTR: bytes.Clone(sw.TR)}
+	attachJournalQuality(ctx, b, c, uc, tr)
+	out := &ArchiveSelection{UC: uc, TR: tr, rawUC: bytes.Clone(sw.UC), rawTR: bytes.Clone(sw.TR), OriginalQuality: sw.OriginalQuality, ResultingQuality: sw.ResultingQuality}
 	copy(out.BlockHash[:], sw.Hash)
 	copy(out.OldDigest[:], sw.OldDigest)
 	copy(out.NewDigest[:], sw.NewDigest)
@@ -216,8 +220,29 @@ func (s *Store) SelectArchiveRepresentation(ctx context.Context, c Context, limi
 		if err := bindsArchiveSelection(ctx, c, w, req.UC, req.TR); err != nil {
 			return err
 		}
-		enc, err := encodeArchiveSelection(journalArchiveSelectionWire{Version: journalVersion, Descriptor: state.i.descriptorDigest[:], Hash: req.BlockHash[:],
-			OldDigest: req.OldDigest[:], NewDigest: req.NewDigest[:], UC: bytes.Clone(req.UC), TR: bytes.Clone(req.TR)})
+		for _, item := range []struct{ uc, tr, raw []byte }{
+			{w.AuthorizingUC, w.AuthorizingTR, req.OriginalQuality}, {req.UC, req.TR, req.ResultingQuality},
+		} {
+			if len(item.raw) == 0 {
+				continue
+			}
+			uc, tr, err := verifiedPairBytes(ctx, c, item.uc, item.tr)
+			if err != nil {
+				return err
+			}
+			if c.Observation.QualityVerifier == nil {
+				return ErrUntrusted
+			}
+			if err := c.Observation.QualityVerifier(ctx, uc, tr, item.raw); err != nil {
+				return err
+			}
+			tr.QualityPair = item.raw
+			if err := retainQualityPair(b, uc, tr); err != nil {
+				return err
+			}
+		}
+		enc, err := encodeArchiveSelection(journalArchiveSelectionWire{Version: journalQualityVersion, Descriptor: state.i.descriptorDigest[:], Hash: req.BlockHash[:],
+			OldDigest: req.OldDigest[:], NewDigest: req.NewDigest[:], UC: bytes.Clone(req.UC), TR: bytes.Clone(req.TR), OriginalQuality: len(req.OriginalQuality) != 0, ResultingQuality: len(req.ResultingQuality) != 0})
 		if err != nil {
 			return err
 		}

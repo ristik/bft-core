@@ -79,6 +79,7 @@ type q3BundleProvider struct {
 
 // q3EvidenceHolder is what the provider asks of the consensus manager: this node's own evidence of the activation into an epoch.
 type q3EvidenceHolder interface {
+	InstalledRootEpoch() uint64
 	Q3ActivationEvidence(epoch uint64) (q3format.Link, *abdrc.CommittedBlock, []byte, error)
 }
 
@@ -91,6 +92,13 @@ func (p q3BundleProvider) Q3Bundle(ctx context.Context, epoch uint64) (q3active.
 	}
 	link, head, candidate, err := p.cm.Q3ActivationEvidence(epoch)
 	if err != nil {
+		// After installation the journal should have served this epoch even if the old tip is gone.
+		installed := p.cm.InstalledRootEpoch()
+		if errors.Is(err, consensus.ErrQ3NoHandoff) && epoch > installed {
+			err = fmt.Errorf("%w: %w", q3delivery.ErrNotYetCommitted, err)
+		} else if errors.Is(err, consensus.ErrQ3EvidenceAbsent) && epoch <= installed {
+			err = fmt.Errorf("%w: %w", q3delivery.ErrNotRetained, err)
+		}
 		return q3active.Bundle{}, err
 	}
 	return p.rt.BundleFor(link, head, candidate)
@@ -113,6 +121,22 @@ func installQ3Epochs(ctx context.Context, log *slog.Logger, host handoffdelivery
 	target uint64, retry installRetry, inProcessSwitch bool, gate *signingGate) error {
 	provider := q3BundleProvider{cm: cm, rt: rt}
 	return installQ3EpochsInto(ctx, log, host, peers, q3installTarget{cm: cm, rt: rt}, provider.Q3Bundle, target, retry, inProcessSwitch, gate)
+}
+
+// checkInstallFulfilled handles an --install-handoff-epoch that has nothing left to do, such as a flag left in a service definition: the epoch
+// asked for, or a later one, is installed. The start is then the ordinary start without the flag, with the same checks: the journal's recovery has
+// already compared every finished installation with the stores. What is left to compare is that the root stands at the last epoch of its verified
+// history; if it does not, its store is not the one that history describes, and the start is refused.
+func checkInstallFulfilled(log *slog.Logger, want, installed, verified uint64) error {
+	if installed < want {
+		return nil
+	}
+	if installed != verified {
+		return fmt.Errorf("the root store is at epoch %d, but its verified history is at epoch %d: they do not belong together. Keep the data directory "+
+			"and do not start this root with an older copy of either", installed, verified)
+	}
+	log.Info("--install-handoff-epoch has nothing to do and can be removed: the epoch is already installed", "requested", want, "installed", installed)
+	return nil
 }
 
 // q3Installer is everything the installation loop drives, so that its ordering -- the fence, the resume check, then the evidence, then the install --
@@ -195,8 +219,9 @@ func installQ3EpochsInto(ctx context.Context, log *slog.Logger, host handoffdeli
 		bundle, wait, err := q3InstallBundle(ctx, log, epoch, own, retry, member, inProcessSwitch, func(ctx context.Context, retry installRetry) (q3active.Bundle, error) {
 			// each answer is authenticated against this root's history and install checks before it is chosen (Authenticate stages
 			// nothing), so one peer serving an invalid bundle cannot mask a later honest one; Activate then re-verifies the chosen one
+			fetch := q3delivery.NewFetcher(host, log)
 			return awaitFromRootPeers(ctx, retry, peers, func(ctx context.Context, id peer.ID) (q3active.Bundle, error) {
-				return q3delivery.Request(ctx, host, id, epoch)
+				return fetch(ctx, id, epoch)
 			}, func(b q3active.Bundle) error { return acceptActivation(target, b) }, installWaitLogger(log, "activation", epoch))
 		})
 		if err != nil {
@@ -544,7 +569,7 @@ func rootQ3StageHandler(operator interface {
 //
 // The same history judges the request authority of a successor at H from the start, the first H included (SetSuccessorRequestHistory).
 func selectRootQ3RequestHistory(rt *q3active.Runtime, cm *consensus.ConsensusManager, orchestration *partitions.Orchestration, network uint64) error {
-	h, err := rt.RequestHistory(q3active.RequestHistoryConfig{Candidates: cm,
+	h, err := rt.RequestHistory(q3active.RequestHistoryConfig{Candidates: cm, GenesisIdentities: orchestration.AcknowledgedIdentities,
 		Anchor: func(p types.PartitionID, s types.ShardID) (*types.PartitionDescriptionRecord, error) {
 			return orchestration.ShardConfigByEpoch(p, s, 0)
 		}, HashAlg: crypto.SHA256, Network: network, Version: q3RequestProtocolVersion})
@@ -552,7 +577,7 @@ func selectRootQ3RequestHistory(rt *q3active.Runtime, cm *consensus.ConsensusMan
 		return fmt.Errorf("q3 request history: %w", err)
 	}
 	cm.SetSuccessorRequestHistory(h)
-	if !rootQ3HasActivation(rt) {
+	if !rootQ3HasActivation(rt) && !rt.History().Protocol().GovernedGenesis() {
 		return nil
 	}
 	return cm.SelectRequestHistory(h)

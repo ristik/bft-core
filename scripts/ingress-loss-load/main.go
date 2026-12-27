@@ -119,6 +119,7 @@ func run(ctx context.Context, confPath, keyPath, addresses, ready, start, stop s
 			return fmt.Errorf("waiting for load shard %s/%s: %w", conf.PartitionID, conf.ShardID, ctx.Err())
 		case <-poll.C:
 		case msg := <-net.ReceivedChannel():
+			net.Delivered(msg)
 			var cr *certification.CertificationResponse
 			switch response := msg.(type) {
 			case *certification.CertificationResponse:
@@ -127,6 +128,8 @@ func run(ctx context.Context, confPath, keyPath, addresses, ready, start, stop s
 				cr = &response.Response
 			case *certification.CertificationResponseV3:
 				cr = &response.Response
+			case *certification.CertificationResponseV4:
+				cr = response.Legacy()
 			}
 			if cr == nil || cr.Partition != conf.PartitionID || !cr.Shard.Equal(conf.ShardID) || cr.UC.InputRecord == nil || cr.UC.UnicitySeal == nil {
 				continue

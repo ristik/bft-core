@@ -21,13 +21,19 @@ type Disseminator interface {
 	// the round's leader only; implementations may fire-and-forget.
 	Publish(ctx context.Context, round uint64, b Block) error
 
-	// Await blocks until the leader's Block for round has arrived, or ctx
-	// is done. Called by every non-leader validator, once per round.
-	Await(ctx context.Context, round uint64) (Block, error)
+	// Await blocks until the Block of round's leader (its node ID, from the
+	// verified technical record) has arrived, or ctx is done. A block from
+	// anybody else is never returned. Called by every non-leader validator,
+	// one round at a time: a wait for a round ends the rounds before it, whose
+	// blocks need not be kept. The same round may be awaited again.
+	Await(ctx context.Context, round uint64, leader string) (Block, error)
 }
 
 // ErrDisseminationClosed is returned by Await after Close.
 var ErrDisseminationClosed = errors.New("shardnode: dissemination closed")
+
+// loopbackRounds is how many rounds before the latest a LoopbackDisseminator keeps.
+const loopbackRounds = 64
 
 // LoopbackDisseminator delivers Publish straight to local Await calls, with
 // no network involved. It exists for two things: driving round.go's own
@@ -62,7 +68,7 @@ func (d *LoopbackDisseminator) Publish(_ context.Context, round uint64, b Block)
 	return nil
 }
 
-func (d *LoopbackDisseminator) Await(ctx context.Context, round uint64) (Block, error) {
+func (d *LoopbackDisseminator) Await(ctx context.Context, round uint64, _ string) (Block, error) {
 	d.mu.Lock()
 	if d.closed {
 		d.mu.Unlock()
@@ -72,7 +78,10 @@ func (d *LoopbackDisseminator) Await(ctx context.Context, round uint64) (Block, 
 	d.mu.Unlock()
 
 	select {
-	case b := <-ch:
+	case b, ok := <-ch:
+		if !ok {
+			return Block{}, ErrDisseminationClosed
+		}
 		return b, nil
 	case <-ctx.Done():
 		return Block{}, fmt.Errorf("awaiting round %d: %w", round, ctx.Err())
@@ -92,6 +101,11 @@ func (d *LoopbackDisseminator) Close() {
 func (d *LoopbackDisseminator) chanFor(round uint64) chan Block {
 	ch, ok := d.waiter[round]
 	if !ok {
+		for old := range d.waiter { // finished rounds: with a single validator nobody ever takes a block
+			if old < round && round-old > loopbackRounds {
+				delete(d.waiter, old)
+			}
+		}
 		ch = make(chan Block, 1)
 		d.waiter[round] = ch
 	}

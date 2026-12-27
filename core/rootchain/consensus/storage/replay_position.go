@@ -159,8 +159,8 @@ func (db BoltDB) RecordCheckpointReplayGap(below, round uint64) (*CheckpointRepl
 		return db.ReadCheckpointReplayGap()
 	}
 	var out *CheckpointReplayGap
-	err := db.updateRootBoundary(func(tx *bbolt.Tx, _ metadataBucket) error {
-		gap, err := mergeReplayGapTxResult(tx, rootBlockEpochTx(tx, below), below, round)
+	err := db.updateRootBoundary(func(tx *bbolt.Tx, meta metadataBucket) error {
+		gap, err := mergeReplayGapTxResult(tx, meta, rootBlockEpochTx(tx, below), below, round)
 		if err != nil {
 			return err
 		}
@@ -175,12 +175,12 @@ func (db BoltDB) RecordCheckpointReplayGap(below, round uint64) (*CheckpointRepl
 var replayGapFault func() error
 
 // mergeReplayGapTx merges the position into the same transaction as the root block.
-func mergeReplayGapTx(tx *bbolt.Tx, belowEpoch, below, round uint64) error {
-	_, err := mergeReplayGapTxResult(tx, belowEpoch, below, round)
+func mergeReplayGapTx(tx *bbolt.Tx, meta metadataBucket, belowEpoch, below, round uint64) error {
+	_, err := mergeReplayGapTxResult(tx, meta, belowEpoch, below, round)
 	return err
 }
 
-func mergeReplayGapTxResult(tx *bbolt.Tx, belowEpoch, below, round uint64) (*CheckpointReplayGap, error) {
+func mergeReplayGapTxResult(tx *bbolt.Tx, meta metadataBucket, belowEpoch, below, round uint64) (*CheckpointReplayGap, error) {
 	// A recovery installs a head of the epoch the store stands in (an epoch changes only with an anchor install, which owes through
 	// oweAnchorTx), so the round and Below are of one epoch here, and the round alone says whether the install was adjacent. Should a head of
 	// another epoch ever arrive here, it is not called adjacent by its round: the merge compares the positions and owes the range.
@@ -204,6 +204,11 @@ func mergeReplayGapTxResult(tx *bbolt.Tx, belowEpoch, below, round uint64) (*Che
 			return nil, err
 		}
 		prior = recorded
+	}
+	if belowEpoch != 0 && roundEpoch != 0 {
+		if err := persistObservedReplayTx(meta); err != nil {
+			return nil, err
+		}
 	}
 	// belowEpoch is the epoch the store stood in when it jumped, read from the head at Below before the install pruned it: a retry can only
 	// name the range's start with it. roundEpoch is the epoch of the head the jump installed, which the transaction has just written.
@@ -321,7 +326,7 @@ type AnchorOwed struct {
 //     epochs up to its boundary in order, and the history they pass over is the archive's authenticated replay.
 //
 // Any other anchor owes what it passes over.
-func oweAnchorTx(tx *bbolt.Tx, owed *AnchorOwed, first bool, anchorEpoch uint64) error {
+func oweAnchorTx(tx *bbolt.Tx, meta metadataBucket, owed *AnchorOwed, first bool, anchorEpoch uint64) error {
 	if owed == nil || owed.Epoch < owed.BelowEpoch || owed.Epoch == owed.BelowEpoch && owed.Sealed <= owed.Below {
 		return nil
 	}
@@ -354,6 +359,9 @@ func oweAnchorTx(tx *bbolt.Tx, owed *AnchorOwed, first bool, anchorEpoch uint64)
 				gap.Round, gap.RoundEpoch = owed.Sealed, owed.Epoch
 			}
 		}
+	}
+	if err := persistObservedReplayTx(meta); err != nil {
+		return err
 	}
 	encoded, err := types.Cbor.Marshal(gap)
 	if err != nil {

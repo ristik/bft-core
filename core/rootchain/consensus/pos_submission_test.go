@@ -5,15 +5,16 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
-	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 
+	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
@@ -249,19 +250,27 @@ func TestBuildingAProposalNeverPullsAWitnessOverTheNetwork(t *testing.T) {
 func TestAnUnreachableSubmitterAddsNoLatencyToTheIntakeAndIsDropped(t *testing.T) {
 	cms := submissionCMs(t)
 	x := cms[1]
-	x.params = &Parameters{LocalTimeout: 200 * time.Millisecond} // prefetch budget 100ms
+	x.params = &Parameters{LocalTimeout: 200 * time.Millisecond} // much shorter than the background fetch budget
 	x.witnesses = func(ctx context.Context, _ [32]byte, _ []peer.ID, _ int) ([]byte, error) {
 		<-ctx.Done() // accepts the stream and never answers
 		return nil, ctx.Err()
 	}
-	c := retirement([]byte("never arrives"))
-	start := time.Now()
-	require.NoError(t, x.onPosControlSubmission(context.Background(), signed(t, cms[0], c)))
-	require.Less(t, time.Since(start), 50*time.Millisecond, "the intake does not wait for the pull")
-	require.Equal(t, 1, x.posQueue.len())
-	require.Eventually(t, func() bool { return x.posQueue.len() == 0 }, 3*time.Second, 10*time.Millisecond,
-		"a witness that cannot be had drops the submission")
-	require.Zero(t, x.posPrefetching.Load())
+	msg := signed(t, cms[0], retirement([]byte("never arrives")))
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		require.NoError(t, x.onPosControlSubmission(t.Context(), msg))
+		synctest.Wait()
+		require.Zero(t, time.Since(start), "the intake does not wait for the pull")
+		require.Equal(t, 1, x.posQueue.len())
+
+		time.Sleep(5*time.Second - time.Nanosecond)
+		synctest.Wait()
+		require.Equal(t, 1, x.posQueue.len(), "background prefetch has its full five seconds")
+		time.Sleep(time.Nanosecond)
+		synctest.Wait()
+		require.Zero(t, x.posQueue.len(), "the expired fetch drops the submission")
+		require.Zero(t, x.posPrefetching.Load())
+	})
 }
 
 func TestThePrefetchStoresTheWitnessWithinTheOpsBoundAndTheSubmissionBecomesACandidate(t *testing.T) {

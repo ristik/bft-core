@@ -291,13 +291,12 @@ h3_start_reth() { # spare execution client i, peered with the running ones
   openssl rand -hex 32 >"test-nodes/evm$i/jwt.hex"
   mkdir -p "test-nodes/reth$i"
   lane_preflight_ports "reth$i" $((rethEngineBase + i - 1)) $((rethEthBase + i - 1)) "$((rethP2PBase + i - 1))@0.0.0.0" || return 1
-  "$URETH_BIN" node --chain "$chainSpec" --datadir "test-nodes/reth$i/dd" \
+  lane_start "test-nodes/reth$i/pid" "test-nodes/reth$i/reth.log" w "$URETH_BIN" node --chain "$chainSpec" --datadir "test-nodes/reth$i/dd" \
     --authrpc.jwtsecret "test-nodes/evm$i/jwt.hex" --authrpc.addr 127.0.0.1 --authrpc.port $((rethEngineBase + i - 1)) \
     --http --http.addr 127.0.0.1 --http.port $((rethEthBase + i - 1)) --http.api eth,net,web3,admin,debug \
     $(urethPinStateProofFlags) --port $((rethP2PBase + i - 1)) --disable-discovery --ipcdisable \
     --engine.persistence-threshold "$d2cPersistenceThreshold" --builder.gaslimit "${URETH_BUILDER_GASLIMIT:-30000000}" \
-    $(urethPinUnicityFlags) >"test-nodes/reth$i/reth.log" 2>&1 &
-  echo $! >"test-nodes/reth$i/pid"
+    $(urethPinUnicityFlags) || return 1
   for _ in $(seq 1 120); do
     rpc "http://127.0.0.1:$((rethEthBase+i-1))" eth_blockNumber '[]' | grep -q '"result"' && break
     sleep 1
@@ -405,7 +404,7 @@ h3_restore_validator() {
     source scripts/lib/utb-lib.sh
     utbArgs=($(utb_shard_flags)) || return 1
   fi
-  build/ubft shard-node restore --home "$evidence" --executor engine-api \
+  lane_start "$evidence/pid" "$evidence/debug.log" a build/ubft shard-node restore --home "$evidence" --executor engine-api \
     --address "/ip4/127.0.0.1/tcp/$((evmValidatorPortStart + i - 1))" --bootnodes "$bootnodes" \
     --trust-base "$H3_RESTORE_TRUST_BASE" --full-shard-conf "$EVM_FULL_SHARD_CONF" "${layoutArgs[@]}" \
     --genesis "$EVM_GENESIS_FILE" --engine-url "http://127.0.0.1:$((rethEngineBase+i-1))" \
@@ -417,8 +416,7 @@ h3_restore_validator() {
     "${peers[@]}" --tip-uc "$evidence/tip.uc.cbor" --tip-tr "$evidence/tip.tr.cbor" --trust-body-id "$bodyID" \
     $([ "${Q3_B1:-0}" != 1 ] || echo --q3-lane --rpc-server-address "$(evm_validator_rpc_addr "$i")") \
     ${utbArgs[@]+"${utbArgs[@]}"} \
-    --log-format text --log-level "${H3_RESTORE_LOG_LEVEL:-info}" >>"$evidence/debug.log" 2>&1 &
-  echo $! >"$evidence/pid"
+    --log-format text --log-level "${H3_RESTORE_LOG_LEVEL:-info}"
 }
 
 # Send one transaction to every online validator and wait for a certified receipt at the given root epoch.

@@ -131,9 +131,7 @@ func fiveOnLibp2p(t *testing.T, names []string, deadAt int) {
 		if err != nil || !enabled {
 			return false
 		}
-		prev, err := view.PreviousUC()
-		require.NoError(t, err)
-		reference := prev.UnicitySeal.Timestamp
+		reference := view.Reference().Time
 		var hash, proof []byte
 		if f.s.batch != nil {
 			if pre := f.s.batch.PreRoot(); !bytes.Equal(view.PreviousStateHash(), pre[:]) {
@@ -165,7 +163,7 @@ func fiveOnLibp2p(t *testing.T, names []string, deadAt int) {
 			f.sent = map[string]uint64{}
 			f.firstAt, f.from, f.sends, f.pending = time.Now(), c.state(watch).Round, 0, true
 		}
-		f.sent[string(hash)], f.hash, f.under = reference, hash, prev.UnicitySeal.RootChainRoundNumber
+		f.sent[string(hash)], f.hash, f.under = reference, hash, view.Reference().Round
 		f.sends++
 		return true
 	}

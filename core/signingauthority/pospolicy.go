@@ -458,7 +458,7 @@ func (a *Authority) SignPosPoP(req PosPoPRequest) (assignment.EVMPoP, error) {
 	if req.ResultID == [32]byte{} || req.AssignmentID == [32]byte{} || req.Snapshot == [32]byte{} || req.Generation == 0 {
 		return assignment.EVMPoP{}, fmt.Errorf("%w: the request names no result, assignment, snapshot or generation", ErrContextMismatch)
 	}
-	hs, pub, err := a.ethSigner()
+	hs, pub, err := a.ethSigner(false)
 	if err != nil {
 		return assignment.EVMPoP{}, err
 	}

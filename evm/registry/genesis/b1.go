@@ -4,12 +4,29 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/artifact"
 	"github.com/unicitynetwork/bft-core/evm/registry/projection"
 	"github.com/unicitynetwork/bft-core/evm/registry/projection/entries"
 	"github.com/unicitynetwork/bft-core/evm/registry/proof"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
+
+// HistoryForShard selects the genesis signing policy for both generation and independent regeneration.
+func HistoryForShard(tb *types.RootTrustBaseV1, conf *types.PartitionDescriptionRecord) (*q3format.History, error) {
+	profile, err := assignment.QualityProfile(conf)
+	if err != nil {
+		return nil, err
+	}
+	if profile == 0 {
+		return q3format.NewHistory(tb)
+	}
+	cfg, err := q3format.ConfigOf(tb, q3format.Q3ConfigGovernedGenesis)
+	if err != nil {
+		return nil, err
+	}
+	return q3format.NewHistoryWithProtocol(tb, cfg)
+}
 
 type b1GenesisConfig struct {
 	profile b1state.Profile
@@ -44,7 +61,7 @@ func GenerateB1(config *types.PartitionDescriptionRecord, p b1state.Profile, h *
 	if len(entries) != 1 {
 		return nil, ErrContextMismatch
 	}
-	code, err := b1registry.Runtime()
+	code, err := b1registry.RuntimeFor(p.RuntimeHash)
 	if err != nil {
 		return nil, err
 	}
@@ -114,7 +131,7 @@ func B1Origin(full *types.PartitionDescriptionRecord, p b1state.Profile, h *q3fo
 	if err != nil {
 		return GenesisOrigin{}, err
 	}
-	code, err := b1registry.Runtime()
+	code, err := b1registry.RuntimeFor(p.RuntimeHash)
 	if err != nil {
 		return GenesisOrigin{}, err
 	}
@@ -144,7 +161,7 @@ func B1Artifact(p b1state.Profile, h *q3format.History) (Artifact, Pins, error) 
 	if len(entries) != 1 {
 		return Artifact{}, Pins{}, ErrContextMismatch
 	}
-	code, err := b1registry.Runtime()
+	code, err := b1registry.RuntimeFor(p.RuntimeHash)
 	if err != nil {
 		return Artifact{}, Pins{}, err
 	}

@@ -53,10 +53,9 @@ type basePinCheck struct {
 	PinPolicy checkpointFetchPolicy
 }
 
-// baseActivations holds one checked copy of the checkpoint's activation bytes
-// for both pin preflight and durable installation.
+// baseActivations reads one activation at a time for both pin preflight and installation.
 type baseActivations struct {
-	bundles [][]byte // epochs 2 through the pinned epoch
+	read func(uint64) ([]byte, error)
 }
 
 type certifiedBaseCatchUp struct {
@@ -88,7 +87,8 @@ func loadBaseActivations(dir string, opt seed.CheckpointOptions, uc *types.Unici
 	if !bytes.Equal(verified.Pin.UC, ucRaw) || !bytes.Equal(verified.Pin.TR, trRaw) || verified.Pin.BodyID != [32]byte(bodyID) {
 		return nil, fmt.Errorf("%w: checkpoint seed does not match the restore UC, technical record and trust BodyID", archivewiring.ErrPin)
 	}
-	return &baseActivations{bundles: verified.ActivationBundles()}, nil
+	tr.QualityPair = bytes.Clone(verified.TR.QualityPair)
+	return &baseActivations{read: verified.Activation}, nil
 }
 
 // catchUp verifies and applies the same sequence in either runtime. A supplied
@@ -104,10 +104,14 @@ func (s *baseActivations) catchUp(ctx context.Context, f *q3shard.Q3Follower, ta
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if epoch < 2 || epoch-2 >= uint64(len(s.bundles)) {
+		if s.read == nil {
 			return fmt.Errorf("checkpoint seed is missing activation for epoch %d", epoch)
 		}
-		bundle, _, err := q3active.DecodeBundle(s.bundles[epoch-2])
+		raw, err := s.read(epoch)
+		if err != nil {
+			return fmt.Errorf("reading checkpoint seed activation for epoch %d: %w", epoch, err)
+		}
+		bundle, _, err := q3active.DecodeBundle(raw)
 		if err != nil {
 			return fmt.Errorf("decoding checkpoint seed activation for epoch %d: %w", epoch, err)
 		}

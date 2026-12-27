@@ -12,6 +12,8 @@ import (
 
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
+
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 )
 
 var (
@@ -219,9 +221,13 @@ func VerifySealSigned(tb Verifier, data []byte, signatures map[string]hex.Bytes)
 	return tally.Weight(), nil
 }
 
-// VerifyUC checks a UC under its own network's expected trust base.
+// VerifyUC checks a UC under its own network's expected trust base. A certificate that names an oversized shard is refused first: the
+// verification compares that shard with the expected one and prints both when they differ, before any signature is checked.
 func VerifyUC(uc *types.UnicityCertificate, tb types.RootTrustBase, hash crypto.Hash, partition types.PartitionID, shard types.ShardID, conf []byte) error {
 	if uc != nil {
+		if err := certification.CheckCertificateStructure(uc); err != nil {
+			return err
+		}
 		if err := checkSealNetwork(uc.UnicitySeal, tb); err != nil {
 			return err
 		}

@@ -162,6 +162,7 @@ func New(cfg Config) (*Producer, error) {
 		if err != nil {
 			return nil, fmt.Errorf("shard info: %w", err)
 		}
+		si.Reference.Own = true // activated in this block
 		ss.States[k] = si
 		ss.Changed[k] = struct{}{}
 	}
@@ -320,7 +321,7 @@ func (p *Producer) Next(spec BlockSpec) (*Block, error) {
 		}
 		payload.Requests = append(payload.Requests, req)
 	}
-	verifier := verifierFunc(func(round, _ uint64, ch *rctypes.IRChangeReq) (*types.InputRecord, error) {
+	verifier := verifierFunc(func(_ uint64, _ *storage.ShardInfo, ch *rctypes.IRChangeReq) (*types.InputRecord, error) {
 		if len(ch.Requests) > 0 {
 			return ch.Requests[0].InputRecord, nil
 		}
@@ -355,7 +356,7 @@ func (p *Producer) commit(b *storage.ExecutedBlock, timestamp uint64, signers []
 		LedgerCommitInfo: &types.UnicitySeal{Version: 1, NetworkID: seal.NetworkID, RootChainRoundNumber: seal.RootChainRoundNumber, Epoch: seal.Epoch, Timestamp: seal.Timestamp, PreviousHash: seal.PreviousHash, Hash: seal.Hash},
 		Signatures:       seal.Signatures,
 	}
-	crs, err := b.GenerateCertificates(qc, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	crs, err := b.GenerateCertificates(qc, b.ShardState.Changed, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		return nil, fmt.Errorf("generating certificates: %w", err)
 	}
@@ -422,6 +423,10 @@ func (p *Producer) commit(b *storage.ExecutedBlock, timestamp uint64, signers []
 		if out.View == nil && len(cr.PartitionView) > 0 {
 			out.View = bytes.Clone(cr.PartitionView)
 		}
+	}
+	// every block of the fixture is committed before the next one: the changes it made are covered by its own seal
+	for k := range b.ShardState.Changed {
+		b.ShardState.States[k].Reference = rctypes.ShardReference{Round: seal.RootChainRoundNumber, Time: seal.Timestamp, Epoch: seal.Epoch}
 	}
 	p.cur, p.seal = b, seal
 	return out, nil
@@ -490,8 +495,8 @@ func (o orchestration) ShardConfigs(uint64) (map[types.PartitionShardID]*types.P
 	return o.configs, nil
 }
 
-type verifierFunc func(round, parentRound uint64, ch *rctypes.IRChangeReq) (*types.InputRecord, error)
+type verifierFunc func(round uint64, parent *storage.ShardInfo, ch *rctypes.IRChangeReq) (*types.InputRecord, error)
 
-func (f verifierFunc) VerifyIRChangeReq(round, parentRound uint64, ch *rctypes.IRChangeReq) (*types.InputRecord, error) {
-	return f(round, parentRound, ch)
+func (f verifierFunc) VerifyIRChangeReq(round uint64, parent *storage.ShardInfo, ch *rctypes.IRChangeReq) (*types.InputRecord, error) {
+	return f(round, parent, ch)
 }

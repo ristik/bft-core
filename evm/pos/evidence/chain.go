@@ -73,7 +73,7 @@ const custodyABI = `[
  {"type":"function","name":"policyTerms","stateMutability":"view","inputs":[{"type":"bytes32"}],"outputs":[{"type":"tuple","components":[
    {"name":"penaltyBps","type":"uint16"},{"name":"lifetimeCapBps","type":"uint16"},{"name":"bountyBps","type":"uint16"},{"name":"bountyCap","type":"uint128"},
    {"name":"evidenceWindow","type":"uint64"},{"name":"suffixEvidenceWindow","type":"uint64"},{"name":"holdNormal","type":"uint64"},{"name":"holdSuffix","type":"uint64"},
-   {"name":"holdRetirement","type":"uint64"},{"name":"timeFloor","type":"uint64"}]}]}
+   {"name":"holdRetirement","type":"uint64"},{"name":"timeFloor","type":"uint64"},{"name":"minTopUp","type":"uint128"}]}]}
 ]`
 
 const rootsABI = `[{"type":"function","name":"progress","stateMutability":"view","inputs":[],"outputs":[{"type":"uint64"}]}]`

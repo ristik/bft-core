@@ -17,6 +17,13 @@ An honest proposer uses `max(local_seconds, authenticated_parent_time)`. A live 
 `timestamp >= parent_time` and `timestamp <= local_seconds + 30`, in addition to the existing
 consensus rules. Equal seconds are valid. Timestamps are not block identities.
 
+One boundary is strict. From protocol revision 4 on, the first block of a root epoch is at least one
+second later than the last block of the epoch before it: its proposer uses
+`max(local_seconds, last_time + 1)`, and executing an earlier block fails. The activation certifies the
+shards again, and after a root-only handoff the old and the new shard certificate differ only in the
+seal, of which a shard's request names only the time. With different seconds, a request built on a
+certificate of the old epoch is never valid in the new one.
+
 The [root specification](../pos/specification/bft.tex), section `sec:root-time-semantics`, gives
 notation, premises and short arguments for strict history ordering, time non-decrease, the
 conditional future bound `T(B) <= t_cert + eps + Delta`, no rate-induced inflation, and
@@ -54,6 +61,13 @@ validators reject equal-second proposals, even though #479 changes no wire encod
   threshold of root rounds (`BlockRate/2` per round) and evaluated by the root's own progress: a repeat UC is issued when the root has
   advanced that many rounds without a certification request from the shard. Elapsed real seconds are neither measured nor promised;
   if a deployment needs T2 to mean elapsed real time, that is a separate timing-rule change, and changing one constant is not a proof.
+- **The seal a shard is judged by comes from the chain.** T2 counts from the root round of that seal, and a shard's request must carry its
+  time. Every root derives it from the parent's state and the certificate the block carries (`ShardReference.Next`) and binds it in the
+  state root; the certificate a root itself holds for the shard plays no part, because its seal depends on when that root committed. A
+  change is pending until a certificate on the chain commits it, and the shard gets neither a request nor a timeout until then. A commit
+  issues certificates for exactly the pending shards, so the certificate carries this seal. One exception: a root that commits with a
+  certificate the others never see hands out an earlier seal first and the common one later. A request signed for the earlier one is stale
+  if the times differ, and the shard then goes on with the timeout.
 - **Client request expiry (`expiresAt`, TTL) is measured in protocol time**: the authenticated UC/reference seconds of the round that
   processes the request, with the exclusive comparison `t < deadline` against the leaf's own pinned reference time. It is not a wall
   clock and not an EVM or round clock: during a stall or while certified time is stale, a request does not expire promptly, and a

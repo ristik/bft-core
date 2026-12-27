@@ -392,7 +392,7 @@
   },
   {
    "name": "MaxClockSkew / LocalTimeout",
-   "value": "30 s / 10 s",
+   "value": "5 s / 10 s",
    "kind": "existing",
    "owner": "roots"
   },

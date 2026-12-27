@@ -39,6 +39,8 @@ func TestABIMatchesTheContracts(t *testing.T) {
 		require.True(t, ok, c.name)
 		require.Equal(t, c.want, hex.EncodeToString(m.ID), c.name)
 	}
+	require.Equal(t, "(uint16,uint16,uint16,uint128,uint64,uint64,uint64,uint64,uint64,uint64,uint128)",
+		custodyAbi.Methods["policyTerms"].Outputs[0].Type.String())
 	for name, want := range map[string]string{
 		"EvidenceLate": "420290a2", "DuplicateOffence": "087c0edd", "AssignmentNotActivated": "0755cea5", "RoundBeforeEpoch": "9dd7b036",
 		"ExposureUnknown": "8111ea64", "NotAttributable": "66c75491", "KeyMismatch": "839e2ccd", "EpochMismatch": "af2cbcf0",

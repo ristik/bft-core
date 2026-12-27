@@ -36,7 +36,7 @@ func TestSecondRootOnlyHandoffWaitsForTheEVMToAcknowledgeTheFirst(t *testing.T) 
 			payload.Requests = []*rctypes.IRChangeReq{{Partition: 8}}
 		}
 		_, err = s.Add(&rctypes.BlockData{Version: 3, Epoch: epoch, Round: round, Payload: payload,
-			Qc: &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: round - 1, Epoch: epoch, CurrentRootHash: prior.RootHash}}},
+			Qc: certOfBlock(prior)},
 			mockIRVerifier{verify: func(_ uint64, _ *rctypes.IRChangeReq) (*types.InputRecord, error) {
 				return &types.InputRecord{Version: 1, RoundNumber: round, BlockHash: bytes.Clone(evmHash)}, nil
 			}})
@@ -89,15 +89,18 @@ func TestSecondRootOnlyHandoffWaitsForTheEVMToAcknowledgeTheFirst(t *testing.T) 
 	require.ErrorIs(t, add(2, genesis.Start+1, makeRecord("prepare", 2, genesis.Start+1, genesis.Start+1+PrepareActivationFloorRounds, body2, tr), nil), ErrAssignmentAckPending)
 	require.Equal(t, "idle", mustBlock(t, s, genesis.Start).ShardState.Control.Phase)
 
+	// the first block's certification is visible from the third on
+	require.NoError(t, add(2, genesis.Start+1, handoffstate.OrderedHandoffRecord{}, nil))
+
 	// the EVM certifies a block: that is the acknowledgement
 	ack := bytes.Repeat([]byte{0x77}, 32)
-	require.NoError(t, add(2, genesis.Start+1, handoffstate.OrderedHandoffRecord{}, ack))
-	require.Equal(t, ack, []byte(mustBlock(t, s, genesis.Start+1).ShardState.States[evm].IR.BlockHash))
-	require.Empty(t, mustBlock(t, s, genesis.Start+1).ShardState.Control.UnackedParent, "the marker is cleared by the certified block")
+	require.NoError(t, add(2, genesis.Start+2, handoffstate.OrderedHandoffRecord{}, ack))
+	require.Equal(t, ack, []byte(mustBlock(t, s, genesis.Start+2).ShardState.States[evm].IR.BlockHash))
+	require.Empty(t, mustBlock(t, s, genesis.Start+2).ShardState.Control.UnackedParent, "the marker is cleared by the certified block")
 
 	// and now the next root-only Prepare is accepted
-	require.NoError(t, add(2, genesis.Start+2, makeRecord("prepare", 2, genesis.Start+2, genesis.Start+2+PrepareActivationFloorRounds, body2, tr), nil))
-	prepared := mustBlock(t, s, genesis.Start+2).ShardState.Control
+	require.NoError(t, add(2, genesis.Start+3, makeRecord("prepare", 2, genesis.Start+3, genesis.Start+3+PrepareActivationFloorRounds, body2, tr), nil))
+	prepared := mustBlock(t, s, genesis.Start+3).ShardState.Control
 	require.Equal(t, "prepared", prepared.Phase)
 	require.Equal(t, ack, prepared.FrozenParent, "the second handoff binds the new parent, not the first one's")
 }

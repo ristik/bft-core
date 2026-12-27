@@ -561,7 +561,7 @@ func membershipBounds(uc *types.UnicityCertificate) error {
 }
 
 func shardCertificateBounds(cert types.ShardTreeCertificate) error {
-	if len(cert.SiblingHashes) > 4096 {
+	if len(cert.SiblingHashes) > 4096 || cert.Shard.Length() > 4096 {
 		return ErrMalformed
 	}
 	for _, hash := range cert.SiblingHashes {

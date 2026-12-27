@@ -28,7 +28,7 @@ func (f *baseAdmissionFlags) add(cmd *cobra.Command) {
 }
 
 // admission is the file's content for a verified pin: the binding and witnesses for the pinned block, from this node's own verification.
-func (f *baseAdmissionFlags) admission(ctx context.Context, rp *seed.RestorePin, uc *types.UnicityCertificate, genesis *types.RootTrustBaseV1, bundles [][]byte,
+func (f *baseAdmissionFlags) admission(ctx context.Context, rp *seed.RestorePin, uc *types.UnicityCertificate, genesis *types.RootTrustBaseV1, read func(uint64) ([]byte, error),
 	conf *types.PartitionDescriptionRecord) ([]byte, error) {
 	if f.genesis == "" {
 		return nil, errors.New("--base-evidence needs --genesis: the binding names the node's own execution genesis")
@@ -53,13 +53,17 @@ func (f *baseAdmissionFlags) admission(ctx context.Context, rp *seed.RestorePin,
 	if err != nil {
 		return nil, err
 	}
-	for i, b := range bundles {
+	for epoch := uint64(2); epoch <= rp.RootEpoch; epoch++ {
+		b, err := read(epoch)
+		if err != nil {
+			return nil, err
+		}
 		bundle, _, err := q3active.DecodeBundle(b)
 		if err != nil {
-			return nil, fmt.Errorf("activation bundle %d: %w", i+1, err)
+			return nil, fmt.Errorf("activation bundle %d: %w", epoch-1, err)
 		}
 		if err := history.Activate(ctx, bundle); err != nil {
-			return nil, fmt.Errorf("activation bundle %d: %w", i+1, err)
+			return nil, fmt.Errorf("activation bundle %d: %w", epoch-1, err)
 		}
 	}
 	return baseAdmissionFile(ctx, history, evidence, rp, uc, executionGenesis)

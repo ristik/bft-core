@@ -43,15 +43,20 @@ var (
 
 type (
 	Orchestration struct {
-		networkID      types.NetworkID
-		db             *bolt.DB
-		log            *slog.Logger
-		reserveControl bool
-		batchWrites    bool
+		networkID       types.NetworkID
+		db              *bolt.DB
+		log             *slog.Logger
+		reserveControl  bool
+		governedGenesis bool
+		batchWrites     bool
 	}
 )
 
 func (o *Orchestration) EnableHandoffProfile() { o.reserveControl = true }
+
+// EnableGovernedGenesis is selected by the root's verified deployment tuple
+// before seeding the immutable genesis EVM configuration.
+func (o *Orchestration) EnableGovernedGenesis() { o.governedGenesis = true }
 
 /*
 NewOrchestration creates new boltDB implementation of shard validator orchestration.
@@ -273,7 +278,21 @@ func (o *Orchestration) InitGenesisShardConfigs(confs ...*types.PartitionDescrip
 			return nil
 		})
 		for _, conf := range confs {
-			if err := verifyShardConf(tx, conf); err != nil {
+			profile, err := assignment.QualityProfile(conf)
+			if err != nil {
+				return err
+			}
+			if profile != 0 {
+				if !o.governedGenesis || conf.PartitionTypeID != epochtrust.EVMPartitionTypeID {
+					return fmt.Errorf("orchestration: governed genesis requires the pinned profile")
+				}
+				if err := validDerived(conf); err != nil {
+					return err
+				}
+				if err := verifyProofConfig(conf); err != nil {
+					return err
+				}
+			} else if err := verifyShardConf(tx, conf); err != nil {
 				return fmt.Errorf("verify shard conf: %w", err)
 			}
 			bucket := getShardBucket(tx, conf.PartitionID, conf.ShardID)

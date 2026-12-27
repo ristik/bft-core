@@ -195,8 +195,7 @@ func certifyReadySuccessorShard(t *testing.T, ctx context.Context, c *q3Live, of
 		if err != nil || !enabled || view == nil {
 			return false
 		}
-		uc, err := view.PreviousUC()
-		return err == nil && uc.GetRootEpoch() == 2 && view.ExpectedTR().Epoch == 1
+		return view.PrevRootEpoch() == 2 && view.ExpectedTR().Epoch == 1
 	}, 15*time.Second, 20*time.Millisecond, "the installed context recertifies the shard")
 	for _, r := range c.replicas[:joinerIndex] {
 		installed, enabled, err := r.manager.RequestView(partition, shard)
@@ -212,12 +211,10 @@ func certifyReadySuccessorShard(t *testing.T, ctx context.Context, c *q3Live, of
 		}
 		require.True(t, maps.Equal(want, got), "installed shard weights %v differ from certified assignment %v", got, want)
 	}
-	uc, err := view.PreviousUC()
-	require.NoError(t, err)
 	tr := view.ExpectedTR()
 	input := &types.InputRecord{Version: 1, Epoch: tr.Epoch, RoundNumber: tr.Round,
 		PreviousHash: view.PreviousStateHash(), Hash: bytes.Repeat([]byte{0x81}, 32), BlockHash: bytes.Repeat([]byte{0x82}, 32),
-		SummaryValue: []byte{3}, Timestamp: uc.UnicitySeal.Timestamp}
+		SummaryValue: []byte{3}, Timestamp: view.Reference().Time}
 	request := IRChangeRequest{Partition: partition, Shard: shard, Reason: Quorum, RootEpoch: 2}
 	for _, id := range view.Context().NodeIDs() {
 		if id == offline {

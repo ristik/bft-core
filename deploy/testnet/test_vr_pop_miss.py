@@ -12,6 +12,17 @@ def record_raw(index, kind, progress, data):
     return '0x' + ''.join(f'{w:064x}' for w in head + body)
 
 
+class ParkingPolicy(unittest.TestCase):
+    def test_governed_generation_refuses_legacy_stages_before_setup(self):
+        from types import SimpleNamespace
+        import utb_protocol
+        rehearsal = SimpleNamespace(manifest={'pos': {'profile': 'vr-pos16'},
+                                               'utb': {'quorum_profile': utb_protocol.PROFILES[utb_protocol.GOVERNED_GENESIS]}})
+        for stage in (vr_reject.vr_reject, vr_pop_miss.vr_pop_miss):
+            with self.subTest(stage=stage.__name__), self.assertRaisesRegex(ValueError, 'parkedUntil'):
+                stage(rehearsal)
+
+
 class PopMiss(unittest.TestCase):
     RID = '0x' + '11' * 32
 

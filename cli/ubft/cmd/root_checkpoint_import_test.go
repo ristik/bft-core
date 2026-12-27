@@ -2,26 +2,37 @@ package cmd
 
 import (
 	"bytes"
+	"context"
+	"crypto"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-go-base/types"
 
+	q3active "github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	"github.com/unicitynetwork/bft-core/core/keyvaluedb/boltdb"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-core/core/rootchain/signerjournal"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/core/trustbase/checkpoint"
+	testobserve "github.com/unicitynetwork/bft-core/internal/testutils/observability"
+	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
+	"github.com/unicitynetwork/bft-core/internal/testutils/q3process"
+	"github.com/unicitynetwork/bft-core/monitoring"
 )
 
 func TestRootCheckpointImportPublishesOnlyVerifiedState(t *testing.T) {
@@ -85,6 +96,68 @@ func TestRootCheckpointImportPublishesOnlyVerifiedState(t *testing.T) {
 	require.NoError(t, c.importHome(t, target))
 	require.ErrorContains(t, c.importHome(t, target), "already exists")
 	c.requirePublishedHome(t, target)
+}
+
+func TestSignerCustodyVerifiesTimeoutAgainstCheckpointHistory(t *testing.T) {
+	c := newCheckpointImportFixture(t)
+	home := filepath.Join(c.dir, "follower")
+	c.export(t, c.bundle, []rootrecords.Record{c.record})
+	require.NoError(t, c.importHome(t, home))
+	f := c.fixture
+	history, err := f.NewHistory(t).VerifyEnvelope(f.Envelope)
+	require.NoError(t, err)
+	v, g, ok := history.Tip().Handoff()
+	require.True(t, ok)
+	anchor := &rctypes.EpochAnchor{GenesisID: g.ID(), Epoch: g.Epoch, Slot: g.Start - 1, StateRoot: v.Root}
+	cfg, err := history.Signing(g.Epoch)
+	require.NoError(t, err)
+	tc := &rctypes.TimeoutCert{Timeout: rctypes.NewAnchorTimeout(g.Start, anchor), Scheme: cfg.Scheme, Signatures: map[string]*rctypes.TimeoutVote{}}
+	for id, signer := range q3fixture.Signers(f.NewNodes) {
+		msg := abdrc.NewTimeoutMsg(tc.Timeout, id, nil)
+		require.NoError(t, msg.SignDomainBound(signer, cfg))
+		require.NoError(t, tc.Add(id, tc.Timeout, msg.Signature))
+	}
+	flags := &signerCustodyFlags{base: &baseFlags{HomeDir: home, observe: testobserve.Default(t)}, protocolID: c.configID}
+	genesis, err := history.UTBEntry(history.FirstEpoch())
+	require.NoError(t, err)
+	generation, err := genesis.EntryID()
+	require.NoError(t, err)
+	require.NoError(t, flags.verifyTransferRoundTC(tc, generation))
+	t.Run("retry with protocol ID", func(t *testing.T) {
+		node := f.NewNodes[0]
+		keys := &KeyConf{AuthKey: Key{Algorithm: KeyAlgorithmSecp256k1, PrivateKey: node.PeerConf.KeyPair.PrivateKey}}
+		// The checkpoint archive fixture has no validator registry. Use a
+		// registry-backed follower with the same genesis and verified history.
+		gen := custodyGen{tb: f.Old, id: "0x" + c.genesisID}
+		dst := newCustodyHome(t, keys, gen, custodyOpts{kind: homeFollower})
+		dest, err := parseCustodyHash("destination", custodyDest(t, dst))
+		require.NoError(t, err)
+		pub, err := node.Verifier.MarshalPublicKey()
+		require.NoError(t, err)
+		binding := signerjournal.Binding{Network: 5, Generation: generation, NodeID: node.PeerConf.ID.String(), Key: pub}
+		raw, err := types.Cbor.Marshal(tc)
+		require.NoError(t, err)
+		state := signerjournal.SigningState{Epoch: g.Epoch, Marks: signerjournal.Marks{Voted: tc.GetRound() + 1}, RoundTC: raw}
+		pkg, err := signerjournal.BuildTransfer(binding, node.Signer, state, dest)
+		require.NoError(t, err)
+		path := filepath.Join(t.TempDir(), "transfer.pkg")
+		require.NoError(t, os.WriteFile(path, pkg, 0600))
+		args := []string{"import", "--package", path, "--utb-genesis-id", gen.id,
+			"--q3-journal-db", filepath.Join(home, q3JournalDBFileName)}
+		_, err = custody(t, dst, args...)
+		require.ErrorContains(t, err, "--utb-protocol-config-id")
+		require.NoFileExists(t, filepath.Join(dst, signerjournal.FileName))
+		_, err = custody(t, dst, append(args, "--utb-protocol-config-id", c.configID)...)
+		require.NoError(t, err)
+		journal, err := signerjournal.Open(dst, binding)
+		require.NoError(t, err)
+		defer journal.Close()
+		kept, err := journal.RoundTC()
+		require.NoError(t, err)
+		require.Equal(t, raw, kept)
+	})
+	anchor.StateRoot[0] ^= 1
+	require.ErrorIs(t, flags.verifyTransferRoundTC(tc, generation), rctypes.ErrEpochAnchor)
 }
 
 // TestRootCheckpointImportSurvivesACrashAtEachStage kills the importer at each stage that must be safe to interrupt: while the private home is
@@ -626,4 +699,102 @@ func consistentProof(t *testing.T, o storage.ObservationInput) *storage.Observat
 	trHash, err := tr.Hash()
 	require.NoError(t, err)
 	return &storage.ObservationProof{IR: ir, TR: tr, UC: &types.UnicityCertificate{Version: 1, InputRecord: ir, TRHash: trHash}}
+}
+
+func TestGovernedRootCheckpointImport(t *testing.T) {
+	c := newCheckpointImportFixtureWith(t, 1, q3fixture.Options{Governed: true, Assignment: true, Weights: []uint64{2, 2, 2, 2}})
+	target := filepath.Join(c.dir, "governed-follower")
+	c.export(t, c.bundle, c.records)
+	require.NoError(t, c.importHome(t, target))
+	c.requirePublishedHome(t, target)
+
+	// A new process opens the imported stores with only a transport key,
+	// recovers the authenticated activation and serves its committed state.
+	keys, err := generateKeys()
+	require.NoError(t, err)
+	require.NoError(t, writeJSONFile(filepath.Join(target, keyConfFileName), keys))
+	addr := fmt.Sprintf("127.0.0.1:%d", freePort(t))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	app := New(testobserve.NewFactory(t))
+	app.baseCmd.SetArgs([]string{"--home", target, "root-node", "run", "--profile-3", "--q3-lane",
+		"--trust-base", c.genesisTrust, "--utb-genesis", c.genesisFile, "--utb-genesis-id", "0x" + c.genesisID,
+		"--utb-protocol-config-id", c.configID, "--genesis-identities", c.identities,
+		"--shard-conf", c.shardConf + "," + c.extraConf, "--address", "/ip4/127.0.0.1/tcp/0", "--rpc-server-address", addr})
+	done := make(chan error, 1)
+	go func() { done <- app.Execute(ctx) }()
+	var info roundInfoResponse
+	client := &http.Client{Timeout: time.Second}
+	var startupErr error
+	exited := false
+	require.Eventually(t, func() bool {
+		select {
+		case startupErr = <-done:
+			exited = true
+			return true
+		default:
+		}
+		resp, err := client.Get("http://" + addr + "/api/v1/roundInfo")
+		if err != nil {
+			return false
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode == http.StatusOK && json.NewDecoder(resp.Body).Decode(&info) == nil
+	}, 10*time.Second, 100*time.Millisecond)
+	require.False(t, exited, "root start exited before serving its checkpoint: %v", startupErr)
+	require.GreaterOrEqual(t, info.RoundNumber, c.descriptor.OrderedRound)
+	peersResp, err := client.Get("http://" + addr + peersPath)
+	require.NoError(t, err)
+	defer peersResp.Body.Close()
+	var links []monitoring.NetworkPeers
+	require.NoError(t, json.NewDecoder(peersResp.Body).Decode(&links))
+	require.Len(t, links, 1)
+	require.Equal(t, "root", links[0].Network)
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			require.ErrorIs(t, err, context.Canceled)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("checkpoint follower did not stop")
+	}
+}
+
+func TestGovernedShardQualityAcrossHandoffAndColdStart(t *testing.T) {
+	for _, same := range []bool{false, true} {
+		t.Run(map[bool]string{false: "committee-change", true: "unchanged-native-repair"}[same], func(t *testing.T) {
+			c := newCheckpointImportFixtureWith(t, 1, q3fixture.Options{Governed: true, Assignment: true, Weights: []uint64{2, 2, 2, 2}, SameCommitteeGenesis: same})
+			f := c.fixture
+			target := filepath.Join(c.dir, "checkpoint")
+			c.export(t, c.bundle, c.records)
+			require.NoError(t, c.importHome(t, target))
+			// Authentic native successor UC/TR and the exact reset pair
+			// whose hash the predecessor committed at H.
+			cr, _ := f.SuccessorQualityCertificate(t)
+			// Reopen from the completed on-disk journal, with no memoized
+			// quality assignment or issuance context.
+			db, err := boltdb.New(filepath.Join(target, q3JournalDBFileName))
+			require.NoError(t, err)
+			defer db.Close()
+			rt, err := newRootQ3Runtime(db, f.Old, f.Protocol())
+			require.NoError(t, err)
+			root := q3process.NewRoot()
+			root.Held[f.Claim.Epoch] = f.Claim
+			require.NoError(t, rt.Attach(q3active.Participants{Root: root, Safety: rt.Trust(nil), Shard: rt.Trust(nil), Authority: rt.Trust(nil)}))
+			require.NoError(t, rt.Recover(t.Context()))
+			h, err := newShardQualityHistory(f.ShardConf, f.Old, c.identities, rt)
+			require.NoError(t, err)
+			require.NoError(t, h.verify(t.Context(), &cr.UC, &cr.Technical, cr.QualityPair))
+			old := f.Snapshot.ShardInfo[0]
+			hash, err := f.ShardConf.Hash(crypto.SHA256)
+			require.NoError(t, err)
+			require.NoError(t, old.UC.Verify(f.Old, crypto.SHA256, f.ShardConf.PartitionID, f.ShardConf.ShardID, hash))
+			// A cold verifier can also reconstruct an earlier issuance
+			// from its authenticated historical committee.
+			h, err = newShardQualityHistory(f.ShardConf, f.Old, c.identities, rt)
+			require.NoError(t, err)
+			require.NoError(t, h.verify(t.Context(), old.UC, old.TR, old.LastQualityPair))
+		})
+	}
 }

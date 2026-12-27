@@ -232,7 +232,8 @@ type RPCProofSource struct {
 // ErrProofBlockUnavailable means eth_getProof reported the pinned block missing until the read ended.
 var ErrProofBlockUnavailable = errors.New("the certified EVM block is not yet available for proofs")
 
-const proofVisibilityPoll = 250 * time.Millisecond
+// proofVisibilityPoll is short because a checkpoint-started root cannot vote on a newly certified block before its execution client serves it.
+const proofVisibilityPoll = 50 * time.Millisecond
 
 // diagnose reports what this read's own client says about the block the proof is pinned to and how far behind it is. A failed proof
 // read is either "not yet" (the certified block is not imported/executed here yet: it appears seconds later and a retry is right) or

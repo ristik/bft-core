@@ -2,6 +2,7 @@ package consensus
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -15,9 +16,6 @@ import (
 type (
 	IRChangeVerifier interface {
 		VerifyRequest(round uint64, irChReq *drctypes.IRChangeReq) (*types.InputRecord, error)
-	}
-	PartitionTimeout interface {
-		GetT2Timeouts(currenRound uint64) ([]types.PartitionID, error)
 	}
 	irChange struct {
 		InputRecord *types.InputRecord
@@ -39,6 +37,8 @@ type (
 	// ViewResolver resolves, for the proposal target round and a purpose, the authenticated view of one shard from the committed
 	// history and the verified parent state. A failure is an error: never a fallback to the last committed state.
 	ViewResolver interface {
+		// ForParent is the same resolver against the exact parent of a proposal.
+		ForParent(parent ParentSource) ViewResolver
 		ResolveView(partition types.PartitionID, shard types.ShardID, round uint64, purpose storage.RequestPurpose) (*storage.RequestRoundView, error)
 	}
 
@@ -46,8 +46,6 @@ type (
 	ViewVerifier interface {
 		VerifyIRChangeReqView(view *storage.RequestRoundView, irChReq *drctypes.IRChangeReq) (*storage.VerifiedRequest, error)
 	}
-
-	InProgressFn func(partition types.PartitionID, shard types.ShardID) *types.InputRecord
 )
 
 func NewIrReqBuffer(log *slog.Logger, profile ...uint64) *IrReqBuffer {
@@ -132,42 +130,43 @@ func (x *IrReqBuffer) IsChangeInBuffer(partitionID types.PartitionID, shardID ty
 	return found
 }
 
-// GeneratePayload generates new proposal payload from buffered IR change requests.
-func (x *IrReqBuffer) GeneratePayload(round uint64, timeouts []*types.UnicityCertificate, inProgress InProgressFn) *drctypes.Payload {
-	payload := &drctypes.Payload{
-		Requests: make([]*drctypes.IRChangeReq, 0, len(x.irChgReqBuffer)+len(timeouts)),
-	}
-	// first add timeout requests
-	for _, uc := range timeouts {
-		if x.profile == storage.ProfileHandoff && (uc == nil || uc.GetPartitionID() == drctypes.ControlPartition) {
+// GeneratePayload generates new proposal payload from buffered IR change requests. eligible judges a request on the exact parent of the
+// proposal, as every root executing it will: the state it was buffered against can have changed since. A request that is not eligible is
+// dropped and does not hold back a timeout of its shard.
+func (x *IrReqBuffer) GeneratePayload(timeouts []*storage.ShardInfo, eligible func(*drctypes.IRChangeReq) error) *drctypes.Payload {
+	kept := make(map[types.PartitionShardID]*irChange, len(x.irChgReqBuffer))
+	for psID, entry := range x.irChgReqBuffer {
+		if err := eligible(entry.Req); err != nil {
+			level := slog.LevelWarn
+			if errors.Is(err, storage.ErrPendingChange) {
+				level = slog.LevelDebug // the ingress sends the request again until its change is certified
+			}
+			x.log.Log(context.Background(), level, "change request left out of the proposal", logger.Shard(entry.Req.Partition, entry.Req.Shard), logger.Error(err))
 			continue
 		}
-		pID := uc.GetPartitionID()
-		sID := uc.GetShardID()
-		// if there is a request for the same partition (same id) in buffer (prefer progress to timeout) or
-		// if there is a change already in the pipeline for this partition id
-		if x.IsChangeInBuffer(pID, sID) || inProgress(pID, sID) != nil {
-			x.log.Debug(fmt.Sprintf("T2 timeout request ignored, partition %s has pending change in progress", pID),
-				logger.Shard(pID, sID))
+		kept[psID] = entry
+	}
+	return x.payload(timeouts, kept)
+}
+
+// payload is the timeouts of the shards without an eligible request (progress is preferred to a timeout) and the eligible requests. It
+// clears the buffer.
+func (x *IrReqBuffer) payload(timeouts []*storage.ShardInfo, eligible map[types.PartitionShardID]*irChange) *drctypes.Payload {
+	payload := &drctypes.Payload{Requests: make([]*drctypes.IRChangeReq, 0, len(eligible)+len(timeouts))}
+	for _, si := range timeouts {
+		if si == nil || (x.profile == storage.ProfileHandoff && si.PartitionID == drctypes.ControlPartition) {
 			continue
 		}
-		x.log.Debug(fmt.Sprintf("partition %s request T2 timeout", pID), logger.Shard(pID, sID))
-		payload.Requests = append(payload.Requests, &drctypes.IRChangeReq{
-			Partition:  pID,
-			Shard:      sID,
-			CertReason: drctypes.T2Timeout,
-		})
-	}
-	for _, req := range x.irChgReqBuffer {
-		if inProgress(req.Req.Partition, req.Req.Shard) != nil {
-			// if there is a pending block with the partition id in progress then do not propose a change
-			// before last has been certified
-			x.log.Debug(fmt.Sprintf("partition %s request ignored, pending change in pipeline", req.Req.Partition), logger.Shard(req.Req.Partition, req.Req.Shard))
+		if _, ok := eligible[types.PartitionShardID{PartitionID: si.PartitionID, ShardID: si.ShardID.Key()}]; ok {
+			x.log.Debug(fmt.Sprintf("T2 timeout request ignored, partition %s has a request in the proposal", si.PartitionID), logger.Shard(si.PartitionID, si.ShardID))
 			continue
 		}
-		payload.Requests = append(payload.Requests, req.Req)
+		x.log.Debug(fmt.Sprintf("partition %s request T2 timeout", si.PartitionID), logger.Shard(si.PartitionID, si.ShardID))
+		payload.Requests = append(payload.Requests, &drctypes.IRChangeReq{Partition: si.PartitionID, Shard: si.ShardID, CertReason: drctypes.T2Timeout})
 	}
-	// clear the buffer once payload is done
+	for _, entry := range eligible {
+		payload.Requests = append(payload.Requests, entry.Req)
+	}
 	clear(x.irChgReqBuffer)
 	return payload
 }
@@ -247,46 +246,26 @@ func cloneProof(req *drctypes.IRChangeReq) (*drctypes.IRChangeReq, error) {
 	return out, nil
 }
 
-// GeneratePayloadView is GeneratePayload for the proposal of the given round under views. The target is resolved for every
-// buffered shard and the surviving entries are verified again under it: a proof of another assignment, shard round or anchor,
-// one that is no longer eligible, or one whose pending state changed, is discarded and neither enters the payload nor
-// suppresses a timeout. Only freshly verified entries do. If a view cannot be resolved the proposal is not generated: the error
-// is returned, the buffer is left as it was, and no timeout is dropped or old state substituted.
-func (x *IrReqBuffer) GeneratePayloadView(round uint64, timeouts []*types.UnicityCertificate, inProgress InProgressFn,
-	res ViewResolver, ver ViewVerifier) (*drctypes.Payload, error) {
+// GeneratePayloadView is GeneratePayload for the proposal of the given round under views; res must resolve against the proposal's exact
+// parent. Every buffered entry is verified again under its view: a proof of another assignment, shard round or anchor, one that is no longer
+// eligible, or one whose shard is pending, is discarded and neither enters the payload nor suppresses a timeout. If a view cannot be
+// resolved the proposal is not generated: the error is returned, the buffer is left as it was, and no timeout is dropped or old state
+// substituted.
+func (x *IrReqBuffer) GeneratePayloadView(round uint64, timeouts []*storage.ShardInfo, res ViewResolver, ver ViewVerifier) (*drctypes.Payload, error) {
 	eligible := make(map[types.PartitionShardID]*irChange, len(x.irChgReqBuffer))
-	var stale []types.PartitionShardID
 	for psID, entry := range x.irChgReqBuffer {
 		view, err := res.ResolveView(entry.Req.Partition, entry.Req.Shard, round, storage.PurposeCertify)
+		if errors.Is(err, ErrShardNotInParent) {
+			continue
+		}
 		if err != nil {
 			return nil, fmt.Errorf("resolving the view of %s-%s for round %d: %w", entry.Req.Partition, entry.Req.Shard, round, err)
 		}
 		if _, err := ver.VerifyIRChangeReqView(view, entry.Req); err != nil {
 			x.log.Debug("buffered IR change request is no longer eligible, discarded", logger.Shard(entry.Req.Partition, entry.Req.Shard), logger.Error(err))
-			stale = append(stale, psID)
 			continue
 		}
 		eligible[psID] = entry
 	}
-	payload := &drctypes.Payload{Requests: make([]*drctypes.IRChangeReq, 0, len(eligible)+len(timeouts))}
-	for _, uc := range timeouts {
-		if uc == nil || (x.profile == storage.ProfileHandoff && uc.GetPartitionID() == drctypes.ControlPartition) {
-			continue
-		}
-		pID, sID := uc.GetPartitionID(), uc.GetShardID()
-		if _, ok := eligible[types.PartitionShardID{PartitionID: pID, ShardID: sID.Key()}]; ok || inProgress(pID, sID) != nil {
-			x.log.Debug(fmt.Sprintf("T2 timeout request ignored, partition %s has pending change in progress", pID), logger.Shard(pID, sID))
-			continue
-		}
-		payload.Requests = append(payload.Requests, &drctypes.IRChangeReq{Partition: pID, Shard: sID, CertReason: drctypes.T2Timeout})
-	}
-	for _, entry := range eligible {
-		if inProgress(entry.Req.Partition, entry.Req.Shard) != nil {
-			x.log.Debug(fmt.Sprintf("partition %s request ignored, pending change in pipeline", entry.Req.Partition), logger.Shard(entry.Req.Partition, entry.Req.Shard))
-			continue
-		}
-		payload.Requests = append(payload.Requests, entry.Req)
-	}
-	clear(x.irChgReqBuffer)
-	return payload, nil
+	return x.payload(timeouts, eligible), nil
 }

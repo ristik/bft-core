@@ -57,8 +57,19 @@ func (p FlatPage) verifies(h FlatHeader) bool {
 // FlatEvidence builds wallet-side position openings. Verifiers do not allocate
 // this tree: they only see the authenticated pages of the current packet.
 type FlatEvidence struct {
-	raw  []byte
-	tree [][][32]byte
+	raw   []byte
+	tree  [][][32]byte
+	fresh bool
+}
+
+// NewFreshEvidence is NewFlatEvidence for evidence of protocol 11.
+func NewFreshEvidence(raw []byte) (*FlatEvidence, error) {
+	e, err := NewFlatEvidence(raw)
+	if err != nil {
+		return nil, err
+	}
+	e.fresh = true
+	return e, nil
 }
 
 func NewFlatEvidence(raw []byte) (*FlatEvidence, error) {
@@ -84,11 +95,11 @@ func NewFlatEvidence(raw []byte) (*FlatEvidence, error) {
 		tree = append(tree, next)
 		base = next
 	}
-	return &FlatEvidence{bytes.Clone(raw), tree}, nil
+	return &FlatEvidence{raw: bytes.Clone(raw), tree: tree}, nil
 }
 
 func (e *FlatEvidence) Header() FlatHeader {
-	return FlatHeader{uint64(len(e.raw)), e.tree[len(e.tree)-1][0]}
+	return FlatHeader{uint64(len(e.raw)), e.tree[len(e.tree)-1][0], e.fresh}
 }
 
 func (e *FlatEvidence) Page(index uint64) (FlatPage, error) {

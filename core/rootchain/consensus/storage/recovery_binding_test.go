@@ -11,6 +11,7 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
+	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 )
 
 // The recovery state is validated against its authenticated root and the local configuration before anything is
@@ -153,6 +154,27 @@ func Test_RecoveryBinding_RejectsBeforePersistence(t *testing.T) {
 			shardEntry(sm, 1).TR = &tr
 		}, "technical record of the last response"},
 		{"UC of another shard configuration", func(t *testing.T, sm *abdrc.StateMsg) { shardEntry(sm, 1).UC.ShardConfHash = []byte{1, 2, 3} }, "configuration hash"},
+		// the reference of the shard's timeouts and requests: bound by the root, every field of it, and never optional
+		{"reference round changed", func(t *testing.T, sm *abdrc.StateMsg) { shardEntry(sm, 1).Reference.Round-- }, "differs from the root"},
+		{"reference time changed", func(t *testing.T, sm *abdrc.StateMsg) { shardEntry(sm, 1).Reference.Time++ }, "differs from the root"},
+		{"reference epoch changed", func(t *testing.T, sm *abdrc.StateMsg) { shardEntry(sm, 1).Reference.Epoch++ }, "differs from the root"},
+		{"reference no longer inherits a change", func(t *testing.T, sm *abdrc.StateMsg) {
+			shardEntry(sm, 1).Reference.Inherited = !shardEntry(sm, 1).Reference.Inherited
+		}, "differs from the root"},
+		{"the block's own change dropped", func(t *testing.T, sm *abdrc.StateMsg) {
+			shardEntry(sm, 1).Reference.Own = !shardEntry(sm, 1).Reference.Own
+		}, "differs from the root"},
+		{"reference of the last response, which is newer", func(t *testing.T, sm *abdrc.StateMsg) {
+			seal := shardEntry(sm, 1).UC.UnicitySeal
+			require.NotEqual(t, seal.RootChainRoundNumber, shardEntry(sm, 1).Reference.Round, "premise")
+			shardEntry(sm, 1).Reference = &rctypes.ShardReference{Round: seal.RootChainRoundNumber, Time: seal.Timestamp, Epoch: seal.Epoch}
+		}, "differs from the root"},
+		{"reference missing", func(t *testing.T, sm *abdrc.StateMsg) { shardEntry(sm, 1).Reference = nil }, "it is missing"},
+		{"every reference empty", func(t *testing.T, sm *abdrc.StateMsg) {
+			for i := range sm.CommittedHead.ShardInfo {
+				sm.CommittedHead.ShardInfo[i].Reference = &rctypes.ShardReference{}
+			}
+		}, "differs from the root"},
 		// the shard set
 		{"duplicate shard", func(t *testing.T, sm *abdrc.StateMsg) {
 			sm.CommittedHead.ShardInfo = append(sm.CommittedHead.ShardInfo, *shardEntry(sm, 1))
@@ -223,7 +245,7 @@ func Test_RecoveryBinding_LastResponseIsRequired(t *testing.T) {
 	require.NoError(t, err)
 	d := abdrc.ShardInfo{
 		Partition: si.PartitionID, Shard: si.ShardID, T2Timeout: si.T2Timeout, RootHash: si.RootHash, PrevEpochStat: si.PrevEpochStat,
-		Stat: si.Stat, PrevEpochFees: si.PrevEpochFees, Fees: si.Fees, IR: si.IR, IRTR: si.TR, ShardConfHash: si.ShardConfHash,
+		Stat: si.Stat, PrevEpochFees: si.PrevEpochFees, Fees: si.Fees, IR: si.IR, IRTR: si.TR, AssignmentStart: si.AssignmentStart, ShardConfHash: si.ShardConfHash,
 	}
 	require.ErrorContains(t, validateLastResponse(&d, conf, orchestrationOf(conf), crypto.SHA256), "last response")
 }

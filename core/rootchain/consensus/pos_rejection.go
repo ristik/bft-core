@@ -85,7 +85,7 @@ func (x *ConsensusManager) readyRejection(parentRound, round uint64) (storage.Pr
 func (x *ConsensusManager) rejectionCandidates(ctx context.Context, parentRound, round uint64) []drctypes.PosControl {
 	var out []drctypes.PosControl
 	if p, ok := x.readyRejection(parentRound, round); ok {
-		if err := x.blockStore().StoreWitness(p.Witness); err != nil {
+		if err := x.blockStore().OfferWitness(p.Witness); err != nil {
 			x.log.WarnContext(ctx, "rejection witness not retained", "error", err)
 		} else {
 			out = append(out, p.Control)

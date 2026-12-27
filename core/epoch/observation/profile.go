@@ -8,6 +8,7 @@ import (
 	"errors"
 	"sort"
 
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -121,6 +122,9 @@ type ObservationContextV2 struct {
 	// the content of the trust base it is checked under, the partition, the shard and the shard configuration hash); every other check of this function
 	// (shape, network, current-epoch authority, technical record) always runs.
 	VerifyMemo VerifyMemo
+	// QualityVerifier checks optional statistical evidence after the ordinary
+	// certificate has authenticated. Historical chain following may have no pair.
+	QualityVerifier certification.QualityVerifier
 }
 
 // VerifyMemo remembers successful certificate verifications by an opaque key derived from every input of the verification. Only successes are ever

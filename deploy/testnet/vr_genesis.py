@@ -42,6 +42,7 @@ import tempfile
 import compose_guard
 import network_ids
 import root_keys
+import utb_protocol
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -51,9 +52,11 @@ CONTINUITY = '1/2'                                                # generate.py 
 MAX_EPOCHS, DELTA_EV, DELTA_HOLD = 2, 16, 17                      # generate.py
 VR = '0xff00000000000000000000000000000000000003'
 
-# The PoS prototype's choices (VT-04; deploy/testnet/pos.py's lane values). The committee ceiling and the identity pool are the contracts'
+# The PoS prototype's choices. The committee ceiling and the identity pool are the contracts'
 # measured deployment limit (script/VRPosGenesis.s.sol): nMax 5, an index of 8 identities of one lot each.
 POS_BOND_UNIT = 100 * 10**18
+QUALITY_VOTE_UNIT = 10 * 10**18
+QUALITY_MAX_VOTING_STAKE = 200 * 10**18   # assignment.QualityMaxVotingStake
 POS_TREASURY = '0x00000000000000000000000000000000000000ee'
 POS_REWARD_FUNDING = 10_000 * 10**18
 POS_REWARD_RATE = 10**18
@@ -131,14 +134,34 @@ def dev_network_word(generation):
     return '0x' + hashlib.sha256(('unicity.dev.vr.' + generation).encode()).hexdigest()
 
 
-def dev_keys(out, n, new_key=None):
-    """Fresh keys for n owners and the five governor signers (DEV only), in out/dev-keys/ (vr_dev_keys: keys.json 0600, O_EXCL)."""
+def dev_keys(out, n, new_key=None, *, governor_signers=None):
+    """Generate owners and, only for the development default, governor signers."""
     import vr_dev_keys
-    return vr_dev_keys.write(out / 'dev-keys', n, **({'new_key': new_key} if new_key else {}))
+    return vr_dev_keys.write(out / 'dev-keys', n, governor_signers=governor_signers,
+                             **({'new_key': new_key} if new_key else {}))
 
 
 def network_word(generation):
     return '0x' + hashlib.sha256(('unicity.testnet.vr.' + generation).encode()).hexdigest()
+
+
+def governor_addresses(path, threshold, generation, *, public):
+    if threshold != 3:
+        raise ValueError('FoundationMultisig fixes --governor-threshold at 3 of 5')
+    if path is None:
+        if public:
+            raise ValueError('public --vr-pos requires --governor-signers with five Foundation addresses; development signers are forbidden')
+        return None
+    try:
+        addresses = path.read_text(encoding='ascii').lower().replace(',', ' ').split()
+    except (OSError, UnicodeError) as error:
+        raise ValueError('cannot read --governor-signers as an ASCII address file') from error
+    if (len(addresses) != 5 or len(set(addresses)) != 5 or
+            any(not re.fullmatch(r'0x[0-9a-f]{40}', addr) or int(addr, 16) == 0 for addr in addresses)):
+        raise ValueError('--governor-signers needs five distinct nonzero 0x addresses only')
+    if public and set(addresses).intersection(dev_signers(generation)):
+        raise ValueError('public --vr-pos forbids development governor signers')
+    return sorted(addresses)
 
 
 def dev_signers(generation):
@@ -159,6 +182,11 @@ URETH_FREEZE_COMMIT_EXPIRY = frozenset({
     'c810e615ba0ca62d3ba42b4656ac69c93471af6b',  # ureth#141 on #139: test-only measured pins and the contracts #126 fixtures, the execution sources are c05f8082f's
     '0ec4f30eca74258ac50e0ede7b6c902f997097c0',  # ureth #143 changes tx-gossip test teardown only
     '28fdd458dbaa4e65294fb161afacaa1f0a5edcda',  # ureth #133 checks RPC log history without changing the execution rules
+    '4deacd8dc3fac2c89dc415ac67b32b2d83af75dc',
+    '33926ff1b7fd0f67c093a94aef5bb88abbb96ab3',
+    'e4ed4a2a9b7fe2a7d5c57964b1f12a7e225b4c82',
+    '9137a57125fc2982d33683fa57711be46d75df36',  # ureth #159 checks counted members in the service evidence, Freeze and Commit are unchanged
+    '95eba8b6f0d3a1c7248ab8f68c62a6725a9a0616',  # ureth #160 adds the block-hash history and the fresh flag, Freeze and Commit are unchanged
 })
 
 
@@ -166,6 +194,12 @@ def check_freeze_commit_ureth(ureth_pin):
     if ureth_pin not in URETH_FREEZE_COMMIT_EXPIRY:
         raise VRGenesisError(f'Freeze/Commit expiry needs a ureth that knows freeze-commit-expiry-v1-n24; the pinned ureth {ureth_pin} '
                              'is not one (vr_genesis.URETH_FREEZE_COMMIT_EXPIRY)')
+
+
+def freeze_commit_release_digest(ubft):
+    """The release digest a genesis records for Freeze/Commit expiry: SHA-256 of the ubft binary, the release that carries the rule. It is
+    advisory: a root decides by the rules its binary supports."""
+    return '0x' + hashlib.sha256(Path(ubft).read_bytes()).hexdigest()
 
 
 def partition_params(chain_id, measurement, freeze_commit_release_digest=None, ureth_pin=None):
@@ -291,7 +325,7 @@ def pos_sample_deployment(contracts, work):
     custody, election and PosElectionAdapter are the same: the standing consent changes the VR core and adds its facet only (its genesis
     needs signed proofs, so no sample of it exists; `ubft vr-genesis verify` holds the real generation's module to the measurement)."""
     sample = json.loads((contracts / 'test/vr/fixtures/vr-genesis-input.json').read_text())
-    sample['limits'].update(nMax=5, vMax=8, lMax=1, rMax=4)
+    sample['limits'].update(nMax=16, vMax=20, lMax=1, rMax=4)
     sample['pos'] = {'bondUnit': str(POS_BOND_UNIT), 'treasury': POS_TREASURY, 'rootNetwork': 3, 'rootGenesis': '0x' + '11' * 32,
                      'assignmentId': '0x' + '22' * 32, 'rewardFunding': str(POS_REWARD_FUNDING), 'rewardRate': str(POS_REWARD_RATE),
                      'cadenceRounds': POS_CADENCE[0], 'cadenceSeconds': POS_CADENCE[1],
@@ -303,8 +337,22 @@ def pos_sample_deployment(contracts, work):
     return json.loads((work / 'out/deployment.json').read_text())
 
 
+def genesis_plan(gen):
+    """The plan a governed generation's genesis was built from (public: network/vr-input.json)."""
+    return json.loads((Path(gen) / 'network/vr-input.json').read_text())
+
+
+def genesis_weights(plan):
+    """{root node id: voting weight} of a governed genesis, from the plan's own vote unit and stakes: whole vote units of the stake up to the
+    voting ceiling, with no seat above a quarter of the total."""
+    unit = int(plan['pos']['bondUnit'])
+    units = {i['rootNodeID']: min(int(i['principal']), QUALITY_MAX_VOTING_STAKE) // unit for i in plan['identities']}
+    cap = max(c for c in range(1, max(units.values()) + 1) if 4 * c <= sum(min(v, c) for v in units.values()))
+    return {root: min(v, cap) for root, v in units.items()}
+
+
 def standing_policy(generation, chain_id, root_network, root_genesis, custody, election, authorized=()):
-    """An authority's --registration-policy of a revision-4 (standing-consent) generation: the VR deployment and the standing deployment
+    """An authority's --registration-policy of a revision-5 (standing-consent) generation: the VR deployment and the standing deployment
     pinned at start, no registration, and the standing offers it may sign (empty at start; the genesis offer of its seat is authorized
     by a reload once the plan has allocated the ids)."""
     return {'network': dev_network_word(generation), 'chainId': chain_id, 'registry': VR, 'authorized': [],
@@ -336,16 +384,23 @@ def pos_measurement(a, out, module_hash, name, standing=False):
 # The Compose ceremony already has a trust base and pending authorities. Use
 # those exact node keys in the same two-pass plan and verifier as the CLI.
 def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, root_genesis, funded, flags, bridge=None, standing=None):
-    """`standing`: a revision-4 generation's genesis standing consent (#1511 Part C), {'deployment': the sample contracts deployment report
+    """`standing`: a revision-5 generation's genesis standing consent (#1511 Part C), {'deployment': the sample contracts deployment report
     naming the build's custody and election, 'sign_evm': f(requests) -> the EVM key proof files its authorities wrote}. The owner, root and
     transport keys sign here, with the keys this ceremony already holds; each EVM key signs inside its authority."""
     trust = home / 'trust-base.json'
     conf = home / f'shard-conf-{PARTITION}_0.json'
     profile = home / 'b1-profile.json'
-    limits = WEIGHTED_REHEARSAL_LIMITS if a.vr_weighted_rehearsal else COMPOSE_POS_LIMITS
-    keys = dev_keys(home, a.validators)
+    if not a.quality_principals or not standing:
+        raise VRGenesisError(utb_protocol.QUALITY_REQUIRED)
+    limits = WEIGHTED_REHEARSAL_LIMITS if a.vr_weighted_rehearsal else (4, a.validators, 16)
+    ordered = [principal for _, principal in sorted(zip(roots, a.quality_principals, strict=True))]
+    quality_args = ["--pos-genesis-principals", ",".join(map(str, ordered)),
+                    "--pos-emergency-rounds", a.pos_cadence_rounds,
+                    "--pos-emergency-seconds", a.pos_cadence_seconds]
+    keys = dev_keys(home, a.validators, governor_signers=a.governor_signers)
+    signers = a.governor_signers or [key['address'] for key in keys['signers']]
     balances = {addr: hex(int(value['balance'])) for addr, value in funded['alloc'].items()}
-    balances.update({key['address']: hex(DEV_FUND_WEI) for key in keys['owners'] + keys['signers']})
+    balances.update({addr: hex(DEV_FUND_WEI) for addr in [key['address'] for key in keys['owners']] + signers})
     merge_alloc(funded, {addr: {'balance': balances[addr]} for addr in balances if addr not in funded['alloc']})
     if bridge:
         # the immutable emitter table of the bridge-receipt rule (bft-core#1355): a reserved account, never a funded one
@@ -355,17 +410,21 @@ def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, root
     (network / 'genesis-bindings.json').write_text(json.dumps(bindings) + '\n')
     (network / 'funded-accounts.json').write_text(json.dumps(balances) + '\n')
 
-    def write_plan(assignment, consent=None):
+    def write_plan(assignment, consent=None, author_quality=False):
+        quality_conf = home / "quality-shard-conf.json"
         run(ubft, 'vr-genesis', 'plan', '--trust-base', trust, '--shard-conf', conf, *(['--standing-consent', consent] if consent else []),
             '--bindings', network / 'genesis-bindings.json', '--owners', home / 'dev-keys/owners.json',
             '--b1-profile', profile, '--network-word', dev_network_word(generation),
-            '--governor-signers', (home / 'dev-keys/signers.txt').read_text().strip(), '--limits', ','.join(map(str, limits)),
+            '--governor-signers', ','.join(signers), '--limits', ','.join(map(str, limits)),
             '--fee-collector', FEE_COLLECTOR, '--out-input', network / 'vr-input.json',
             '--out-identities', home / 'genesis-identities.json', '--utb-genesis', home / 'vr-utb.cbor',
-            '--utb-genesis-id', home / 'vr-utb.id', '--pos', '--pos-bond-unit', POS_BOND_UNIT,
+            '--utb-genesis-id', home / 'vr-utb.id', '--pos', '--pos-bond-unit', QUALITY_VOTE_UNIT if quality_args else POS_BOND_UNIT,
             '--pos-treasury', POS_TREASURY, '--pos-root-genesis', root_genesis, '--pos-assignment-id', assignment,
             '--pos-reward-funding', POS_REWARD_FUNDING, '--pos-reward-rate', POS_REWARD_RATE,
-            '--pos-cadence-rounds', a.pos_cadence_rounds, '--pos-cadence-seconds', a.pos_cadence_seconds)
+            '--pos-cadence-rounds', a.pos_cadence_rounds, '--pos-cadence-seconds', a.pos_cadence_seconds,
+            *quality_args, *(['--out-quality-shard-conf', quality_conf] if author_quality else []))
+        if author_quality:
+            quality_conf.replace(conf)
 
     def finalize(alloc, prefix=''):
         source = home / (prefix + 'funded.json')
@@ -374,7 +433,7 @@ def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, root
             '--alloc-source', source, '--out', home / (prefix + 'genesis.json'),
             '--full-shard-conf', home / (prefix + 'full-shard-conf.json'), '--identities-out', home / (prefix + 'b1-identities.json'))
 
-    write_plan('0x' + '11' * 32)
+    write_plan('0x' + '11' * 32, author_quality=True)
     finalize(funded, 'reconcile-')
     reconciled = home / 'reconcile-full-shard-conf.json'
     assignment = re.search(r'genesis assignment id (0x[0-9a-f]{64})',
@@ -382,20 +441,25 @@ def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, root
     if assignment is None:
         raise VRGenesisError('vr-genesis assignment printed no id')
     write_plan(assignment[1])
-    if standing:
-        requests = home / 'standing-requests.json'
-        run(ubft, 'vr-genesis', 'standing-request', '--input', network / 'vr-input.json', '--trust-base', trust,
-            '--deployment', standing['deployment'], '--out', requests)
-        proofs = standing['sign_evm'](requests)
-        run(ubft, 'vr-genesis', 'standing-sign', '--requests', requests, '--owner-keys', home / 'dev-keys/keys.json',
-            *sum((['--home', home / f'{kind}{i}'] for i in range(1, len(roots) + 1) for kind in ('root', 'evm')), []),
-            *sum((['--evm-proof', p] for p in proofs), []), '--out', home / 'standing-consent.json')
-        write_plan(assignment[1], home / 'standing-consent.json')
+    requests = home / 'standing-requests.json'
+    run(ubft, 'vr-genesis', 'standing-request', '--input', network / 'vr-input.json', '--trust-base', trust,
+        '--deployment', standing['deployment'], '--out', requests)
+    proofs = standing['sign_evm'](requests)
+    run(ubft, 'vr-genesis', 'standing-sign', '--requests', requests, '--owner-keys', home / 'dev-keys/keys.json',
+        *sum((['--home', home / f'{kind}{i}'] for i in range(1, len(roots) + 1) for kind in ('root', 'evm')), []),
+        *sum((['--evm-proof', p] for p in proofs), []), '--out', home / 'standing-consent.json')
+    write_plan(assignment[1], home / 'standing-consent.json')
     for actual, pinned in (('vr-utb.cbor', 'utb-genesis.cbor'), ('vr-utb.id', 'utb-genesis.id')):
         if (home / actual).read_bytes() != (network / pinned).read_bytes():
             raise VRGenesisError('the VR plan disagrees with the authority ceremony UTB genesis')
     contracts = a.pos_contracts.resolve()
     run(contracts / 'script/vr-pos-genesis.sh', network / 'vr-input.json', home / 'vr-contracts', cwd=contracts, env=pos_genesis_env())
+    if a.offline_validation:
+        repeat = home / 'repeat-contracts'
+        run(contracts / 'script/vr-pos-genesis.sh', network / 'vr-input.json', repeat, cwd=contracts, env=pos_genesis_env())
+        for name in ('alloc.json', 'deployment.json'):
+            if (repeat / name).read_bytes() != (home / 'vr-contracts' / name).read_bytes():
+                raise VRGenesisError(f'non-reproducible governed deployment: {name}')
     shutil.copy2(home / 'vr-contracts/deployment.json', network / 'deployment.json')
     contracts_alloc = json.loads((home / 'vr-contracts/alloc.json').read_text())
     if bridge:
@@ -403,7 +467,14 @@ def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, root
         import bridge_receipts
         key = next(k for k in contracts_alloc if k.lower().removeprefix('0x') == VR.removeprefix('0x'))
         contracts_alloc[key] = bridge_receipts.patch_vr(contracts_alloc[key], bridge['pins'])
-    identity = finalize(merge_alloc(funded, contracts_alloc))
+    combined = merge_alloc(funded, contracts_alloc)
+    identity = finalize(combined)
+    if a.offline_validation:
+        finalize(combined, 'repeat-')
+        for name in ('genesis.json', 'full-shard-conf.json', 'b1-identities.json'):
+            if (home / ('repeat-' + name)).read_bytes() != (home / name).read_bytes():
+                raise VRGenesisError(f'non-reproducible governed genesis: {name}')
+        print('reproduced governed allocation, deployment, genesis, shard configuration and identities')
     full = home / 'full-shard-conf.json'
     if full.read_bytes() != reconciled.read_bytes():
         raise VRGenesisError('the contracts allocation changed the full shard configuration')
@@ -419,7 +490,7 @@ def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, root
     deployment = json.loads((network / 'deployment.json').read_text())
     return identity, flags, {'profile': 'vr-pos16', 'registry': VR, 'committee_limits': list(limits), 'contracts': git_commit(contracts),
         'genesis_assignment': assignment[1], 'custody': deployment['custody'], 'election': deployment['election'],
-        'rewardPool': deployment['rewardPool'],
+        'rewardPool': deployment['rewardPool'], 'governor_signers': signers, 'governor_threshold': a.governor_threshold,
         'owner_keys': 'vr-owner-keys', 'cadence_rounds': a.pos_cadence_rounds, 'cadence_seconds': a.pos_cadence_seconds,
         'measurement_sha256': hashlib.sha256(fresh.read_bytes()).hexdigest(), 'measurement_provenance': provenance}
 
@@ -439,6 +510,7 @@ def plan(a, network_id):
     if out.exists():
         raise VRGenesisError(f'{out} exists: a generation is never regenerated in place')
     ubft, contracts = str(Path(a.ubft).resolve()), Path(a.contracts).resolve()
+    release = a.freeze_commit_release_digest or freeze_commit_release_digest(ubft)
     interval_flags = certified_block_interval_flags(ubft, a.min_certified_block_interval_ms)
     pos_hash = None
     if a.ureth:
@@ -475,7 +547,7 @@ def plan(a, network_id):
         run(ubft, 'trust-base', 'sign', '--home', home / f'root{i}', '--trust-base', home / 'trust-base.json')
     run(ubft, 'shard-conf', 'generate', '--home', home, '--network-id', network_id, '--partition-id', PARTITION, '--partition-type-id', PARTITION,
         '--shard-id', '0x80', '--epoch-start', '1', '--t2-timeout', '5000', '--partition-params',
-        partition_params(a.chain_id, measurement, a.freeze_commit_release_digest),
+        partition_params(a.chain_id, measurement, release),
         *interval_flags,
         *sum((['--node-info', home / f'evm{i}/node-info.json'] for i in range(1, a.validators + 1)), []))
     trust, conf = home / 'trust-base.json', home / f'shard-conf-{PARTITION}_0.json'
@@ -517,7 +589,7 @@ def plan(a, network_id):
     reconciled = None
     if a.pos:
         # The custody genesis names the genesis assignment id of the FULL shard configuration (base + seal_registry_genesis), which the roots
-        # close (deploy/testnet/pos.py): a reconciling genesis without the contracts' accounts gives the full configuration, `vr-genesis
+        # close: a reconciling genesis without the contracts' accounts gives the full configuration, `vr-genesis
         # assignment` the id, and the final genesis must leave the full configuration unchanged.
         plan_cmd('0x' + '11' * 32)
         pre = funded_base_genesis(a.chain_id, int(profile['maxGas']), secrets.token_hex(32))
@@ -577,7 +649,7 @@ def main():
     p.add_argument('--ubft', default=str(HERE.parents[1] / 'build/ubft'))
     p.add_argument('--contracts', required=True, help='a unicity-pos-contracts checkout with script/vr-genesis.sh (forge, cast and python3 on PATH)')
     p.add_argument('--measurement', help='the complete-path VR hook measurement the profile is pinned from (not with --pos: a PoS generation takes it with --ureth)')
-    p.add_argument('--freeze-commit-release-digest', help='genesis release digest for root Freeze/Commit expiry (epoch 1)')
+    p.add_argument('--freeze-commit-release-digest', help='genesis release digest for root Freeze/Commit expiry (epoch 1; default: SHA-256 of --ubft)')
     p.add_argument('--pos', action='store_true', help='the PoS-prototype generation (VT-04): the module is the PosElectionAdapter, the P85 stack its holder; default limits 4,5,5')
     p.add_argument('--ureth', help='a ureth checkout at the pin (cargo on PATH): the plan runs its complete-path measurement as the fresh one')
     p.add_argument('--fresh-measurement', help='instead of --ureth: an externally taken fresh measurement (never the recorded file)')
@@ -603,6 +675,9 @@ def main():
         p.error('--pos takes both measurements with --ureth')
     if bool(a.ureth) == bool(a.fresh_measurement):
         p.error('the fresh measurement is a generation step: pass --ureth (run it now) or --fresh-measurement (an external one), exactly one')
+    # This standalone development tool only constructs pre-quality plans.
+    if (Path(a.contracts) / 'src/vr/QualityGateFacet.sol').is_file():
+        p.error(utb_protocol.QUALITY_REQUIRED)
     try:
         target = Path(a.out).resolve()
         if compose_guard.is_public(target.name):

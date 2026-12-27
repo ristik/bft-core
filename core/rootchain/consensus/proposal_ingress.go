@@ -16,10 +16,8 @@ import (
 // authenticated senders are admitted at all, and which have the protected share of the proposal ingress budget.
 
 // admittedRoots is the set of roots a proposal is admitted from, for one installed trust base and one staged successor: the roots of the
-// installed committee, of the staged successor, and of the trust bases the store holds for the epochs next to the installed one (the
-// legacy profile switches committee by round, so a lagging root still hears the next epoch's leaders, and a leader at an epoch's start
-// sends to the previous committee too). The set is rebuilt when the installed trust base, the staging or the store changes (a trust base
-// can be stored while the root runs: PUT /api/v1/trustbases).
+// installed committee, of the staged successor, and of the trust bases the store holds for the epochs next to the installed one. The set is
+// rebuilt when the installed trust base, the staging or the store changes.
 type admittedRoots struct {
 	installed *types.RootTrustBaseV1
 	staged    *stagedEVMMembers
@@ -79,6 +77,7 @@ func (x *ConsensusManager) admittedFor(tb *types.RootTrustBaseV1, staged *staged
 
 // proposerSet is what EligibleProposer answers from: the leaders of a round and of the round after it ("" for one not known).
 type proposerSet struct {
+	parent   *drctypes.QuorumCert
 	round    uint64
 	storeGen uint64 // the trust base store's generation the leaders were asked at: the legacy selector reads the store by round
 	ids      [2]peer.ID

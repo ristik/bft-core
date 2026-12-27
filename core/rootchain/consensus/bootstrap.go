@@ -114,7 +114,7 @@ func (x *ConsensusManager) InstallEpochBundle(incoming handoffdelivery.Bundle) (
 	if err != nil {
 		return nil, fmt.Errorf("successor request verifier: %w", err)
 	}
-	t2Timeouts, err := NewLucBasedT2TimeoutGenerator(x.params, x.blockStore())
+	t2Timeouts, err := NewT2TimeoutGenerator(x.params)
 	if err != nil {
 		return nil, fmt.Errorf("successor T2 timeout generator: %w", err)
 	}
@@ -467,8 +467,7 @@ func (x *ConsensusManager) q3ClosureEvidence(ctx context.Context, epoch uint64) 
 }
 
 func (x *ConsensusManager) matchesInstalledAnchor(a *rctypes.EpochAnchor) bool {
-	return a != nil && x.epochAnchor != nil && a.Epoch == x.epochAnchor.Epoch && a.Slot == x.epochAnchor.Slot &&
-		bytes.Equal(a.GenesisID, x.epochAnchor.GenesisID) && bytes.Equal(a.StateRoot, x.epochAnchor.StateRoot)
+	return x.epochAnchor.Matches(a)
 }
 
 func (x *ConsensusManager) validateProposalParent(b *rctypes.BlockData) error {
@@ -494,22 +493,26 @@ func (x *ConsensusManager) validateProposalParent(b *rctypes.BlockData) error {
 }
 
 func (x *ConsensusManager) validateTimeoutParent(t *rctypes.Timeout) error {
+	return validateTimeoutParent(t, x.epochAnchor)
+}
+
+func validateTimeoutParent(t *rctypes.Timeout, anchor *rctypes.EpochAnchor) error {
 	if t == nil {
 		return errors.New("missing timeout")
 	}
-	if x.epochAnchor == nil {
+	if anchor == nil {
 		if t.Anchor != nil {
 			return rctypes.ErrEpochAnchor
 		}
 		return nil
 	}
-	if t.Epoch != x.epochAnchor.Epoch {
+	if t.Epoch != anchor.Epoch {
 		return errors.New("old timeout cannot advance successor pacemaker")
 	}
-	if t.Anchor != nil && !x.matchesInstalledAnchor(t.Anchor) {
+	if t.Anchor != nil && !anchor.Matches(t.Anchor) {
 		return rctypes.ErrEpochAnchor
 	}
-	if t.HighQc != nil && (t.HighQc.VoteInfo == nil || t.HighQc.VoteInfo.Epoch != x.epochAnchor.Epoch) {
+	if t.HighQc != nil && (t.HighQc.VoteInfo == nil || t.HighQc.VoteInfo.Epoch != anchor.Epoch) {
 		return errors.New("old timeout high QC cannot advance successor pacemaker")
 	}
 	return nil
@@ -519,11 +522,15 @@ func (x *ConsensusManager) validateTimeoutCert(tc *rctypes.TimeoutCert) error {
 	if tc == nil {
 		return nil
 	}
-	if err := x.validateTimeoutParent(tc.Timeout); err != nil {
+	return validateTimeoutCertParent(tc, x.epochAnchor)
+}
+
+func validateTimeoutCertParent(tc *rctypes.TimeoutCert, anchor *rctypes.EpochAnchor) error {
+	if err := validateTimeoutParent(tc.Timeout, anchor); err != nil {
 		return err
 	}
 	for _, vote := range tc.Signatures {
-		if vote == nil || (vote.Anchor != nil && !x.matchesInstalledAnchor(vote.Anchor)) {
+		if vote == nil || (vote.Anchor != nil && !anchor.Matches(vote.Anchor)) {
 			return rctypes.ErrEpochAnchor
 		}
 	}

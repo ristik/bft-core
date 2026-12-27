@@ -147,12 +147,15 @@ def current_generation_hashes(gen, ubft):
     if protocol['derived']['utbGenesisEntryId'] != pin or not re.fullmatch(r'0x[0-9a-f]{64}', genesis):
         raise RetiredKeyError('the UTB manifest identities do not match the live manifest')
     network = protocol['inputs']['networkId']
-    keys, covered_epoch = verified_public_history(gen, ubft, pin, network)
-    latest = latest_installed_epoch(gen, manifest['validators'], network, genesis)
+    epochs = verified_public_history(gen, ubft, pin, network)
+    keys = {key_bytes(key) for epoch in epochs for key in epoch['keys']}
+    committee = {key_bytes(key) for key in epochs[-1]['keys']}
+    covered_epoch = epochs[-1]['epoch']
+    latest = latest_installed_epoch(gen, manifest, network, genesis, keys, committee)
     if covered_epoch < latest:
         raise RetiredKeyError(f'verified UTB history ends at epoch {covered_epoch}, latest installed epoch is {latest}')
     named_genesis = {key_hash(entry['key']) for entry in manifest.get('root_signing_keys', ())}
-    return retired | keys | named_genesis, network
+    return retired | {key_hash(key) for key in keys} | named_genesis, network
 
 
 def verified_public_history(gen, ubft, pin, network):
@@ -177,10 +180,10 @@ def verified_public_history(gen, ubft, pin, network):
     epochs = history['epochs']
     if not epochs or any(type(e['epoch']) is not int or e['epoch'] != i or not e['keys'] for i, e in enumerate(epochs, 1)):
         raise RetiredKeyError('verified history does not contain every epoch from genesis')
-    return {key_hash(key) for epoch in epochs for key in epoch['keys']}, len(epochs)
+    return epochs
 
 
-def latest_installed_epoch(gen, validators, network, genesis):
+def latest_installed_epoch(gen, manifest, network, genesis, keys, committee):
     # The gateway may serve a valid prefix while roots have already installed a
     # successor. Read the actual roots, including any configured joiner.
     overrides = {p.name: p for p in gen.iterdir()}
@@ -192,9 +195,36 @@ def latest_installed_epoch(gen, validators, network, genesis):
     controls = dict(public=True, extra_files=extra_files, env=env, timeout=25)
     services = json.loads(compose_guard.output(gen, 'config', '--format', 'json', **controls))['services']
     roots = {name: data for name, data in services.items() if re.fullmatch(r'root[1-9][0-9]*', name)}
+    validators = manifest['validators']
     if type(validators) is not int or not 1 <= validators <= len(roots) or not all(
             f'root{i}' in roots for i in range(1, validators + 1)):
         raise RetiredKeyError('the installed root roster is incomplete')
+
+    def stopped(root):
+        # A failed RPC, timeout or Docker error is not evidence of retirement.
+        raw = compose_guard.output(gen, 'ps', '--all', '--format', 'json', root, **controls)
+        if not raw.strip():
+            return False
+        row = json.loads(raw)
+        if isinstance(row, list):
+            if len(row) != 1:
+                return False
+            row = row[0]
+        return row['Service'] == root and row['State'] == 'exited'
+
+    def require_retired(root):
+        # Service numbers follow validator directories, not staking IDs or committee order.
+        i = int(root[4:])
+        info = json.loads((gen / f'validator{i}/root/node-info.json').read_bytes())
+        key = key_bytes(info['sigKey'])
+        if i <= validators:
+            entries = [e for e in manifest['root_signing_keys'] if e['validator'] == i]
+            if len(entries) != 1 or entries[0]['node_id'] != info['nodeId'] or key_bytes(entries[0]['key']) != key:
+                raise RetiredKeyError(f'{root} is stopped and its public identity does not match the manifest')
+        if key not in keys:
+            raise RetiredKeyError(f'{root} is stopped and its signing key is absent from verified history')
+        if key in committee:
+            raise RetiredKeyError(f'{root} is stopped but still a member of the latest verified committee')
 
     def installed(item):
         root, service = item
@@ -203,6 +233,9 @@ def latest_installed_epoch(gen, validators, network, genesis):
         try:
             raw = compose_guard.exec_output(gen, root, ['python3', '-B', '-c', EPOCH_PROBE, host, port], **controls)
         except subprocess.SubprocessError as error:
+            if isinstance(error, subprocess.CalledProcessError) and stopped(root):
+                require_retired(root)
+                return None
             raise RetiredKeyError(f'{root} did not provide its installed epoch ({type(error).__name__})') from error
         status = json.loads(raw)
         if status['network'] != network or status['genesis'] != genesis.removeprefix('0x'):
@@ -214,7 +247,10 @@ def latest_installed_epoch(gen, validators, network, genesis):
         return max(epochs)
 
     with ThreadPoolExecutor(max_workers=min(len(roots), 8)) as pool:
-        return max(pool.map(installed, roots.items()))
+        replies = [epoch for epoch in pool.map(installed, roots.items()) if epoch is not None]
+    if not replies:
+        raise RetiredKeyError('no public root provided its installed epoch')
+    return max(replies)
 
 
 def manifest_entries(node_ids, keys):

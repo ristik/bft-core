@@ -103,7 +103,8 @@ func (h flatHistory) reach(t *testing.T, vault *FlatVault, target *Verdict, c, p
 		}
 		for _, id := range h.segments[index].ids[:count] {
 			require.NotEqual(t, target.Eta, id)
-			verdict := syntheticVerdict(vault.model.D, id, index, 1, background)
+			verdict := (&Verdict{Domain: vault.model.D, Eta: id, MinSegment: index, Asset: vault.model.Cfg.Asset,
+				Recipient: background, Amount: big.NewInt(1)}).ABI()
 			_, err := vault.model.Redeem(id, index, nil, VerifierCall{Return: verdict}, RecipientAccepts)
 			require.NoError(t, err, "background payment at segment %d", index)
 			vault.recordPayout()

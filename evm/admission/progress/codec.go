@@ -43,9 +43,12 @@ var (
 	ErrBounds      = errors.New("configuredprogress: encoded value exceeds its bound")
 	// ErrCapacity: the durable journal has no room for one more entry right now. It is transient: the certified frontier prunes the journal
 	// as the archive replicas acknowledge blocks, so the entry fits later. It is NOT ErrBounds (an entry or journal that can never fit,
-	// which stops the node for good): a full journal is back-pressure, the caller keeps the certificate and retries (bft-core#876).
+	// which stops the node, unless it is a follower's candidate: then the node abstains from the round): a full journal is back-pressure, the caller keeps the certificate and retries (bft-core#876).
 	ErrCapacity = errors.New("configuredprogress: full-history journal capacity reached")
 	ErrSettings = errors.New("configuredprogress: invalid settings")
+	// ErrCandidateTooLarge is the ErrBounds of a candidate whose body is larger than the journal can ever retain. The journal itself is
+	// intact and unchanged.
+	ErrCandidateTooLarge = fmt.Errorf("%w: candidate body too large", ErrBounds)
 )
 
 var outerDec, innerDec cbor.DecMode

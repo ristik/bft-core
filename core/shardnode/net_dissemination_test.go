@@ -48,7 +48,7 @@ func TestNetDisseminator_TwoRealPeers(t *testing.T) {
 
 	leaderDiss, err := shardnode.NewNetDisseminator(leaderPeer, obsv, []peer.ID{followerPeer.ID()})
 	require.NoError(t, err)
-	followerDiss, err := shardnode.NewNetDisseminator(followerPeer, obsv, nil)
+	followerDiss, err := shardnode.NewNetDisseminator(followerPeer, obsv, []peer.ID{leaderPeer.ID()})
 	require.NoError(t, err)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -72,7 +72,7 @@ func TestNetDisseminator_TwoRealPeers(t *testing.T) {
 
 	awaitCtx, awaitCancel := context.WithTimeout(ctx, 5*time.Second)
 	defer awaitCancel()
-	got, err := followerDiss.Await(awaitCtx, 5)
+	got, err := followerDiss.Await(awaitCtx, 5, leaderPeer.ID().String())
 	require.NoError(t, err)
 	require.Equal(t, block.Number, got.Number)
 	require.Equal(t, block.Hash, got.Hash)
@@ -106,6 +106,6 @@ func TestNetDisseminator_AwaitTimesOutIfNothingArrives(t *testing.T) {
 
 	awaitCtx, awaitCancel := context.WithTimeout(ctx, 200*time.Millisecond)
 	defer awaitCancel()
-	_, err = d.Await(awaitCtx, 999)
+	_, err = d.Await(awaitCtx, 999, "leader")
 	require.Error(t, err)
 }

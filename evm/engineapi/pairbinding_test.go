@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/shardnode"
 )
 
 // pairVectors is ureth#52's testdata/pair-binding-vectors.json at the head the lane is pinned to (eb6b5c35). Its encoder shares no code with
@@ -179,10 +180,17 @@ func TestPairBindingTravelsOnlyInItsOwnJSONField(t *testing.T) {
 	companion, err := json.Marshal(SealCompanion{RootInput: data{1}, Provenance: "newPayload", Pair: data{0x80}})
 	require.NoError(t, err)
 	require.Contains(t, string(companion), `"pairBinding":"0x80"`)
-	// the disseminated companion is decoded from a block without a binding and never carries one
+	// The Engine reply carries its local binding for comparison. A peer
+	// block must omit the field entirely.
 	var back SealCompanion
 	require.NoError(t, json.Unmarshal(companion, &back))
-	require.Empty(t, back.Pair)
+	require.Equal(t, data{0x80}, back.Pair)
+	_, err = EncodeBlockWithSealCompanion(samplePayload(), &back)
+	require.ErrorContains(t, err, "local pair binding")
+	raw, err := json.Marshal(ProposalEnvelope{ExecutionPayload: samplePayload(), ExpectedBlobVersionedHashes: []data32{}, SealCompanion: &back})
+	require.NoError(t, err)
+	_, err = DecodeBlock(shardnode.Block{Raw: raw})
+	require.ErrorContains(t, err, "local pair binding")
 }
 
 func sha256Of(b []byte) [32]byte { return sha256.Sum256(b) }

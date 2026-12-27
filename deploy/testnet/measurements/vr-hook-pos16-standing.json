@@ -1,10 +1,10 @@
 {
-  "boundary": 20313993,
+  "boundary": 20324410,
   "caps": {
     "adopt": 1000000,
     "attach": 3000000,
     "detach": 500000,
-    "elect": 7000000,
+    "elect": 16000000,
     "gov": 1000000,
     "output": 1500000,
     "record": 2500000,
@@ -22,50 +22,50 @@
     {
       "name": "mixed-first",
       "records": 16,
-      "reservation": 95841710
+      "reservation": 95856047
     },
     {
       "name": "mixed-middle",
       "records": 16,
-      "reservation": 77495079
+      "reservation": 77509416
     },
     {
       "name": "mixed-last",
       "records": 16,
-      "reservation": 59196939
+      "reservation": 59210328
     },
     {
       "name": "standing-foreign-first",
       "records": 16,
-      "reservation": 100895998
+      "reservation": 100910380
     },
     {
       "name": "standing-foreign-middle",
       "records": 16,
-      "reservation": 100327155
+      "reservation": 100341537
     },
     {
       "name": "standing-foreign-last",
       "records": 16,
-      "reservation": 99806777
+      "reservation": 99820211
     },
     {
       "name": "standing-foreign-split",
       "records": 16,
-      "reservation": 100981988
+      "reservation": 100995993
     },
     {
       "name": "standing-foreign-split-staged",
       "records": 16,
-      "reservation": 101294958
+      "reservation": 101308930
     }
   ],
-  "elect": 15763887,
+  "elect": 25062314,
   "h": 16,
   "invariant": "vr-v1-single-live-output",
-  "moduleCodeHash": "0x0f3a9f957a0793c25f4604e1fc6e449fa12c49bdb6b7768c6aee90394923b2ce",
-  "records": 43363600,
+  "moduleCodeHash": "0xb71347140923caa2174ef394f62d4d2873f6728f9205105486c3767469176bf0",
+  "records": 43367334,
   "registry": "0xff00000000000000000000000000000000000003",
-  "registryCodeHash": "0x79c1914f83a7731e62c13c42a842b53daa5d8dad44ef4e6d15feb24aa0328d4e",
-  "source": "ureth tests/vr_hook.rs over testdata/vr-hook-pos-standing.json sha256 0x24f209ff71282152c6bc2851abd8e80a7c2e997504ea25c62e30e7404e14f109 (unicity-pos-contracts regen13 election clocks (PoS standing, H = 16)); module code hash 0x0f3a9f957a0793c25f4604e1fc6e449fa12c49bdb6b7768c6aee90394923b2ce supplied by VR_HOOK_MODULE_CODE_HASH (cap-bounded module paths)"
+  "registryCodeHash": "0x8419f90fb56f844b44a994c39c22fb2847faa9c5aa79ecab21d50abdddeba779",
+  "source": "ureth tests/vr_hook.rs over testdata/vr-hook-pos-standing.json sha256 0xdf32503e643be591dab24c0204d3c327ca3fce06e2f9ce80a556d032806ad951 (unicity-pos-contracts 5c88f257952ba7cf3e18f5a6f0f621a378f2ba50 (fine voting, PoS standing, H = 16)); module code hash 0xb71347140923caa2174ef394f62d4d2873f6728f9205105486c3767469176bf0 supplied by VR_HOOK_MODULE_CODE_HASH (cap-bounded module paths)"
 }

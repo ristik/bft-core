@@ -317,7 +317,14 @@ func cmdUCResp(args []string) error {
 	}
 	var v2 certification.CertificationResponseV3
 	if err := types.Cbor.Unmarshal(raw, &v2); err != nil {
-		return fmt.Errorf("not a version 3 certification response: %w", err)
+		var v4 certification.CertificationResponseV4
+		if err := types.Cbor.Unmarshal(raw, &v4); err != nil {
+			return fmt.Errorf("not a version 3 or 4 certification response: %w", err)
+		}
+		if err := v4.IsValid(); err != nil {
+			return err
+		}
+		v2 = certification.CertificationResponseV3{Version: certification.CertificationResponseV3Version, Response: v4.Response, PartitionView: v4.PartitionView, TrustBaseUpdates: v4.TrustBaseUpdates}
 	}
 	if err := v2.IsValid(); err != nil {
 		return err

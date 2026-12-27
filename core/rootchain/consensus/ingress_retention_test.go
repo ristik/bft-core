@@ -63,7 +63,7 @@ func (f *retentionFixture) request(t *testing.T) *drctypes.IRChangeReq {
 
 func (f *retentionFixture) nextRound() {
 	f.cm.pacemaker.startNewRound(f.ctx, f.cm.pacemaker.GetCurrentRound()+1)
-	f.cm.timeoutUnknownLeader(f.ctx)
+	f.cm.forwardOnRoundEntry(f.ctx)
 }
 
 // requireSends waits for exactly n sends: the mock network delivers from a goroutine, so a count read at once can lag, and it waits a little
@@ -79,6 +79,46 @@ func (f *retentionFixture) sends() []*abdrc.IrChangeReqMsg {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]*abdrc.IrChangeReqMsg(nil), f.sent...)
+}
+
+func TestRetainedRequestNeedsVerifiedProofWhileApplicationIsPending(t *testing.T) {
+	k := newCustodyKey(t, nil)
+	permitCheckpointVoting(t, k.binding.Generation)
+	tb, err := k.x.trustBaseStore.GetByEpoch(3)
+	require.NoError(t, err)
+	g := &votingGate{journal: k.j, binding: k.binding, trust: k.x.trustBaseStore,
+		installed: func() uint64 { return 3 }, committed: func() (uint64, uint64) { return 3, 10 },
+		duties: dutiesFunc(func(uint64, uint64) error { return pendingApplication{storage.DutyRange{From: 1, To: 2}} })}
+	gate := &scriptedGate{}
+	cm := newRetentionFixture(t).cm
+	cm.id, cm.leaderSelector = k.x.id, unknownLeader{}
+	cm.trustBase.Store(tb)
+	cm.safety = &SafetyModule{voting: g, signer: g.signer(requireApplied), gate: gate}
+	shard := newFixture(t)
+	view := viewOf(t, shard.infos, viewOpts{})
+	for _, proof := range []*drctypes.IRChangeReq{shard.proof(t, view, 1), shard.notPossible(t, view)} {
+		t.Run(proof.CertReason.String(), func(t *testing.T) {
+			cm.SetViewResolver(failingResolver{ErrRequestStateUnavailable})
+			require.ErrorIs(t, cm.retainRequest(t.Context(), proof), ErrCheckpointVotingClosed)
+			cm.SetViewResolver(&fixedResolver{view: view})
+			incomplete := *proof
+			incomplete.Requests = proof.Requests[:1]
+			require.ErrorIs(t, cm.retainRequest(t.Context(), &incomplete), drctypes.ErrInvalidRequest)
+			gate.refuse(3, errNotAdmitted)
+			require.ErrorIs(t, cm.retainRequest(t.Context(), proof), errNotAdmitted)
+			require.Empty(t, cm.retained)
+			gate.refuse(3, nil)
+			require.NoError(t, cm.retainRequest(t.Context(), proof))
+			key := types.PartitionShardID{PartitionID: proof.Partition, ShardID: proof.Shard.Key()}
+			require.Contains(t, cm.retained, key)
+			require.NoError(t, cm.retained[key].msg.Verify(tb))
+			// Even a journal hit for the same bytes needs the verifier's verdict.
+			delete(cm.retained, key)
+			msg := &abdrc.IrChangeReqMsg{Author: k.id, IrChangeReq: proof}
+			require.ErrorIs(t, cm.safety.Sign(3, msg), ErrCheckpointVotingClosed)
+			require.Empty(t, msg.Signature)
+		})
+	}
 }
 
 // A lost forward needs no shard retry: the same signed request goes out once per round, byte for byte, whatever else happens to it.
@@ -120,7 +160,7 @@ func TestRetainedRequestOutlivesTheProposalBuffer(t *testing.T) {
 	f.cm.leaderSelector = constLeader{leader: f.cm.id, nodes: f.cm.Validators()}
 	require.NoError(t, f.cm.retainRequest(f.ctx, f.request(t)))
 	require.True(t, f.cm.irReqBuffer.IsChangeInBuffer(partitionID, types.ShardID{}))
-	payload := f.cm.irReqBuffer.GeneratePayload(f.cm.pacemaker.GetCurrentRound()+1, nil, func(types.PartitionID, types.ShardID) *types.InputRecord { return nil })
+	payload := f.cm.irReqBuffer.GeneratePayload(nil, eligible)
 	require.Len(t, payload.Requests, 1)
 	require.False(t, f.cm.irReqBuffer.IsChangeInBuffer(partitionID, types.ShardID{}), "the proposal cleared the buffer")
 	require.Contains(t, f.cm.retained, f.shard, "an uncommitted proposal is no reason to let go")
@@ -142,7 +182,7 @@ func TestRetainedRequestWaitsForAKnownLeader(t *testing.T) {
 type unknownLeader struct{ constLeader }
 
 func (unknownLeader) GetLeaderForRound(uint64) (peer.ID, error) {
-	return "", drctypes.ErrHistoryUnavailable
+	return "", errBrokenLeader
 }
 
 func TestRetainedRequestDroppedWhenTheVerifierSaysStale(t *testing.T) {
@@ -176,8 +216,7 @@ func TestRetainedRequestKeptOnTransientFailure(t *testing.T) {
 	require.Equal(t, retainedRefused, viewVerdict(fmt.Errorf("x: %w", quorumweight.ErrInvalidSignature)))
 	require.Equal(t, retainedRefused, viewVerdict(fmt.Errorf("x: %w", ErrProofInvalid)))
 	require.Equal(t, retainedRefused, viewVerdict(errors.New("anything else the verifier refuses")), "the default is refusal")
-	require.Equal(t, retainedUnknown, viewVerdict(storage.ErrDuplicateChangeReq), "its own change in an uncommitted proposal")
-	require.Equal(t, retainedUnknown, viewVerdict(fmt.Errorf("x: %w", storage.ErrPendingChange)))
+	require.Equal(t, retainedUnknown, viewVerdict(fmt.Errorf("x: %w", storage.ErrPendingChange)), "its own change in an uncommitted proposal")
 	require.Equal(t, retainedUnknown, viewVerdict(fmt.Errorf("x: %w", storage.ErrRequestNotActive)))
 
 	missing := &drctypes.IRChangeReq{Partition: partitionID + 1, CertReason: drctypes.Quorum}
@@ -188,6 +227,8 @@ func TestRetainedRequestKeptOnTransientFailure(t *testing.T) {
 }
 
 type failingResolver struct{ err error }
+
+func (r failingResolver) ForParent(ParentSource) ViewResolver { return r }
 
 func (r failingResolver) ResolveView(types.PartitionID, types.ShardID, uint64, storage.RequestPurpose) (*storage.RequestRoundView, error) {
 	return nil, r.err
@@ -232,6 +273,8 @@ type countingResolver struct {
 	err error
 }
 
+func (r countingResolver) ForParent(ParentSource) ViewResolver { return r }
+
 func (r countingResolver) ResolveView(_ types.PartitionID, _ types.ShardID, _ uint64, purpose storage.RequestPurpose) (*storage.RequestRoundView, error) {
 	if purpose == storage.PurposeCertify {
 		*r.n++
@@ -239,13 +282,9 @@ func (r countingResolver) ResolveView(_ types.PartitionID, _ types.ShardID, _ ui
 	return nil, r.err
 }
 
-type brokenLeader struct{ constLeader }
-
 var errBrokenLeader = errors.New("the selector failed")
 
-func (brokenLeader) GetLeaderForRound(uint64) (peer.ID, error) { return "", errBrokenLeader }
-
-// knownFrom has the leaders of the rounds from a first one on, as the round before a recovery run sees them: its own leader unknown, the next known.
+// knownFrom models a lookup failure that clears at the given round.
 type knownFrom struct {
 	constLeader
 	first uint64
@@ -253,15 +292,14 @@ type knownFrom struct {
 
 func (l knownFrom) GetLeaderForRound(round uint64) (peer.ID, error) {
 	if round < l.first {
-		return "", drctypes.ErrHistoryUnavailable
+		return "", errBrokenLeader
 	}
 	return l.leader, nil
 }
 
-// The deferral follows the next round's leader, not this round's: the round before the first known one judges and forwards, or a request misses the first slot of a
-// recovery run, which has only four.
+// Recheck every round and forward as soon as the next leader is known.
 func TestRoundBeforeTheFirstKnownLeaderForwardsTheRetainedRequest(t *testing.T) {
-	t.Run("another root leads it: judged and sent once", func(t *testing.T) {
+	t.Run("another root leads it: checked twice and sent once", func(t *testing.T) {
 		f := newRetentionFixture(t)
 		n := f.cm.pacemaker.GetCurrentRound() + 3
 		f.cm.leaderSelector = knownFrom{constLeader{leader: f.other, nodes: f.cm.Validators()}, n}
@@ -271,14 +309,14 @@ func TestRoundBeforeTheFirstKnownLeaderForwardsTheRetainedRequest(t *testing.T) 
 
 		f.nextRound()
 		require.Equal(t, n-2, f.cm.pacemaker.GetCurrentRound())
-		require.Zero(t, judged)
+		require.Equal(t, 1, judged)
 		f.requireSends(t, 0)
 
 		f.nextRound()
 		require.Equal(t, n-1, f.cm.pacemaker.GetCurrentRound())
 		_, err := f.cm.leaderSelector.GetLeaderForRound(n - 1)
-		require.ErrorIs(t, err, drctypes.ErrHistoryUnavailable, "this round's own leader is unknown")
-		require.Equal(t, 1, judged)
+		require.ErrorIs(t, err, errBrokenLeader, "this round's own leader is unknown")
+		require.Equal(t, 2, judged)
 		f.requireSends(t, 1)
 	})
 	t.Run("this root leads it: buffered", func(t *testing.T) {
@@ -298,45 +336,20 @@ func TestRoundBeforeTheFirstKnownLeaderForwardsTheRetainedRequest(t *testing.T) 
 	})
 }
 
-// An unknown next leader means no judging at all, however many rounds it lasts, and leaves the entry as it was. The first known one judges it,
-// and a transient verdict still sends it.
-func TestUnknownLeaderRoundsDoNotJudgeRetainedRequests(t *testing.T) {
-	f := newRetentionFixture(t)
-	f.cm.leaderSelector = unknownLeader{}
-	require.NoError(t, f.cm.retainRequest(f.ctx, f.request(t)))
-	judged := 0
-	f.cm.SetViewResolver(countingResolver{&judged, errors.New("not resolvable now")})
-	for range 5 {
-		f.nextRound()
-	}
-	require.Zero(t, judged, "the unknown rounds judged nothing")
-	require.Contains(t, f.cm.retained, f.shard)
-	require.Zero(t, f.cm.retained[f.shard].sentAt, "the entry is untouched")
-	f.requireSends(t, 0)
-
-	f.cm.leaderSelector = constLeader{leader: f.other, nodes: f.cm.Validators()}
-	f.nextRound()
-	require.Equal(t, 1, judged, "the first known leader judges it")
-	require.Contains(t, f.cm.retained, f.shard, "a transient verdict keeps it")
-	f.requireSends(t, 1)
-}
-
-// Only the history's own answer defers the judging: any other selector failure leaves the round as it was.
 func TestAnotherLeaderErrorStillJudgesRetainedRequests(t *testing.T) {
 	f := newRetentionFixture(t)
 	require.NoError(t, f.cm.retainRequest(f.ctx, f.request(t)))
 	f.requireSends(t, 1)
 	judged := 0
 	f.cm.SetViewResolver(countingResolver{&judged, errors.New("not resolvable now")})
-	f.cm.leaderSelector = brokenLeader{}
+	f.cm.leaderSelector = unknownLeader{}
 	f.nextRound()
 	require.Equal(t, 1, judged)
 	require.Contains(t, f.cm.retained, f.shard)
 	f.requireSends(t, 1)
 }
 
-// A copy that went stale in the unknown rounds stays until the first known leader, which refuses it before sending, and a valid one is sent then.
-func TestStaleCopyIsDroppedAtTheFirstKnownLeaderUnsent(t *testing.T) {
+func TestStaleCopyIsDroppedEvenWithALookupError(t *testing.T) {
 	f := newRetentionFixture(t)
 	f.cm.leaderSelector = unknownLeader{}
 	require.NoError(t, f.cm.retainRequest(f.ctx, f.request(t)))
@@ -344,7 +357,7 @@ func TestStaleCopyIsDroppedAtTheFirstKnownLeaderUnsent(t *testing.T) {
 	require.NoError(t, err)
 	f.cm.retained[f.shard].msg.IrChangeReq.Requests[0].InputRecord.Timestamp = si.LastCR.UC.UnicitySeal.Timestamp + 1
 	f.nextRound()
-	require.Contains(t, f.cm.retained, f.shard, "an unknown leader judges nothing")
+	require.NotContains(t, f.cm.retained, f.shard)
 
 	f.cm.leaderSelector = constLeader{leader: f.other, nodes: f.cm.Validators()}
 	f.nextRound()
@@ -378,7 +391,7 @@ func TestFirstKnownLeaderBeingThisRootBuffersOnlyAValidCopy(t *testing.T) {
 	}
 }
 
-// A stale copy held through the unknown rounds cannot obstruct a fresh request: replacement judges the old one itself.
+// A stale copy must not obstruct a fresh request while the selector is unavailable.
 func TestFreshRequestReplacesAStaleCopyDuringUnknownRounds(t *testing.T) {
 	f := newRetentionFixture(t)
 	f.cm.leaderSelector = unknownLeader{}
@@ -390,7 +403,7 @@ func TestFreshRequestReplacesAStaleCopyDuringUnknownRounds(t *testing.T) {
 	require.NoError(t, err)
 	held.Requests[0].InputRecord.Timestamp = si.LastCR.UC.UnicitySeal.Timestamp + 1
 	f.nextRound()
-	require.Same(t, held, f.cm.retained[f.shard].msg.IrChangeReq)
+	require.NotContains(t, f.cm.retained, f.shard)
 	require.NoError(t, f.cm.retainRequest(f.ctx, fresh))
 	require.Same(t, fresh, f.cm.retained[f.shard].msg.IrChangeReq)
 
@@ -437,34 +450,23 @@ func frozenRetentionFixture(t *testing.T) (*ConsensusManager, *drctypes.IRChange
 	// two successor blocks and the QC of the second, as in TestQ3InstallPreservesSelectedRequestHistory: a high QC with a block, which the freeze check reads
 	parent, err := cm.blockStore().Block(anchor.Slot)
 	require.NoError(t, err)
-	first := &drctypes.BlockData{Version: 3, Epoch: 2, Round: 7, Anchor: anchor, Payload: &drctypes.Payload{Version: 3}}
+	first := &drctypes.BlockData{Version: 3, Epoch: 2, Round: 7, Author: r.author(t, 7), Anchor: anchor, Payload: &drctypes.Payload{Version: 3}}
 	b7, err := parent.Extend(first, cm.irReqVerifier, r.orchestration, crypto.SHA256, cm.log, cm.blockStore().LeaderInputs())
 	require.NoError(t, err)
-	second := &drctypes.BlockData{Version: 3, Epoch: 2, Round: 8, Payload: &drctypes.Payload{Version: 3},
-		Qc: &drctypes.QuorumCert{VoteInfo: &drctypes.RoundInfo{RoundNumber: 7, Epoch: 2, CurrentRootHash: b7.RootHash}, Signatures: map[string]hex.Bytes{r.id().String(): {1}}}}
+	second := &drctypes.BlockData{Version: 3, Epoch: 2, Round: 8, Author: r.author(t, 8), Payload: &drctypes.Payload{Version: 3},
+		Qc: &drctypes.QuorumCert{VoteInfo: &drctypes.RoundInfo{RoundNumber: 7, ParentRoundNumber: anchor.Slot, Epoch: 2, CurrentRootHash: b7.RootHash}, LedgerCommitInfo: &types.UnicitySeal{Version: 1, NetworkID: 5, Epoch: 2}, Signatures: map[string]hex.Bytes{r.id().String(): {1}}}}
 	b8, err := b7.Extend(second, cm.irReqVerifier, r.orchestration, crypto.SHA256, cm.log, cm.blockStore().LeaderInputs())
 	require.NoError(t, err)
 	_, err = cm.blockStore().Add(first, cm.irReqVerifier)
+	require.NoError(t, err)
+	_, err = cm.blockStore().ProcessQc(second.Qc)
 	require.NoError(t, err)
 	_, err = cm.blockStore().Add(second, cm.irReqVerifier)
 	require.NoError(t, err)
 	_, err = cm.blockStore().ProcessQc(&drctypes.QuorumCert{VoteInfo: &drctypes.RoundInfo{RoundNumber: 8, ParentRoundNumber: 7, Epoch: 2, CurrentRootHash: b8.RootHash},
 		LedgerCommitInfo: &types.UnicitySeal{Version: 1, NetworkID: 5, Epoch: 2, Timestamp: 99, RootChainRoundNumber: 7, Hash: b7.RootHash}, Signatures: map[string]hex.Bytes{r.id().String(): {1}}})
 	require.NoError(t, err)
-	view, enabled, err := cm.RequestView(q3fixture.PartitionID, types.ShardID{})
-	require.NoError(t, err)
-	require.True(t, enabled)
-	tr := view.ExpectedTR()
-	uc, err := view.PreviousUC()
-	require.NoError(t, err)
-	req := &drctypes.IRChangeReq{Partition: q3fixture.PartitionID, Shard: types.ShardID{}, CertReason: drctypes.Quorum}
-	for _, id := range view.Context().NodeIDs() {
-		bcr := &certification.BlockCertificationRequest{PartitionID: q3fixture.PartitionID, ShardID: types.ShardID{}, NodeID: id, InputRecord: &types.InputRecord{
-			Version: 1, Epoch: tr.Epoch, RoundNumber: tr.Round, PreviousHash: view.PreviousStateHash(), Hash: bytes.Repeat([]byte{0x81}, 32), BlockHash: bytes.Repeat([]byte{0x82}, 32),
-			SummaryValue: []byte{3}, Timestamp: uc.UnicitySeal.Timestamp}}
-		require.NoError(t, bcr.Sign(c.f.EVMSigners[id]))
-		req.Requests = append(req.Requests, bcr)
-	}
+	req := retentionProof(t, r)
 	cm.leaderSelector = constLeader{leader: cm.id, nodes: cm.Validators()}
 	key := types.PartitionShardID{PartitionID: q3fixture.PartitionID, ShardID: types.ShardID{}.Key()}
 	entry := &retainedRequest{msg: &abdrc.IrChangeReqMsg{Author: cm.id.String(), IrChangeReq: req}}
@@ -505,13 +507,13 @@ func TestRetainedRequestOfAFrozenShardIsDroppedAndNotBufferedByTheNextLeader(t *
 		require.Equal(t, retainedRefused, verdict)
 		require.ErrorIs(t, err, storage.ErrHandoffFrozen)
 	})
-	t.Run("frozen during unknown rounds: kept unjudged, then dropped unbuffered at the first known leader", func(t *testing.T) {
+	t.Run("frozen during a lookup error: dropped unbuffered", func(t *testing.T) {
 		cm, _, key, _ := frozenRetentionFixture(t)
 		known := cm.leaderSelector
 		cm.leaderSelector = unknownLeader{}
 		freezeShardAtHighQC(t, cm, key)
 		cm.forwardRetained(context.Background())
-		require.Contains(t, cm.retained, key)
+		require.NotContains(t, cm.retained, key)
 		cm.leaderSelector = known
 		cm.forwardRetained(context.Background())
 		_, kept := cm.retained[key]
@@ -520,17 +522,20 @@ func TestRetainedRequestOfAFrozenShardIsDroppedAndNotBufferedByTheNextLeader(t *
 	})
 }
 
-// The legacy switch of the active trust base: like the other two epoch paths, no root queue crosses it.
-func TestLegacyTrustBaseSwitchDropsRetainedRequests(t *testing.T) {
-	f := newRetentionFixture(t)
-	require.NoError(t, f.cm.retainRequest(f.ctx, f.request(t)))
-	f.cm.updateTrustBase()
-	require.Contains(t, f.cm.retained, f.shard, "no switch: kept")
-	active := *f.cm.trustBase.Load()
-	stored := active.Epoch
-	active.Epoch++ // the active base differs from the store's for this round: the next update switches
-	f.cm.trustBase.Store(&active)
-	f.cm.updateTrustBase()
-	require.Equal(t, stored, f.cm.trustBase.Load().Epoch, "the switch happened")
-	require.Empty(t, f.cm.retained)
+func retentionProof(t *testing.T, r *q3Replica) *drctypes.IRChangeReq {
+	t.Helper()
+	cm := r.manager
+	view, enabled, err := cm.RequestView(q3fixture.PartitionID, types.ShardID{})
+	require.NoError(t, err)
+	require.True(t, enabled)
+	tr := view.ExpectedTR()
+	req := &drctypes.IRChangeReq{Partition: q3fixture.PartitionID, Shard: types.ShardID{}, CertReason: drctypes.Quorum}
+	for _, id := range view.Context().NodeIDs() {
+		bcr := &certification.BlockCertificationRequest{PartitionID: q3fixture.PartitionID, ShardID: types.ShardID{}, NodeID: id, InputRecord: &types.InputRecord{
+			Version: 1, Epoch: tr.Epoch, RoundNumber: tr.Round, PreviousHash: view.PreviousStateHash(), Hash: bytes.Repeat([]byte{0x81}, 32), BlockHash: bytes.Repeat([]byte{0x82}, 32),
+			SummaryValue: []byte{3}, Timestamp: view.Reference().Time}}
+		require.NoError(t, bcr.Sign(r.f.EVMSigners[id]))
+		req.Requests = append(req.Requests, bcr)
+	}
+	return req
 }

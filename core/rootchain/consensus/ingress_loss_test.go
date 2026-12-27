@@ -142,7 +142,7 @@ func TestIngressLossAfterTheSoleHolderRestarts(t *testing.T) {
 			}
 			// the loss boundary, read on H's own block tree: no branch ending at its latest block carries a change for the shard
 			tip := c.state("H").Round
-			require.Nil(t, h.blockStore().IsChangeInProgress(tip, q3fixture.PartitionID, types.ShardID{}), "the request is in no proposal of H's tree")
+			require.Nil(t, changeOnBranch(h.blockStore(), tip, q3fixture.PartitionID, types.ShardID{}), "the request is in no proposal of H's tree")
 
 			u := shardCertOf(h)
 			require.Equal(t, last.seal, u.seal)
@@ -155,13 +155,13 @@ func TestIngressLossAfterTheSoleHolderRestarts(t *testing.T) {
 				require.Eventually(t, func() bool {
 					for _, name := range c.all() {
 						m := c.nodes[c.idx(name)].r.manager
-						if m.blockStore().IsChangeInProgress(c.state(name).Round, q3fixture.PartitionID, types.ShardID{}) != nil {
+						if changeOnBranch(m.blockStore(), c.state(name).Round, q3fixture.PartitionID, types.ShardID{}) != nil {
 							seen = true
 						}
 					}
 					return c.certifiedHash("H", hash1)
 				}, 5*time.Minute, 20*time.Millisecond)
-				require.True(t, seen, "the loss-boundary probe (IsChangeInProgress on the tree tip) does see the request while it is in a proposal")
+				require.True(t, seen, "the loss-boundary probe (changeOnBranch on the tree tip) does see the request while it is in a proposal")
 				got := shardCertOf(h)
 				t.Logf("the retained request certified at root round %d, %d rounds after the others were started (%s)", got.seal, c.state("H").Round-ready, time.Since(t0).Round(100*time.Millisecond))
 				require.LessOrEqual(t, c.state("H").Round-ready, ingressLossBudget(c), "the control certifies quickly once the quorum returns")

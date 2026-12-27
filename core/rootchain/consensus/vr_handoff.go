@@ -82,9 +82,15 @@ func (x *ConsensusManager) VRTrustBase() *types.RootTrustBaseV1     { return x.t
 func (x *ConsensusManager) VRTrustStore() *trustbase.TrustBaseStore { return x.trustBaseStore }
 func (x *ConsensusManager) VRProtocol() Q3Authority                 { return x.q3 }
 
-// RefreshVRDuties rechecks incomplete duties after the observer durably advances or records a verified publication.
+// RefreshVRDuties rechecks incomplete duties after the observer durably advances or records a verified publication. The observer reads the
+// same execution client as the custody proof, so a head whose proof failed because the client did not have its block is proven again now
+// rather than after the cooldown, and so is one whose proof is still running and fails.
 func (x *ConsensusManager) RefreshVRDuties(store *storage.BlockStore) {
 	if x.duties != nil && store == x.blockStore() {
+		x.dutiesMu.Lock()
+		x.custodyFailedHead = custodyProofPosition{}
+		x.custodyRefreshes++
+		x.dutiesMu.Unlock()
 		x.duties.request(true)
 	}
 }
@@ -102,7 +108,7 @@ func (x *ConsensusManager) VRReadinessProjection() (func(q3format.BodyV3, q3form
 		return nil, nil
 	}
 	if x.blockStore() == nil || !x.blockStore().DerivedRules() {
-		return nil, fmt.Errorf("%w: revision 4 needs a revision-4 Freeze authority", storage.ErrFreezeV3Disabled)
+		return nil, fmt.Errorf("%w: the derived rules need a Freeze authority with them", storage.ErrFreezeV3Disabled)
 	}
 	return func(b q3format.BodyV3, ctx q3format.ReceiptContext, preimage []byte) (*q3format.ReadinessRoster, error) {
 		return q3format.ProjectHandoffReadiness(cfg, b, ctx, preimage)
@@ -126,26 +132,21 @@ func (x *ConsensusManager) vrOpening() (storage.VROpening, bool, error) {
 	return x.blockStore().CommittedVROpening()
 }
 
-// VRPrepareAllowed applies the root's refusal policy to a locally held prepare candidate.
-func (x *ConsensusManager) VRPrepareAllowed(control *handoffstate.ControlState, predecessor []byte, attempt uint64, body q3format.BodyV3, round uint64, check func() error) bool {
+// VRHandoffAllowed applies the root's refusal policy to a locally held candidate.
+func (x *ConsensusManager) VRHandoffAllowed(control *handoffstate.ControlState, predecessor []byte, attempt uint64, body q3format.BodyV3, round uint64, check func() error) bool {
 	id := body.Identity()
-	key := refusalKey(control.Network, control.Epoch, predecessor, attempt, id[:], "prepare")
+	key := refusalKey(control.Network, control.Epoch, predecessor, attempt, id[:], registryHandoffKind)
 	if x.skipRefused(key, round) {
 		return false
 	}
 	if err := check(); err != nil {
 		if handoffRefusalClass(err) == handoffRefusedDeterministic {
-			x.noteHandoffRefused(context.Background(), key, "prepare", control.Epoch, attempt, id[:], round, err)
+			x.noteHandoffRefused(context.Background(), key, registryHandoffKind, control.Epoch, attempt, id[:], round, err)
 			return false
 		}
-		x.log.Debug("VR handoff: the candidate check before the Prepare is unavailable", "round", round, "error", err)
+		x.log.Debug("VR handoff: the candidate check before the handoff is unavailable", "round", round, "error", err)
 	}
 	return true
-}
-
-func (x *ConsensusManager) VRRecordAllowed(raw []byte, round uint64) bool {
-	r, err := storage.DecodeOrderedHandoffRecord(raw)
-	return err != nil || !x.skipRefused(recordRefusalKey(r), round)
 }
 
 // VRServices are the VR-mode collaborators installed into the control executor (nil on a root that is not in VR mode).
@@ -156,11 +157,37 @@ func (x *ConsensusManager) VRServices() *storage.VRServices {
 	return nil
 }
 
-// orderHandoffView adds the next HandoffView to a proposal that orders no handoff record (proposer priority: a Prepare is preferred), once
+// orderHandoffView adds the next HandoffView to a proposal that orders no handoff record (proposer priority: a handoff is preferred), once
 // the leader's own residence wait for the committed opening has passed and the trial execution over the parent (the replay rule) admits
 // it. The voters apply the same residence rule before voting.
+//
+// A root whose vote is needed may not have the opening yet, or may still be waiting. While every leader ahead of it proposes the view, no
+// block is certified and nothing helps that root to catch up. So the view is ordered only when the certificate of the block's parent commits
+// this root's own committed head, which gives every voter the same opening, and never right after a round that timed out.
 func (x *ConsensusManager) orderHandoffView(ctx context.Context, block *rctypes.BlockData) {
+	if qc := block.Qc; qc == nil || block.Round != qc.GetRound()+1 || qc.GetCommitRound() != x.blockStore().CommittedRound() || !x.vrIntentAtHand(qc.GetRound()) {
+		return
+	}
 	x.orderHandoffViewWith(ctx, block, func(b *rctypes.BlockData) error { return x.blockStore().TrialExecute(b, x.irReqVerifier) })
+}
+
+// vrIntentAtHand reports whether the trial of a view or request over the parent finds the intent in memory. Otherwise the trial would read it
+// from the execution client and hold up the leader's proposal; the output is read in the background, so a later round can order it.
+func (x *ConsensusManager) vrIntentAtHand(parentRound uint64) bool {
+	svc := x.VRServices()
+	if x.vr == nil || svc == nil || svc.Intents == nil {
+		return false
+	}
+	parent, err := x.blockStore().Block(parentRound)
+	if err != nil {
+		return false
+	}
+	q, on, err := x.blockStore().VRQueryAt(parent)
+	if err != nil || !on {
+		return false
+	}
+	_, _, err = svc.Intents.IntentCached(q)
+	return err == nil
 }
 
 func (x *ConsensusManager) orderHandoffViewWith(ctx context.Context, block *rctypes.BlockData, trialExecute func(*rctypes.BlockData) error) {
@@ -168,7 +195,7 @@ func (x *ConsensusManager) orderHandoffViewWith(ctx context.Context, block *rcty
 		return
 	}
 	if x.vr.LeaderState != nil && x.vr.CanPrepare() {
-		return // a complete verified certificate: the Prepare comes first, never another view
+		return // a complete verified certificate: the handoff comes first, never another view
 	}
 	o, on, err := x.vrOpening()
 	if err != nil || !on {
@@ -214,6 +241,9 @@ func (x *ConsensusManager) orderHandoffViewWith(ctx context.Context, block *rcty
 // intent: when the committed state holds no request of that intent and the trial execution over the parent admits it. The executor sets the
 // request's cutoff from the block's root progress.
 func (x *ConsensusManager) orderPoPRequest(ctx context.Context, block *rctypes.BlockData) {
+	if block == nil || block.Qc == nil || !x.vrIntentAtHand(block.Qc.GetRound()) {
+		return
+	}
 	x.orderPoPRequestWith(ctx, block, func(b *rctypes.BlockData) error { return x.blockStore().TrialExecute(b, x.irReqVerifier) })
 }
 
@@ -262,8 +292,8 @@ func (x *ConsensusManager) vrMissCertificates(resultID [32]byte, attempt uint64)
 	if svc := x.VRServices(); svc != nil && svc.Deployment.StandingConsent {
 		return nil
 	}
-	o, on, err := x.vrOpening()
-	if err != nil || !on {
+	o, on, _ := x.vrOpening() // an intent that isn't known here yet doesn't matter: the request is in the committed state
+	if !on {
 		return nil
 	}
 	r := o.State.Request

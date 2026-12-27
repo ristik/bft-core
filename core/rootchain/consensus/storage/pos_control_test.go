@@ -65,7 +65,7 @@ func word(v uint64) []byte {
 	return w
 }
 
-func newCloseFx(t *testing.T) *closeFx {
+func newCloseFx(t testing.TB) *closeFx {
 	t.Helper()
 	dep := PosDeployment{RootNetwork: 7, Deployment: handoffassign.Deployment{NetworkWord: [32]byte{1}, ChainID: [32]byte{31: 9}, Custody: [20]byte{19: 5}}}
 	ids := []handoffassign.Identity{fid(1, 6), fid(2, 1)}
@@ -223,7 +223,7 @@ var (
 	pRoot  = [32]byte{0xe2}
 )
 
-func newEVMFx(t *testing.T, op uint64) *evmFx {
+func newEVMFx(t testing.TB, op uint64) *evmFx {
 	t.Helper()
 	witness := []byte("accounts")
 	evm := &fakeEVM{}
@@ -515,6 +515,10 @@ func TestClosureIsMandatoryInTheSuccessorsFirstOrdinaryBlock(t *testing.T) {
 	none, err := f.store.ClosureControls(5, 1, 6)
 	require.NoError(t, err)
 	require.Empty(t, none, "a suffix round of the old epoch needs none")
+	require.NoError(t, f.store.PinProposal(&rctypes.BlockData{Payload: &rctypes.Payload{PosControls: cs}}))
+	for i := range 128 {
+		require.NoError(t, f.store.OfferWitness([]byte{byte(i)}))
+	}
 	kept, err := f.store.Witness(sha256.Sum256(witness))
 	require.NoError(t, err, "the proposer retained the witness before it proposed")
 	require.Equal(t, witness, kept)
@@ -549,7 +553,23 @@ func TestClosureIsMandatoryInTheSuccessorsFirstOrdinaryBlock(t *testing.T) {
 	c, err := control(1, 2, h.genesis.Start)
 	require.NoError(t, err)
 	with := &rctypes.BlockData{Version: 3, Round: h.genesis.Start, Epoch: 2, Timestamp: 1_000, Payload: &rctypes.Payload{Version: 3, PosControls: []rctypes.PosControl{c}}, Anchor: anchor}
-	_, err = s.Add(with, nil)
+	svc.Witnesses = s
+	hash := sha256.Sum256(witness)
+	batch := Witnesses{hash: witness}
+	invalid := *with
+	badPayload := *with.Payload
+	badPayload.PosControls = []rctypes.PosControl{c}
+	badPayload.PosControls[0].Data = bytes.Clone(c.Data)
+	badPayload.PosControls[0].Data[0] ^= 1
+	invalid.Payload = &badPayload
+	_, err = s.AddTimed(&invalid, nil, nil, batch)
+	require.Error(t, err)
+	require.False(t, s.HasWitness(hash))
+	_, err = s.AddTimed(with, nil, nil, batch)
+	require.NoError(t, err)
+	require.True(t, s.HasWitness(hash))
+	require.Same(t, s, s.PosServices().Witnesses)
+	_, err = s.AddTimed(with, nil, nil, batch)
 	require.NoError(t, err)
 	b7 := mustBlock(t, s, h.genesis.Start)
 	require.Len(t, b7.ShardState.Records, 1)
@@ -624,15 +644,16 @@ func ackedEpochTwo(t *testing.T, evm *fakeEVM, stop uint64) (*BlockStore, *PosSe
 	if stop == h.genesis.Start {
 		return s, svc, b7
 	}
+	f.addSuccessorBlock(t, s, h.genesis.Start+1, nil) // its child is the first that sees the activation certified
 	pending := b7.ShardState.States[f.shard]
 	ack := &types.InputRecord{Version: 1, RoundNumber: pending.TR.Round, Epoch: pending.TR.Epoch,
 		BlockHash: bytes.Repeat([]byte{0x77}, 32), PreviousHash: pending.IR.Hash, Hash: bytes.Repeat([]byte{0x78}, 32)}
-	_, err = s.Add(&rctypes.BlockData{Version: 3, Round: h.genesis.Start + 1, Epoch: 2, Timestamp: 1_000,
+	_, err = s.Add(&rctypes.BlockData{Version: 3, Round: h.genesis.Start + 2, Epoch: 2, Timestamp: 1_000,
 		Payload: &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{{Partition: 8}}},
-		Qc:      &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: h.genesis.Start, Epoch: 2, CurrentRootHash: b7.RootHash}}},
+		Qc:      certOf(t, s, h.genesis.Start+1)},
 		mockIRVerifier{verify: func(uint64, *rctypes.IRChangeReq) (*types.InputRecord, error) { return ack, nil }})
 	require.NoError(t, err)
-	return s, svc, mustBlock(t, s, h.genesis.Start+1)
+	return s, svc, mustBlock(t, s, h.genesis.Start+2)
 }
 
 func retirementAt(svc *PosServices, parent *ExecutedBlock, round uint64, blockHash, root []byte) *rctypes.BlockData {
@@ -644,7 +665,7 @@ func retirementAt(svc *PosServices, parent *ExecutedBlock, round uint64, blockHa
 		Data: append(append(word(3), word(2)...), bytes.Repeat([]byte{0xc4}, 32)...), WitnessHash: sha256.Sum256([]byte("accounts"))}
 	return &rctypes.BlockData{Version: 3, Round: round, Epoch: 2, Timestamp: 1_001,
 		Payload: &rctypes.Payload{Version: 3, PosControls: []rctypes.PosControl{ctl}},
-		Qc:      &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: round - 1, Epoch: 2, CurrentRootHash: parent.RootHash}}}
+		Qc:      certOfBlock(parent)}
 }
 
 func retirable() RetirementFacts {

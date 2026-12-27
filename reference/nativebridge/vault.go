@@ -357,7 +357,7 @@ func (v *Vault) pay(vd *Verdict, eta [32]byte, a uint64, rcp Recipient) (*Redeem
 			return nil, err
 		}
 	}
-	if vd.Asset != AssetUCT {
+	if vd.Asset != v.Cfg.Asset {
 		if err := fail(ErrAssetMismatch); err != nil {
 			return nil, err
 		}

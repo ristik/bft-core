@@ -52,10 +52,12 @@ type Classes struct {
 
 // Decision is the certified authorization. It contains no observations or bids.
 type Decision struct {
-	Authority Authority
-	Mode      Mode
-	Classes   Classes
-	Reasons   []Departure
+	Authority              Authority
+	Mode                   Mode
+	Classes                Classes
+	Reasons                []Departure
+	Excluded, DoubleSigned uint16 // O order, independently of service classes
+	Capped                 uint16 // S order, derived from principal and voting stake cap
 }
 
 var ErrGoverned = errors.New("continuity: invalid governed candidate")
@@ -128,6 +130,26 @@ func governedRoster(c []Member) (map[StakingID]Member, uint64, error) {
 	return idx, total, nil
 }
 
+// Each stable identity (including a rebind) costs its old votes and
+// contributes its new votes. Descending budgets use each at most once.
+// governedRoster bounds the table to 21846 entries, even for large bonds.
+func preservesGroups(old []Member, next map[StakingID]Member, f, nf uint64) bool {
+	best := make([]uint64, f+1)
+	for _, o := range old {
+		n, ok := next[o.ID]
+		if !ok {
+			continue
+		}
+		for budget := f; budget >= o.Weight; budget-- {
+			best[budget] = max(best[budget], best[budget-o.Weight]+n.Weight)
+			if best[budget] > nf {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // CheckGoverned checks the primary and its authorized exact return. The caller
 // verifies that K is the complete frozen O (including stake and exposures).
 // Consequently overlaps, distance and counts are symmetric and a shrinking
@@ -151,11 +173,16 @@ func CheckGoverned(old, next []Member, decision Decision) error {
 		c.Silent & ^c.Poor != 0 || c.Poor&c.Unmeasured != 0 || c.Healthy&(c.Poor|c.Unmeasured) != 0 || len(decision.Reasons) != len(old) {
 		return fmt.Errorf("%w: classifications or reasons", ErrGoverned)
 	}
+	if uint32(decision.Excluded)>>len(old) != 0 || decision.DoubleSigned&^decision.Excluded != 0 || uint32(decision.Capped)>>len(next) != 0 {
+		return fmt.Errorf("%w: evidence or cap mask", ErrGoverned)
+	}
+	var barred uint64
+
 	f, nf := (w-1)/3, (v-1)/3
 	var d, a, otherPoor int
 	var oo, no, distance, silent, silentNext, priorRisk, risk uint64
 	var mu = v
-	var swap, rebind bool
+	var swap, doubleSignSwap, rebind bool
 	for i, o := range old {
 		bit := uint16(1) << i
 		if c.Silent&bit != 0 {
@@ -180,8 +207,13 @@ func CheckGoverned(old, next []Member, decision Decision) error {
 			if c.Silent&bit != 0 {
 				silentNext += n.Weight
 			}
-			if len(next) < len(old) && f*n.Weight/o.Weight > nf {
-				return fmt.Errorf("%w: shrink", ErrGoverned)
+			if decision.Excluded&bit != 0 {
+				if n.Weight > o.Weight {
+					return fmt.Errorf("%w: excluded weight", ErrGoverned)
+				}
+				if (c.Poor|c.Unmeasured)&bit == 0 {
+					barred += n.Weight
+				}
 			}
 			if decision.Mode == Hold && o.Weight != n.Weight {
 				return fmt.Errorf("%w: hold", ErrGoverned)
@@ -189,12 +221,23 @@ func CheckGoverned(old, next []Member, decision Decision) error {
 			continue
 		}
 		d++
+		if (decision.Excluded&bit != 0) != (reason == EvidenceExclusion) {
+			return fmt.Errorf("%w: evidence reason", ErrGoverned)
+		}
 		if reason == Retained || reason > AuthorizedRebinding || exists != (reason == AuthorizedRebinding) {
 			return fmt.Errorf("%w: departure reason does not match authority", ErrGoverned)
 		}
 		rebind = rebind || exists
 		if decision.Authority == Native && reason > GovernanceRemoval {
 			return fmt.Errorf("%w: native departure", ErrGoverned)
+		}
+		// Evidence takes priority in the reason vector, but cannot erase
+		// certified poor service for the sole-swap margin test.
+		// The authenticated contract output certifies the double-sign
+		// predicate when this exception is needed. A bare exclusion
+		// without a poor classification cannot take this path.
+		if service && reason == EvidenceExclusion && c.Poor&bit != 0 && decision.DoubleSigned&bit != 0 {
+			doubleSignSwap = true
 		}
 		if reason == PoorService {
 			if !service || c.Poor&bit == 0 {
@@ -212,12 +255,22 @@ func CheckGoverned(old, next []Member, decision Decision) error {
 			return fmt.Errorf("%w: repair departures", ErrGoverned)
 		}
 	}
-	for _, n := range next {
-		mu = min(mu, n.Weight)
-		if o, exists := oi[n.ID]; !exists || !sameBinding(o, n) {
+	if !preservesGroups(old, ni, f, nf) {
+		return fmt.Errorf("%w: surviving group exceeds fault allowance", ErrGoverned)
+	}
+	for i, n := range next {
+		o, exists := oi[n.ID]
+		arrival := !exists || !sameBinding(o, n)
+		if !arrival || decision.Capped&(1<<i) == 0 {
+			mu = min(mu, n.Weight)
+		}
+		if arrival {
 			a++
 			risk += n.Weight
 		}
+	}
+	if a != 0 && risk+barred > nf {
+		return fmt.Errorf("%w: retained exclusions and uncertainty", ErrGoverned)
 	}
 	if silent > f || (decision.Authority == Native && a != 0) {
 		return fmt.Errorf("%w: silence or native arrivals", ErrGoverned)
@@ -242,7 +295,7 @@ func CheckGoverned(old, next []Member, decision Decision) error {
 			return ErrWeightDistance
 		}
 		if service && (d != 0 || a != 0 || distance != 0) && risk > max(mu, nf-mu) {
-			if !(swap && !rebind && d == 1 && a == 1 && priorRisk >= f && risk <= nf && w*nf+v*priorRisk >= w*risk+v*f) {
+			if !(((swap && priorRisk >= f) || doubleSignSwap) && !rebind && d == 1 && a == 1 && risk <= nf && w*nf+v*priorRisk >= w*risk+v*f) {
 				return fmt.Errorf("%w: uncertainty reserve", ErrGoverned)
 			}
 		}

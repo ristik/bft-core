@@ -96,6 +96,7 @@ func committedBlock(t *testing.T) (*storage.ExecutedBlock, []byte) {
 	_, validators := testutils.CreateTestNodes(t, 3)
 	conf := &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: partitionID, ShardID: shardID, PartitionTypeID: 8, TypeIDLen: 8,
 		UnitIDLen: 256, T2Timeout: 2500 * time.Millisecond, Validators: validators, Epoch: 0, EpochStart: 1}
+	require.NoError(t, storage.AssignIndependentEVMIDs(conf))
 	shardState, err := storage.NewShardInfo(conf, gocrypto.SHA256)
 	require.NoError(t, err)
 	shardState.IR.BlockHash = bytes.Repeat([]byte{5}, 32)
@@ -143,7 +144,7 @@ func TestPairedQCFormationAndUCExport(t *testing.T) {
 	require.NoError(t, back.VerifyWith(c.store))
 
 	// UC export: the certificate takes the seal signatures and verifies like any native one
-	crs, err := block.GenerateCertificates(qc)
+	crs, err := block.GenerateCertificates(qc, block.ShardState.Changed)
 	require.NoError(t, err)
 	require.Len(t, crs, 1)
 	uc := crs[0].UC
@@ -161,7 +162,7 @@ func TestPairedQCFormationAndUCExport(t *testing.T) {
 	// a scheme 2 commit QC without seal signatures exports nothing
 	bare := *qc
 	bare.SealSignatures = nil
-	_, err = block.GenerateCertificates(&bare)
+	_, err = block.GenerateCertificates(&bare, block.ShardState.Changed)
 	require.ErrorIs(t, err, votesig.ErrSignerSets)
 }
 

@@ -42,6 +42,7 @@ vr_die() { echo "vr: $*" >&2; return 1; }
 
 vr_check_inputs() {
   [ -n "${VR_CONTRACTS:-}" ] && [ -x "$VR_CONTRACTS/script/vr-genesis.sh" ] || vr_die "VR_CONTRACTS must name a unicity-pos-contracts checkout with script/vr-genesis.sh" || return 1
+  [ ! -f "$VR_CONTRACTS/src/vr/QualityGateFacet.sol" ] || vr_die "VR contracts with quality rules require governed genesis (for testnet use --governed-genesis --quality-profile 1)" || return 1
   [ -s "$VR_MEASUREMENT" ] || vr_die "no recorded measurement at $VR_MEASUREMENT" || return 1
   [ -s "${VR_FRESH_MEASUREMENT:-}" ] || vr_die "VR_FRESH_MEASUREMENT must name a fresh complete-path measurement (ureth vr_hook_measurement)" || return 1
   [ "$(realpath "$VR_FRESH_MEASUREMENT")" != "$(realpath "$VR_MEASUREMENT")" ] || vr_die "the fresh measurement is the recorded file" || return 1

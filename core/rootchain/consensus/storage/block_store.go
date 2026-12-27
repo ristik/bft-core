@@ -33,7 +33,10 @@ type (
 		profile       uint64
 		genesis       GenesisPins
 		handoffAuth   handoffAuthority
-		controlMu     sync.RWMutex  // protects reads and updates of pos and the published handoff authority
+		controlMu     sync.RWMutex // protects reads and updates of pos and the published handoff authority
+		offered       Witnesses
+		proposed      Witnesses
+		offerSize     int
 		pos           *PosServices  // the P85 control executor's collaborators; nil refuses every control
 		prefixSource  RecordFetcher // where a checkpoint's missing source-log prefix is fetched from
 		lock          sync.RWMutex
@@ -41,6 +44,8 @@ type (
 		recordDutyTip atomic.Pointer[rootrecords.Record] // last verified link of this store's append-only record log
 		leaders       LeaderInputs                       // the epoch policy and committee the leader-state leaf is derived from (#886)
 		log           *slog.Logger
+		lockRound     func() (uint64, error)
+		notCommitted  uint64       // the round of the last certificate noteNotCommitted reported
 		utbBinding    UTBBinding   // nil unless the deployment has a UTB epoch; checked before a certificate is applied
 		utbRetain     UTBRetention // likewise; makes the endorsed entry durable before the certificate is applied
 		// successorRequests judges the successor's request authority at H (SetSuccessorRequestHistory); without it a root of protocol
@@ -122,7 +127,7 @@ func (refusedBeforeWrite) Is(target error) bool { return target == ErrRefusedBef
 // NewFromState installs the committed head of a peer's state message as the root of a new store. The head is validated completely before anything is
 // written (newRootBlock with recovery set).
 func NewFromState(hash crypto.Hash, block *abdrc.CommittedBlock, db PersistentStore, orchestration Orchestration, log *slog.Logger, genesis GenesisPins, networkProfile ...uint64) (*BlockStore, error) {
-	return newFromHead(hash, block, db, orchestration, log, true, nil, genesis, 0, networkProfile...)
+	return newFromHead(hash, block, db, orchestration, log, true, nil, genesis, 0, nil, networkProfile...)
 }
 
 // RecoverFromState installs the certified head on the existing database, preserving observation and record fetching.
@@ -134,7 +139,7 @@ func (x *BlockStore) RecoverFromState(block *abdrc.CommittedBlock) (*BlockStore,
 // below+1 was reached over rounds this store never executed, and a restart must be able to see that. below zero says the caller is not
 // replacing a position this store held (a genesis or handoff install), not that the head was executed in order.
 func (x *BlockStore) RecoverFromStateAt(block *abdrc.CommittedBlock, below uint64) (*BlockStore, error) {
-	store, err := newFromHead(x.hash, block, x.storage, x.orchestration, x.log, true, x.observed.Load(), x.genesis, below, x.profile)
+	store, err := newFromHead(x.hash, block, x.storage, x.orchestration, x.log, true, x.observed.Load(), x.genesis, below, nil, x.profile)
 	if err != nil {
 		return nil, err
 	}
@@ -146,10 +151,10 @@ func (x *BlockStore) RecoverFromStateAt(block *abdrc.CommittedBlock, below uint6
 // epoch genesis, which carry no QC of the checkpoint block itself) as the root of a new store. It is not for a state message of a peer: that is
 // NewFromState, which also binds the head to its QCs and last responses.
 func NewFromCheckpoint(hash crypto.Hash, block *abdrc.CommittedBlock, db PersistentStore, orchestration Orchestration, log *slog.Logger, genesis GenesisPins, networkProfile ...uint64) (*BlockStore, error) {
-	return newFromHead(hash, block, db, orchestration, log, false, nil, genesis, 0, networkProfile...)
+	return newFromHead(hash, block, db, orchestration, log, false, nil, genesis, 0, nil, networkProfile...)
 }
 
-func newFromHead(hash crypto.Hash, block *abdrc.CommittedBlock, db PersistentStore, orchestration Orchestration, log *slog.Logger, recovery bool, observed *basetypes.PartitionShardID, genesis GenesisPins, below uint64, networkProfile ...uint64) (*BlockStore, error) {
+func newFromHead(hash crypto.Hash, block *abdrc.CommittedBlock, db PersistentStore, orchestration Orchestration, log *slog.Logger, recovery bool, observed *basetypes.PartitionShardID, genesis GenesisPins, below uint64, companion []byte, networkProfile ...uint64) (*BlockStore, error) {
 	if db == nil {
 		return nil, refusedBeforeWrite{errors.New("storage is nil")}
 	}
@@ -177,6 +182,10 @@ func newFromHead(hash crypto.Hash, block *abdrc.CommittedBlock, db PersistentSto
 	var obs []ObservationInput
 	if rootNode.GetRound() != rctypes.GenesisRootRound && !isEpochAnchorRoot(rootNode) {
 		obs = observationsOf([]*ExecutedBlock{rootNode}, observed)
+	}
+	if len(companion) != 0 {
+		rootNode.witnesses = Witnesses{sha256.Sum256(companion): companion}
+		defer func() { rootNode.witnesses = nil }()
 	}
 	blTree, err := newBlockTreeFromHead(rootNode, db, obs, below, log)
 	if err != nil {
@@ -270,19 +279,6 @@ func (x *BlockStore) lastTCRound() (uint64, bool, error) {
 	return last.GetRound(), true, nil
 }
 
-/*
-IsChangeInProgress - return input record if shard has a pending IR change in the pipeline
-or nil if no change is currently in the pipeline.
-
-Only the uncommitted blocks of the branch ending with the block of the round "branch" are
-checked, ie the blocks which would get committed together with a block extending that round.
-Changes in the other branches of the block tree do not count, at most one of the branches
-ends up being committed.
-*/
-func (x *BlockStore) IsChangeInProgress(branch uint64, partition types.PartitionID, shard types.ShardID) *types.InputRecord {
-	return x.tree().ChangeInProgress(branch, types.PartitionShardID{PartitionID: partition, ShardID: shard.Key()})
-}
-
 // ClosureControls are the CloseLiability controls a block proposed at round on the parent round's state must carry: one for every epoch
 // whose closure is outstanding after that block's own ordinary-round effect, oldest first. A chain without the closure duty needs none.
 func (x *BlockStore) ClosureControls(parentRound, epoch, round uint64) ([]rctypes.PosControl, error) {
@@ -320,7 +316,7 @@ func (x *BlockStore) ClosureControls(parentRound, epoch, round uint64) ([]rctype
 			return nil, errors.Join(ErrWitnessUnavailable, err)
 		}
 		// the proposer retains the witness before it proposes: its own validation of the block reads it back by hash
-		if err := x.StoreWitness(witness); err != nil {
+		if err := x.OfferWitness(witness); err != nil {
 			return nil, err
 		}
 		controls = append(controls, c)
@@ -464,6 +460,9 @@ func (x *BlockStore) StoreWitness(data []byte) error {
 
 // Witness is the WitnessSource of the retained control witnesses.
 func (x *BlockStore) Witness(hash [32]byte) ([]byte, error) {
+	if data := x.OfferedWitness(hash); data != nil {
+		return data, nil
+	}
 	store, ok := x.storage.(WitnessStore)
 	if !ok {
 		return nil, ErrNoWitnessStore
@@ -525,11 +524,31 @@ func (x *BlockStore) Records(from uint64, max int) ([]rootrecords.Record, error)
 
 // HasWitness reports whether the witness with this hash is retained.
 func (x *BlockStore) HasWitness(hash [32]byte) bool {
+	if x.OfferedWitness(hash) != nil {
+		return true
+	}
 	store, ok := x.storage.(WitnessStore)
 	if !ok {
 		return false
 	}
 	has, err := store.HasWitness(hash)
+	return err == nil && has
+}
+
+// HasCheckpointWitness checks the store that will survive the replacement
+// of this BlockStore and the eventual pruning of the vote rows.
+func (x *BlockStore) HasCheckpointWitness(hash [32]byte) bool {
+	if db, ok := x.storage.(interface {
+		HasReplicaWitness([32]byte) (bool, error)
+	}); ok {
+		has, err := db.HasReplicaWitness(hash)
+		return err == nil && has
+	}
+	db, ok := x.storage.(WitnessStore)
+	if !ok {
+		return false
+	}
+	has, err := db.HasWitness(hash)
 	return err == nil && has
 }
 
@@ -581,6 +600,9 @@ func withTree(x *BlockStore, t *BlockTree) *BlockStore {
 	return x
 }
 
+// SetLockRound installs the reader of the persisted voting lock: no commit by a lower certificate removes the block of the lock.
+func (x *BlockStore) SetLockRound(f func() (uint64, error)) { x.lockRound = f }
+
 func (x *BlockStore) GetDB() PersistentStore {
 	return x.storage
 }
@@ -601,11 +623,44 @@ func (x *BlockStore) ProcessQc(qc *rctypes.QuorumCert) ([]*certification.Certifi
 			}
 		}
 	}
-	// if we have processed it already then skip (in case we are the next leader we have already handled the QC)
-	if x.GetHighQc().GetRound() >= qc.GetRound() {
-		// stale qc
+	if x.GetHighQc().GetRound() < qc.GetRound() {
+		return x.applyQc(qc)
+	}
+	// A certificate at or below the high QC is skipped, unless it commits a block that is not committed yet: after a timeout it can reach us
+	// later than the certificate of a higher round. What cannot be committed is skipped as well: it is no reason for a recovery.
+	if _, err := x.tree().FindBlock(qc.GetRound()); err != nil || qc.GetCommitRound() <= x.CommittedRound() {
 		return nil, nil
 	}
+	var lock uint64
+	var err error
+	if x.lockRound != nil {
+		lock, err = x.lockRound()
+	}
+	if err == nil {
+		err = x.tree().checkLowerCommit(qc, lock)
+	}
+	if err != nil {
+		x.noteNotCommitted(qc, err)
+		return nil, nil
+	}
+	ucs, err := x.applyQc(qc)
+	if err != nil { // no recovery: skipped lower certificates are nothing new, and a fault that lasts fails the next normal commit, which asks for one
+		x.noteNotCommitted(qc, err)
+		return nil, nil
+	}
+	return ucs, nil
+}
+
+// noteNotCommitted reports a certificate whose commit this root does not make, once for all the messages that carry it.
+func (x *BlockStore) noteNotCommitted(qc *rctypes.QuorumCert, err error) {
+	if qc.GetRound() > x.notCommitted {
+		x.notCommitted = qc.GetRound()
+		x.log.Error("a certificate commits a block, but this root does not commit it", "round", qc.GetRound(), "commits", qc.GetCommitRound(), "error", err)
+	}
+}
+
+// applyQc stores the certificate and makes the commit it shows.
+func (x *BlockStore) applyQc(qc *rctypes.QuorumCert) ([]*certification.CertificationResponse, error) {
 	// the execution context decides whether, and which, endorsement a certificate must carry: before anything is inserted, committed or published
 	alreadyCommitted := false
 	if x.utbBinding != nil {
@@ -707,6 +762,27 @@ func (x *BlockStore) logHandoffOutcome(root *ExecutedBlock) {
 
 // Add adds new round state to pipeline and returns the new state root hash a.k.a. execStateID
 func (x *BlockStore) Add(block *rctypes.BlockData, verifier IRChangeReqVerifier) ([]byte, error) {
+	return x.add(block, verifier, nil, nil, nil)
+}
+
+// AddTimed is Add that tells the caller when the block is written: writing is called before the write and the function it returns after it.
+func (x *BlockStore) AddTimed(block *rctypes.BlockData, verifier IRChangeReqVerifier, writing func() func(), witnesses Witnesses) ([]byte, error) {
+	return x.add(block, verifier, nil, writing, witnesses)
+}
+
+// AddReplay attaches a certificate already known when installing the
+// block. The recovered head's commit QC is the new tree's high QC, so
+// ProcessQc would treat it as stale when the child is later committed.
+// The local high QC must likewise survive every intervening write.
+func (x *BlockStore) AddReplay(block *rctypes.BlockData, verifier IRChangeReqVerifier, own *rctypes.QuorumCert, witnesses Witnesses) ([]byte, error) {
+	cert := x.GetHighQc()
+	if own != nil && own.GetRound() == block.GetRound() {
+		cert = own
+	}
+	return x.add(block, verifier, cert, nil, witnesses)
+}
+
+func (x *BlockStore) add(block *rctypes.BlockData, verifier IRChangeReqVerifier, cert *rctypes.QuorumCert, writing func() func(), witnesses Witnesses) ([]byte, error) {
 	if block == nil || block.Payload == nil {
 		return nil, errors.New("missing block or payload")
 	}
@@ -760,7 +836,8 @@ func (x *BlockStore) Add(block *rctypes.BlockData, verifier IRChangeReqVerifier)
 		if err != nil {
 			return nil, err
 		}
-		if record.Kind == "commit" {
+		// the handoff of a registry result is judged on the parent's state alone (registry_handoff.go), not on what this root has committed
+		if record.Kind == "commit" && len(block.Payload.HandoffRecords) == 1 {
 			control := parentBlock.ShardState.Control
 			if control == nil || control.Phase != "endorsed" {
 				return nil, ErrHandoffRecord
@@ -781,7 +858,8 @@ func (x *BlockStore) Add(block *rctypes.BlockData, verifier IRChangeReqVerifier)
 		}
 	}
 	// Extend state from parent block
-	exeBlock, err := parentBlock.extendWithAuthority(block, verifier, x.orchestration, x.hash, x.log, x.handoffAuth, x, x.PosServices(), x.leaders)
+	svc, selected := x.blockServices(block, witnesses)
+	exeBlock, err := parentBlock.extendWithAuthority(block, verifier, x.orchestration, x.hash, x.log, x.handoffAuth, x, svc, x.leaders)
 	if err != nil {
 		return nil, fmt.Errorf("error processing block round %v, %w", block.Round, err)
 	}
@@ -802,8 +880,8 @@ func (x *BlockStore) Add(block *rctypes.BlockData, verifier IRChangeReqVerifier)
 		}
 	}
 	if exeBlock.vrFrozen != nil {
-		// a Freeze v5: the derived body, the merged readiness receipts and the v5 view of the candidate, as for a V3 companion, and the
-		// canonical v6 bytes the readiness signed
+		// the handoff of a registry result: the derived body, the merged readiness receipts and the v5 view of the candidate, as for a V3
+		// companion, and the canonical v6 bytes the readiness signed
 		quorum := derivedRules(x.handoffAuth)
 		if quorum {
 			if err := x.stageFreezeEvidence(exeBlock, exeBlock.vrFrozen.Receipts); err != nil {
@@ -851,7 +929,17 @@ func (x *BlockStore) Add(block *rctypes.BlockData, verifier IRChangeReqVerifier)
 			}
 		}
 	}
+	if cert != nil && cert.GetRound() == block.Round {
+		if err := CheckQcOfBlock(cert, exeBlock); err != nil {
+			return nil, fmt.Errorf("known certificate of replayed block: %w", err)
+		}
+		exeBlock.Qc = cert
+	}
 	// append new block
+	if writing != nil {
+		defer writing()()
+	}
+	exeBlock.witnesses = selected
 	if err = x.tree().Add(exeBlock); err != nil {
 		return nil, fmt.Errorf("adding block to the tree: %w", err)
 	}
@@ -947,30 +1035,24 @@ func (x *BlockStore) GetCertificate(id types.PartitionID, shard types.ShardID) (
 	return nil, fmt.Errorf("no certificate found for shard %s - %s", id, shard)
 }
 
-func (x *BlockStore) GetCertificates() []*types.UnicityCertificate {
-	x.lock.RLock()
-	defer x.lock.RUnlock()
-
-	committedBlock := x.tree().Root()
-	ucs := make([]*types.UnicityCertificate, 0, len(committedBlock.ShardState.States))
-	for _, v := range committedBlock.ShardState.States {
-		if v.LastCR != nil {
-			ucs = append(ucs, &v.LastCR.UC)
-		}
-	}
-	return ucs
-}
-
+// ShardInfo is the shard's state in the committed root, with the reference its next request is collected against (committedShard). It is nil
+// for a shard the root does not hold.
 func (x *BlockStore) ShardInfo(partition types.PartitionID, shard types.ShardID) *ShardInfo {
 	x.lock.RLock()
 	defer x.lock.RUnlock()
+	return x.tree().Root().committedShard(types.PartitionShardID{PartitionID: partition, ShardID: shard.Key()})
+}
 
-	committedBlock := x.tree().Root()
-	key := types.PartitionShardID{PartitionID: partition, ShardID: shard.Key()}
-	if si, ok := committedBlock.ShardState.States[key]; ok {
-		return si
+// ShardMembers lists the validators of all shards in the committed root; one that serves several shards appears several times.
+func (x *BlockStore) ShardMembers() (nodeIDs []string) {
+	x.lock.RLock()
+	defer x.lock.RUnlock()
+	for _, si := range x.tree().Root().ShardState.States {
+		for id := range si.trustBase {
+			nodeIDs = append(nodeIDs, id)
+		}
 	}
-	return nil
+	return nodeIDs
 }
 
 // committedRootID is the block hash of one committed root block.
@@ -981,7 +1063,7 @@ type committedRootID struct {
 
 // CommittedShardParent is the committed parent a shard's requests are collected against: the shard's state in the committed root
 // block and that block's identity, both from ONE read of the root (#1032), so a commit between two reads can never pair the state of
-// one block with the identity of another. A shard the root does not hold is a nil state. The identity is computed once per root.
+// one block with the identity of another. The state carries the reference of committedShard. A shard the root does not hold is a nil state. The identity is computed once per root.
 func (x *BlockStore) CommittedShardParent(partition types.PartitionID, shard types.ShardID) (*ShardInfo, []byte, error) {
 	x.lock.RLock()
 	defer x.lock.RUnlock()
@@ -990,7 +1072,7 @@ func (x *BlockStore) CommittedShardParent(partition types.PartitionID, shard typ
 	if err != nil {
 		return nil, nil, err
 	}
-	return root.ShardState.States[types.PartitionShardID{PartitionID: partition, ShardID: shard.Key()}], id, nil
+	return root.committedShard(types.PartitionShardID{PartitionID: partition, ShardID: shard.Key()}), id, nil
 }
 
 func (x *BlockStore) committedID(root *ExecutedBlock) ([]byte, error) {
@@ -1011,6 +1093,11 @@ func (x *BlockStore) committedID(root *ExecutedBlock) ([]byte, error) {
 // GetState reads the live tree for recovery and consensus operations.
 func (x *BlockStore) GetState() (*abdrc.StateMsg, error) {
 	return x.tree().recoveryState()
+}
+
+// RecoveryAnswer is the state for a root that asks for it and has a certificate for the block of round.
+func (x *BlockStore) RecoveryAnswer(round uint64) (*abdrc.StateMsg, error) {
+	return x.tree().recoveryAnswer(round)
 }
 
 // GetStatusState reads the published state for operator status endpoints.
@@ -1134,11 +1221,12 @@ func (x *BlockStore) FrozenShardForBlock(parentRound, blockRound uint64) (types.
 	return frozenShardOf(parent.ShardState, configs, control, blockRound)
 }
 
-// SwitchingShardsForBlock names the shards whose configuration switches in a block of blockRound built on parentRound's block: the
-// applied configuration of the parent's state is not the one in effect at blockRound (the shared plan of the executor, computed from the
-// exact proposal parent, never from a mutable latest view). A proposer excludes them, requests and timeouts alike, before it resolves any
-// view or selects any payload; the executor refuses a block that carries one (ErrShardSwitching). A parent that is a committed handoff's
-// terminal suffix executes nothing, so nothing switches.
+// SwitchingShardsForBlock names the shards that a block of blockRound built on parentRound's block certifies again by itself: those whose
+// configuration switches in it (the applied configuration of the parent's state is not the one in effect at blockRound; the shared plan of the
+// executor, computed from the exact proposal parent, never from a mutable latest view), and in the first block of a root epoch every imported
+// shard. A proposer excludes them, requests and timeouts alike, before it resolves any view or selects any payload; the executor refuses a
+// block that carries one (ErrShardSwitching, ErrRequestBeforeActivation). A parent that is a committed handoff's terminal suffix executes
+// nothing, so nothing switches.
 func (x *BlockStore) SwitchingShardsForBlock(parentRound, blockRound uint64) (ShardSet, error) {
 	parent, err := x.tree().FindBlock(parentRound)
 	if err != nil {
@@ -1154,6 +1242,11 @@ func (x *BlockStore) SwitchingShardsForBlock(parentRound, blockRound uint64) (Sh
 	switching, err := switchingShards(parent.ShardState, configs, x.hash)
 	if err != nil {
 		return nil, err
+	}
+	if isEpochAnchorRoot(parent) {
+		for key := range parent.ShardState.States {
+			switching[key] = struct{}{}
+		}
 	}
 	if isEpochAnchorRoot(parent) || parent.GetRound() == rctypes.GenesisRootRound {
 		key, profile, err := qualityConfig(configs)

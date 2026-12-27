@@ -110,6 +110,9 @@ func (n *LibP2PNetwork) SendCertificationResponse(ctx context.Context, cr *certi
 	if cr == nil {
 		return errors.New("nil certification response")
 	}
+	if len(cr.QualityPair) != 0 {
+		return certification.ErrResponseV4
+	}
 	p, ok := n.sendProtocols[reflect.TypeOf(*cr)]
 	if !ok {
 		return fmt.Errorf("no protocol registered for messages of type %T", *cr)

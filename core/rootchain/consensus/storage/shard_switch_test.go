@@ -38,7 +38,7 @@ func newSwitchFixture(t *testing.T) *switchFixture {
 	f := &switchFixture{t: t}
 	for epoch, start := range []uint64{1, 30, 45, 55} {
 		_, infos := testutils.CreateTestNodes(t, 3)
-		f.confsA = append(f.confsA, &types.PartitionDescriptionRecord{PartitionID: 1, ShardID: types.ShardID{}, Epoch: uint64(epoch), EpochStart: start, Validators: infos})
+		f.confsA = append(f.confsA, &types.PartitionDescriptionRecord{PartitionID: 1, ShardID: types.ShardID{}, Epoch: uint64(epoch), EpochStart: start, T2Timeout: time.Second, Validators: infos})
 	}
 	nodesB, infosB := testutils.CreateTestNodes(t, 3)
 	f.signersB = nodesB
@@ -69,6 +69,7 @@ func (f *switchFixture) start() *ExecutedBlock {
 	b, err := g.Extend(&drctypes.BlockData{Round: 2, Timestamp: 12, Payload: &drctypes.Payload{}}, f.verifier, f.orch, crypto.SHA256, logger.New(f.t))
 	require.NoError(f.t, err)
 	require.Contains(f.t, b.ShardState.States, f.keyB, "B is introduced")
+	b.ShardState.States[f.keyB].Reference = drctypes.ShardReference{Round: 2} // and certified: these blocks carry no certificates
 	for node := range b.ShardState.States[f.keyA].Fees {
 		b.ShardState.States[f.keyA].Fees[node] = 7
 	}
@@ -83,7 +84,7 @@ func (f *switchFixture) requestB(round uint64) *drctypes.IRChangeReq {
 }
 
 func (f *switchFixture) extend(parent *ExecutedBlock, round uint64, reqs ...*drctypes.IRChangeReq) (*ExecutedBlock, error) {
-	return parent.Extend(&drctypes.BlockData{Round: round, Timestamp: 12 + round, Payload: &drctypes.Payload{Requests: reqs}}, f.verifier, f.orch, crypto.SHA256, logger.New(f.t))
+	return parent.Extend(&drctypes.BlockData{Round: round, Timestamp: types.GenesisTime + round, Payload: &drctypes.Payload{Requests: reqs}}, f.verifier, f.orch, crypto.SHA256, logger.New(f.t))
 }
 
 // A shard idle across scheduled starts: the block at which a configuration becomes effective switches it, driven by the root's

@@ -41,6 +41,11 @@ jobs:
         run: |
           go test -count=1 ./evm/registry/projection/ -run '^TestTheReviewedVRBuildsAreTheContractsFixtures$' -v
           go test -count=1 ./cli/ubft/cmd/ -run '^TestTheReviewedComposerIsTheContractsFixture$' -v
+      - uses: ./.github/actions/foundry
+      - name: Run validator and governance commands against the PoA contracts on Anvil
+        run: |
+          UBFT_VALIDATOR_E2E_ANVIL="$HOME/.foundry/bin/anvil" go test -count=1 ./cli/ubft/cmd \
+            -run '^Test(ValidatorE2E(Authority)?|Governance(SignerSet)?E2E)$' -v
 
   heads:
     # The pins let a pull request name a commit of the other repository, so two default lines could each be green while holding

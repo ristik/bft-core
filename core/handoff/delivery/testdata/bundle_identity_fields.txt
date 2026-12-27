@@ -254,6 +254,7 @@ Bundle.Snapshot.Leader.Epoch hashed
 Bundle.Snapshot.Leader.Genesis hashed
 Bundle.Snapshot.Leader.Lag hashed
 Bundle.Snapshot.Leader.Members hashed
+Bundle.Snapshot.Leader.Records[].Collector hashed
 Bundle.Snapshot.Leader.Records[].Round hashed
 Bundle.Snapshot.Leader.Records[].Voters hashed
 Bundle.Snapshot.Leader.Service hashed
@@ -282,6 +283,7 @@ Bundle.Snapshot.Qc.VoteInfo.ParentRoundNumber hashed
 Bundle.Snapshot.Qc.VoteInfo.RoundNumber hashed
 Bundle.Snapshot.Qc.VoteInfo.Timestamp hashed
 Bundle.Snapshot.Qc.VoteInfo.Version hashed
+Bundle.Snapshot.ShardInfo[].AssignmentStart hashed
 Bundle.Snapshot.ShardInfo[].Fees{} hashed
 Bundle.Snapshot.ShardInfo[].Fees{}#keys hashed
 Bundle.Snapshot.ShardInfo[].IR.BlockHash hashed
@@ -297,12 +299,18 @@ Bundle.Snapshot.ShardInfo[].IR.Version hashed
 Bundle.Snapshot.ShardInfo[].IRTR.Epoch hashed
 Bundle.Snapshot.ShardInfo[].IRTR.FeeHash hashed
 Bundle.Snapshot.ShardInfo[].IRTR.Leader hashed
+Bundle.Snapshot.ShardInfo[].IRTR.QualityPair excluded
 Bundle.Snapshot.ShardInfo[].IRTR.Round hashed
 Bundle.Snapshot.ShardInfo[].IRTR.StatHash hashed
 Bundle.Snapshot.ShardInfo[].LastQualityPair hashed
 Bundle.Snapshot.ShardInfo[].Partition hashed
 Bundle.Snapshot.ShardInfo[].PrevEpochFees hashed
 Bundle.Snapshot.ShardInfo[].PrevEpochStat hashed
+Bundle.Snapshot.ShardInfo[].Reference.Epoch hashed
+Bundle.Snapshot.ShardInfo[].Reference.Inherited hashed
+Bundle.Snapshot.ShardInfo[].Reference.Own hashed
+Bundle.Snapshot.ShardInfo[].Reference.Round hashed
+Bundle.Snapshot.ShardInfo[].Reference.Time hashed
 Bundle.Snapshot.ShardInfo[].RootHash hashed
 Bundle.Snapshot.ShardInfo[].Shard hashed
 Bundle.Snapshot.ShardInfo[].ShardConfHash hashed
@@ -318,6 +326,7 @@ Bundle.Snapshot.ShardInfo[].T2Timeout hashed
 Bundle.Snapshot.ShardInfo[].TR.Epoch hashed
 Bundle.Snapshot.ShardInfo[].TR.FeeHash hashed
 Bundle.Snapshot.ShardInfo[].TR.Leader hashed
+Bundle.Snapshot.ShardInfo[].TR.QualityPair excluded
 Bundle.Snapshot.ShardInfo[].TR.Round hashed
 Bundle.Snapshot.ShardInfo[].TR.StatHash hashed
 Bundle.Snapshot.ShardInfo[].UC.InputRecord.BlockHash hashed

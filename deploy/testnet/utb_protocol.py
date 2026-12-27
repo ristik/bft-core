@@ -9,19 +9,15 @@ NODE_FLAG = '--utb-protocol-config-id'
 AUTHORITY_FLAG = '--lineage-protocol-config-id'
 FINAL_HANDOFF = '--final-handoff-endorsement'
 SUCCESSOR_DERIVATION = '--successor-derivation'
-# Match the ubft release in pins.json for archive reads and its
-# non-startable offline ceremony. Move this to v2 with the new binary pin.
-CODEC4_ORDER = 'root-reputation-v1'
-# protocolConfigId binds network, root genesis and the complete tuple.
-ARCHIVED_UTB = {
-    '0x59b774cd32b26a797af6afe109a4ad089d0b8313669dfd923eb32d4eb105088e': '0x41af5cb5ff74d81617d72cb6e6dfa58575a56efa8cdf976cb015f55fd8b09256',
-    '0x702be29b9fe1d894d8c7e077fcdab5b7c60a785b851c5640ecdfa1ad14f69ee0': '0x9b202af37821fc52134083dcb6f93f84ff0c90e94a36bee12a675fd4b601ddec',
-}
+GOVERNED_GENESIS = '--governed-genesis'
+QUALITY_REQUIRED = 'VR contracts with quality rules require governed genesis (for testnet use --governed-genesis --quality-profile 1)'
+# Fresh codec-4 networks use the order authenticated by the pinned binary.
+CODEC4_ORDER = 'root-reputation-v3'
 # (protocol revision, vote codec, signing scheme) from the runtime's manifest.
-TUPLES = {None: (3, 3, 2), FINAL_HANDOFF: (3, 4, 2), SUCCESSOR_DERIVATION: (4, 4, 2)}
-# The quorum profile a manifest names: revision 4 exists only as the amended tuple (checkpoint commitments with standing consent); a manifest of the
-# pre-amendment revision 4 ("D3", omitted) is refused, and an older tuple names none.
-PROFILES = {None: None, FINAL_HANDOFF: None, SUCCESSOR_DERIVATION: 'D3-checkpoint-consent-v2'}
+TUPLES = {FINAL_HANDOFF: (3, 4, 2), SUCCESSOR_DERIVATION: (5, 4, 2), GOVERNED_GENESIS: (5, 4, 2)}
+# The quorum profile a manifest names: revision 5 has checkpoint commitments with standing consent, and an older tuple names none. Revision 4, whose
+# registry handoffs took three root blocks, is refused.
+PROFILES = {FINAL_HANDOFF: None, SUCCESSOR_DERIVATION: 'D3-checkpoint-consent-v2', GOVERNED_GENESIS: 'D3-checkpoint-quality-v1'}
 
 
 def add_rule_args(parser):
@@ -29,7 +25,14 @@ def add_rule_args(parser):
     rules.add_argument(FINAL_HANDOFF, dest='utb_rule', action='store_const', const=FINAL_HANDOFF,
                        help='endorse the next trust-base entry after handoff finality (revision 3, vote codec 4)')
     rules.add_argument(SUCCESSOR_DERIVATION, dest='utb_rule', action='store_const', const=SUCCESSOR_DERIVATION,
-                       help='derive and check the successor before committing the handoff (revision 4, vote codec 4)')
+                       help='derive and check the successor before committing the handoff (revision 5, vote codec 4)')
+
+    rules.add_argument(GOVERNED_GENESIS, dest='utb_rule', action='store_const', const=GOVERNED_GENESIS,
+                       help='weighted domain-bound genesis and reputation v3 with revision-5 handoffs')
+
+
+def derived(rule):
+    return rule in (SUCCESSOR_DERIVATION, GOVERNED_GENESIS)
 
 
 def fresh_rule(utb, rule, *, offline):
@@ -37,8 +40,8 @@ def fresh_rule(utb, rule, *, offline):
         if rule:
             raise ValueError(f'{rule} needs --utb')
         return None
-    if not offline and CODEC4_ORDER != 'root-reputation-v2':
-        raise ValueError('fresh UTB networks require ubft and the matching root-reputation-v2 package pin')
+    if not offline and CODEC4_ORDER != 'root-reputation-v3':
+        raise ValueError('fresh UTB networks require ubft and the matching root-reputation-v3 package pin')
     return rule or FINAL_HANDOFF
 
 
@@ -47,13 +50,17 @@ def require_binary(ubft, rule):
                 (('root-node', 'run'), NODE_FLAG), (('shard-node', 'run'), NODE_FLAG),
                 (('shard-node', 'restore'), NODE_FLAG), (('seed', 'restore-pin'), NODE_FLAG),
                 (('signing-authority', 'run'), AUTHORITY_FLAG), (('validator', 'exit'), '--check-stop'))
-    if rule == SUCCESSOR_DERIVATION:
+    if derived(rule):
         commands += ((('seed', 'fetch'), NODE_FLAG), (('seed', 'publish'), NODE_FLAG),
-                     (('shard-conf', 'generate'), SUCCESSOR_DERIVATION))
+                     (('shard-conf', 'generate'), rule))
     for path, required in commands:
         output = subprocess.check_output([ubft, *path, '--help'], text=True, timeout=30)
         if not re.search(r'^\s*' + re.escape(required) + r'(?:\s|$)', output, re.MULTILINE):
             raise ValueError(f'the pinned ubft lacks {" ".join(path)} {required}')
+        if path == ('trust-base', 'utb-manifest') and CODEC4_ORDER not in output:
+            raise ValueError(f'fresh UTB networks require ubft and the matching {CODEC4_ORDER} package pin')
+        if path == ('trust-base', 'utb-manifest') and derived(rule) and f'protocol revision {TUPLES[rule][0]}' not in output:
+            raise ValueError(f'the pinned ubft is not of protocol revision {TUPLES[rule][0]}, which a network with a validator registry requires')
 
 
 def _cbor(value):
@@ -82,8 +89,7 @@ def config_id(revision, network, root_genesis, signing_scheme, vote_codec, quoru
     genesis = bytes.fromhex(root_genesis.removeprefix('0x'))
     if len(genesis) != 32:
         raise ValueError('UTB manifest root genesis id is not 32 bytes')
-    order = 'root-reputation-v1' if vote_codec == 3 else CODEC4_ORDER
-    tuple_ = [revision, network, genesis, signing_scheme, vote_codec, quorum_profile or 'D3', order, 'mirrored-root-v1', 'unit-v1']
+    tuple_ = [revision, network, genesis, signing_scheme, vote_codec, quorum_profile or 'D3', CODEC4_ORDER, 'mirrored-root-v1', 'unit-v1']
     return '0x' + hashlib.sha256(_cbor(['UNICITY_Q3_PROTOCOL_CONFIG', tuple_])).hexdigest()
 
 
@@ -102,25 +108,51 @@ def manifest_pin(path, genesis_id, rule):
     network, root_genesis = manifest.get('inputs', {}).get('networkId'), derived.get('rootGenesisId')
     if type(network) is not int or not isinstance(root_genesis, str) or pin != config_id(got[0], network, root_genesis, got[2], got[1], PROFILES[rule]):
         raise ValueError('UTB manifest protocolConfigId is not the identity of the tuple it names')
-    if rule is None:
-        if pin not in ARCHIVED_UTB or ARCHIVED_UTB[pin] != genesis_id:
-            raise ValueError('vote codec 3 is reserved for the two archived UTB manifests')
-        return None
-    if config_id(3, network, root_genesis, 2, 3, None) in ARCHIVED_UTB:
-        raise ValueError('cannot relabel an archived UTB deployment')
     return pin
 
 
 def generation_rule(utb):
     if 'protocol_config_id' not in utb:
-        if 'protocol_revision' in utb:
-            raise ValueError('generation UTB protocol revision requires a protocol config pin')
+        if utb:
+            raise ValueError('generation UTB requires a protocol config pin')
         return None
     revision = utb.get('protocol_revision', TUPLES[FINAL_HANDOFF][0])  # existing revision 3 releases
+    if 'quorum_profile' in utb:
+        if revision != TUPLES[GOVERNED_GENESIS][0] or utb['quorum_profile'] != PROFILES[GOVERNED_GENESIS]:
+            raise ValueError('unsupported explicit quorum profile')
+        return GOVERNED_GENESIS
     for rule in (FINAL_HANDOFF, SUCCESSOR_DERIVATION):
         if type(revision) is int and revision == TUPLES[rule][0]:
             return rule
     raise ValueError(f'unsupported generation UTB protocol revision {revision!r}')
+
+
+def check_vr_quality(network, utb):
+    """Check the deployment and plan independently of the installed ubft version."""
+    deployment = network / 'deployment.json'
+    if not deployment.is_file():
+        return
+    report = json.loads(deployment.read_bytes())
+    if not (report.get('qualityProfile') or report.get('qualityFacet0') or report.get('views')):
+        return
+    plan = network / 'vr-input.json'
+    if generation_rule(utb or {}) != GOVERNED_GENESIS or not plan.is_file():
+        raise ValueError(QUALITY_REQUIRED)
+    profile = json.loads(plan.read_bytes()).get('qualityProfile')
+    if type(profile) is not int or profile not in (1, 2) or profile != report.get('qualityProfile'):
+        raise ValueError(QUALITY_REQUIRED)
+
+
+def check_freeze_commit_expiry(network, utb):
+    """A governed generation carries the automatic end of a stuck handover: the genesis EVM shard configuration's entry that makes the
+    roots latch freeze-commit-expiry-v1-n24. Its digest is advisory and not compared."""
+    if generation_rule(utb or {}) != GOVERNED_GENESIS:
+        return
+    conf = network / 'full-shard-conf.json'
+    params = json.loads(conf.read_bytes()).get('partitionParams', {}) if conf.is_file() else {}
+    if not params.get('genesis_freeze_commit_expiry_release_digest'):
+        raise ValueError('this governed generation lacks the rule freeze-commit-expiry-v1-n24: a handover that is frozen and not '
+                         'committed would not end by itself')
 
 
 def generation_pin(network, utb, *, config_sha256=None):
@@ -128,8 +160,8 @@ def generation_pin(network, utb, *, config_sha256=None):
     rule = generation_rule(utb)
     expected = utb.get('protocol_config_id')
     path = network / MANIFEST
-    if utb and not path.is_file() and rule is None:
-        raise ValueError(f'{MANIFEST} is missing for an unpinned UTB generation')
+    if path.is_file() and rule is None:
+        raise ValueError(f'{MANIFEST} requires a pinned UTB generation')
     if utb and config_sha256 is not None:
         if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != config_sha256.get(MANIFEST):
             raise ValueError(f'{MANIFEST} is missing or differs from config_sha256')

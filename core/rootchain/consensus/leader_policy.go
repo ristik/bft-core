@@ -26,7 +26,7 @@ type leaderPolicies interface {
 // newEpochLeader is the one place a root epoch's leader selector is chosen, for the startup of a restored epoch and for the live
 // installation of a successor alike. The policy is a per-epoch property resolved from the authenticated history: legacy epochs
 // keep the selector built by legacy, an epoch that activated root-wrr-v1 gets the weighted selector from its start round and
-// members, the committing-vote profile retains its original table order and fresh reputation profiles use cycle order.
+// members, and the table policy uses the certified parent.
 // Missing history and unknown policies are errors.
 func newEpochLeader(policies leaderPolicies, epoch, start uint64, nodes []*types.NodeInfo, legacy, reputation func() (Leader, error)) (Leader, error) {
 	policy, err := policies.LeaderPolicy(epoch)
@@ -44,17 +44,7 @@ func selectEpochLeader(policy string, epoch, start uint64, nodes []*types.NodeIn
 		return legacy()
 	case trustbase.LeaderPolicyWeightedV1:
 		return leader.NewWeighted(start, nodes)
-	case trustbase.LeaderPolicyReputationV1:
-		r, err := reputation()
-		if err != nil {
-			return nil, err
-		}
-		e, ok := r.(*leader.EpochReputation)
-		if !ok {
-			return nil, ErrLeaderPolicy
-		}
-		return leader.CommittingVoteReputation{EpochReputation: e}, nil
-	case trustbase.LeaderPolicyReputationV2:
+	case trustbase.LeaderPolicyReputationV3:
 		return reputation()
 	}
 	return nil, fmt.Errorf("%w: %q for epoch %d", ErrLeaderPolicy, policy, epoch)
@@ -112,7 +102,7 @@ func (t trustLeaderInputs) LeaderCommittee(epoch uint64) ([]string, bool, error)
 	if err != nil {
 		return nil, false, err
 	}
-	if policy != trustbase.LeaderPolicyReputationV2 && policy != trustbase.LeaderPolicyReputationV1 {
+	if policy != trustbase.LeaderPolicyReputationV3 {
 		return nil, false, nil
 	}
 	trust, err := t.store.GetByEpoch(epoch)

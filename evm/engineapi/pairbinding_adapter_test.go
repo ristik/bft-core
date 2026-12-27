@@ -259,7 +259,7 @@ func TestRestartAdmissionPresentsTheNodesOwnDerivationOfTheHead(t *testing.T) {
 			return map[string]any{"number": "0x0", "hash": hexw([32]byte(genesis)), "parentHash": hexw(word(0)), "stateRoot": hexw([32]byte(verifier.GenesisOrigin.StateRoot()))}, nil
 		})
 		eth.on("unicity_getSealCompanionV1", func(json.RawMessage) (any, *rpcError) {
-			return map[string]any{"status": "found", "companion": map[string]any{"rootInput": "0x" + hexString(rootInput), "pairBinding": "0x00", "witnesses": ws, "provenance": "build"}}, nil
+			return map[string]any{"status": "found", "companion": map[string]any{"b1Update": "0x", "records": "0x", "rootInput": "0x" + hexString(rootInput), "pairBinding": "0x00", "witnesses": ws, "provenance": "build"}}, nil
 		})
 		engine.on("engine_sealConfigV1", pairSealConfigHandler(3, cfg.Pins.RootGenesisID))
 		var presented json.RawMessage

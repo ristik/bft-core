@@ -72,5 +72,6 @@ func copyCertified(uc *types.UnicityCertificate, tr *certification.TechnicalReco
 	if err := types.Cbor.Unmarshal(trBytes, &trCopy); err != nil {
 		return nil, nil, fmt.Errorf("decoding technical record: %w", err)
 	}
+	trCopy.QualityPair = bytes.Clone(tr.QualityPair)
 	return &ucCopy, &trCopy, nil
 }

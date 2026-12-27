@@ -19,6 +19,11 @@ shard conf (partition 8, `proof_type=exec`, `chain_id=31337`), and a reth-compat
 generated regardless so the same layout works for `--executor engine-api` later — see §5). All of it
 lands in `test-nodes/`, which the next commands assume exists.
 
+For an independent EVM shard with multiple validators, `ubft shard-conf generate` writes
+`evm_staking_ids` in the shard parameters. Each entry is a distinct positive uint64 in decimal,
+separated by `:`, in validator order. Keep the same file on all nodes. No root binding is needed.
+Use a fresh setup for this leader order. An older configuration without IDs will be refused.
+
 ## 2. Start everything
 
 ```bash
