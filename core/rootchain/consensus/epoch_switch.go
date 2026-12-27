@@ -442,6 +442,7 @@ func (x *ConsensusManager) enterSwitching(from, to uint64, id []byte, captured C
 	started := time.Now()
 	unfinished, oldest := x.sends.atSwitch()
 	x.stopAcquire() // a fetch in flight is of the context being left
+	x.closure.clear()
 	endLock := trace.Phase("operatorLock")
 	x.ctxMu.Lock()
 	endLock()

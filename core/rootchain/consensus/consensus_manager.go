@@ -221,8 +221,9 @@ type (
 		// proposalRequestCheck, when set (tests), replaces the verification requestStillValid applies
 		proposalRequestCheck func(round uint64, r *drctypes.IRChangeReq) error
 		posPrefetching       atomic.Int32
-		posQueue             posSubmissions   // submitted Retirement and RejectResult controls waiting for a leader
-		witnesses            WitnessFetcher   // nil: control witnesses are only what the store already holds
+		posQueue             posSubmissions // submitted Retirement and RejectResult controls waiting for a leader
+		witnesses            WitnessFetcher // nil: control witnesses are only what the store already holds
+		closure              closureCache
 		q3                   Q3Authority      // the verified Q3 history, nil when the binary does not know it
 		vr                   *vrProposalState // local validator-registry proposal inputs, kept across epoch switches
 		vrRecordsForRound    func(round uint64, parent *storage.ExecutedBlock, parentQC *drctypes.QuorumCert) ([][]byte, error)
@@ -868,6 +869,10 @@ func (x *ConsensusManager) Run(ctx context.Context) error {
 	// A committed activation that this root switches into in process (#1086) ends the worker; the successor's worker is started by the
 	// same code, from the durable state the install left. Any failure of the switch ends Run: the process exits to its recovery.
 	started := false
+	defer func() {
+		x.closure.clear()
+		x.closure.workers.Wait()
+	}()
 	for {
 		sw, err := x.runWorker(ctx, started)
 		if sw == nil {
@@ -982,6 +987,9 @@ func (x *ConsensusManager) startContext(ctx context.Context) error {
 	}
 	x.log.InfoContext(ctx, fmt.Sprintf("CM starting, leader is %s", leader))
 	x.observeVR() // a (re)started context learns its committed opening at its start, never earlier than a restart
+	if x.epochAnchor != nil {
+		x.closure.prepare(ctx, x.epochAnchor.Epoch, x.ClosureWitness)
+	}
 	// a gap a jump left before a restart is reconstructed without waiting for another install
 	x.continueBackfill(ctx)
 	return nil
@@ -3615,7 +3623,10 @@ func (x *ConsensusManager) fetchWitnesses(ctx context.Context, store witnessHold
 }
 
 func (x *ConsensusManager) fetchWitnessesWithin(ctx context.Context, store witnessHolder, block *drctypes.BlockData, budget time.Duration) error {
-	if x.witnesses == nil || block == nil || block.Payload == nil || len(block.Payload.PosControls) == 0 {
+	if block == nil || block.Payload == nil || len(block.Payload.PosControls) == 0 {
+		return nil
+	}
+	if x.witnesses == nil && x.closure.active.Load() == nil {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, budget)
@@ -3630,8 +3641,25 @@ func (x *ConsensusManager) fetchWitnessesWithin(ctx context.Context, store witne
 		if !c.CarriesWitness() || store.HasWitness(c.WitnessHash) {
 			continue
 		}
+		if c.Op == drctypes.OpCloseLiability {
+			if data := x.closure.lookup(block.Epoch, c.WitnessHash); data != nil {
+				if err := store.StoreWitness(data); err != nil {
+					return err
+				}
+				continue
+			}
+		}
+		if x.witnesses == nil {
+			continue
+		}
 		if peers == nil {
 			peers = x.witnessPeers(block)
+		}
+		if c.Op == drctypes.OpCloseLiability {
+			if err := pullClosure(ctx, x.witnesses, store, c, peers); err != nil {
+				return err
+			}
+			continue
 		}
 		if err := pullWitness(ctx, x.witnesses, store, c, peers); err != nil {
 			return err
