@@ -137,6 +137,7 @@ class Finality:
         self.r, self.evidence = r, evidence
         self.previous = previous
         self.samples = []
+        self.missed = 0
         self.stop = Event()
         self.error = None
         self.excluded = None
@@ -148,24 +149,34 @@ class Finality:
             self.excluded = member
 
     def sample(self):
+        """One comparison of all live clients. False when a client did not answer: that says nothing about finality."""
         members = [i for i in self.r.members() if i != self.excluded]
         heads = dict(zip(members, probe(self.r, 'finalized', None, members)))
+        if None in heads.values():
+            return False
         floor = min(height for height, _ in heads.values())
         heights = {h for h, _ in heads.values()} | {self.previous[i][0] for i in members if i in self.previous}
         hashes = dict(zip(members, probe(self.r, 'hashes', sorted(heights), members)))
+        if None in hashes.values():
+            return False
         check_finalized(self.previous, heads, hashes)
         self.samples.append(dict(time=time.time(), heads=heads, height=floor, hash=hashes[members[0]][str(floor)]))
+        return True
 
     def watch(self):
         try:
             while not self.stop.wait(2):
                 with self.lock:
-                    self.sample()
+                    self.missed += not self.sample()
         except Exception as error:
             self.error = error
 
+    def edge(self):
+        # Every client has to answer before the outage and after it.
+        self.r.wait('every live client serves its finalized block', self.sample, 60, every=1)
+
     def __enter__(self):
-        self.sample()
+        self.edge()
         self.thread = Thread(target=self.watch)
         self.thread.start()
         return self
@@ -173,11 +184,14 @@ class Finality:
     def __exit__(self, error_type, error, traceback):
         self.stop.set()
         self.thread.join()
-        self.evidence['finalized'] = self.samples
+        self.evidence.update(finalized=self.samples, finalizedMissed=self.missed)
+        if error_type:
+            return
         if self.error:
             raise self.error
-        if not error_type:
-            self.sample()
+        if self.missed > len(self.samples):
+            raise ValueError(f'only {len(self.samples)} finality samples, {self.missed} without an answer')
+        self.edge()
 
 
 def restart(r, services, roots=None, evidence=None, monitor=None):

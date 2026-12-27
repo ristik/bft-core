@@ -48,6 +48,21 @@ class OutageEvidence(unittest.TestCase):
         with self.assertRaises(ValueError):
             stage.check_finalized(previous, heads, {1: {**hashes[1], '6': 'x'}, 2: hashes[2]})
 
+    def test_an_unanswered_finality_sample_is_counted_and_a_regression_is_not_excused(self):
+        r = Mock()
+        r.members.return_value = [1, 2]
+        answers = {}
+        with patch.object(stage, 'probe', lambda _r, mode, _config, _members: answers[mode]):
+            monitor = stage.Finality(r, {}, {})
+            answers.update(finalized=[(5, 'a'), None], hashes=[{'5': 'a'}, {'5': 'a'}])
+            self.assertFalse(monitor.sample())
+            answers.update(finalized=[(5, 'a'), (5, 'a')])
+            self.assertTrue(monitor.sample())
+            answers.update(finalized=[(4, 'z'), (5, 'a')], hashes=[{'4': 'z', '5': 'a'}, {'4': 'z', '5': 'a'}])
+            with self.assertRaises(ValueError):
+                monitor.sample()
+            self.assertEqual(len(monitor.samples), 1)
+
     def test_each_replica_must_acknowledge_the_writers_current_head(self):
         health = dict(uncoveredBlocks=0, frozen=False, replicasConfigured=2)
         replicas = [dict(lastAcknowledgedHeight=9), dict(lastAcknowledgedHeight=10)]
