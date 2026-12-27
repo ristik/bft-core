@@ -351,7 +351,7 @@ jobs:
       - name: Check the rehearsal calls against the pinned contracts
         run: |
           # The genesis step built here as root and keeps its output private to root.
-          (cd pinned-contracts && sudo -E env "PATH=$PATH" forge build --no-lint script/VRPosGenesis.s.sol src/SealRegistry.sol src/vr/pos/build/ValidatorRegistryPos.sol)
+          (cd pinned-contracts && sudo -E env "PATH=$PATH" forge build --no-lint script/VRPosGenesis.s.sol src/SealRegistry.sol src/vr/pos/build/ValidatorRegistryPos.sol src/vr/QualityQueueFacet.sol)
           sudo python3 -B deploy/testnet/check_rehearsal_abi.py pinned-contracts
       - name: Governed PoS, remove a silent voter and verify continued certification
         if: matrix.profile == 'governed'
