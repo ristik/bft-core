@@ -327,16 +327,6 @@ def raise_stake(r):
     r.expect(paid['stake']['live'] == str(new) and paid['stake']['reservedKnown'] and installed(paid) == (str(old), old_weight),
              'the raised stake is live at once and the installed weight is unchanged', str(paid['stake']))
 
-    if empty:
-        pool = rec.deployment['rewardPool']
-        r.wait('the first reward interval is due', lambda: r.view(SEAL_REGISTRY, 'progress()(uint64)')[0]
-               >= r.view(pool, 'nextStart()(uint64)')[0] + rewards_check.GRID, 900, every=5)
-        output = reward(rec, home, 'settle', '--max-steps', '4')
-        closed = r.relayer_receipt(output, 'close')
-        r.expect(r.view(pool, 'available()(uint256)', block=closed['blockNumber'])[0] == 0,
-                 'the first interval closed with no funds')
-        fund_rewards(rec, home, payee)
-
     reserved, early = [], []   # wait() swallows what a probe raises, so the probe records and the stage judges after it
     genesis = {s['id']: s['weight'] for s in before['seats']}
 
@@ -373,6 +363,19 @@ def raise_stake(r):
     assert_weights(r, seats, frozen, trust, conf)
     (directory / 'raise.json').write_text(json.dumps(dict(raiser=raiser, amount=str(amount), before=before, after=after,
         result=result, frozen=frozen, trust=trust, shard=conf), indent=2) + '\n')
+
+    if empty:
+        # Observe the reservation first. Settlement imports two records per
+        # step before closing an interval. Leave the next interval for the refill.
+        pool = rec.deployment['rewardPool']
+        count = r.view(SEAL_REGISTRY, 'recordCount()(uint64)')[0]
+        r.wait('custody has applied the handoff', lambda: r.view(rec.deployment['custody'],
+               'recordCursor()(uint64)')[0] >= count, 120)
+        output = reward(rec, home, 'settle', '--max-steps', str((count + 1) // 2 + 1))
+        closed = r.relayer_receipt(output, 'close')
+        r.expect(r.view(pool, 'available()(uint256)', block=closed['blockNumber'])[0] == 0,
+                 'the first interval closed with no funds')
+        fund_rewards(rec, home, payee, settle=False)
 
     restart(rec, trust, q['shardEpoch'], old_session)
     receipt = claim_rewards(rec, home, payee)
@@ -513,7 +516,7 @@ def reward(rec, home, action, *args):
     return done.stderr
 
 
-def fund_rewards(rec, home, payee):
+def fund_rewards(rec, home, payee, *, settle=True):
     r, pool = rec.r, rec.deployment['rewardPool']
     r.expect(len(r.call('eth_getCode', [pool, 'latest'])) > 100, 'the reward pool has code')
     r.wait_receipt_block(r.funder_send(payee, 10 ** 18))
@@ -524,6 +527,8 @@ def fund_rewards(rec, home, payee):
     r.expect_receipt_balance(pool, receipt, before + amount, 'the reward pool received the exact funding')
     pos_owner.expect_reverts(r, 'InsufficientCredit()', payee, pool, 'claim(uint256,address)', 1, pos_owner.DEAD,
                              receipt=receipt)
+    if not settle:
+        return
     output = reward(rec, home, 'settle', '--max-steps', '4')
     r.expect('reward pool idle after' in output, 'the genesis settlement reaches idle')
     r.expect(r.balance(pool, validator=1) == before + amount, 'settlement leaves the pool balance intact')
