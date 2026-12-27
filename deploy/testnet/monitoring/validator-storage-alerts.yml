@@ -32,12 +32,12 @@ groups:
           description: 'Check the vote evidence journal on validator {{ $labels.validator }}.'
           runbook: docs/operations/monitoring/runbooks.md#unicityrootvoteconflict
       - alert: UnicityRootEvidenceShortSpan
-        expr: unicity_root_evidence_span_rounds < 1500
+        expr: unicity_root_evidence_span_rounds < 1500 or unicity_root_evidence_store_failures_total > 0
         for: 2m
         labels:
           severity: warning
         annotations:
-          summary: 'The vote journal covers fewer than 1,500 rounds.'
+          summary: 'The vote journal covers fewer than 1,500 rounds or recording is disabled.'
           description: 'Check the retained vote span on validator {{ $labels.validator }}.'
           runbook: docs/operations/monitoring/runbooks.md#unicityrootevidenceshortspan
       - alert: UnicityRootEvidenceBudgetRefusal

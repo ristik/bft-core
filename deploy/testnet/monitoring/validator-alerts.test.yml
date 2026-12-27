@@ -864,6 +864,8 @@ tests:
     input_series:
       - series: 'unicity_root_evidence_span_rounds{job="root",instance="a",validator="1"}'
         values: '1500x12 1499x10'
+      - series: 'unicity_root_evidence_store_failures_total{job="root",instance="b",validator="2"}'
+        values: '0x12 1x10'
       - series: 'unicity_root_evidence_journal_budget_refusals_total{job="root",instance="a",validator="1"}'
         values: '0x12 1x10'
     alert_rule_test:
@@ -882,8 +884,17 @@ tests:
               instance: a
               validator: '1'
             exp_annotations:
-              summary: 'The vote journal covers fewer than 1,500 rounds.'
+              summary: 'The vote journal covers fewer than 1,500 rounds or recording is disabled.'
               description: 'Check the retained vote span on validator 1.'
+              runbook: docs/operations/monitoring/runbooks.md#unicityrootevidenceshortspan
+          - exp_labels:
+              severity: warning
+              job: root
+              instance: b
+              validator: '2'
+            exp_annotations:
+              summary: 'The vote journal covers fewer than 1,500 rounds or recording is disabled.'
+              description: 'Check the retained vote span on validator 2.'
               runbook: docs/operations/monitoring/runbooks.md#unicityrootevidenceshortspan
       - eval_time: 3m
         alertname: UnicityRootEvidenceBudgetRefusal

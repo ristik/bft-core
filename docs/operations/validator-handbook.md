@@ -897,7 +897,7 @@ For a direct `root-node run`, enable the journal with `--evidence-journal FILE`.
 
 Check `rootProgress.voteCoverage` in `ubft-validator status` or the root's `evidence observer stats` line. The inclusive span from `oldestRound` to the current round is incomplete below the 1,000-round genesis window. The root warns below 1,500 rounds. This is a sizing guide. A retained span can still contain gaps. The `droppedRounds` count records rotation and `budgetRefusals` records refusals. The alerts distinguish a short span from a budget refusal. Preserve consistent copies for longer retention.
 
-Ordinary votes are batched about once a second without disk sync. A crash can lose recent votes. The root syncs newly recorded pairs immediately. If it sets a damaged journal aside and starts a new one, preserve the saved file for recovery.
+Ordinary votes are batched about once a second without disk sync. A crash can lose recent votes. The root syncs newly recorded pairs immediately. After an unclean stop the evidence worker checks the journal before use while the root starts. If the worker sets the damaged file aside, preserve it and run `ubft evidence scan --journal FILE` on a copy of the saved file. Synced pairs can still be readable if the relevant pages and indexes survived. If the store fails during use, `rootProgress.voteCoverage.disabled` and `storeFailures` identify the failure. The root continues with recording disabled until restart.
 
 ### Report conflicting root votes
 

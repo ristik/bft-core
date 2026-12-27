@@ -112,6 +112,8 @@ func registerRootObservationMonitoring(mon *monitoring.Registry, store storage.B
 
 func registerRootEvidenceMonitoring(mon *monitoring.Registry, observer *rootevidence.Observer) {
 	journal := observer.Journal()
+	mon.CounterFunc("unicity_root_evidence_store_failures_total", "Journal failures that disabled recording in this root process.",
+		func() float64 { return float64(observer.Coverage().StoreFailures) })
 	mon.CounterFunc("unicity_root_evidence_dropped_rounds_total", "Oldest rounds removed from the rolling vote journal.",
 		func() float64 { return float64(journal.DroppedRounds()) })
 	mon.GaugeFunc("unicity_root_evidence_oldest_round", "Oldest retained single-vote round, or zero when empty.",

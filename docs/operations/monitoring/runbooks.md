@@ -241,11 +241,11 @@ Severity: warning.
 
 Severity: warning.
 
-**What it means.** The root's retained single-vote span has been below 1,500 rounds for two minutes. This includes the initial fill period.
+**What it means.** The root has reported a single-vote span below 1,500 rounds or disabled recording for two minutes. This includes the initial fill period.
 
-**Confirm.** Compare `unicity_root_evidence_oldest_round` with the current round and check `unicity_root_evidence_dropped_rounds_total`. A full single-vote budget normally rolls forward.
+**Confirm.** Check `rootProgress.voteCoverage.disabled`, the root log and `unicity_root_evidence_store_failures_total`. Compare `unicity_root_evidence_oldest_round` with the current round and check `unicity_root_evidence_dropped_rounds_total`. A full single-vote budget normally rolls forward.
 
-**Action.** If the span stays short, check disk space and raise `--evidence-journal-budget-bytes` on restart. See [disk sizing](../validator-handbook.md#disk-space-for-long-epochs).
+**Action.** For disabled recording, preserve the journal, check the volume and restart the root to run recovery. If the span stays short, check disk space and raise `--evidence-journal-budget-bytes` on restart. See [disk sizing](../validator-handbook.md#disk-space-for-long-epochs).
 
 ## UnicityRootEvidenceBudgetRefusal
 

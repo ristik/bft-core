@@ -707,14 +707,9 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 	}
 	var observer *rootevidence.Observer
 	if flags.EvidenceJournalFile != "" {
-		journal, dbErr := rootevidence.OpenRollingJournal(flags.EvidenceJournalFile, flags.EvidenceJournalBudget, log)
-		if dbErr != nil {
-			log.Error("root vote evidence unavailable", "path", flags.EvidenceJournalFile, "error", dbErr)
-		} else {
-			defer journal.Close()
-			observer = rootevidence.NewObserver(journal, trustBaseStore, log, 0).WithCertificates(rootStore)
-			options = append(options, consensus.WithEvidenceObserver(observer))
-		}
+		observer = rootevidence.NewRollingObserver(flags.EvidenceJournalFile, flags.EvidenceJournalBudget,
+			trustBaseStore, log, checkEvidenceJournal).WithCertificates(rootStore)
+		options = append(options, consensus.WithEvidenceObserver(observer))
 	}
 	genesisPins := storage.GenesisPins{}
 	if consensusParams.NetworkProfileVersion == storage.ProfileHandoff {

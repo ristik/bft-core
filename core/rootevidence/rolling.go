@@ -1,6 +1,7 @@
 package rootevidence
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -23,6 +24,7 @@ const (
 )
 
 var (
+	keyClean    = []byte("m/clean")
 	keyRolling  = []byte("m/rolling")
 	roundPrefix = []byte("r/")
 	ErrOldRound = errors.New("vote precedes the retained rounds")
@@ -35,6 +37,7 @@ type rollingState struct {
 	Through   uint64
 	Dropped   uint64
 	PairBytes uint64
+	UsedBytes uint64
 	// Upgrade an existing journal in bounded pages. New writes index themselves.
 	LegacyCursor []byte
 	LegacyEnd    uint64
@@ -42,70 +45,155 @@ type rollingState struct {
 }
 
 type rollingJournal struct {
-	db      *boltdb.BoltDB
-	state   atomic.Pointer[rollingState]
-	reserve uint64
+	db       *boltdb.BoltDB
+	state    atomic.Pointer[rollingState]
+	reserve  uint64
+	poisoned atomic.Bool
 }
 
-// OpenRollingJournal opens the root's best-effort journal. A damaged file is
-// preserved for recovery. A lock or an I/O failure is not evidence of damage.
+// CheckJournalFile runs in an isolated process. bbolt.Check starts its own
+// goroutine, so recovery in its caller cannot contain a panic in that goroutine.
+func CheckJournalFile(path string) (bool, error) {
+	db, err := bolt.Open(path, 0600, &bolt.Options{ReadOnly: true, Timeout: 3 * time.Second})
+	if err != nil {
+		return errors.Is(err, bolt.ErrInvalid) || errors.Is(err, bolt.ErrChecksum), err
+	}
+	defer db.Close()
+	var damaged bool
+	err = db.View(func(tx *bolt.Tx) error {
+		bucket := tx.Bucket([]byte("default"))
+		if bucket != nil && len(bucket.Get(keyClean)) != 0 {
+			return nil
+		}
+		var first error
+		for err := range tx.Check() {
+			if first == nil {
+				first = err
+			}
+		}
+		damaged = first != nil
+		return first
+	})
+	return damaged, err
+}
+
+// JournalCheck returns whether the file is damaged. An unavailable check or
+// a lock failure must never cause the existing file to be renamed.
+type JournalCheck func(context.Context, string) (bool, error)
+
+func newRollingJournal(budget uint64) *Journal {
+	if budget == 0 {
+		budget = DefaultBudget
+	}
+	r := &rollingJournal{reserve: PairReserve}
+	r.state.Store(&rollingState{})
+	return &Journal{budget: budget, rolling: r}
+}
+
+// OpenRollingJournal is the synchronous entry point for fixtures and tools.
+// Running roots use NewRollingObserver so recovery runs in the worker.
 func OpenRollingJournal(path string, budget uint64, log *slog.Logger) (*Journal, error) {
+	j := newRollingJournal(budget)
+	if err := j.openRolling(context.Background(), path, log, nil); err != nil {
+		return nil, err
+	}
+	return j, nil
+}
+
+func (j *Journal) openRolling(ctx context.Context, path string, log *slog.Logger, check JournalCheck) error {
 	if log == nil {
 		log = slog.Default()
 	}
-	open := func() (*Journal, bool, error) {
-		db, err := boltdb.NewUnsynced(path)
-		if err != nil {
-			return nil, errors.Is(err, bolt.ErrInvalid) || errors.Is(err, bolt.ErrChecksum), err
-		}
-		j, err := NewJournal(db, budget)
-		if err == nil {
-			err = j.enableRolling(db)
-		}
-		if err != nil {
-			if closeErr := db.Close(); closeErr != nil {
-				return nil, false, errors.Join(err, closeErr)
-			}
-			var ioErr syscall.Errno
-			return nil, !errors.As(err, &ioErr), err
-		}
-		return j, false, nil
+	var damaged bool
+	var err error
+	if info, statErr := os.Stat(path); statErr == nil && info.Size() > 0 && check != nil {
+		damaged, err = check(ctx, path)
+	} else if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		return statErr
 	}
-	j, damaged, err := open()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err == nil && !damaged {
+		damaged, err = j.openStore(path)
+	}
 	if !damaged {
-		return j, err
+		return err
 	}
 	saved := fmt.Sprintf("%s.corrupt-%d", path, time.Now().UnixNano())
 	if moveErr := os.Rename(path, saved); moveErr != nil {
-		return nil, errors.Join(err, moveErr)
+		return errors.Join(err, moveErr)
 	}
 	log.Warn("damaged evidence journal set aside, starting a fresh journal", "saved", saved, "error", err)
-	j, _, err = open()
-	return j, err
+	_, err = j.openStore(path)
+	return err
 }
 
-func (j *Journal) enableRolling(db *boltdb.BoltDB) error {
-	var state rollingState
-	found, err := db.Read(keyRolling, &state)
+func (j *Journal) openStore(path string) (damaged bool, err error) {
+	defer j.recoverStore(&err)
+	db, err := boltdb.NewUnsynced(path)
 	if err != nil {
-		return err
+		return errors.Is(err, bolt.ErrInvalid) || errors.Is(err, bolt.ErrChecksum), err
 	}
-	if !found {
-		state.LegacyEnd, err = j.NextSeq()
-		if err != nil {
-			return err
-		}
-		if state.LegacyEnd != 0 {
-			state.LegacyCursor = []byte("s/")
+	loaded, err := NewJournal(db, j.budget)
+	var state rollingState
+	if err == nil {
+		var found bool
+		found, err = db.Read(keyRolling, &state)
+		if !found && err == nil {
+			state.LegacyEnd, err = loaded.NextSeq()
+			if state.LegacyEnd != 0 {
+				state.LegacyCursor = []byte("s/")
+			}
 		}
 	}
-	j.rolling = &rollingJournal{db: db, reserve: PairReserve}
+	if err == nil {
+		state.UsedBytes, err = loaded.Used()
+	}
+	if err != nil {
+		if closeErr := db.Close(); closeErr != nil {
+			return false, errors.Join(err, closeErr)
+		}
+		var ioErr syscall.Errno
+		return !errors.As(err, &ioErr), err
+	}
+	// Invalidate the clean mark durably before any unsynced journal writes.
+	if err = db.Delete(keyClean); err == nil {
+		err = db.Sync()
+	}
+	if err != nil {
+		return false, errors.Join(err, db.Close())
+	}
+	j.db, j.rolling.db = db, db
 	j.rolling.state.Store(&state)
-	return nil
+	j.conflicts.Store(loaded.Conflicts())
+	j.budgetRefusals.Store(loaded.BudgetRefusals())
+	return false, nil
 }
 
-// Close releases a journal opened by OpenRollingJournal.
-func (j *Journal) Close() error { return j.rolling.db.Close() }
+// A panicking bbolt call may have left a lock held. Do not retry, close or
+// mark that handle clean. The next process will check the unclean file.
+func (j *Journal) recoverStore(err *error) {
+	if value := recover(); value != nil {
+		j.rolling.poisoned.Store(true)
+		*err = fmt.Errorf("evidence store panic: %v", value)
+	}
+}
+
+// Close syncs the journal before publishing a clean shutdown marker.
+func (j *Journal) Close() (err error) {
+	defer j.recoverStore(&err)
+	db := j.rolling.db
+	if db == nil || j.rolling.poisoned.Load() {
+		return nil
+	}
+	if err = db.Sync(); err == nil {
+		if err = db.Write(keyClean, true); err == nil {
+			err = db.Sync()
+		}
+	}
+	return errors.Join(err, db.Close())
+}
 
 func (j *Journal) OldestRound() uint64 {
 	if j.rolling == nil {
@@ -245,6 +333,10 @@ func (j *Journal) saveRolling(tx keyvaluedb.DBTransaction, state *rollingState) 
 	}
 	state.Oldest = oldest
 	state.remaining = 0
+	state.UsedBytes, err = readCounter(tx, keyBytes)
+	if err != nil {
+		return err
+	}
 	return tx.Write(keyRolling, state)
 }
 
@@ -288,7 +380,8 @@ func (j *Journal) admit(tx keyvaluedb.DBTransaction, state *rollingState, o *Obs
 
 // writeBatch commits at most one ordinary batch per tick. The worker has
 // already handled conflicts, including those between two unflushed votes.
-func (j *Journal) writeBatch(batch []*Observation, cursor *certificateScan) (uint64, error) {
+func (j *Journal) writeBatch(batch []*Observation, cursor *certificateScan) (kept uint64, err error) {
+	defer j.recoverStore(&err)
 	j.m.Lock()
 	defer j.m.Unlock()
 	state := *j.rolling.state.Load()
@@ -311,7 +404,6 @@ func (j *Journal) writeBatch(batch []*Observation, cursor *certificateScan) (uin
 			return 0, err
 		}
 	}
-	var kept uint64
 	var refused uint64
 	for _, vote := range batch {
 		result, err := j.recordObservation(tx, vote, &state, false)

@@ -145,7 +145,10 @@ func (j *Journal) Record(o *Observation) (Result, error) {
 
 // recordWithCertificate commits both halves together. A received vote still has
 // priority when only it fits. A pair derived entirely from certificates is atomic.
-func (j *Journal) recordWithCertificate(o, other *Observation, received bool) (Result, error) {
+func (j *Journal) recordWithCertificate(o, other *Observation, received bool) (result Result, err error) {
+	if j.rolling != nil {
+		defer j.recoverStore(&err)
+	}
 	j.m.Lock()
 	defer j.m.Unlock()
 	tx, err := j.db.StartTx()
@@ -257,7 +260,10 @@ func (j *Journal) commitBudgetRefusal(tx keyvaluedb.DBTransaction) error {
 
 // deferCertificateEvent saves the outstanding check, advances the new-event
 // cursor, and records the existing budget coverage marker in one transaction.
-func (j *Journal) deferCertificateEvent(cursor, pending []byte, seq uint64) error {
+func (j *Journal) deferCertificateEvent(cursor, pending []byte, seq uint64) (err error) {
+	if j.rolling != nil {
+		defer j.recoverStore(&err)
+	}
 	j.m.Lock()
 	defer j.m.Unlock()
 	tx, err := j.db.StartTx()
@@ -335,7 +341,10 @@ func (j *Journal) record(tx keyvaluedb.DBTransaction, o *Observation, size uint6
 }
 
 // Get returns the record of a slot.
-func (j *Journal) Get(s Slot) (*SlotRecord, error) {
+func (j *Journal) Get(s Slot) (record *SlotRecord, err error) {
+	if j.rolling != nil {
+		defer j.recoverStore(&err)
+	}
 	var rec SlotRecord
 	found, err := j.db.Read(slotKey(s), &rec)
 	if err != nil || !found {
@@ -457,6 +466,9 @@ func (j *Journal) NextSeq() (uint64, error) {
 
 // Used is the sum of the record encodings held, the quantity the budget bounds.
 func (j *Journal) Used() (uint64, error) {
+	if j.rolling != nil {
+		return j.rolling.state.Load().UsedBytes, nil
+	}
 	var v uint64
 	if _, err := j.db.Read(keyBytes, &v); err != nil {
 		return 0, err

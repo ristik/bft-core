@@ -24,7 +24,9 @@ type Observer struct {
 	tbs             *trustbase.TrustBaseStore
 	log             *slog.Logger
 	queue           chan *abdrc.VoteMsg
-	initialRefusals uint64
+	initialRefusals atomic.Uint64
+	open            func(context.Context) error
+	disabled        atomic.Bool
 	cuts            CertificateSource
 	round           func() uint64
 	pending         map[Slot]*Observation
@@ -44,7 +46,30 @@ func NewObserver(j *Journal, tbs *trustbase.TrustBaseStore, log *slog.Logger, qu
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Observer{pending: make(map[Slot]*Observation), journal: j, tbs: tbs, log: log, queue: make(chan *abdrc.VoteMsg, queue), initialRefusals: j.BudgetRefusals()}
+	o := &Observer{pending: make(map[Slot]*Observation), journal: j, tbs: tbs, log: log, queue: make(chan *abdrc.VoteMsg, queue)}
+	o.initialRefusals.Store(j.BudgetRefusals())
+	return o
+}
+
+// NewRollingObserver defers all file access, including crash recovery, to Run.
+func NewRollingObserver(path string, budget uint64, tbs *trustbase.TrustBaseStore, log *slog.Logger, check JournalCheck) *Observer {
+	j := newRollingJournal(budget)
+	o := NewObserver(j, tbs, log, 0)
+	o.open = func(ctx context.Context) error {
+		if err := j.openRolling(ctx, path, o.log, check); err != nil {
+			return err
+		}
+		o.initialRefusals.Store(j.BudgetRefusals())
+		return nil
+	}
+	return o
+}
+
+func (o *Observer) disable(err error) {
+	if o.disabled.CompareAndSwap(false, true) {
+		o.failed.Add(1)
+		o.log.Error("root vote evidence recording disabled", "error", err)
+	}
 }
 
 // Journal is the observer's local store, used for monitoring.
@@ -79,9 +104,14 @@ type Coverage struct {
 	DroppedRounds uint64 `json:"droppedRounds"`
 	Incomplete    bool   `json:"incomplete"`
 	Short         bool   `json:"short"`
+	Disabled      bool   `json:"disabled"`
+	StoreFailures uint64 `json:"storeFailures"`
 }
 
 func (o *Observer) Coverage() Coverage {
+	if o.disabled.Load() {
+		return Coverage{Disabled: true, StoreFailures: 1, Incomplete: true, Short: true}
+	}
 	if o.round == nil || o.journal.rolling == nil {
 		return Coverage{}
 	}
@@ -96,7 +126,7 @@ func (o *Observer) Coverage() Coverage {
 
 // Offer queues a vote for observation. A nil observer ignores it, so the tap can stay in the consensus path unconditionally.
 func (o *Observer) Offer(v *abdrc.VoteMsg) {
-	if o == nil || v == nil {
+	if o == nil || v == nil || o.disabled.Load() {
 		return
 	}
 	select {
@@ -108,12 +138,29 @@ func (o *Observer) Offer(v *abdrc.VoteMsg) {
 
 // Run processes the queue until the context ends.
 func (o *Observer) Run(ctx context.Context) {
+	if o.open != nil {
+		if err := o.open(ctx); err != nil {
+			if ctx.Err() == nil {
+				o.disable(err)
+			}
+			return
+		}
+		defer func() {
+			if err := o.journal.Close(); err != nil {
+				o.disable(err)
+			}
+		}()
+	}
 	var tick <-chan time.Time
 	if o.cuts != nil || o.journal.rolling != nil {
 		interval := 250 * time.Millisecond
 		if o.journal.rolling != nil {
 			interval = time.Second
-			defer o.flush(context.WithoutCancel(ctx))
+			defer func() {
+				if !o.disabled.Load() {
+					o.flush(context.WithoutCancel(ctx))
+				}
+			}()
 		}
 		timer := time.NewTicker(interval)
 		defer timer.Stop()
@@ -122,7 +169,7 @@ func (o *Observer) Run(ctx context.Context) {
 	if o.cuts != nil {
 		o.cursor = &certificateScan{backfill: true}
 	}
-	for {
+	for !o.disabled.Load() {
 		select {
 		case <-ctx.Done():
 			return
@@ -131,6 +178,9 @@ func (o *Observer) Run(ctx context.Context) {
 		case <-tick:
 			if o.cursor != nil {
 				if err := o.scanCertificates(ctx, o.cursor); err != nil && ctx.Err() == nil {
+					if o.storeFailed(err) {
+						return
+					}
 					o.log.ErrorContext(ctx, "evidence certificate scan will retry", "error", err)
 				}
 			}
@@ -139,6 +189,14 @@ func (o *Observer) Run(ctx context.Context) {
 			}
 		}
 	}
+}
+
+func (o *Observer) storeFailed(err error) bool {
+	if o.journal.rolling != nil && o.journal.rolling.poisoned.Load() {
+		o.disable(err)
+		return true
+	}
+	return false
 }
 
 func (o *Observer) flush(ctx context.Context) {
@@ -150,6 +208,9 @@ func (o *Observer) flush(ctx context.Context) {
 	kept, err := o.journal.writeBatch(batch, o.cursor)
 	o.kept.Add(kept)
 	if err != nil {
+		if o.storeFailed(err) {
+			return
+		}
 		if err != ErrBudget {
 			o.failed.Add(1)
 		}
@@ -187,6 +248,9 @@ func (o *Observer) process(ctx context.Context, v *abdrc.VoteMsg) {
 	if o.journal.rolling != nil && other == nil {
 		held, err := o.held(obs.Slot())
 		if err != nil {
+			if o.storeFailed(err) {
+				return
+			}
 			o.failed.Add(1)
 			o.log.ErrorContext(ctx, "reading evidence slot", "error", err)
 			return
@@ -206,6 +270,9 @@ func (o *Observer) process(ctx context.Context, v *abdrc.VoteMsg) {
 	}
 	switch res, err := o.journal.recordWithCertificate(obs, other, true); {
 	case err != nil:
+		if o.storeFailed(err) {
+			return
+		}
 		if err != ErrBudget { // the bare sentinel means the journal committed the refusal mark
 			o.failed.Add(1)
 		}
@@ -226,7 +293,7 @@ type Stats struct{ Kept, Rejected, Dropped, Failed, BudgetRefusals, Conflicts ui
 func (o *Observer) Stats() Stats {
 	refused := o.journal.BudgetRefusals()
 	return Stats{Kept: o.kept.Load(), Rejected: o.rejected.Load(), Dropped: o.dropped.Load(),
-		Failed: o.failed.Load() + refused - o.initialRefusals, BudgetRefusals: refused, Conflicts: o.journal.Conflicts()}
+		Failed: o.failed.Load() + refused - min(refused, o.initialRefusals.Load()), BudgetRefusals: refused, Conflicts: o.journal.Conflicts()}
 }
 
 // Gaps is the number of votes the observer knows it did not capture: queue overflow and failed journal writes.
@@ -259,7 +326,7 @@ func (o *Observer) LogStats(ctx context.Context, interval time.Duration) {
 		coverage := o.Coverage()
 		o.log.InfoContext(logCtx, "evidence observer stats", "kept", s.Kept, "rejected", s.Rejected, "dropped", s.Dropped, "failed", s.Failed,
 			"budgetRefusals", s.BudgetRefusals, "voteConflicts", s.Conflicts, "healthy", o.Healthy(),
-			"oldestRound", coverage.OldestRound, "spanRounds", coverage.SpanRounds, "droppedRounds", coverage.DroppedRounds, "incomplete", coverage.Incomplete)
+			"oldestRound", coverage.OldestRound, "spanRounds", coverage.SpanRounds, "droppedRounds", coverage.DroppedRounds, "incomplete", coverage.Incomplete, "disabled", coverage.Disabled, "storeFailures", coverage.StoreFailures)
 		if !coverage.Short {
 			shortAt = time.Time{}
 		} else if time.Since(shortAt) >= time.Minute {

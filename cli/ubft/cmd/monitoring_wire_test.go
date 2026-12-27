@@ -110,6 +110,7 @@ func TestRootEvidenceJournalMonitoring(t *testing.T) {
 		values[family.GetName()] = sample.GetGauge().GetValue() + sample.GetCounter().GetValue()
 	}
 	require.Equal(t, map[string]float64{
+		"unicity_root_evidence_store_failures_total":          0,
 		"unicity_root_evidence_dropped_rounds_total":          0,
 		"unicity_root_evidence_pair_bytes":                    0,
 		"unicity_root_evidence_oldest_round":                  0,

@@ -44,6 +44,7 @@ Labels `instance`, `job` and `validator` come from Prometheus' scrape configurat
 | `unicity_root_evidence_journal_budget_bytes` | gauge | | effective encoded-byte cap of the root evidence journal |
 | `unicity_root_evidence_pair_bytes` | gauge | | encoded bytes in the separate 16 MiB pair reserve |
 | `unicity_root_evidence_oldest_round` | gauge | | oldest retained single-vote round, zero when empty |
+| `unicity_root_evidence_store_failures_total` | counter | | journal failure that disabled recording in this root process |
 | `unicity_root_evidence_span_rounds` | gauge | | inclusive span from the oldest single vote through the current round |
 | `unicity_root_evidence_dropped_rounds_total` | counter | | whole rounds removed from the rolling journal |
 | `unicity_root_evidence_journal_budget_refusals_total` | counter | | recorded budget refusals, including pairs that exceeded the reserve |
