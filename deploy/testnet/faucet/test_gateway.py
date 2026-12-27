@@ -110,9 +110,12 @@ class GuardTests(unittest.TestCase):
             req = urllib.request.Request(url, json.dumps(payload).encode(),
                                          {'h-captcha-response': token, 'X-Forwarded-For': forged})
             try:
-                return urllib.request.urlopen(req).status
+                with urllib.request.urlopen(req) as response:
+                    self.assertEqual(response.headers['Connection'], 'close')
+                    return response.status
             except urllib.error.HTTPError as error:
                 error.close()
+                self.assertEqual(error.headers['Connection'], 'close')
                 return error.code
 
         with patch.object(self.guard, 'health', return_value={'status': 'ready'}), patch.object(gateway, 'request', return_value={'msg': 'tx'}) as backend:
@@ -237,6 +240,8 @@ class GuardTests(unittest.TestCase):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
+        with urllib.request.urlopen(f'http://127.0.0.1:{server.server_port}/') as page:
+            self.assertEqual(page.headers['Connection'], 'close')
         got = json.load(urllib.request.urlopen(f'http://127.0.0.1:{server.server_port}/api/network'))
         self.assertEqual(got, dict(chain_id=31337, genesis_hash=self.cfg['genesis_hash'], captcha_sitekey='site', payout='200', limit_per_ip=False))
         self.cfg['public_rpc_url'] = 'https://pos.example.org/rpc/31337'
@@ -310,8 +315,10 @@ class RelayTests(unittest.TestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         with patch.object(server.relay, 'call', return_value={'jsonrpc': '2.0', 'id': 1, 'result': '0x7a69'}) as call:
-            response = gateway.request(f'http://127.0.0.1:{server.server_port}',
-                                       {'jsonrpc': '2.0', 'id': 7, 'method': 'eth_chainId'})
+            body = json.dumps({'jsonrpc': '2.0', 'id': 7, 'method': 'eth_chainId'}).encode()
+            with urllib.request.urlopen(f'http://127.0.0.1:{server.server_port}', body) as reply:
+                self.assertEqual(reply.headers['Connection'], 'close')
+                response = json.load(reply)
             self.assertEqual(response['result'], '0x7a69')
             self.assertEqual(response['id'], 7)
             call.assert_called_once_with('eth_chainId', [])

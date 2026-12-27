@@ -4,9 +4,9 @@ import json
 import os
 from pathlib import Path
 try:
-    from .gateway import ResponseTooLarge, request  # noqa: F401 (ResponseTooLarge is the bound's refusal, for callers)
+    from .gateway import ClosingHandler, ResponseTooLarge, request  # noqa: F401 (ResponseTooLarge is the bound's refusal, for callers)
 except ImportError:  # Standalone faucet image/CLI.
-    from gateway import ResponseTooLarge, request  # noqa: F401
+    from gateway import ClosingHandler, ResponseTooLarge, request  # noqa: F401
 
 
 class Relay:
@@ -35,7 +35,7 @@ class Relay:
         return results[0]
 
 
-class Handler(http.server.BaseHTTPRequestHandler):
+class Handler(ClosingHandler):
     def do_POST(self):
         self.connection.settimeout(10)
         try:

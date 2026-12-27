@@ -16,7 +16,12 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.stream.Stream;
+import org.unicitylabs.sdk.StateTransitionClient;
+import org.unicitylabs.sdk.api.CertificationData;
+import org.unicitylabs.sdk.api.CertificationStatus;
 import org.unicitylabs.sdk.api.HttpTrustBaseSource;
+import org.unicitylabs.sdk.api.InclusionProof;
+import org.unicitylabs.sdk.api.JsonRpcAggregatorClient;
 import org.unicitylabs.sdk.api.bft.trustbase.CacheDiagnostic;
 import org.unicitylabs.sdk.api.bft.trustbase.FlushResult;
 import org.unicitylabs.sdk.api.bft.trustbase.MemoryTrustBaseStore;
@@ -33,11 +38,27 @@ import org.unicitylabs.sdk.api.bft.trustbase.TrustBaseSource;
 import org.unicitylabs.sdk.api.bft.trustbase.TrustBaseStore;
 import org.unicitylabs.sdk.api.bft.trustbase.TrustBaseUpdateOptions;
 import org.unicitylabs.sdk.api.bft.trustbase.file.FileTrustBaseStore;
+import org.unicitylabs.sdk.crypto.secp256k1.SigningService;
+import org.unicitylabs.sdk.predicate.builtin.SignaturePredicate;
+import org.unicitylabs.sdk.predicate.builtin.SignaturePredicateUnlockScript;
+import org.unicitylabs.sdk.predicate.verification.PredicateVerifierService;
+import org.unicitylabs.sdk.transaction.MintTransaction;
+import org.unicitylabs.sdk.transaction.StateMask;
+import org.unicitylabs.sdk.transaction.Token;
+import org.unicitylabs.sdk.transaction.TokenSalt;
+import org.unicitylabs.sdk.transaction.TokenType;
+import org.unicitylabs.sdk.transaction.Transaction;
+import org.unicitylabs.sdk.transaction.TransferTransaction;
+import org.unicitylabs.sdk.transaction.verification.MintJustificationVerifierService;
+import org.unicitylabs.sdk.transaction.verification.TokenIssuanceVerifierService;
+import org.unicitylabs.sdk.transaction.verification.VerificationContext;
 import org.unicitylabs.sdk.util.HexConverter;
+import org.unicitylabs.sdk.util.InclusionProofUtils;
+import org.unicitylabs.sdk.util.verification.VerificationStatus;
 
 /**
  * The public Java SDK's trust-base acceptance client (bft-core #430 row 2): the SDK's own TrustBaseSession + FileTrustBaseStore against a live aggregator.
- * It verifies the trust-base entries the SDK supports; it is NOT a bridge verifier. One JSON object on stdout.
+ * With --token mint, verify a transfer and return its CBOR in hex. With --token HEX, verify the earlier token. One JSON object on stdout.
  *   --agg-url URL --network-id N --genesis-pin HEX --genesis FILE --store DIR --mode cold|warm|restart [--negatives DIR]
  *   --negatives DIR   (the offline negatives alone)
  */
@@ -161,6 +182,53 @@ public final class SdkClient {
     TrustBaseHistory reloaded = TrustBaseHistory.fromBundle(TrustBaseBundle.decode(stored.getBytes(), ReleasePin.DEFAULT_LIMITS), genesis.entryId());
     List<TrustBaseEntry> back = reloaded.getEntries();
     out.put("persisted", back.size() == ids.size() && Arrays.equals(back.get(back.size() - 1).entryId(), tip.entryId()));
+    if (a.containsKey("token")) {
+      tokens(a, session, out);
+    }
+  }
+
+  private static InclusionProof certify(StateTransitionClient client, VerificationContext context,
+                                       Transaction tx, CertificationData data) throws Exception {
+    if (client.submitCertificationRequest(data).get().getStatus() != CertificationStatus.SUCCESS) {
+      throw new IllegalStateException("submission failed");
+    }
+    return InclusionProofUtils.waitInclusionProof(client, context.getTrustBase(), context.getPredicateVerifier(), tx).get();
+  }
+
+  private static Token receive(byte[] bytes, VerificationContext context) throws Exception {
+    Token token = Token.fromCbor(bytes);
+    if (token.verify(context).getStatus() != VerificationStatus.OK) {
+      throw new IllegalStateException("receiver verification failed");
+    }
+    return token;
+  }
+
+  private static void tokens(Map<String, String> a, TrustBaseSession session, Map<String, Object> out) throws Exception {
+    var context = new VerificationContext(session.history(), PredicateVerifierService.create(),
+            new MintJustificationVerifierService(), new TokenIssuanceVerifierService(false));
+    if (!a.get("token").equals("mint")) {
+      receive(HexConverter.decode(a.get("token")), context);
+      out.put("reverified", true);
+      return;
+    }
+    var client = new StateTransitionClient(new JsonRpcAggregatorClient(a.get("agg-url")));
+    var alice = SigningService.generate();
+    var bob = SignaturePredicate.fromSigningService(SigningService.generate());
+    var mint = MintTransaction.builder(session.getNetworkId().get(), SignaturePredicate.fromSigningService(alice))
+            .tokenType(TokenType.generate()).salt(TokenSalt.generate()).build();
+    var first = certify(client, context, mint, CertificationData.fromMintTransaction(mint));
+    var issued = Token.mint(mint.toCertifiedTransaction(session.history(), context.getPredicateVerifier(), first), context);
+    var transfer = TransferTransaction.create(issued, bob, StateMask.generate(), null);
+    var unlock = SignaturePredicateUnlockScript.create(transfer, alice);
+    var second = certify(client, context, transfer, CertificationData.fromTransaction(transfer, unlock));
+    var sent = issued.transfer(transfer.toCertifiedTransaction(session.history(), context.getPredicateVerifier(), second), context);
+    var received = receive(sent.toCbor(), context);
+    if (!Arrays.equals(SignaturePredicate.fromPredicate(received.getLatestTransaction().getRecipient()).getPublicKey(), bob.getPublicKey())) {
+      throw new IllegalStateException("wrong recipient");
+    }
+    out.put("token", hex(sent.toCbor()));
+    out.put("mintEpoch", first.getUnicityCertificate().getUnicitySeal().getEpoch());
+    out.put("transferEpoch", second.getUnicityCertificate().getUnicitySeal().getEpoch());
   }
 
   private interface Offer {
