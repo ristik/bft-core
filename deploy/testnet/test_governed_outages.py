@@ -52,10 +52,31 @@ class OutageEvidence(unittest.TestCase):
             rec = recovery.return_value
             rec.cli.return_value.stdout = 'sent: 0x1234'
             rec.status.return_value = {'stake': {'live': '110'}}
-            self.assertEqual(stage.stage_record(r, plan), 310)
+            self.assertEqual(stage.stage_record(r, plan), (310, rec, rec.home.return_value))
             self.assertEqual(rec.cli.call_args.args[0], 2)
             self.assertEqual(rec.cli.call_args.args[-4:], ('--amount', '10', '--expected-principal', '100'))
             self.assertTrue(r.wait.call_args.args[1]())
+
+    def test_pool_lag_triggers_settlement_then_a_fresh_certified_read(self):
+        r = Mock()
+        r.wait.side_effect = lambda _, probe, *args, **kwargs: probe()
+        r.expect.side_effect = lambda ok, *args: self.assertTrue(ok)
+        settle = Mock()
+        lag = {**self.state, 'pool': 0, 'poolTip': 0}
+        def probe(_, mode, config):
+            if mode == 'root':
+                return [[30, 7, 2]] * 5
+            if mode == 'tip':
+                return [{'height': 7 if not settle.called else 8}] * 5
+            if mode == 'calls':
+                return [{str(i): row for i, row in enumerate(self.records)}] * 5
+            return [['a'] * 8] * 5
+        with patch.object(stage, 'probe', side_effect=probe), patch.object(stage, 'books', side_effect=[lag, self.state]), \
+                patch.object(stage, 'queries'):
+            result = stage.snapshot(r, {}, 'recipient', 'root', dict(records=[], blocks=[]), 1, 100, settle)
+        settle.assert_called_once_with()
+        self.assertEqual(result['height'], 8)
+        self.assertEqual(result['state']['pool'], 2)
 
     def test_outage_keeps_roots_live_for_full_window_and_restarts_on_error(self):
         r = Mock(n=5)

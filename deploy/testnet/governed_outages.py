@@ -168,7 +168,7 @@ def books(r, block, deployment, recipient):
     return {key: int(value, 16) for key, value in rows[0].items()}
 
 
-def snapshot(r, deployment, recipient, root, before, minimum, bonds, new_records=False):
+def snapshot(r, deployment, recipient, root, before, minimum, bonds, settle=None):
     def converged():
         rounds = probe(r, 'root', root)
         tips = probe(r, 'tip', root)
@@ -184,15 +184,21 @@ def snapshot(r, deployment, recipient, root, before, minimum, bonds, new_records
               f'VR/custody/pool {state["registry"]}/{state["custody"]}/{state["pool"]}')
         if state['balance'] != bonds:
             return
-        if new_records and count <= len(before['records']):
+        if settle and count <= len(before['records']):
             return
         if any(row[2] != count for row in rounds) or any(
-                state[k] != count for k in ('target', 'registry', 'custody', 'pool')):
+                state[k] != count for k in ('target', 'registry', 'custody')):
+            return
+        if state['pool'] != count and not settle:
             return
         return rounds, tips, height, state
 
     rounds, tips, height, state = r.wait(f'all validators and roots converge through {minimum}',
-                                         converged, 720 if new_records else 240, every=2)
+                                         converged, 720 if settle else 240, every=2)
+    if settle and state['pool'] < state['count']:
+        # The pool imports records on explicit settlement, after custody applies them.
+        settle()
+        return snapshot(r, deployment, recipient, root, before, height + 1, bonds)
     block = hex(height)
     calls = queries(r, block, {str(i): read(SEAL_REGISTRY, 'recordAt(uint64)', str(i))
                                for i in range(state['count'])})
@@ -222,7 +228,12 @@ def stage_record(r, plan):
     r.expect('sent: 0x' in sent.stdout, f'validator {member} submitted a one-unit top-up')
     r.wait('the top-up is live before the outage',
            lambda: rec.status(member, home, auth, sample='0s')['stake']['live'] == str(old + unit), 120)
-    return sum(stakes.values()) + unit
+    return sum(stakes.values()) + unit, rec, home
+
+
+def settle_rewards(r, rec, home):
+    output = governed_rehearsal.reward(rec, home, 'settle', '--max-steps', '64')
+    r.expect('reward pool idle after' in output, 'the relayer settled all reward intervals')
 
 
 def run(r):
@@ -233,7 +244,7 @@ def run(r):
                and q['caughtUp'] else None, 180)
     r.expect(len(set(weights)) > 1 and weights == sorted(s['weight'] for s in q['seats']),
              'the installed weights match the unequal genesis', str(weights))
-    bonds = stage_record(r, plan)
+    bonds, rec, home = stage_record(r, plan)
     deployment = json.loads((r.gen / 'network/deployment.json').read_text())
     root, _ = operator_rpc.common_urls(handoff_ops.load_compose(r.gen))
     recipient = '0x' + '22' * 20
@@ -267,8 +278,8 @@ def run(r):
         path.write_text(json.dumps(evidence, indent=2))
         receipt = r.funder_send(recipient, 1)
         paid = int(receipt['blockNumber'], 16)
-        after = snapshot(r, deployment, recipient, root, before, max(paid, tip['height']), bonds,
-                         new_records=name == 'all-shards')
+        settle = (lambda: settle_rewards(r, rec, home)) if name == 'all-shards' else None
+        after = snapshot(r, deployment, recipient, root, before, max(paid, tip['height']), bonds, settle)
         if name == 'all-shards':
             def acknowledged():
                 status = governed_rehearsal.quality(r)
