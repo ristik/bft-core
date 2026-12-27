@@ -14,6 +14,7 @@ import compose_guard
 import public_routes
 import utb_protocol
 import ureth_key
+from vr_genesis import EVM_PROOF_WINDOW
 
 
 def release_pins(release, expected_sha256, *, replica=False):
@@ -82,6 +83,8 @@ def snapshot_services(manifest, release, state, genesis, protocol, budget, inter
     execution = ['unicity-reth', 'node', '--chain', '/release/genesis.json', '--datadir', '/execution',
                  '--p2p-secret-key', ureth_key.PATH, '--disable-discovery', '--addr', '127.0.0.1', '--ipcdisable',
                  '--http', '--http.addr', '127.0.0.1', '--http.port', '18552', '--http.api', 'eth,net,debug',
+                 '--rpc.eth-proof-window', str(EVM_PROOF_WINDOW), '--prune.account-history.distance', str(EVM_PROOF_WINDOW),
+                 '--prune.storage-history.distance', str(EVM_PROOF_WINDOW),
                  '--authrpc.addr', '127.0.0.1', '--authrpc.port', '18553', '--authrpc.jwtsecret', '/jwt/jwt.hex',
                  '--log.file.max-files', '0', *(release / 'ureth-flags.txt').read_text().split()]
     jwt = f'{state}/jwt:/jwt:ro'

@@ -4854,6 +4854,9 @@ class CheckpointPublication(unittest.TestCase):
                 if name != 'snapshot-pod':
                     self.assertEqual(service['network_mode'], 'service:snapshot-pod')
             shard = services['snapshot-shard']['entrypoint']
+            execution = services['snapshot-execution']['entrypoint']
+            for flag in ('--rpc.eth-proof-window', '--prune.account-history.distance', '--prune.storage-history.distance'):
+                self.assertEqual(execution[execution.index(flag)+1], str(vr_genesis.EVM_PROOF_WINDOW))
             self.assertIn('--archive-prune', shard)
             self.assertIn('--snapshot-source', shard)
             self.assertIn('--follow-source', shard)
