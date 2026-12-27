@@ -1288,7 +1288,7 @@ class GovernedRaise(unittest.TestCase):
         import rehearse
         workflow = (generate.REPO / '.github/workflows/testnet-rehearsal.yml').read_text()
         self.assertTrue(callable(rehearse.Rehearsal.governed_raise))
-        self.assertIn('profiles=\'["governed","raise","join","recovery"]\'', workflow)
+        self.assertIn('profiles=\'["governed","raise","join","recovery","outages"]\'', workflow)
         self.assertIn('--stages up,governed-recovery', workflow)
         self.assertIn('--vr-recovery-after 0', workflow)
         self.assertIn('-tags vrdev,h6hooks', workflow)

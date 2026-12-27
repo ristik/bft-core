@@ -48,6 +48,7 @@ jobs:
       # Foundry (the digest-pinned release archive) before the package tests: test_package.py's selector test runs cast sig
       - uses: ./.github/actions/foundry
       - run: python3 -m unittest discover -s deploy/testnet -p test_package.py -v
+      - run: python3 -m unittest discover -s deploy/testnet -p test_governed_outages.py -v
         env:
           TN_REQUIRE_COMPOSE: '1'
           TN_PINNED_BFT: ${{ github.workspace }}/pinned-bft
