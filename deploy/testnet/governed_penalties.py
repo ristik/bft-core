@@ -155,14 +155,13 @@ class Penalties:
         return words(self.r.ureth(1, 'eth_call', [{'to': address, 'data': data}, at]))
 
     def read_all(self, calls, at):
-        """Many views at one block in one request: a separate container exec for each takes a second."""
-        batch = [{'jsonrpc': '2.0', 'id': n, 'method': 'eth_call', 'params': [
-            {'to': address, 'data': self.r.cast_run('calldata', signature, *map(str, args))}, at]}
-            for n, (address, signature, *args) in enumerate(calls)]
-        code = ('import sys,urllib.request as u;print(u.urlopen(u.Request("http://ureth1:8545",sys.argv[1].encode(),'
-                '{"Content-Type":"application/json"}),timeout=20).read().decode())')
-        replies = json.loads(self.r.compose('exec', '-T', 'rpc', 'python3', '-c', code, json.dumps(batch)))
-        return [words(reply['result']) for reply in sorted(replies, key=lambda x: x['id'])]
+        """Many views at one block from one container exec: an exec for each takes a second."""
+        requests = [{'jsonrpc': '2.0', 'id': 1, 'method': 'eth_call', 'params': [
+            {'to': address, 'data': self.r.cast_run('calldata', signature, *map(str, args))}, at]} for address, signature, *args in calls]
+        code = ('import json,sys,urllib.request as u;print(json.dumps([json.load(u.urlopen(u.Request("http://ureth1:8545",json.dumps(x).encode(),'
+                '{"Content-Type":"application/json"}),timeout=10)) for x in json.loads(sys.argv[1])]))')
+        replies = json.loads(self.r.compose('exec', '-T', 'rpc', 'python3', '-c', code, json.dumps(requests)))
+        return [words(reply['result']) for reply in replies]
 
     def word(self, address, signature, *args):
         return word_hex(self.read(address, signature, *args)[0])
