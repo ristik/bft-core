@@ -169,4 +169,33 @@ timeout 30s docker exec unicity-node ubft-validator status
 - `quality.identityOffer` is present and its `removals` is `0`.
 - `certifiedTip` advances between two calls and `lastSignedUC` shows a certificate signed by your node.
 
-Keep watching the node for the first few elections.
+Keep watching the node for the first few elections. Check the EVM leader turns separately. A signature on a certificate does not show who proposed its block. Read the shard epoch from the signed certificate, then fetch the corresponding configuration from your own root. The progress command checks it against the certified hash.
+
+```bash
+docker exec unicity-node ubft-validator status > status.json
+SHARD_EPOCH=$(jq -er .lastSignedUC.shardEpoch status.json)
+EVM_NODE=$(jq -er .evmNodeId status.json)
+CONF="/tmp/shard-$SHARD_EPOCH.json"
+docker exec unicity-node handoff-ubft q3 shard-conf --root-rpc http://127.0.0.1:26852 --epoch "$SHARD_EPOCH" --out "$CONF"
+docker exec unicity-node handoff-ubft validator progress --execution http://127.0.0.1:18552 \
+  --history "${RELEASE%/release}" --utb-genesis "$PIN" --execution-genesis "$GENESIS_HASH" \
+  --shard-conf "$CONF" --format json > progress.json
+jq --arg node "$EVM_NODE" '.epochs[] | {epoch, evm, missedByThisNode: .evm.byLeader[$node]}' progress.json
+```
+
+The report counts missed turns. A missing entry alone does not establish that you led a block. Check the coverage and the node's logs.
+
+Check the payee's settled credit in wei. The amount can stay at zero until the pool settles an interval.
+
+```bash
+POOL=$(jq -er .pos.rewardPool manifest.json)
+PAYEE=$(jq -er .payee status.json)
+docker exec unicity-node cast call "$POOL" 'credits(address)(uint256)' "$PAYEE" --block finalized --rpc-url "$RPC"
+```
+
+For a planned node restart, keep the authority running and use the same volume. Check membership and a fresh signed certificate after the restart.
+
+```bash
+docker restart --time 60 unicity-node
+timeout 30s docker exec unicity-node ubft-validator status
+```
