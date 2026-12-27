@@ -34,6 +34,11 @@ def verified(name, src):
     want = NODE_PINS['bft'] if name == 'bft' else PINS[name]
     if run('git', '-C', str(src), 'rev-parse', 'HEAD') != want:
         raise SystemExit(f'{name} source pin mismatch: {src} is not at {want}' + (' (deploy/testnet/pins.json: the node images\' bft pin)' if name == 'bft' else ''))
+    if name == 'contracts':
+        tracked = set(run('git', '-C', str(src), 'ls-files', '--recurse-submodules', '--', 'lib/').splitlines())
+        required = ('lib/forge-std/src/Script.sol', 'lib/openzeppelin-contracts/contracts/token/ERC20/ERC20.sol')
+        if any(path not in tracked or not (src / path).is_file() for path in required):
+            raise SystemExit('missing contracts submodules: run git -C "$CONTRACTS" submodule update --init --recursive')
     if run('git', '-C', str(src), 'status', '--porcelain', '--untracked-files=no', '--ignore-submodules=none'):
         raise SystemExit(f'{name} dirty source: {src}')
     return src

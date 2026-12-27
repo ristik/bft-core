@@ -309,6 +309,26 @@ class B1Layout(unittest.TestCase):
         source=(Path(__file__).parent/'bridge/build-bridge-image.py').read_text()
         self.assertIn("NODE_PINS['bft'] if name == 'bft'",source)
         self.assertNotIn("rev-parse', '--show-toplevel'",source)   # not the package's own checkout any more
+    def test_bridge_build_requires_both_tracked_contract_libraries(self):
+        import runpy
+        tool = runpy.run_path(str(generate.HERE / 'bridge/build-bridge-image.py'))
+        files = ['lib/forge-std/src/Script.sol', 'lib/openzeppelin-contracts/contracts/token/ERC20/ERC20.sol']
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp).resolve()
+            for name in files:
+                path = src / name
+                path.parent.mkdir(parents=True)
+                path.touch()
+            for tracked in ([], files[:1], files[1:], files):
+                run = Mock(side_effect=[tool['PINS']['contracts'], '\n'.join(tracked), ''])
+                with patch.dict(tool['verified'].__globals__, run=run):
+                    if tracked == files:
+                        self.assertEqual(tool['verified']('contracts', src), src)
+                    else:
+                        with self.assertRaisesRegex(SystemExit, 'submodule update --init --recursive'):
+                            tool['verified']('contracts', src)
+                    self.assertIn('--recurse-submodules', run.call_args_list[1].args)
+
     def test_the_tools_refuse_a_bridge_image_built_for_another_bft(self):
         import importlib.util
         spec=importlib.util.spec_from_file_location('deploy_bridge',Path(__file__).parent/'bridge/deploy_bridge.py'); ov=importlib.util.module_from_spec(spec); spec.loader.exec_module(ov)
