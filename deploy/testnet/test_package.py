@@ -3919,7 +3919,9 @@ class NB2DriverKeys(unittest.TestCase):
     def test_nb2_deployment_binds_the_imported_tip_profile(self):
         m = self.deploy_module()
         with tempfile.TemporaryDirectory() as tmp:
-            gen = Path(tmp)
+            gen = Path(tmp).resolve() / 'tn-nb2'
+            gen.mkdir()
+            (gen / 'compose.yaml').write_text(json.dumps({'name': gen.name, 'services': {}}))
             (gen / 'public').mkdir()
             (gen / 'network').mkdir()
             pins = json.loads((m.REPO / 'deploy/testnet/pins.json').read_bytes())

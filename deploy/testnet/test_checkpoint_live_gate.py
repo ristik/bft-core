@@ -323,6 +323,7 @@ class ReferenceVotes(unittest.TestCase):
             g.transport = object.__new__(handoff_ops.DockerTransport)
             g.transport.generation, g.transport.overrides = g.gen, []
             g.transport.root_rpc, g.transport.image = 'http://127.0.0.1:8002', g.image
+            g.transport.public = False
             clock = [0.0]
 
             def lookup(*args, timeout, **kwargs):
