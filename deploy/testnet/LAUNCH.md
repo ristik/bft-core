@@ -76,6 +76,21 @@ sudo nginx -t
 # Start or reload the isolated preview here.
 python3 deploy/testnet/public_routes.py verify-release "$RELEASE" "$ORIGIN/release" --resolve "$RESOLVE"
 sudo python3 deploy/testnet/publish_checkpoints.py --generation "$GEN" --public --release "$RELEASE" --release-sha256 "$DIGEST" --max-checkpoint-bytes "$BUDGET"
+# If the first attempt failed before the replica was ready, wait for a certified
+# parent and restart only the publisher. Otherwise the next attempt is six hours away.
+docker logs --tail 10 "${GEN##*/}-snapshot-publisher-1"
+if docker logs --tail 10 "${GEN##*/}-snapshot-publisher-1" 2>&1 | grep -q 'checkpoint publication failed:.*connection refused'; then
+  docker exec "${GEN##*/}-snapshot-shard-1" ubft shard-node certified-parent --url http://127.0.0.1:29352
+  sudo python3 - "$GEN" <<'PYCODE'
+import sys
+from pathlib import Path
+sys.path.insert(0, "deploy/testnet")
+import compose_guard
+gen = Path(sys.argv[1])
+compose_guard.run(gen, "restart", "snapshot-publisher", public=True, require_root=True,
+                  extra_files=[gen / "snapshot-replica/compose.json"], timeout=120, check=True)
+PYCODE
+fi
 timeout 480 bash -c 'until curl -fsS --resolve "$1" "$2/release/checkpoints/index.json" | jq -e ".checkpoints | length > 0"; do sleep 5; done' bash "$RESOLVE" "$ORIGIN"
 sudo python3 deploy/testnet/compose_guard.py --public --require-root "$GEN" -- up -d --no-deps signer
 curl -fsS --resolve "$RESOLVE" "$ORIGIN/api/network" | jq -e --argjson id "$CHAIN" --arg hash "$(jq -er .genesis_hash "$RELEASE/manifest.json")" '.chain_id == $id and .genesis_hash == $hash'
