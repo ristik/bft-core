@@ -170,7 +170,7 @@ sudo python3 deploy/testnet/publish_checkpoints.py --generation "$GEN" --public 
   --release "$RELEASE" --release-sha256 "$DIGEST" --max-checkpoint-bytes "$BUDGET"
 ```
 
-For a private rehearsal use the same command without `--public`. Set `--interval 15` for a 15-second publication interval during the rehearsal. The default interval is six hours.
+For a private rehearsal use the same command without `--public`. Set `--interval 15` for a 15-second publication interval during the rehearsal. The default interval after a successful publication is six hours. At startup the publisher waits up to a minute for the replica to serve signed history and a finalized checkpoint height. Failures retry after one, two, then five minutes, capped at the configured interval. Success resets the retry delay.
 
 The launcher verifies the release and starts the replica, publisher and catalog observer in the generation's Compose project. They have their own network namespace. The follower connects to shard peers, replays from genesis and retains its own archive under `$GEN/snapshot-replica`. It serves signed UTB history and installed activations on loopback. The publisher uses that evidence and the replica's execution database. The first publication needs at least 72 finalized blocks and an archive covering block 1. Publication selects a certified block at least 70 blocks behind finality to allow for execution persistence. A failed attempt leaves the previous index available. Docker restarts the services after a crash or daemon restart unless explicitly stopped. Enable Docker at boot.
 
