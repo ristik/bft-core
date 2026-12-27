@@ -119,6 +119,7 @@ class Profile(unittest.TestCase):
                                ('deploy/testnet/test_governed_lost_members.py', ['lost-members']),
                                ('core/continuity/governed.go', ['recovery', 'outages', 'lost-members']),
                                ('cli/ubft/cmd/validator_status.go', ['outages', 'lost-members']),
+                               ('cli/ubft/cmd/vr_genesis_quality.go', ['lost-members']),
                                ('evm/registry/root/x.go', ['recovery', 'outages', 'penalties'])):
             self.assertEqual(('true', 'false', profiles), select(path), path)
         self.assertEqual(('false', 'false', []), select('docs/x.md'))

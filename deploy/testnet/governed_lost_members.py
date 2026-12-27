@@ -1,20 +1,19 @@
-"""Five governed elections on one disposable six-validator generation.
+"""Six governed elections on one disposable six-validator generation.
 
-The numbers below are votes in validator directory order. All comparisons
-with certified data use staking IDs, which have a different order.
+Votes are in directory order here. Certified data uses staking ID order.
 
-1. Two top-ups turn (20,10,10,10,10,10) into (20,15,15,10,10,10).
-   The old allowance was 23. The two raisers cost 20 but would count
-   for 30 against the new allowance of 26. The old rule stopped at 13.
-2. Validator 2 requests retirement. Validator 5 goes offline. Removing
-   either would leave 15+10 votes above the new allowance (21 or 23).
-   Both requests fail. Validator 5 comes back before the next window.
-3. Validator 2 leaves. Its 15 votes reduce the group budget to 11.
-   Validator 5 keeps its seat and loses its silence mark.
-4. Validator 6 goes offline. The old allowance is 21, so after silence
-   there are 11 votes left, enough for Routine. A four-seat roster has
-   four equal weights of 10. Two survivors cost 20 and exceed its 13.
-5. The second silence reduces the budget to 11. Validator 6 leaves.
+1. With (16,10,10,10,10,10), validator 5 goes offline. Removing it
+   would leave (13,10,10,10,10). Two tens fit the old allowance of
+   21 and exceed the new 17. The recorded refusal marks the voter.
+2. Validator 5 returns. Top-ups for 2 and 3 give (20,15,15,10,10,10).
+   The raisers cost 20 but would count for 30 against the new 26.
+   The former rule stopped at 11 each. The new rule counts 20.
+3. Validator 6 goes offline. The new roster would be (16,15,15,10,10).
+   A 15 and a 10 cost 25 against 26, exceeding the new 21. Refusal.
+4. The second silence reduces the budget to 16. Validator 6 leaves.
+5. Validator 2 requests retirement. Four tens would have allowance 13.
+   Two tens cost 20 against 21. The refusal records the wait.
+6. The exit reduces the budget to 6. The four remaining voters certify.
 """
 from itertools import combinations
 import json
@@ -28,11 +27,10 @@ from vr_contracts import VR_REGISTRY
 from vr_weighted_roster import DepartureWatch, assert_weights, frozen_members
 
 UNITS = (2, 1, 1, 1, 1, 1)
-CADENCE = {'rounds': 180, 'ucSeconds': 360}
+CADENCE = {'rounds': 150, 'ucSeconds': 300}
 RAISERS = (2, 3)
 LEAVER, RETURNING, DEAD = 2, 5, 6
 VOTE = vr_genesis.QUALITY_VOTE_UNIT
-MEMBERS = 'frozenMembers(bytes32)((uint64,uint64,uint64,uint64,bytes32)[])'
 # Decode the seats and queue too. An unchanged committee alone cannot
 # establish a refusal or tell us whether an applicant was available.
 ASSESSMENT = (governed_rehearsal.ASSESSMENT[:-1]
@@ -41,8 +39,8 @@ ASSESSMENT = (governed_rehearsal.ASSESSMENT[:-1]
               + 'uint64,uint256,uint256,bool)[],(uint64,uint64,uint64,uint64,bytes32)[],uint16,uint16))')
 STATUS = ('ubft', 'validator', 'status', '--home', '/participant', '--no-keys', '--quality-profile', '1',
           '--sample', '0s')
-EXIT_TEXT = 'leaves at the next election at the latest, even without a replacement'
-DEAD_TEXT = 'marked dead at the last complete election measurement'
+EXIT_TEXT = 'exit wait complete. Eligible without a replacement in Routine'
+DEAD_TEXT = 'marked dead at this member’s last complete election measurement'
 
 
 def require_profile(r):
@@ -80,9 +78,12 @@ def groups(old, new, lost=(), *, legacy=False):
 def trial(old, stakes, departed=None, *, waited=False):
     """The one proposed change, with no entrants. Check all the other
     applicable limits before attributing a refusal to the group rule."""
-    new = effective({i: amount for i, amount in stakes.items() if i != departed})
+    survivors = {i: amount for i, amount in stakes.items() if i != departed}
+    if not 4 <= len(survivors) <= 16:
+        raise ValueError('the trial violates a separate committee limit')
+    new = effective(survivors)
     w, v = sum(old.values()), sum(new.values())
-    if (not 4 <= len(new) <= 16 or len(old) - len(new) > min(len(old), len(new)) // 4
+    if (len(old) - len(new) > min(len(old), len(new)) // 4
             or 3 * sum(old[i] for i in new) <= 2 * w or 4 * max(new.values()) > v
             or 2 * sum(abs(old[i] * v - new.get(i, 0) * w) for i in old) > w * v):
         raise ValueError('the trial violates a separate committee limit')
@@ -105,16 +106,23 @@ def check_measurement(before, after, data, stakes, *, silent=None, leaving=None,
     if (not exists or not last or last['attempt'] != (prior['attempt'] if prior else 0) + 1
             or int(a[0]) != last['attempt'] or not int(a[1], 16) or a[1] != last['resultId']
             or a[2] != before['assignmentId'] or evidence[8] != before['assignmentDigest']
+            or last['assignmentId'] != a[2] or last['assignmentDigest'] != evidence[8]
+            or last['evaluatedSeats'] != len(ids) or last['samples'] != int(evidence[10])
+            or last['collectorWeight'] != int(evidence[11])
             or int(evidence[5]) != before['rootEpoch'] or int(evidence[6]) != before['shardEpoch']
             or any(int(t) < int(before[key]) for t, key in zip(a[3], ('dueProgress', 'dueTime'), strict=True))):
         raise ValueError('missing or out-of-order assessment of the preceding assignment')
     if (not after['acknowledged'] or not after['caughtUp'] or not after['operational']
+            or (after['assignmentId'] != before['assignmentId']) != bool(epoch)
+            or (after['assignmentDigest'] != before['assignmentDigest']) != bool(epoch)
             or after['rootEpoch'] != before['rootEpoch'] + epoch
             or after['shardEpoch'] != before['shardEpoch'] + epoch
             or installed != expected or len(installed) != len(after['seats'])
+            or any(s['rawWeight'] != s['weight'] for s in after['seats'])
             or any(int(s['principal']) != stakes[s['id']] or s['generation'] != 1 for s in after['seats'])):
         raise ValueError(f'wrong installed committee: {installed}, expected {expected}')
     if ([(int(s[0]), int(s[2])) for s in seats] != list(old.items())
+            or any(int(s[1]) != 1 or int(s[3]) != int(s[2]) for s in seats)
             or [int(o[0]) for o in queue[0]] != ids or queue[1] or int(queue[2]) or int(queue[3])
             or {int(o[0]) for o in queue[0] if o[8]} != ({leaving} if leaving is not None else set())
             or any(int(o[2]) != stakes[int(o[0])] or int(o[1]) != 1 for o in queue[0])):
@@ -122,7 +130,8 @@ def check_measurement(before, after, data, stakes, *, silent=None, leaving=None,
     rows = evidence[-1]
     classes = list(map(int, a[-2]))
     if (last['mode'] != 'Routine' or int(a[8]) != 1
-            or int(evidence[10]) != len(ids) * before['turns'] or len(rows) != len(ids)
+            or int(evidence[9]) != len(ids) or int(evidence[10]) != len(ids) * before['turns']
+            or len(rows) != len(ids)
             or 2 * int(evidence[11]) <= sum(old.values()) or int(evidence[12])
             or any(int(row[8]) < before['turns'] // 2 for row in rows)
             or classes[:4] != [((1 << len(ids)) - 1) ^ mask, mask, 0, mask]):
@@ -174,7 +183,8 @@ class Rehearsal:
         report = self.status(member)
         offer = report['quality']['identityOffer']
         text = self.status(member, text=True)
-        self.r.expect(offer['id'] == self.identity(member) and offer['generation'] == 1
+        self.r.expect(report['member'] == (self.identity(member) in self.stakes)
+                      and offer['id'] == self.identity(member) and offer['generation'] == 1
                       and offer.get('silentMarked', False) == silent and offer.get('exitWaited', False) == waited
                       and (DEAD_TEXT in text) == silent and (EXIT_TEXT in text) == waited
                       and (not waited or offer['exitPending']), f'validator{member} shows its election marks in status')
@@ -210,7 +220,8 @@ class Rehearsal:
         r = self.r
         previous = before['lastAssessment']
         attempt = (previous['attempt'] if previous else 0) + 1
-        changed = departed is not None or previous is None
+        old = {s['id']: s['weight'] for s in before['seats']}
+        changed = departed is not None or effective(self.stakes) != old
 
         def ready():
             q = (report := self.status())['quality']
@@ -232,19 +243,19 @@ class Rehearsal:
             decoded = decoded['data']
         installed = check_measurement(before, after, decoded, self.stakes, silent=silence,
                                       leaving=leaving, departed=departed)
-        old = {s['id']: s['weight'] for s in before['seats']}
-        trials = []
-        for candidate in ([departed] if changed else [i for i in (silence, leaving) if i is not None]):
-            proposed, blocked, legacy = trial(old, self.stakes, candidate, waited=departed is not None)
-            r.expect(legacy and (blocked is None if changed else blocked is not None),
-                     f'{label} agrees with the independent group calculation', str(legacy))
-            if changed:
-                r.expect(installed == proposed, 'the proposed votes became effective at handoff')
-            trials.append(dict(candidate=candidate, proposed=proposed, blocked=blocked, legacy=legacy))
-        evidence = dict(before=before, after=after, assessment=decoded, trials=trials, block=report['block'])
+        candidate = departed if changed else silence or leaving
+        proposed, blocked, legacy = trial(old, self.stakes, candidate, waited=departed is not None)
+        r.expect(legacy and (blocked is None if changed else blocked is not None),
+                 f'{label} agrees with the independent group calculation', str(legacy))
+        if changed:
+            r.expect(installed == proposed, 'the proposed votes became effective at handoff')
+        calculation = dict(candidate=candidate, proposed=proposed, blocked=blocked, legacy=legacy)
+        evidence = dict(before=before, after=after, assessment=decoded, calculation=calculation, block=report['block'])
         if changed:
             result = after['lastAssessment']['resultId']
-            frozen = frozen_members(r.view_text(self.rec.deployment['election'], MEMBERS, result, block=hex(report['block'])))
+            frozen = frozen_members(r.view_text(self.rec.deployment['election'],
+                                                'frozenMembers(bytes32)((uint64,uint64,uint64,uint64,bytes32)[])',
+                                                result, block=hex(report['block'])))
             trust = json.loads(self.rec.fetch('root1', 'q3', 'trust-base', '--root-rpc', self.rec.root_rpc,
                                              '--epoch', str(after['rootEpoch'])))
             conf = json.loads(self.rec.fetch('root1', 'q3', 'shard-conf', '--root-rpc', self.rec.root_rpc,
@@ -264,30 +275,37 @@ class Rehearsal:
                  and {s['id']: s['weight'] for s in before['seats']} == effective(self.stakes)
                  and all(int(s['principal']) == self.stakes[s['id']] for s in before['seats']),
                  'the first election starts with the planned six voters')
-        for member in RAISERS:
-            self.raise_stake(member)
-        after = self.election('raise', before)
         leaving, returning, dead = map(self.identity, (LEAVER, RETURNING, DEAD))
-        pos_owner.retire(self.rec)
+        self.wait('the temporary departure signed at genesis',
+                  lambda: self.rec.verified_uc(1, before['rootEpoch'], signer=self.seats[RETURNING]['root']), 90)
         watch = self.stop(RETURNING)
-        refused = self.election('exit-refused', after, silence=returning, leaving=leaving, watch=watch)
-        self.mark(LEAVER, 'exit-refused', waited=True)
+        refused = self.election('returning-marked', before, silence=returning, watch=watch)
         self.mark(RETURNING, 'returning-marked', silent=True)
         self.rec.dc('start', *watch.services, timeout=120)
 
         def signed_again():
-            uc = self.rec.verified_uc(1, after['rootEpoch'], signer=self.seats[RETURNING]['root'])
+            uc = self.rec.verified_uc(1, before['rootEpoch'], signer=self.seats[RETURNING]['root'])
             return uc and uc['rootRound'] > refused['lastAssessment']['authorizedRound']
 
         self.wait('the returning voter signs again', signed_again, 150)
-        exited = self.election('exit', refused, leaving=leaving, departed=leaving)
+        for member in RAISERS:
+            self.raise_stake(member)
+        raised = self.election('raise', refused)
         self.mark(RETURNING, 'returning-cleared')
-        del self.stakes[leaving]
+        self.wait('the departing validator signed after the raise',
+                  lambda: self.rec.verified_uc(1, raised['rootEpoch'], signer=self.seats[DEAD]['root']), 90)
         watch = self.stop(DEAD)
-        marked = self.election('dead-marked', exited, silence=dead, watch=watch)
+        marked = self.election('dead-marked', raised, silence=dead, watch=watch)
         self.mark(DEAD, 'dead-marked', silent=True)
-        final = self.election('dead-removed', marked, silence=dead, departed=dead, watch=watch)
+        removed = self.election('dead-removed', marked, silence=dead, departed=dead, watch=watch)
+        del self.stakes[dead]
         self.mark(DEAD, 'dead-removed')
+        pos_owner.retire(self.rec)
+        refused = self.election('exit-refused', removed, leaving=leaving, watch=watch)
+        self.mark(LEAVER, 'exit-refused', waited=True)
+        final = self.election('exit', refused, leaving=leaving, departed=leaving, watch=watch)
+        del self.stakes[leaving]
+        self.mark(LEAVER, 'exit-removed')
         r.expect(len(final['seats']) == 4 and returning in {s['id'] for s in final['seats']},
                  'the returning voter stayed and the continuously absent voter left')
         self.wait('a certified block with the final four voters',
@@ -298,4 +316,3 @@ class Rehearsal:
 def run(r):
     require_profile(r)
     Rehearsal(r).run()
-

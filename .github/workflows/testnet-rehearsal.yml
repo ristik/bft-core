@@ -135,6 +135,7 @@ jobs:
             lost_members=(core/continuity/governed.go core/continuity/quality
                           evm/registry/client/quality_status.go cli/ubft/cmd/validator_status.go
                           cli/ubft/cmd/validator_topup.go cli/ubft/cmd/validator_pos.go cli/ubft/cmd/validator_tx.go
+                          cli/ubft/cmd/vr_genesis_quality.go deploy/testnet/vr_genesis.py
                           deploy/testnet/pins.json deploy/testnet/governed_lost_members.py
                           deploy/testnet/test_governed_lost_members.py deploy/testnet/governed_rehearsal.py
                           deploy/testnet/pos_owner.py deploy/testnet/vr_weighted_roster.py
@@ -452,11 +453,11 @@ jobs:
           echo rehearsal-not-a-real-secret > /tmp/captcha-secret
       - name: Governed PoS genesis with the test election clocks
         env:
-          # Every profile but governed uses the bridge profile's shorter clocks. Genesis defaults to one bond per validator.
+          # The six-election profile has its own clocks. Genesis defaults to one bond per validator.
           VALIDATORS: ${{ matrix.profile == 'lost-members' && '6' || matrix.profile == 'penalties' && '6' || (matrix.profile == 'join' || matrix.profile == 'recovery') && '4' || '5' }}
           UNITS: ${{ matrix.profile == 'lost-members' && '--quality-genesis-units 2,1,1,1,1,1' || matrix.profile == 'penalties' && '--quality-genesis-units 2,1,1,2,2,1' || matrix.profile == 'outages' && '--quality-genesis-units 20000,20000,20000,1,1' || '' }}
-          ROUNDS: ${{ matrix.profile == 'lost-members' && '180' || matrix.profile == 'governed' && '600' || '300' }}
-          SECONDS_UC: ${{ matrix.profile == 'lost-members' && '360' || matrix.profile == 'governed' && '1200' || '600' }}
+          ROUNDS: ${{ matrix.profile == 'lost-members' && '150' || matrix.profile == 'governed' && '600' || '300' }}
+          SECONDS_UC: ${{ matrix.profile == 'lost-members' && '300' || matrix.profile == 'governed' && '1200' || '600' }}
           REWARDS: ${{ matrix.profile == 'raise' && '--empty-reward-rehearsal' || '' }}
           RECOVERY: ${{ matrix.profile == 'recovery' && '--vr-recovery-after 0' || '' }}
         run: |
