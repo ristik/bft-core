@@ -264,15 +264,7 @@ The faucet's settings are generator options: `--faucet-payout` (UCT per claim, d
 `--faucet-daily-claims` (default 50) and `--faucet-per-ip-limit` (off by default; see
 [faucet/README.md](faucet/README.md)). The manifest records them under `faucet`.
 
-A public generation behind one name (e.g. pos.staging.unicity.network):
-
-```
-generate.py --out /srv/testnet/tn-NAME ... --vr-pos --utb --governed-genesis --quality-profile 1 [--faucet-subnet A --edge-subnet B]
-rehearse.py --generation G --evidence E --stages up,identity,first-tx,pos-smoke
-bridge/nb2/deploy_nb2.py G --nb2-evidence BIN   # the NB2 v1.1 graph (bridge/README.md)
-docker compose -f G/compose.yaml --project-directory G up -d --no-deps signer
-public_routes.py G --hostname NAME [--web-root /var/www/pos-staging]
-```
+For the next public network follow [the launch sequence](LAUNCH.md). Use the public opt-in for the final generation and the guarded startup. The bridge deployment needs a reviewed public path before launch.
 
 `public_routes.py` writes `G/public/nginx/{zones,routes}.conf` (/rpc/<chain-id>, /rpc, /aggregator,
 /api/v1/trustbases, /faucet/ with /api/network and /api/claim, /demo/, /release/); its docstring has
@@ -422,7 +414,7 @@ PYTHON
 
 For a checkpoint-voting package, run `--prepare-only --prepare-for "$GEN"`
 with a fresh `--keys-dir`. Give the scratch output its own valid generation
-name, such as `--out /srv/testnet/tn-regen13-example-prepass`. If you pass
+name, such as `--out /srv/testnet/tn-next-prepass`. If you pass
 `--chain-id random`, record the printed EVM chain ID. Read the UTB genesis
 EntryID from the pre-pass output and pass it to `build-images.py` with
 `--checkpoint-voting-generation "$PIN"`. For the final ceremony use

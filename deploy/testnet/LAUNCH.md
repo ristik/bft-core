@@ -1,0 +1,76 @@
+# Next network
+
+Owner supplies five Foundation addresses and decides when to go live. Operators do the rest. Use Bash with `set -euo pipefail` from the package checkout. Keep the old network live. Stop on any failure. Resolve the public bridge blocker in step 3 before starting.
+
+**1. Prepare.** Follow [build checks](README.md#build-artifacts-on-linux) and [governed genesis](../../docs/operations/testnet/OPERATOR.md#5a-governed-proof-of-stake). Use clean pinned sources, free ports and subnets, fresh public `GEN`, private `PRE` and `KEYS`. Verify [prior history and retired keys](README.md#retired-root-keys-1297). Record the printed chain ID as `CHAIN`.
+
+```bash
+umask 022
+go build -o build/tn-keygen ./deploy/testnet/keygen
+go build -C "$BFT" -o build/b1genesis ./scripts/b1genesis
+make -C "$BFT" build
+ARGS=(--vr-pos --utb --bridge-receipt-rule --governed-genesis --quality-profile 1 --validators "$N" --quality-genesis-units "$UNITS" --governor-signers "$ADDRESSES" --governor-threshold 3 --public-rpc-url "$ORIGIN" --public-p2p-ip "$P2P" --port-offset "$OFFSET" --edge-subnet "$EDGE" --faucet-subnet "$FAUCET" --captcha-sitekey "$SITEKEY" --captcha-secret-file "$CAPTCHA" --prior-generation "$HISTORY" --prior-generation "$RETIRED" --pos-contracts "$CONTRACTS" --vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json --ubft "$BFT/build/ubft" --keygen "build/tn-keygen" --b1genesis "$BFT/build/b1genesis" --keys-dir "$KEYS")
+sudo -E python3 deploy/testnet/generate.py "${ARGS[@]}" --prepare-only --prepare-for "$GEN" --out "$PRE" --chain-id random
+PIN=$(sudo jq -er .utb_genesis_id "$PRE/utb-pin.json")
+```
+
+**2. Start.** Check the image allowlist and manifest against `PIN` and `CHAIN`. Verify [genesis and advancing certified heights](../../docs/operations/testnet/OPERATOR.md#5-verify-before-opening-to-the-public). Keep authorities running.
+
+```bash
+python3 deploy/testnet/build-images.py --bft-source "$BFT" --ureth-source "$URETH" --aggregator-go-source "$AGG" --checkpoint-voting-generation "$PIN"
+python3 deploy/testnet/check_release_cpu.py "$BFT" "$URETH"
+sudo -E python3 deploy/testnet/generate.py "${ARGS[@]}" --out "$GEN" --public-project-name --chain-id "$CHAIN" --checkpoint-voting-generation "$PIN"
+sudo python3 deploy/testnet/start_generation.py "$GEN" --public
+```
+
+**3. Bridge.** Stop until the deployer supports public projects. Check [finalized deployment](bridge/README.md). Use reviewed digests for both issuer profiles.
+
+```bash
+python3 deploy/testnet/bridge/build-bridge-image.py --bft-source "$BFT" --contracts-source "$CONTRACTS" --nbp-source "$PLUGINS"
+go build -o /tmp/nb2-evidence ./scripts/nb2-evidence
+sudo python3 deploy/testnet/bridge/nb2/deploy_nb2.py "$GEN" --nb2-evidence /tmp/nb2-evidence
+PUBLIC="$GEN/bridge/nb2/public"
+publish() {
+  sudo python3 deploy/testnet/bridge/nb2/publish_admission.py "$GEN" "$PUBLIC/nb2-release.json" "deploy/testnet/bridge/nb2/issuer-calibration$1-v1.json" "$PUBLIC/issuer-network$1.json" --issuer-network --calibration-sha256 "$2"
+}
+publish "" "$CALIBRATION_SHA256"
+publish -batches "$BATCH_SHA256"
+```
+
+**4. Stage.** Export in epoch one. Check both inventories. Stage [routes](README.md#one-public-host-name-staging) in an isolated TLS preview. Use fresh `EXPORT` and `WEB`.
+
+```bash
+sudo python3 deploy/testnet/vr_release.py "$GEN" --public --out "$EXPORT" --ubft "$BFT/build/ubft" --ureth "$URETH/target/release/unicity-reth" --wallet-dir "$GEN/bridge/nb2/public" --validator-bundle-url "$ORIGIN/release" --validator-foundry-archive "$FOUNDRY_ARCHIVE"
+sudo python3 deploy/testnet/public_routes.py "$GEN" --hostname "$HOST" --out "$WEB" --web-root "$WEB" --release-source "$EXPORT"
+RELEASE="$WEB/release"
+DIGEST=$(sha256sum "$RELEASE/SHA256SUMS" | cut -d' ' -f1)
+BUNDLE="$RELEASE/validator-container"
+BUNDLE_DIGEST=$(sha256sum "$BUNDLE/SHA256SUMS" | cut -d' ' -f1)
+jq --arg sha "$BUNDLE_DIGEST" '{bundleSha256:$sha,imageId,handoffUbftRevision,sourceReleaseSha256,chainId,genesisHash,utbGenesisId}' "$BUNDLE/manifest.json" | sudo tee "$BUNDLE/announcement.json" >/dev/null
+npm --prefix "$DEMO/wallet" ci
+npm --prefix "$DEMO/wallet" run build:release -- "$RELEASE" "$DIGEST"
+sudo cp -R "$DEMO/wallet/dist" "$WEB/demo"
+```
+
+**5. Preview.** Set `RESOLVE` to the preview mapping. After 72 finalized blocks check the [catalog](../../docs/operations/sync-seed.md#publishing-execution-checkpoints) and [restore a checkpoint](../../docs/operations/validator-handbook.md#start-a-candidate-from-a-checkpoint). Test the faucet, gateway and demo in both browsers.
+
+```bash
+sudo nginx -t
+python3 deploy/testnet/public_routes.py verify-release "$RELEASE" "$ORIGIN/release" --resolve "$RESOLVE"
+sudo python3 deploy/testnet/publish_checkpoints.py --generation "$GEN" --public --release "$RELEASE" --release-sha256 "$DIGEST" --max-checkpoint-bytes "$BUDGET"
+curl -fsS --resolve "$RESOLVE" "$ORIGIN/release/checkpoints/index.json" | jq -e '.checkpoints | length > 0'
+sudo python3 deploy/testnet/compose_guard.py --public --require-root "$GEN" -- up -d --no-deps signer
+curl -fsS --resolve "$RESOLVE" "$ORIGIN/api/network" | jq -e --argjson id "$CHAIN" --arg hash "$(jq -er .genesis_hash "$RELEASE/manifest.json")" '.chain_id == $id and .genesis_hash == $hash'
+curl -fsS --resolve "$RESOLVE" "$ORIGIN/demo/" >/dev/null
+```
+
+**6. Switch.** With owner approval, publish the [release pages and authenticated announcement](../../docs/operations/testnet/NEXT-NETWORK.md). Switch routes together. Run `sudo nginx -t && sudo nginx -s reload`. Repeat checks publicly.
+
+**Stop.** Close new ingress. Restore and reload the old routes. Stop the new signer and snapshots. Never restart authorities.
+
+```bash
+sudo python3 deploy/testnet/compose_guard.py --public --require-root "$GEN" -- stop signer
+sudo python3 deploy/testnet/publish_checkpoints.py --generation "$GEN" --public --stop
+```
+
+**7. Retire.** Confirm duties ended. Save final verified history. Repeat stop commands with `OLD`. Use the same guard to stop old services by name, authorities last. Keep the release and retired records. Rollback ends when authorities stop.

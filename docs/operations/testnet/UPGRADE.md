@@ -1,0 +1,157 @@
+# Moving to the next network
+
+Wait for the operator’s launch announcement. Keep serving the current network until the operator confirms that your duties there have ended. A launch date alone is insufficient.
+
+## What changes
+
+- The next network starts from a fresh genesis with a new random chain ID. Balances, contracts, stake, seats and validator identities do not carry over.
+- Every participant needs new software and new configuration. Use fresh keys, databases and volumes.
+- There is no periodic renewal of your application. The network measures your service from certified data and can remove an unreliable validator. Poor service costs no stake.
+- Seat rules, vote weights and the status output change. See [Seats, stake and service on the next network](../validator-handbook.md#seats-stake-and-service-on-the-next-network).
+- The order of root leaders varies from cycle to cycle. There is nothing to configure.
+- A validator started from a checkpoint can take part in ordinary root rounds while some registry records are still waiting to be applied.
+- The test profile uses a one-second minimum between certified EVM blocks. Actual block times vary.
+
+## Developers
+
+Use the [release values](NEXT-NETWORK.md). Add the new chain ID and RPC URL to your wallet and create a fresh account. Use the faucet for test UCT. Redeploy contracts and update any pinned genesis hash, trust-base EntryID and contract addresses. Keep your old account records separate.
+
+## Validator operators
+
+The commands below are for the validator container.
+
+### 1. Get and verify the new release
+
+Run [the release checks](NEXT-NETWORK.md) in an empty directory. In the same shell, check the [CPU requirements](../validator-handbook.md#quick-start-with-the-validator-container) and verify the bundle before running its loader.
+
+```bash
+mkdir validator
+cp validator.json validator/manifest.json
+cp bundle.sums validator/SHA256SUMS
+(
+  cd validator
+  for name in load.py validator-image.tar.gz handoff-ubft root-peers.txt shard-peers.txt; do
+    curl -fsS --connect-timeout 8 --max-time 900 "$BUNDLE/$name" -o "$name"
+  done
+  sha256sum -c SHA256SUMS
+)
+IMAGE=$(python3 validator/load.py "$PWD/validator" "$BUNDLE_DIGEST")
+```
+
+### 2. Stop the old network
+
+1. Confirm that the operator has ended duties on the old network. Until then, keep serving.
+2. List what is running and what it mounts. Check every host. If a path or volume is unclear, stop here.
+
+   ```bash
+   docker inspect --format '{{.Name}} {{json .Mounts}}' unicity-node unicity-authority
+   ```
+
+3. Turn off automatic restarts in your supervisor. Stop the node and any follower first, and the authority last.
+
+   ```bash
+   docker stop --time 60 unicity-node
+   docker stop --time 60 unicity-follower   # only if you ran one
+   docker stop --time 60 unicity-authority
+   docker inspect --format '{{.State.Running}}' unicity-node unicity-authority  # both false
+   ```
+
+4. Remove the stopped containers, so that their names are free: `docker rm unicity-node unicity-authority`. This keeps the volume.
+
+For a manual installation, stop the node processes and then the signing authority through your supervisor, and check that no process is left.
+
+**Keep the old data.** Keep the `unicity-validator` volume (or your validator home), the signing records, the authority's `lifetime` marker and any wallet or withdrawal records private and offline. Never mount them on the next network. Delete only data that you know is disposable, such as downloads and follower data, when you no longer need it. Never delete a shared volume or home, a wallet or all your backups.
+
+### 3. Start on a new volume
+
+If your validator is in the new genesis, follow the operator's genesis instructions and skip the rest of this page. Otherwise you join as a new validator, on the same kind of host and ports as before.
+
+1. Use a new volume named for the verified chain ID. If this volume already exists, stop and check its contents before continuing.
+
+   ```bash
+   VOLUME="unicity-validator-$CHAIN_ID"
+   docker volume inspect "$VOLUME"  # expect no such volume
+   ```
+
+2. Create it and initialize once. Use this volume in all the commands below.
+
+   ```bash
+   read -rp 'Public IPv4 address for the P2P listeners: ' PUBLIC_P2P_IP
+   docker volume create "$VOLUME"
+   timeout 10m docker run --rm --network host -v "$VOLUME:/data" "$IMAGE" \
+     init --announce-addresses "/ip4/$PUBLIC_P2P_IP" \
+     --seed-url "$RELEASE/checkpoints" --utb-genesis-id "$PIN"
+   ```
+
+   Stop on any error. If the command was interrupted or timed out, check with `docker ps` that its container has exited before you run it again on the same volume. Record the payee that a successful `init` prints.
+
+3. Start the authority, then the node.
+
+   ```bash
+   docker run -d --name unicity-authority --restart=no --network host \
+     -v "$VOLUME:/data" "$IMAGE" authority
+   docker run -d --name unicity-node --restart=no --network host \
+     -v "$VOLUME:/data" "$IMAGE" run
+   ```
+
+From now on:
+
+- The handbook's commands name the volume `unicity-validator`. On the next network, replace it with the value of `$VOLUME` in every command, including authority loss. The old name holds your old data.
+- Keep the authority running across node restarts, and keep the volume with its signing records and authority marker.
+- If the authority exits, stop signing and follow [Authority loss](../validator-handbook.md#authority-loss).
+- Never copy the volume, restore a signing key from a backup, or run two nodes or authorities with the same key, even on different hosts.
+
+### 4. Check before you pay
+
+1. Wait until the node is ready.
+
+   ```bash
+   timeout 45m bash -c 'until curl -fsS --max-time 4 http://localhost:29452/ 2>/dev/null | jq -e ".ready == true and (.followOnly // false) == false" >/dev/null; do sleep 10; done'
+   timeout 30s docker exec unicity-node ubft-validator status
+   docker exec unicity-node handoff-ubft validator doctor
+   ```
+
+   In the status, `generation.genesisHash` must equal `$GENESIS_HASH`.
+
+   If the node keeps waiting, check [checkpoint admission](../validator-handbook.md#join-and-check-activation).
+
+2. Compare a finalized block of your node with the public RPC. The last command must print `true`.
+
+   ```bash
+   read_block() {
+     curl -fsS -H 'Content-Type: application/json' --data \
+       "$(jq -nc --arg tag "$2" '{jsonrpc:"2.0",id:1,method:"eth_getBlockByNumber",params:[$tag,false]}')" "$1" |
+       jq -e '.result | select(.number and .hash)'
+   }
+   LOCAL=$(read_block http://localhost:18552 finalized)
+   REMOTE=$(read_block "$RPC" "$(jq -r .number <<<"$LOCAL")")
+   jq -en --argjson a "$LOCAL" --argjson b "$REMOTE" '$a.number == $b.number and $a.hash == $b.hash'
+   ```
+
+3. Repeat after a minute. The block number must have grown. Stop if a check fails or the blocks differ.
+
+### 5. Fund and join
+
+1. Read [Stake and votes](../validator-handbook.md#stake-and-votes) and choose your bond. It is 100 UCT unless you add `--bond` with a higher amount in steps of 10 UCT. You can change the amount until `join` starts applying. Later additions use `validator top-up`.
+2. Fund only the new payee, from the [faucet](NEXT-NETWORK.md#demo) or a funded account. The container waits for your bond plus 1 UCT for gas: 101 test UCT by default.
+3. Join.
+
+   ```bash
+   timeout 45m docker exec unicity-node ubft-validator join --yes
+   ```
+
+   For a larger bond, add for example `--bond 150` to this command.
+
+   A free seat can be filled at an eligible election, and only a limited number of seats change at each one. The timeout does not necessarily stop the command inside the container. Before you run it again, check the status and that the first run has ended. Resume only with the same volume.
+
+### 6. Check membership and signing
+
+```bash
+timeout 30s docker exec unicity-node ubft-validator status
+```
+
+- `member` is `true`, `seat` is set and `rootEpoch` matches the public network.
+- `quality.identityOffer` is present and its `removals` is `0`.
+- `certifiedTip` advances between two calls and `lastSignedUC` shows a certificate signed by your node.
+
+Keep watching the node for the first few elections.

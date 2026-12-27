@@ -23,7 +23,7 @@ There is a single aggregator, and the root trusts its signature: it does not ver
 
 Compare the [validator announcement](https://pos.staging.unicity.network/release/validator-container/announcement.json), [public manifest](https://pos.staging.unicity.network/release/manifest.json) and [NB2 release digest](https://pos.staging.unicity.network/release/SHA256SUMS) with the operator’s authenticated announcement. Stop on any mismatch. After a reset, obtain fresh pins and add a new wallet profile with the generation-specific RPC above.
 
-The next generation, regen13, is not live yet. It will start from an empty chain with a new chain ID: see [From regen12 to regen13](UPGRADE-REGEN13.md#developers).
+For the next network, use the [release values](NEXT-NETWORK.md) and [upgrade instructions](UPGRADE.md#developers). The examples below use the current network. Start with a new account and compare the chain ID and block-zero hash before sending anything.
 
 ## 1. Check that the endpoint is the published network
 
@@ -123,8 +123,8 @@ A `progress` that stops rising, or `recordCursor` staying below `recordCount` fo
 
 ## 7. Integrate with the wallet or NB2
 
-To verify proofs on the next public testnet, use the State Transition SDK 4.0.0 API from the [upstream JavaScript, Rust or Java commits we test](../../../deploy/testnet/sdk-clients/pins.json).
-For JavaScript, npm publishes the same build as the prerelease `@unicitylabs/state-transition-sdk@4.0.0-rc.4152485`.
+SDK 4.0.0 is unreleased. For the next network use the [pinned SDK revisions](../../../deploy/testnet/sdk-clients/pins.json) or the [browser demo](NEXT-NETWORK.md#demo).
+The JavaScript acceptance client uses commit `4152485abd609b9fb6937289088a83f1a3ac37a6`. The demo uses a separate build from commit `c5840ef5f59201c52ea6cf7034ee02cb48d54007`.
 SDK 3.0.1 can send requests and decode proofs, but it cannot verify them on this network because it counts signatures while the network weights votes by stake.
 It also cannot verify the signed history of root committee changes across epochs.
 
@@ -133,4 +133,4 @@ verifies the vault, recovery and ERC20 factory against the certified genesis
 table. Keep the release SHA-256 for the transaction limits and the UTB pin for
 the chain. See the [operator checks](../validator-handbook.md#native-bridge).
 
-Use the [browser wallet](https://pos.staging.unicity.network/demo/) or the [pinned NB2 CLI setup](https://github.com/ristik/native-bridge-plugins/blob/main/docs/nb2-wallet-guide.md#connect-the-cli-to-the-public-testnet). Use the SHA-256 and UTB EntryID above to pin the [NB2 manifest](https://pos.staging.unicity.network/release/nb2-release.json) and trust history. The [aggregator endpoint](https://pos.staging.unicity.network/aggregator) and [UTB history endpoint](https://pos.staging.unicity.network/api/v1/trustbases) share the RPC origin.
+Use the [browser wallet](https://pos.staging.unicity.network/demo/) or the [pinned NB2 CLI setup](https://github.com/ristik/native-bridge-plugins/blob/6e7a9d16f38932215a877bda5d3966022b975845/docs/nb2-wallet-guide.md#connect-the-cli-to-the-public-testnet). Use the SHA-256 and UTB EntryID above to pin the [NB2 manifest](https://pos.staging.unicity.network/release/nb2-release.json) and trust history. The [aggregator endpoint](https://pos.staging.unicity.network/aggregator) and [UTB history endpoint](https://pos.staging.unicity.network/api/v1/trustbases) share the RPC origin.
