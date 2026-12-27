@@ -966,11 +966,10 @@ class Rehearsal:
 
     def utb_repair(self):
         """Only the disposable bridge job may take the aggregator's history offline."""
+        import governed_rehearsal
+        governed_rehearsal.require_bridge(self)
         utb = self.manifest['utb']
-        self.expect(self.gen.name == 'tn-bridge-pos' and self.chain_id == 31337 and self.n == 4
-                    and handoff_ops.compose_project(self.gen) == self.gen.name
-                    and utb.get('aggregator_store') == 'aggregator-utb'
-                    and utb_protocol.generation_rule(utb) == utb_protocol.GOVERNED_GENESIS,
+        self.expect(utb.get('aggregator_store') == 'aggregator-utb',
                     'the bridge fixture uses the integration aggregator with a dedicated history store')
         db = self.gen / 'aggregator-utb/utb-entries.db'
         self.expect(db.is_file() and not db.is_symlink() and not db.parent.is_symlink(),
