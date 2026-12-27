@@ -118,7 +118,9 @@ try:
     utb_protocol.fresh_rule(known.utb, known.utb_rule, offline=False)
 except ValueError as error:
     p.error(f'new generation: {error}')
-compose_guard.run(old, 'down', require_root=True, root_dir=a.generations_root, check=True, timeout=1800)
+snapshots = old / 'snapshot-replica/compose.json'   # its services share the generation's network
+compose_guard.run(old, 'down', require_root=True, root_dir=a.generations_root, check=True, timeout=1800,
+                  extra_files=[snapshots] if snapshots.is_file() else [])
 old.with_suffix('.retired-manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
 for dst,src in kept:
     shutil.copyfile(src,dst)
