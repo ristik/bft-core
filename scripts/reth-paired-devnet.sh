@@ -245,6 +245,7 @@ stop_root_stall_watch() {
 }
 
 cleanup() {
+  local p signal deadline rethPids
   stop_root_stall_watch
   lane_clear_root_watch_markers
   if [ "${INGRESS_LOSS_LANE:-0}" = 1 ]; then loss_load_stop; fi
@@ -276,14 +277,30 @@ cleanup() {
   for d in $negativeReths; do
     stop_pidfile "test-nodes/$d/pid" 'reth.* node' INT
   done
-  for p in $(owned_pids 'reth.* node'); do
+  rethPids=$(owned_pids 'reth.* node')
+  for p in $rethPids; do
     lane_signal_pid "$p" INT || true
   done
   # the seed servers of a VT-11 run (INT and TERM reach here through the EXIT trap): ownership-checked like every sweep above, before the wait
   for p in $(owned_pids 'ubft seed serve'); do
     lane_signal_pid "$p" INT || true
   done
-  wait 2>/dev/null || true
+  # A background client can inherit ignored INT. Give it time to drain, then
+  # recheck ownership of the same PIDs before each escalation.
+  deadline=$((SECONDS + 5))
+  for signal in TERM KILL; do
+    while [ -n "$(jobs -p)" ] && [ "$SECONDS" -lt "$deadline" ]; do sleep 0.1; done
+    for p in $rethPids; do
+      if owned_pid "$p" 'reth.* node'; then lane_signal_pid "$p" "$signal" || true; fi
+    done
+    deadline=$((SECONDS + 2))
+  done
+  while [ -n "$(jobs -p)" ] && [ "$SECONDS" -lt "$deadline" ]; do sleep 0.1; done
+  if [ -z "$(jobs -p)" ]; then
+    wait 2>/dev/null || true
+  else
+    echo "cleanup: child jobs still running after bounded shutdown" >&2
+  fi
   if [ "${M2_PROFILE2:-0}" = 1 ]; then
     mkdir -p "$M2_RUN_LOG_DIR"
     cp test-nodes/start-evm.log test-nodes/m2-pauses.log "$M2_RUN_LOG_DIR/" 2>/dev/null || true
