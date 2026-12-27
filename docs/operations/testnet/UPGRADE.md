@@ -118,7 +118,7 @@ From now on:
 
    In the status, `generation.genesisHash` must equal `$GENESIS_HASH`. The readiness listener can answer before the status RPC is available. If status reports a refused connection, wait for the local listeners and run status again. Keep the authority running. Check the node log if the error persists.
 
-   The doctor can warn that ports are in use when this node owns them. Check the listeners and confirm host clock synchronization if the container cannot read it. If the disk check fails, stop before funding. Address the storage problem and repeat the check. A slow catch-up alone is no reason to restart a node that is making progress.
+   The doctor may still report a follower while the node is completing startup. Wait for the shard to admit duty and run the doctor again. The doctor can warn that ports are in use when this node owns them. Check the listeners and confirm host clock synchronization if the container cannot read it. If the disk check fails, stop before funding. Address the storage problem and repeat the check. A slow catch-up alone is no reason to restart a node that is making progress.
 
    If the node keeps waiting, check [checkpoint admission](../validator-handbook.md#join-and-check-activation).
 
@@ -171,7 +171,7 @@ timeout 30s docker exec unicity-node ubft-validator status
 - `quality.identityOffer` is present and its `removals` is `0`.
 - `certifiedTip` advances between two calls and `lastSignedUC` shows a certificate signed by your node.
 
-Keep watching the node for the first few elections. Check the EVM leader turns separately. A signature on a certificate does not show who proposed its block. Read the shard epoch from the signed certificate, then fetch the corresponding configuration from your own root. The progress command checks it against the certified hash.
+Keep watching the node for the first few elections. Both the progress and certified time floors must pass. Check `quality.dueProgress`, `quality.dueTime` and `quality.now` in the status. An eligible offer can wait through an unchanged election. Check the EVM leader turns separately. A signature on a certificate does not show who proposed its block. Read the shard epoch from the signed certificate, then fetch the corresponding configuration from your own root. The progress command checks it against the certified hash.
 
 ```bash
 docker exec unicity-node ubft-validator status > status.json
@@ -219,3 +219,22 @@ For a planned node restart, keep the authority running and use the same volume. 
 docker restart --timeout 60 unicity-node
 timeout 30s docker exec unicity-node ubft-validator status
 ```
+
+
+### 7. Retire and reclaim the bond
+
+Read [retirement and maturity](../validator-handbook.md#check-pos-retirement-and-maturity) before requesting retirement. Keep the node and authority running through exclusion. An unchanged election can leave your retirement pending. When a replacement is needed, the new operator uses a fresh identity and volume.
+
+```bash
+docker exec unicity-node ubft-validator exit --yes
+docker exec unicity-node ubft-validator status
+```
+
+Record your identity number before exclusion. The follower's status can omit it. In the handbook's checks use the chain RPC from the release as `RPC_URL`, and the verified manifest's `pos.custody` and `pos.election` addresses. Wait for the holder retirement record and both maturity floors. Check the preview and the receipts.
+
+```bash
+docker exec unicity-node ubft validator claim --dry-run
+docker exec unicity-node ubft-validator exit --claim --yes
+```
+
+If the withdrawal succeeded and the final check is pending, repeat only `docker exec unicity-node ubft-validator exit --check-stop`. Stop the node and then the authority once the check confirms that all duties have ended.
