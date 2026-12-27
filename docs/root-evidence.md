@@ -22,7 +22,7 @@ size account are written in one transaction.
 
 ## Bounds and explicit gaps
 
-- one statement ≤ 4 KiB; a page ≤ 64 records and ≤ 256 KiB; a journal budget of 1 GiB (sum of record encodings);
+- one statement ≤ 4 KiB; a page ≤ 64 records and ≤ 256 KiB; a default budget of 1 GiB encoded in the packages and 32 GiB for direct root runs;
 - a full queue (1024 votes) or a failed journal write is counted (`Observer.Gaps`) and the observer reports itself unhealthy; a refused record
   (`ErrBudget`) leaves no trace. Nothing evicts an actionable record to make room, and consensus never waits for the journal;
 - `Journal.Export(afterSeq, limit)` returns `OldestSeq`, `NextSeq`, `More` and `Gap`: a requested range that contains pruned events (`afterSeq` below the highest
@@ -43,7 +43,7 @@ time or cache freshness. The rule mirrors `Evidence.sol _requireTimely` and is n
 | round before the assignment's first round | at once (never admissible) |
 
 `Journal.Prune` applies a caller's decision per slot; an error of the decision (unavailable or unverifiable view) keeps the slot. A pending case
-or an uncertain submission is the submitter's to add. Unclosed epochs can hold records indefinitely: the bound is per record and per page, not a
+or an uncertain submission is the submitter's to add. The running root keeps the journal until it can verify the captured assignment policy and cutoff values. See [disk sizing and reporting](operations/validator-handbook.md#disk-space-for-long-epochs). Unclosed epochs can hold records indefinitely: the bound is per record and per page, not a
 fixed total, and at the budget the observer stops taking new slots and says so.
 
 ## Submitter (`ubft evidence`, package `rootevidence`)

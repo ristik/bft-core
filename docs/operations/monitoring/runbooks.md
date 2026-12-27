@@ -227,6 +227,16 @@ Severity: critical.
 
 **Escalate when.** Escalate immediately if space cannot be freed in minutes.
 
+## UnicityRootVoteConflict
+
+Severity: warning.
+
+**What it means.** A root recorded two distinct signed statements for one voting slot. The alert covers a counter increase in the last hour or a newly observed positive counter.
+
+**Confirm.** Check `unicity_root_evidence_conflicts_total` and the root log for the author, epoch and round. Preserve the journal.
+
+**Action.** Scan a consistent copy and review the voting assignment before submitting. Follow [Report conflicting root votes](../validator-handbook.md#report-conflicting-root-votes).
+
 ## UnicityRootEvidenceJournalNearCap
 
 Severity: warning.

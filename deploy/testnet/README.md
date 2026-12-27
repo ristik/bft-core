@@ -10,6 +10,9 @@ Each validator entity is a **four-container pod**: root, paired ureth, shard,
 signing authority. Separate containers give each process bounded resources,
 observable logs and independent restarts without a custom process supervisor.
 Each pod has separate root/shard/authority keys, Engine JWT, journals and archive.
+Each root records vote evidence in `validatorN/root/evidence.db` on its persistent volume.
+Use `generate.py --no-evidence-journal` to disable recording or set `--evidence-journal-budget-bytes`
+to change the 1 GiB encoded budget per root. See [disk sizing](../../docs/operations/validator-handbook.md#disk-space-for-long-epochs).
 The shard archive keeps one file per block under `archive/records/<hh>/` since #1049; a node migrates the directory-per-block
 layout of an earlier binary by itself, records readable throughout. **Do not roll a migrated archive back to a binary (or an
 `h4-restore-pin`) from before #1049**: it reads only the directory layout, so every packed record is missing to it.

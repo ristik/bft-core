@@ -39,6 +39,7 @@ Labels `instance`, `job` and `validator` come from Prometheus' scrape configurat
 | `unicity_root_round_timeouts_total` | counter | | rounds in which the local round timer fired, counted once per round; a follower root times out every round |
 | `unicity_root_records_projected` | gauge | | records the committed root chain has projected (the root target of the catch-up counters); absent while the record store cannot be read |
 | `unicity_root_observation_backlog_age_seconds` | gauge | | age of the oldest durable VR observation awaiting acknowledgement; 0 for an empty queue, NaN on a read error |
+| `unicity_root_evidence_conflicts_total` | counter | | first conflicting pair per voting slot recorded since conflict reporting was enabled, including across restart |
 | `unicity_root_evidence_journal_bytes` | gauge | | sum of encoded evidence record sizes, or NaN on a read error. Evidence metrics appear when the journal is enabled. |
 | `unicity_root_evidence_journal_budget_bytes` | gauge | | effective encoded-byte cap of the root evidence journal |
 | `unicity_root_evidence_journal_budget_refusals_total` | counter | | observations durably refused by the evidence budget, including across restart |
