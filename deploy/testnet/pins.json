@@ -1,10 +1,10 @@
 {
-  "bft": "69e1ba4ec84d473f1e6141eeef1851d9d1fd51e6",
+  "bft": "d16bbb6d018c434cae0f4259530ca2cba78568df",
   "ureth": "95eba8b6f0d3a1c7248ab8f68c62a6725a9a0616",
   "aggregator-go": "97cf81277401a8331376f4cc0f0fb975d1394abe",
   "aggregator-go-upstream": "12ab9074b02dedf39b90b0bb49829ac77fb2da68",
   "mongo": "mongo:7.0.45@sha256:c53852c00c23ca9f23fc39690350ffa9a80e3642fe8f96879726d8da0abe80a7",
   "runtime": "debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c",
   "python": "python:3.13.12-alpine3.22@sha256:41351b07080ccfaa27bf38dde20de79ee6a0ac74a58c00c6d7a7d96ac4e69716",
-  "vr-contracts": "2de281818107b499f61855573c6c419df71c04ea"
+  "vr-contracts": "74af15a94b28d346f8b6b03b089044282da79ea8"
 }

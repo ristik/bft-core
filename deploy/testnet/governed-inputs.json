@@ -1,8 +1,8 @@
 {
   "commits": {
-    "bft": "69e1ba4ec84d473f1e6141eeef1851d9d1fd51e6",
+    "bft": "d16bbb6d018c434cae0f4259530ca2cba78568df",
     "ureth": "95eba8b6f0d3a1c7248ab8f68c62a6725a9a0616",
-    "vr-contracts": "2de281818107b499f61855573c6c419df71c04ea"
+    "vr-contracts": "74af15a94b28d346f8b6b03b089044282da79ea8"
   },
   "sha256": {
     "core/continuity/testdata/continuity-vectors.json": "accebe1de0920e82c765b6913ec6f2995386141e45e113a681ef7c4a8de91ac4",
@@ -31,9 +31,9 @@
     "deploy/testnet/measurements/vr-hook-pos16.json": "f6c0bb7ec4dea504952c9907390ec45d259a4a64e34665401de5f1eb755b5f86",
     "deploy/testnet/vr-hook-measurement.json": "4580d4ba50e7eb806cbcff06fe53fec49225ddc8c5a25c5f70e42f4e57f0cd89",
     "evm/assignment/testdata/custody-digests.json": "a58c3d8cce894d705504f6c58f5825c5a07dd481e8ad8beeb4616e92fe952dd4",
-    "evm/assignment/testdata/publication.json": "44d61473ce7a77357a9ab93fe1f8bef63e8b2780dd3ca2ebd121402edca1e5ea",
+    "evm/assignment/testdata/publication.json": "64ff802feca7bbcd54bdf6b2c263450553d01f10cd8f66dcb0bff2819a13e532",
     "evm/assignment/testdata/quant-vectors.json": "14c75686081b8992cfa1413b6f26138ad7b6091d85f803205a4ae236ada61c47",
-    "evm/pos/state/testdata/publication.json": "44d61473ce7a77357a9ab93fe1f8bef63e8b2780dd3ca2ebd121402edca1e5ea",
+    "evm/pos/state/testdata/publication.json": "64ff802feca7bbcd54bdf6b2c263450553d01f10cd8f66dcb0bff2819a13e532",
     "evm/pos/state/testdata/registry-state-slots.json": "f755522fad33076e5a356d194f9a15c1981e1a922a1784dd94883c0dbae862e8",
     "evm/pos/state/testdata/state-slots.json": "58f7b9e645f4d10e9cd4aeaa2780ce53dae1d8e1386156defa6fa887922a6720",
     "evm/registry/artifact/quality-seal-registry.json": "1720257ad7ec0132eb7d701fa9d1fd2ac166d6b90382644c2061021eda405848",

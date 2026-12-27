@@ -12,7 +12,7 @@ The job builds a separate root binary with `vrdev,h6hooks` from the exact select
 
 Choose `lost_members_only` to run six elections on one private generation. The nightly schedule and full dispatch include this profile. An unlabelled PR selects it when the election, status, genesis or rehearsal inputs change.
 
-The six voters start with 200, 100, 100, 100, 100 and 100 UCT. One returns after a recorded refusal. Two raise their stake by 50 UCT each. A second outage lasts through removal, then a retirement takes two elections. The test checks the reason and queue at each election, the marks in both status formats and the weights on the root and shard. Each election requires 150 rounds and 300 UC seconds. The first run allows 60 minutes and records elapsed time for each measurement, handover and service transition. The governance delay alone takes 3,600 UC seconds. The registry tests cover a silent member with a scheduled removal.
+The six voters start with 200, 100, 100, 100, 100 and 100 UCT. One returns after a recorded refusal. Two raise their stake by 50 UCT each. A second outage lasts through removal, then a retirement takes two elections. The test checks the reason and queue at each election, the marks in both status formats and the weights on the root and shard. Each election requires 150 rounds and 300 UC seconds. The job allows 45 minutes and records elapsed time for each measurement, handover and service transition. The governance delay alone takes 3,600 UC seconds. The registry tests cover a silent member with a scheduled removal.
 
 ## Governed penalties
 
