@@ -78,10 +78,14 @@ jobs:
           elif [[ "$EVENT" == pull_request ]]; then
             # Compare the PR merge commit with its base. A trigger-level paths filter
             # would also suppress the labels on unrelated PRs.
-            paths=(core/rootchain/consensus core/handoff core/epoch core/trustbase core/rootrecords
-                   core/network/protocol/abdrc evm/registry/root
+            paths=(core/rootchain core/handoff core/epoch core/trustbase core/rootrecords
+                   core/continuity core/quorumweight core/signingauthority core/network/protocol/abdrc
+                   evm/registry/root evm/registry/pairedadmission
                    ':(glob)**/*recover*.go' ':(glob)**/*handoff*.go'
-                   deploy/testnet/vr_exactk.py deploy/testnet/checkpoint-evidence
+                   ':(glob)**/*checkpoint*.go' ':(glob)**/*abort*.go'
+                   ':(glob)deploy/testnet/*recover*.py' ':(glob)deploy/testnet/*handoff*.py'
+                   ':(glob)deploy/testnet/vr_exactk*.py' deploy/testnet/governed_rehearsal.py
+                   deploy/testnet/checkpoint-evidence
                    .github/workflows/testnet-rehearsal.yml)
             if git diff --quiet HEAD^1 HEAD -- "${paths[@]}"; then
               build=false
