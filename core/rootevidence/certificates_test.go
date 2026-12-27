@@ -5,6 +5,7 @@ import (
 	"crypto"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -62,7 +63,7 @@ func TestReconstructExactCertificateEvidence(t *testing.T) {
 }
 
 func TestCertificateConflictEitherOrderAcrossRestart(t *testing.T) {
-	for _, mode := range []string{"vote first", "certificate first", "two certificates"} {
+	for _, mode := range []string{"vote first", "certificate first", "two certificates", "rolling vote first", "rolling certificate first"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newFixture(t)
 			dir := t.TempDir()
@@ -74,25 +75,34 @@ func TestCertificateConflictEitherOrderAcrossRestart(t *testing.T) {
 			open := func() (storage.BoltDB, *Journal, *Observer, func()) {
 				cuts, err := storage.OpenRootBoltStorageWithDurability(filepath.Join(dir, "root.db"), storage.RootDurability{})
 				require.NoError(t, err)
-				db, err := boltdb.New(filepath.Join(dir, "evidence.db"))
-				require.NoError(t, err)
-				j, err := NewJournal(db, 0)
-				require.NoError(t, err)
-				o := NewObserver(j, f.Store, nil, 0).WithCertificates(cuts)
+				var j *Journal
+				var closeJournal func() error
+				if strings.HasPrefix(mode, "rolling") {
+					j, err = OpenRollingJournal(filepath.Join(dir, "evidence.db"), 0, nil)
+					require.NoError(t, err)
+					closeJournal = j.Close
+				} else {
+					db, err := boltdb.New(filepath.Join(dir, "evidence.db"))
+					require.NoError(t, err)
+					j, err = NewJournal(db, 0)
+					require.NoError(t, err)
+					closeJournal = db.Close
+				}
+				o := NewObserver(j, f.Store, nil, 0).WithCertificates(cuts).WithRound(func() uint64 { return 12 })
 				ctx, cancel := context.WithCancel(t.Context())
 				done := make(chan struct{})
 				go func() { defer close(done); o.Run(ctx) }()
 				return cuts, j, o, func() {
 					cancel()
 					<-done
-					require.NoError(t, db.Close())
+					require.NoError(t, closeJournal())
 					require.NoError(t, cuts.Close())
 				}
 			}
 			cuts, j, o, closeFirst := open()
-			if mode == "vote first" {
+			if strings.HasSuffix(mode, "vote first") {
 				o.Offer(v)
-				require.Eventually(t, func() bool { return o.Stats().Kept == 1 }, time.Second, time.Millisecond)
+				require.Eventually(t, func() bool { return o.Stats().Kept == 1 }, 3*time.Second, time.Millisecond)
 			} else {
 				require.NoError(t, cuts.PutCut(cut))
 				require.Eventually(t, func() bool {
@@ -107,9 +117,9 @@ func TestCertificateConflictEitherOrderAcrossRestart(t *testing.T) {
 			cuts, j, o, closeSecond := open()
 			defer closeSecond()
 			switch mode {
-			case "vote first":
+			case "vote first", "rolling vote first":
 				require.NoError(t, cuts.PutCut(cut))
-			case "certificate first":
+			case "certificate first", "rolling certificate first":
 				o.Offer(v)
 			case "two certificates":
 				require.NoError(t, cuts.PutCut(evidenceCut(t, 12, certificateFor(v))))

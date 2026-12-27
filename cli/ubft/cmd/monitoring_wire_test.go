@@ -101,7 +101,7 @@ func TestRootEvidenceJournalMonitoring(t *testing.T) {
 	require.ErrorIs(t, err, rootevidence.ErrBudget)
 
 	registry := prometheus.NewRegistry()
-	registerRootEvidenceMonitoring(monitoring.New(registry), journal)
+	registerRootEvidenceMonitoring(monitoring.New(registry), rootevidence.NewObserver(journal, fixture.Store, nil, 0))
 	families, err := registry.Gather()
 	require.NoError(t, err)
 	values := make(map[string]float64, len(families))
@@ -110,6 +110,10 @@ func TestRootEvidenceJournalMonitoring(t *testing.T) {
 		values[family.GetName()] = sample.GetGauge().GetValue() + sample.GetCounter().GetValue()
 	}
 	require.Equal(t, map[string]float64{
+		"unicity_root_evidence_dropped_rounds_total":          0,
+		"unicity_root_evidence_pair_bytes":                    0,
+		"unicity_root_evidence_oldest_round":                  0,
+		"unicity_root_evidence_span_rounds":                   0,
 		"unicity_root_evidence_conflicts_total":               1,
 		"unicity_root_evidence_journal_bytes":                 float64(cap),
 		"unicity_root_evidence_journal_budget_bytes":          float64(cap),

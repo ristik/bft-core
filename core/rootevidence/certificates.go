@@ -58,6 +58,7 @@ type certificateScan struct {
 	cursorKey     []byte
 	pendingPrefix []byte
 	after         uint64
+	dirty bool
 	retryAfter    uint64
 	backfill      bool
 }
@@ -105,6 +106,10 @@ func (o *Observer) scanCertificates(ctx context.Context, scan *certificateScan) 
 		case err != nil:
 			return fmt.Errorf("checking certificates at cut sequence %d: %w", event.Seq, err)
 		default:
+			if o.journal.rolling != nil {
+				scan.dirty = true
+				break
+			}
 			if err := o.journal.db.Write(scan.cursorKey, event.Seq); err != nil {
 				return err
 			}
@@ -197,7 +202,10 @@ func (o *Observer) checkCertificate(ctx context.Context, qc *types.QuorumCert) e
 		if err != nil {
 			return err
 		}
-		held, err := o.journal.Get(v.Slot())
+		if !o.inRange(v.Round) {
+			continue
+		}
+		held, err := o.held(v.Slot())
 		if err != nil {
 			return err
 		}
@@ -223,6 +231,7 @@ func (o *Observer) checkCertificate(ctx context.Context, qc *types.QuorumCert) e
 				return err
 			}
 			if res == Paired {
+				delete(o.pending, v.Slot())
 				o.log.WarnContext(ctx, "two different signed statements of one slot", "author", author, "epoch", v.Epoch, "round", v.Round)
 			}
 		}

@@ -15,6 +15,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-core/core/rootevidence"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3process"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -40,7 +41,7 @@ func TestTheRootStatusReportsTheChainAndTheStagedCandidate(t *testing.T) {
 	digest[0], body[0] = 1, 2
 	genesis := [32]byte{9}
 	staged := &consensus.Q3Staged{CandidateDigest: digest, BodyID: body, Attempt: 3}
-	a := rootQ3API{VoteConflicts: func() uint64 { return 1 }, Status: func() (consensus.Q3Status, error) {
+	a := rootQ3API{VoteCoverage: func() rootevidence.Coverage { return rootevidence.Coverage{OldestRound: 12, DroppedRounds: 3} }, VoteConflicts: func() uint64 { return 1 }, Status: func() (consensus.Q3Status, error) {
 		return consensus.Q3Status{Network: 5, Genesis: genesis, Staged: staged, ActiveEpoch: 2}, nil
 	}}
 	rec := callQ3(t, a, "/api/v1/q3/status", "127.0.0.1:1", struct{}{})
@@ -50,6 +51,9 @@ func TestTheRootStatusReportsTheChainAndTheStagedCandidate(t *testing.T) {
 	require.EqualValues(t, 5, got.Network)
 	require.NotNil(t, got.VoteConflicts)
 	require.EqualValues(t, 1, *got.VoteConflicts)
+	require.NotNil(t, got.VoteCoverage)
+	require.EqualValues(t, 12, got.VoteCoverage.OldestRound)
+	require.EqualValues(t, 3, got.VoteCoverage.DroppedRounds)
 	require.Equal(t, hex.EncodeToString(genesis[:]), got.Genesis)
 	require.Equal(t, hex.EncodeToString(digest[:]), got.Staged.CandidateDigest)
 	require.NotNil(t, got.Staged.Attempt)

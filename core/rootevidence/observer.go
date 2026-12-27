@@ -1,9 +1,11 @@
 package rootevidence
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -24,6 +26,9 @@ type Observer struct {
 	queue           chan *abdrc.VoteMsg
 	initialRefusals uint64
 	cuts            CertificateSource
+	round           func() uint64
+	pending         map[Slot]*Observation
+	cursor          *certificateScan
 
 	dropped  atomic.Uint64 // votes lost because the queue was full
 	failed   atomic.Uint64 // failed writes without a durably recorded refusal
@@ -39,7 +44,54 @@ func NewObserver(j *Journal, tbs *trustbase.TrustBaseStore, log *slog.Logger, qu
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Observer{journal: j, tbs: tbs, log: log, queue: make(chan *abdrc.VoteMsg, queue), initialRefusals: j.BudgetRefusals()}
+	return &Observer{pending: make(map[Slot]*Observation), journal: j, tbs: tbs, log: log, queue: make(chan *abdrc.VoteMsg, queue), initialRefusals: j.BudgetRefusals()}
+}
+
+// Journal is the observer's local store, used for monitoring.
+func (o *Observer) Journal() *Journal { return o.journal }
+
+// WithRound supplies the local pacemaker's atomic round before the worker starts.
+func (o *Observer) WithRound(current func() uint64) *Observer {
+	o.round = current
+	return o
+}
+
+const (
+	maxFutureRounds = 2
+	// Both genesis policy windows are 1,000 ordinary progress rounds.
+	genesisWindow = 1000
+	minimumSpan   = genesisWindow * 3 / 2
+)
+
+func (o *Observer) inRange(round uint64) bool {
+	if o.round == nil {
+		return true
+	}
+	current := o.round()
+	return round >= o.journal.OldestRound() && (round <= current || round-current <= maxFutureRounds)
+}
+
+// Coverage describes the retained single-vote span, independent of historical
+// export gaps. The genesis window is an operational target, never a deletion rule.
+type Coverage struct {
+	OldestRound   uint64 `json:"oldestRound"`
+	SpanRounds    uint64 `json:"spanRounds"`
+	DroppedRounds uint64 `json:"droppedRounds"`
+	Incomplete    bool   `json:"incomplete"`
+	Short         bool   `json:"short"`
+}
+
+func (o *Observer) Coverage() Coverage {
+	if o.round == nil || o.journal.rolling == nil {
+		return Coverage{}
+	}
+	state := o.journal.rolling.state.Load()
+	var span uint64
+	if current := o.round(); state.Oldest != 0 && current >= state.Oldest {
+		span = current - state.Oldest + 1
+	}
+	return Coverage{OldestRound: state.Oldest, SpanRounds: span, DroppedRounds: state.Dropped,
+		Incomplete: span < genesisWindow, Short: span < minimumSpan}
 }
 
 // Offer queues a vote for observation. A nil observer ignores it, so the tap can stay in the consensus path unconditionally.
@@ -56,13 +108,19 @@ func (o *Observer) Offer(v *abdrc.VoteMsg) {
 
 // Run processes the queue until the context ends.
 func (o *Observer) Run(ctx context.Context) {
-	var scan *certificateScan
 	var tick <-chan time.Time
-	if o.cuts != nil {
-		timer := time.NewTicker(250 * time.Millisecond)
+	if o.cuts != nil || o.journal.rolling != nil {
+		interval := 250 * time.Millisecond
+		if o.journal.rolling != nil {
+			interval = time.Second
+			defer o.flush(context.WithoutCancel(ctx))
+		}
+		timer := time.NewTicker(interval)
 		defer timer.Stop()
 		tick = timer.C
-		scan = &certificateScan{backfill: true}
+	}
+	if o.cuts != nil {
+		o.cursor = &certificateScan{backfill: true}
 	}
 	for {
 		select {
@@ -71,14 +129,47 @@ func (o *Observer) Run(ctx context.Context) {
 		case v := <-o.queue:
 			o.process(ctx, v)
 		case <-tick:
-			if err := o.scanCertificates(ctx, scan); err != nil && ctx.Err() == nil {
-				o.log.ErrorContext(ctx, "evidence certificate scan will retry", "error", err)
+			if o.cursor != nil {
+				if err := o.scanCertificates(ctx, o.cursor); err != nil && ctx.Err() == nil {
+					o.log.ErrorContext(ctx, "evidence certificate scan will retry", "error", err)
+				}
+			}
+			if o.journal.rolling != nil {
+				o.flush(ctx)
 			}
 		}
 	}
 }
 
+func (o *Observer) flush(ctx context.Context) {
+	batch := make([]*Observation, 0, len(o.pending))
+	for _, obs := range o.pending {
+		batch = append(batch, obs)
+	}
+	slices.SortFunc(batch, func(a, b *Observation) int { return cmp.Compare(a.Round, b.Round) })
+	kept, err := o.journal.writeBatch(batch, o.cursor)
+	o.kept.Add(kept)
+	if err != nil {
+		if err != ErrBudget {
+			o.failed.Add(1)
+		}
+		o.log.ErrorContext(ctx, "evidence journal batch incomplete", "error", err)
+	}
+	clear(o.pending)
+}
+
+func (o *Observer) held(slot Slot) (*SlotRecord, error) {
+	if obs := o.pending[slot]; obs != nil {
+		return &SlotRecord{Author: obs.Author, Key: obs.Key, Epoch: obs.Epoch, Round: obs.Round, First: obs.S}, nil
+	}
+	return o.journal.Get(slot)
+}
+
 func (o *Observer) process(ctx context.Context, v *abdrc.VoteMsg) {
+	if v.VoteInfo != nil && !o.inRange(v.VoteInfo.RoundNumber) {
+		o.rejected.Add(1)
+		return
+	}
 	obs, err := Observe(v, o.tbs)
 	if err != nil {
 		o.rejected.Add(1)
@@ -93,6 +184,26 @@ func (o *Observer) process(ctx context.Context, v *abdrc.VoteMsg) {
 			o.log.ErrorContext(ctx, "checking indexed evidence: coverage is incomplete", "error", err)
 		}
 	}
+	if o.journal.rolling != nil && other == nil {
+		held, err := o.held(obs.Slot())
+		if err != nil {
+			o.failed.Add(1)
+			o.log.ErrorContext(ctx, "reading evidence slot", "error", err)
+			return
+		}
+		if held == nil {
+			if len(o.pending) >= DefaultQueue {
+				o.dropped.Add(1)
+				return
+			}
+			o.pending[obs.Slot()] = obs
+			return
+		}
+		if held.Paired() || held.First.Digest() == obs.S.Digest() {
+			return
+		}
+		other = &Observation{Author: held.Author, Key: held.Key, Epoch: held.Epoch, Round: held.Round, S: held.First}
+	}
 	switch res, err := o.journal.recordWithCertificate(obs, other, true); {
 	case err != nil:
 		if err != ErrBudget { // the bare sentinel means the journal committed the refusal mark
@@ -100,6 +211,7 @@ func (o *Observer) process(ctx context.Context, v *abdrc.VoteMsg) {
 		}
 		o.log.ErrorContext(ctx, "evidence journal write failed: coverage is incomplete", "error", err, "budget", errors.Is(err, ErrBudget))
 	case res == Paired:
+		delete(o.pending, obs.Slot())
 		o.kept.Add(1)
 		o.log.WarnContext(ctx, "two different signed statements of one slot", "author", obs.Author, "epoch", obs.Epoch, "round", obs.Round)
 	case res == Stored:
@@ -135,16 +247,30 @@ func (o *Observer) LogStats(ctx context.Context, interval time.Duration) {
 		return
 	}
 	var previous budgetSample
-	if used, err := o.journal.Used(); err == nil {
-		previous = budgetSample{used: used, at: time.Now()}
+	if o.journal.rolling == nil {
+		if used, err := o.journal.Used(); err == nil {
+			previous = budgetSample{used: used, at: time.Now()}
+		}
 	}
-	var warnedAt time.Time
+	var warnedAt, shortAt time.Time
 	emit := func() {
 		logCtx := context.WithoutCancel(ctx)
 		s := o.Stats()
-		used, err := o.journal.Used()
+		coverage := o.Coverage()
 		o.log.InfoContext(logCtx, "evidence observer stats", "kept", s.Kept, "rejected", s.Rejected, "dropped", s.Dropped, "failed", s.Failed,
-			"budgetRefusals", s.BudgetRefusals, "voteConflicts", s.Conflicts, "healthy", o.Healthy())
+			"budgetRefusals", s.BudgetRefusals, "voteConflicts", s.Conflicts, "healthy", o.Healthy(),
+			"oldestRound", coverage.OldestRound, "spanRounds", coverage.SpanRounds, "droppedRounds", coverage.DroppedRounds, "incomplete", coverage.Incomplete)
+		if !coverage.Short {
+			shortAt = time.Time{}
+		} else if time.Since(shortAt) >= time.Minute {
+			o.log.WarnContext(logCtx, "short vote evidence span", "oldestRound", coverage.OldestRound,
+				"spanRounds", coverage.SpanRounds, "targetRounds", minimumSpan)
+			shortAt = time.Now()
+		}
+		if o.journal.rolling != nil {
+			return // the rolling journal is expected to fill its single-vote budget
+		}
+		used, err := o.journal.Used()
 		if err != nil {
 			o.log.WarnContext(logCtx, "evidence journal usage unavailable", "err", err)
 			return

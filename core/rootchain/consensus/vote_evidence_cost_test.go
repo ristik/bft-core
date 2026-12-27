@@ -8,7 +8,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/unicitynetwork/bft-core/core/keyvaluedb/boltdb"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootevidence"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
@@ -31,13 +30,11 @@ func TestVoteEvidenceRoundCost(t *testing.T) {
 			if mode == "on" {
 				for _, r := range c.replicas {
 					path := filepath.Join(t.TempDir(), "evidence.db")
-					db, err := boltdb.New(path)
+					j, err := rootevidence.OpenRollingJournal(path, 1<<30, nil)
 					require.NoError(t, err)
-					t.Cleanup(func() { require.NoError(t, db.Close()) })
-					j, err := rootevidence.NewJournal(db, 1<<30)
-					require.NoError(t, err)
+					t.Cleanup(func() { require.NoError(t, j.Close()) })
 					cm := r.manager
-					cm.evidence = rootevidence.NewObserver(j, cm.trustBaseStore, nil, 0).WithCertificates(*r.db)
+					cm.evidence = rootevidence.NewObserver(j, cm.trustBaseStore, nil, 0).WithCertificates(*r.db).WithRound(cm.CurrentRound)
 					done := make(chan struct{})
 					go func() {
 						defer close(done)
