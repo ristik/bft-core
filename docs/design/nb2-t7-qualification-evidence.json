@@ -336,8 +336,8 @@
         "reserveWei": "7107708232000000000",
         "actualFeeWei": "310857897857587",
         "paid": "0x1218fd950f7ff51394a0e113edba4f014b9d620c94d706583a9e073b7c733c65",
-        "driverResult": "The test driver stopped at its 38 minute relay limit as the payment was mined. The smoke checks that follow payment did not run.",
-        "source": "Totals read from the chain for the relay payer. The Paid event, the token transfer and the vault balance against outstanding liability were checked at the payment block.",
+        "driverResult": "The test driver stopped at its 38 minute relay limit before the post-payment checks.",
+        "source": "The operator reported the relay totals, transaction hash and elapsed time. The count of matching Paid events was not retained.",
         "firstToPaymentSeconds": 2260
       },
       "twenty-splits-uct": {
@@ -663,7 +663,7 @@
       "blocksPerCall": 5.2,
       "blocksPerSeal": 11.9,
       "factor": 5.7,
-      "note": "34 gaps settled while 6 segments sealed, from the first to the last gap call. The load sealed one segment per 11 to 13 blocks."
+      "note": "In one series with blocks about 2.3 s apart, 34 gaps settled while 6 segments sealed after the first gap call through the last (blocks 1655 to 1716 inclusive). Backlog was sampled at proof confirmation. The load sealed one segment per 11 to 13 blocks."
     },
     "uctCatchUp": "All 32 gaps fitted the released batch of 64 and were settled in the payment call. No repeated Advance was exercised."
   },
