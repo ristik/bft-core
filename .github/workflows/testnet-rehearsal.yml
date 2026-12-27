@@ -481,7 +481,7 @@ jobs:
       - name: Stop the EVM shard, restart all roots, then restart a validator and its execution client
         if: matrix.profile == 'outages'
         run: |
-          sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py /srv/tn-rehearsal-pos --evidence "$RUNNER_TEMP/evidence-pos" \
+          sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-rehearsal-pos --evidence "$RUNNER_TEMP/evidence-pos" \
             --ubft pinned-bft/build/ubft --stages up,governed-outages
       - name: Preserve governed root and shard logs across the outage
         if: always()
