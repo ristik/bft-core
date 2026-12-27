@@ -1,10 +1,12 @@
 """Governed validator-registry genesis planning and verification for generate.py."""
+import datetime
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import subprocess
 import sys
 
@@ -222,6 +224,21 @@ def git_commit(path):
         return 'unknown: no git metadata at ' + str(Path(path).resolve())
     dirty = subprocess.run(['git', '-C', str(path), 'status', '--porcelain'], text=True, capture_output=True).stdout.strip()
     return done.stdout.strip() + (' (modified)' if dirty else '')
+
+
+def fresh_measurement(a, out):
+    """Stage the independent hook measurement for the governed verifier."""
+    fresh = Path(a.fresh_measurement).resolve()
+    if fresh == Path(a.measurement).resolve():
+        raise VRGenesisError('--fresh-measurement is the recorded measurement: a fresh measurement must be taken anew')
+    target = out / 'vr-hook-measurement-fresh.json'
+    shutil.copy2(fresh, target)
+    return target, {
+        'mode': "external (operator-supplied; its provenance is the operator's)",
+        'path': str(fresh),
+        'host': socket.gethostname(),
+        'receivedUtc': datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds'),
+    }
 
 
 def pos_sample_deployment(contracts, work):
