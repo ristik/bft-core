@@ -271,6 +271,7 @@ class Rehearsal:
         evidence = {'activation': activation, 'qc': qc, 'shard': conf, 'ack': ack, 'certifiedState': uc,
                     'primaryAck': primary_ack, 'result': primary_ack['data'][0], 'assignment': assignment, 'members': members, 'rootTrust': trust}
         (self.ev / f'{label}.json').write_text(json.dumps(evidence, indent=2) + '\n')
+        return evidence
 
     def seat(self, n, bond, votes, leaver=None, departure=None):
         """Validator n joins and is elected with `votes` votes, in the place of `leaver` if given. Returns the root epoch."""
