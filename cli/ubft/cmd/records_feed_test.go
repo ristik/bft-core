@@ -8,10 +8,12 @@ import (
 	libp2ppeer "github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
 	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
+	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/core/rootrecords/feed"
 	"github.com/unicitynetwork/bft-core/evm/registry/pairedadmission"
+	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 )
 
 type noHost struct{}
@@ -89,4 +91,41 @@ func TestRecordsFeedSpreadsFirstRequestsByIdentity(t *testing.T) {
 		first[d.dialled[0]] = true
 	}
 	require.Greater(t, len(first), 1)
+}
+
+func TestPairedRootIsOnlyAPreference(t *testing.T) {
+	f := q3fixture.New(t, q3fixture.Options{Assignment: true})
+	candidate, err := assignment.DecodeCommittedCandidate(f.Candidate)
+	require.NoError(t, err)
+	member := candidate.Identities[0]
+	self, err := libp2ppeer.Decode(member.EVMNodeID)
+	require.NoError(t, err)
+	paired, err := libp2ppeer.Decode(member.RootNodeID)
+	require.NoError(t, err)
+	other := randPeer(t)
+	genesis := []assignment.Identity{{EVMNodeID: randPeer(t).String(), RootNodeID: other.String()}}
+	require.Empty(t, pairedRootFor(self, genesis, nil))
+	require.Equal(t, paired, pairedRootFor(self, genesis, f.Candidate))
+	// Model the next verified assignment's changed binding at the routing boundary.
+	candidate.Identities[0].RootNodeID = other.String()
+	next, err := candidate.Encode()
+	require.NoError(t, err)
+	require.Equal(t, other, pairedRootFor(self, genesis, next))
+	require.Empty(t, pairedRootFor(self, genesis, []byte("unavailable")))
+	host := &dialRecorder{}
+	cfg := &b1paired.Config{}
+	active := true
+	role := newRootFreeRole(true, nil)
+	role.setRole(func() bool { return active })
+	role.setMirrors(func() []libp2ppeer.ID { return []libp2ppeer.ID{"mirror"} })
+	require.NoError(t, attachRecordsFeed(cfg, host, []libp2ppeer.AddrInfo{{ID: other}, {ID: paired}}, role, nil, nil))
+	current := f.Candidate
+	cfg.Records.(*recordsfeed.Source).PreferRoot(func() libp2ppeer.ID { return pairedRootFor(self, genesis, current) })
+	_, err = cfg.Records.Cursor(t.Context(), observation.RootOriginV2{RootRound: 3, UnicityTreeRoot: make([]byte, 32)})
+	require.Error(t, err)
+	require.Equal(t, []libp2ppeer.ID{paired, other, "mirror"}, host.dialled)
+	active, host.dialled = false, nil
+	_, err = cfg.Records.Cursor(t.Context(), observation.RootOriginV2{RootRound: 3, UnicityTreeRoot: make([]byte, 32)})
+	require.Error(t, err)
+	require.Equal(t, []libp2ppeer.ID{"mirror"}, host.dialled)
 }

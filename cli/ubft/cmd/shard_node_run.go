@@ -1321,6 +1321,11 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		qualityVerifier = qualityHistory.verify
 		journalCtx.Observation.QualityVerifier = qualityVerifier
 		verifierContext.QualityVerifier = qualityVerifier
+		if verifierContext.B1 != nil {
+			if records, ok := verifierContext.B1.Records.(*recordsfeed.Source); ok {
+				records.PreferRoot(qualityHistory.pairedRoot(peer.ID()))
+			}
+		}
 	}
 	node, err := shardnode.New(
 		peer,

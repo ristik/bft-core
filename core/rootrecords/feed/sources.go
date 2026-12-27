@@ -2,6 +2,7 @@ package recordsfeed
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -16,6 +17,15 @@ const (
 type candidate struct {
 	id     string
 	remote Remote
+}
+
+// PreferRoot lets a shard try its paired root first for live cuts and records.
+// The role still decides which peers are eligible, and history still demotes
+// failed sources. This hint never changes authentication or retry budgets.
+func (s *Source) PreferRoot(root func() peer.ID) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.preferred = root
 }
 
 // Resolve the current role on every lookup. Keep each peer separate so a
@@ -39,6 +49,17 @@ func (s *Source) candidates() []candidate {
 			continue
 		}
 		sources = append(sources, candidate{fmt.Sprintf("remote:%d", i), remote})
+	}
+	s.mu.Lock()
+	preferred := s.preferred
+	s.mu.Unlock()
+	if preferred != nil {
+		key := "peer:" + preferred().String()
+		if i := slices.IndexFunc(sources, func(src candidate) bool { return src.id == key }); i > 0 {
+			first := sources[i]
+			copy(sources[1:i+1], sources[:i])
+			sources[0] = first
+		}
 	}
 	return sourcebudget.Order(&s.history, sources, func(src candidate) string { return src.id })
 }
