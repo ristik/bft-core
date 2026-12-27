@@ -4,7 +4,7 @@ Six genesis validators with 200, 100, 100, 200, 200 and 100 UCT. Every quorum ho
 release both, one per election.
 
 1. validator2 requests its exit, then signs two statements for one round its root was down for. Each statement reaches another root, so only both journals together
-   show the conflict. A reporter submits them. Its process is killed after the admission and a new one continues.
+   show the conflict. A reporter submits them. Its process is killed once the transaction is out and a new one continues.
 2. The next election releases validator2. Its exit waits for the open case, then the case is settled and the reporter is paid.
 3. In epoch 2 the handover of the next result is held (the vrdev marker of the root build) while validator3 signs two statements. The result
    names validator3, so the admission makes it lost. The roots close it and a new election releases validator3.
@@ -154,6 +154,16 @@ class Penalties:
         data = self.r.cast_run('calldata', signature, *map(str, args))
         return words(self.r.ureth(1, 'eth_call', [{'to': address, 'data': data}, at]))
 
+    def read_all(self, calls, at):
+        """Many views at one block in one request: a separate container exec for each takes a second."""
+        batch = [{'jsonrpc': '2.0', 'id': n, 'method': 'eth_call', 'params': [
+            {'to': address, 'data': self.r.cast_run('calldata', signature, *map(str, args))}, at]}
+            for n, (address, signature, *args) in enumerate(calls)]
+        code = ('import sys,urllib.request as u;print(u.urlopen(u.Request("http://ureth1:8545",sys.argv[1].encode(),'
+                '{"Content-Type":"application/json"}),timeout=20).read().decode())')
+        replies = json.loads(self.r.compose('exec', '-T', 'rpc', 'python3', '-c', code, json.dumps(batch)))
+        return [words(reply['result']) for reply in sorted(replies, key=lambda x: x['id'])]
+
     def word(self, address, signature, *args):
         return word_hex(self.read(address, signature, *args)[0])
 
@@ -165,15 +175,15 @@ class Penalties:
         custody, evidence = self.custody, self.evidence
         block = self.r.ureth(1, 'eth_getBlockByNumber', ['latest', False])
         at = {'blockHash': block['hash'], 'requireCanonical': True}
-        lots = {}
-        for n in range(1, self.read(custody, 'nextLotID()', at=at)[0]):
-            lots[n] = dict(zip(LOT, self.read(custody, 'lots(uint256)', n, at=at)))
-            lots[n]['holds'] = self.read(evidence, 'pendingHolds(uint256)', n, at=at)[0]
-        got = dict(block=int(block['number'], 16), lots=lots, credits=self.read(custody, 'totalCredits()', at=at)[0],
-                   reporter=self.read(custody, 'credit(address)', self.reporter, at=at)[0],
-                   treasury=self.read(custody, 'credit(address)', self.address(custody, 'treasury()'), at=at)[0],
-                   categories=[self.read(custody, getter, at=at)[0] for getter in ('totalFree()', 'totalEncumbered()', 'totalDraining()')],
-                   balance=int(self.r.ureth(1, 'eth_getBalance', [custody, at]), 16),
+        last, treasury = self.read(custody, 'nextLotID()', at=at)[0], self.address(custody, 'treasury()')   # the last allocated lot
+        calls = [(custody, 'totalCredits()'), (custody, 'credit(address)', self.reporter), (custody, 'credit(address)', treasury),
+                 (custody, 'totalFree()'), (custody, 'totalEncumbered()'), (custody, 'totalDraining()')]
+        for n in range(1, last + 1):
+            calls += [(custody, 'lots(uint256)', n), (evidence, 'pendingHolds(uint256)', n)]
+        credits, reporter, treasury, free, encumbered, draining, *rows = self.read_all(calls, at)
+        lots = {n: dict(zip(LOT, rows[2 * n - 2]), holds=rows[2 * n - 1][0]) for n in range(1, last + 1)}
+        got = dict(block=int(block['number'], 16), lots=lots, credits=credits[0], reporter=reporter[0], treasury=treasury[0],
+                   categories=[free[0], encumbered[0], draining[0]], balance=int(self.r.ureth(1, 'eth_getBalance', [custody, at]), 16),
                    case=self.read(evidence, 'caseInfo(bytes32)', case, at=at) if case else None)
         held = sum(lot['remaining'] for lot in lots.values())
         self.r.expect(sum(got['categories']) == held and got['balance'] == held + got['credits'],
@@ -319,7 +329,8 @@ class Penalties:
         first = subprocess.Popen(self.command(1, 'ubft', *self.submit_args(off), name=container), stdin=subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         try:
-            log = r.wait('the evidence is admitted', accepted, 240, every=0.2)
+            r.wait('the submission is on its way', lambda: first.poll() is not None or int(
+                r.ureth(1, 'eth_getTransactionCount', [self.reporter, 'pending']), 16) > self.sent, 240, every=0.2)
         finally:
             try:
                 docker_guard.kill(container, owner=r.gen.name)
@@ -327,7 +338,8 @@ class Penalties:
             except (docker_guard.Refused, docker_guard.DockerError):   # it ended by itself
                 killed = False
             r.keep_redacted(self.ev / f'{off.name}-submit.log', first.communicate(timeout=60)[0])
-        r.say(f"  the first submitter was {'killed' if killed else 'already done'} after its transaction was mined")
+        log = r.wait('the evidence is admitted', accepted, 120, every=1)
+        r.say(f"  the first submitter was {'killed' if killed else 'already done'} after it sent its transaction")
         off.case = log['topics'][1]
         tx = r.ureth(1, 'eth_getTransactionByHash', [log['transactionHash']])
         receipt = r.ureth(1, 'eth_getTransactionReceipt', [log['transactionHash']])
@@ -446,7 +458,8 @@ class Penalties:
                      'the held result names every present member and is not lost')
             off = self.offence(member, before['rootEpoch'])
             early = self.make(member, off.epoch, off.first - 1, 'early')
-            self.reverts('RoundBeforeEpoch()', self.evidence, *self.seat_call(off, *early['statements'], number=off.first - 1))
+            self.reverts('RoundBeforeEpoch()', self.evidence, *self.seat_call(off, *sorted(early['statements'], key=lambda s: s['digest']),
+                                                                              number=off.first - 1))
             self.admit(off)
             r.expect(self.word(self.custody, 'lastAckedAssignment()') == off.assignment and self.read(election, 'publication(bytes32)', result)[13] == 1,
                      'the admission made the held result lost, the committee is unchanged', result)
