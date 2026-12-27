@@ -1,0 +1,54 @@
+"""Regression cases for the governed outage evidence."""
+import unittest
+from unittest.mock import Mock, patch
+
+import governed_outages as stage
+from vr_exactk import word_hex
+
+
+def record(index, ident, previous):
+    return '0x' + ''.join(f'{word:064x}' for word in (32, index, ident, previous, 1, index, index, 224, 32, 7))
+
+
+class OutageEvidence(unittest.TestCase):
+    def setUp(self):
+        self.records = [record(0, 5, 0), record(1, 9, 5)]
+        self.state = dict(count=2, target=2, registry=2, custody=2, pool=2, custodyTip=9, poolTip=9,
+                          balance=100, free=10, encumbered=70, draining=15, credits=5,
+                          funding=80, available=60, rewards=20, accounted=80)
+
+    def test_records_are_linked_and_the_old_prefix_survives(self):
+        self.assertEqual(stage.replay(self.records, self.records[:1]), word_hex(9))
+        for bad in ([self.records[1], self.records[0]], [self.records[0], record(1, 9, 0)],
+                    [self.records[0], record(1, 5, 5)], self.records[:1], [record(0, 6, 0), record(1, 9, 6)]):
+            with self.assertRaises(ValueError):
+                stage.replay(bad, self.records)
+
+    def test_each_cursor_and_both_books_must_agree(self):
+        stage.check_books(self.state, 9)
+        for key in self.state:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                stage.check_books({**self.state, key: self.state[key] + 1}, 9)
+
+    def test_rejects_rewritten_bytes_and_a_lagging_peer(self):
+        before = ['a', 'b']
+        stage.check_blocks([before + ['c']] * 5, before, 3)
+        for blocks in ([['a', 'x', 'c']] * 5, [before + ['c']] * 4 + [before],
+                       [before + ['c']] * 4 + [before + ['d']]):
+            with self.assertRaises(ValueError):
+                stage.check_blocks(blocks, before, 3)
+
+    def test_outage_keeps_roots_live_for_full_window_and_restarts_on_error(self):
+        r = Mock(n=5)
+        roots = Mock(side_effect=[[(10, 4)] * 5, [(19, 5)] * 5, [(20, 6)] * 5, [(21, 8)] * 5])
+        services = [f'shard{i}' for i in range(1, 6)]
+        with patch.object(stage.time, 'sleep') as sleep:
+            stage.restart(r, services, roots)
+            sleep.assert_called_once_with(300)
+            self.assertEqual(r.compose.call_args_list[0].args, ('stop', *services))
+            self.assertEqual(r.compose.call_args_list[-1].args, ('start', *services))
+            with self.assertRaises(ValueError):
+                stage.restart(r, services, roots)
+            self.assertEqual(r.compose.call_args_list[-1].args, ('start', *services))
+        with self.assertRaises(ValueError):
+            stage.restart(r, [], None)
