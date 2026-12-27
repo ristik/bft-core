@@ -238,12 +238,20 @@ docker exec unicity-node ubft-validator status
 
 Use the saved `ID` and `PAYEE` in the handbook checks. The follower's status can omit the identity. The downloaded `validator.json` describes the image. Keep the saved values when the handbook reads them from a local validator file.
 
-Wait for zero live exposures and the holder retirement record. The preview can show just the number of lots. After the handbook reads `GENERATION_WORD`, look up the lot IDs on your node.
+Wait for zero live exposures and the holder retirement record, then preview the claim.
+
+```bash
+docker exec unicity-node ubft validator claim --dry-run
+```
+
+If the preview lists a term anchor, run `docker exec unicity-node ubft-validator exit --claim --yes` to submit it. Check the receipt. An anchor starts a new hold. The command can then stop at the maturity check. Read the floors again after the anchor lands.
+
+The preview can show just the number of lots. After the handbook reads `GENERATION_WORD`, look up the lot IDs on your node.
 
 ```bash
 docker exec unicity-node cast call "$CUSTODY" 'generationLots(uint64,uint64)(uint256[])' \
   "$ID" "$((0x$GENERATION_WORD))" --block finalized --rpc-url http://127.0.0.1:18552
-docker exec unicity-node ubft-validator status | jq '{progress,ucTime}'
+docker exec unicity-node ubft-validator status | jq '.quality.now | {progress,ucTime}'
 ```
 
 Check the floors for each lot. Progress must exceed its floor. Certified time must reach or exceed its floor. Check the preview and the receipts.
