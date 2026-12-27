@@ -420,7 +420,7 @@ def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, root
             '--out-identities', home / 'genesis-identities.json', '--utb-genesis', home / 'vr-utb.cbor',
             '--utb-genesis-id', home / 'vr-utb.id', '--pos', '--pos-bond-unit', QUALITY_VOTE_UNIT if quality_args else POS_BOND_UNIT,
             '--pos-treasury', POS_TREASURY, '--pos-root-genesis', root_genesis, '--pos-assignment-id', assignment,
-            '--pos-reward-funding', POS_REWARD_FUNDING, '--pos-reward-rate', POS_REWARD_RATE,
+            '--pos-reward-funding', 0 if a.empty_reward_rehearsal else POS_REWARD_FUNDING, '--pos-reward-rate', POS_REWARD_RATE,
             '--pos-cadence-rounds', a.pos_cadence_rounds, '--pos-cadence-seconds', a.pos_cadence_seconds,
             *quality_args, *(['--out-quality-shard-conf', quality_conf] if author_quality else []))
         if author_quality:

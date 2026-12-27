@@ -967,12 +967,16 @@ No pins are committed. The image job reports the mode and the full revision
 from the built ubft binary, including on package cache hits.
 
 Both PR labels also run **governed PoS** in parallel. The profile uses
-`vr-contracts`, UTB and five equal voters on a dedicated runner. After verifying
+`vr-contracts`, UTB and five equal voters on a dedicated runner. Before the
+outage it checks gateway and faucet refusals, sends 20 transfers per second for
+20 seconds and verifies mining and nonce agreement. After verifying
 a signed certificate, `governed-removal` stops validator 5's participant, root,
 shard and execution client while keeping its signing authority alive. The test
 waits for 600 progress rounds and 1,200 certified seconds. It checks the silent
 member's poor-service departure, the acknowledged four-seat repair and continued
-root and EVM certification. With a build supporting `--activation-rpc`, it then
+certification. The independent quality model replays the certified service rows
+and checks the classifications, departure and successor weights. With a build
+supporting `--activation-rpc`, it then
 publishes an execution checkpoint in epoch 2 using the surviving root's journal.
 See `testnet-rehearsal-governed-evidence` for the assessment, service lifetimes,
 certificates and checkpoint manifest.
@@ -986,7 +990,9 @@ frozen result, the trust base, the shard configuration and `validator status`.
 Five seats are needed: with four, the quarter limit leaves every seat one equal
 share. The job restarts two validators, checks session fencing and requires a
 decisive vote after recreating a root container with its original store. It
-funds and settles the reward pool, checks two claims, retirement and premature
+uses `--empty-reward-rehearsal` to close an empty interval before funding the
+pool. It checks two claims and replays the reward events against the state at
+the second claim, then checks retirement and premature
 maturity. Finally, the disposable run starts the old identity with an empty
 store. It must report a signing conflict while the other roots keep certifying.
 See `testnet-rehearsal-raise-evidence`.
@@ -996,8 +1002,9 @@ The first bidder joins with 100 UCT. With root 2 stopped, a new certified block
 and a committed quorum certificate must show the fifth root signing. Removing
 its weight from that certificate must put the remaining weight below quorum.
 Root 2 must then catch up and sign again. The next election seats a 200 UCT
-bidder with ten votes. The service margin rules out the larger entry awards,
-so the old `WeightChurn` refusal does not apply. Both handoffs must appear in
+bidder with ten votes. At the certified freeze parent the rehearsal checks
+the published award and the refused twenty-vote trial against the same
+assignment. Both handoffs must appear in
 the served history verified from genesis. See `testnet-rehearsal-join-evidence`.
 
 CI runs gateway refusal/topology tests, existing faucet tests, two fresh genesis

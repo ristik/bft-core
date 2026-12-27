@@ -12,7 +12,7 @@ HERE = Path(__file__).resolve().parent
 # VR's fallback goes through governance and VRViews to the quality facets.
 ROLES = {
     SEAL_REGISTRY: ('SealRegistry',),
-    VR_REGISTRY: ('ValidatorRegistryPos', 'VRViews', 'QualityHistoryFacet'),
+    VR_REGISTRY: ('ValidatorRegistryPos', 'VRViews', 'QualityHistoryFacet', 'QualityQueueFacet'),
     'custody': ('StakeCustody',),
     'election': ('ElectionPolicy',),
     'rewardPool': ('RewardPool',),
@@ -85,7 +85,7 @@ def queries(path):
 
 def check(contracts):
     abi = methods(contracts)
-    paths = [HERE / (name + '.py') for name in ('rehearse', 'pos_sample', 'governed_rehearsal',
+    paths = [HERE / (name + '.py') for name in ('rehearse', 'pos_sample', 'governed_join', 'governed_rehearsal',
                                                 'pos_owner', 'recovery_election')]
     paths.extend(sorted(HERE.glob('vr_*.py')))
     count = 0

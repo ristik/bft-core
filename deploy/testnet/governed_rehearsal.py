@@ -8,6 +8,13 @@ import tempfile
 import time
 from pathlib import Path
 import secrets
+import sys
+from fractions import Fraction
+from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from core.continuity.testdata import validator_quality_reference as reference
+from scripts import rewards_check
 
 import checkpoint_live_gate
 import governed_join
@@ -21,10 +28,12 @@ from vr_weighted_roster import DepartureWatch, assert_weights, frozen_members
 
 CADENCE = {'rounds': 600, 'ucSeconds': 1200}
 RAISE_CADENCE = {'rounds': 300, 'ucSeconds': 600}   # the private bridge profile's clocks: one routine election is all the raise needs
-# IQuality.lastAssessment's first two results. Classes and departures are in
+# IQuality.lastAssessment's first three results. Classes and departures are in
 # the predecessor assignment's staking-ID order, never directory order.
 ASSESSMENT = ('lastAssessment()(bool,(uint64,bytes32,bytes32,(uint64,uint64),uint32,bytes32,bytes32,bytes32,'
-              'uint8,uint8,uint8,(uint16,uint16,uint16,uint16,uint16,uint16,uint16),uint8[]))')
+              'uint8,uint8,uint8,(uint16,uint16,uint16,uint16,uint16,uint16,uint16),uint8[]),'
+              '(bytes32,bytes32,bytes32,uint64,uint8,uint64,uint64,uint64,bytes32,uint8,uint16,uint64,uint16,'
+              '(uint16,uint16,uint16,uint16,uint16,uint8,uint8,uint32,uint8,uint8)[]))')
 POOR_SERVICE = 4
 
 
@@ -74,6 +83,31 @@ def quality(r):
     if not report.get('quality'):
         raise ValueError(f"missing governed registry status: {report.get('unknown')}")
     return report['quality']
+
+
+def check_decision(r, before, after, assessment, evidence):
+    """Replay the certified service rows in the predecessor's staking-ID order."""
+    ids = [s['id'] for s in before['seats']]
+    old = tuple(reference.Seat(s['id'], vr_genesis.POS_BOND_UNIT, s['weight']) for s in before['seats'])
+    samples, collectors, counted, rows = evidence[-4:]
+    r.expect(evidence[8] == before['assignmentDigest'] and evidence[9] == len(ids) == len(rows)
+             and samples == after['lastAssessment']['samples'] and not counted,
+             'the certified evidence covers the original roster without a counted override')
+    stats = {i: reference.Row(row[0], Fraction(*row[1:3]), Fraction(*row[3:5]), *row[5:])
+             for i, row in zip(ids, rows, strict=True)}
+    params = reference.Parameters(bond_unit=vr_genesis.QUALITY_VOTE_UNIT, min_bond=vr_genesis.POS_BOND_UNIT,
+                                  max_voting_stake=vr_genesis.QUALITY_MAX_VOTING_STAKE)
+    classes = reference.classify(old, reference.Evidence(samples, collectors, stats), params)
+    masks = assessment[-2]
+    for mask, group in zip(masks, (classes.healthy, classes.poor, classes.unmeasured, classes.silent)):
+        r.expect(mask == sum(1 << j for j, i in enumerate(ids) if i in group), 'independent service class agrees')
+    r.expect(all(classes.poor_duties[i] == sum((mask >> j) & 1 for mask in masks[4:])
+                 for j, i in enumerate(ids)), 'independent poor duty counts agree')
+    decision = reference.select(old, classes, (), params)
+    r.expect(decision.mode == reference.Mode.REPAIR and {s.identity: s.weight for s in decision.seats}
+             == {s['id']: s['weight'] for s in after['seats']}, 'independent repair roster and weights agree')
+    r.expect(decision.departures == tuple((i, 'service') for i, why in zip(ids, assessment[-1]) if why == POOR_SERVICE),
+             'independent service departures agree')
 
 
 def check_removal(r, before, after, victim, ack, assessment):
@@ -221,12 +255,13 @@ def run(r):
 
     ack = read(VR_REGISTRY, 'lastAcked()')
     decoded = json.loads(r.cast_run('abi-decode', ASSESSMENT, read(VR_REGISTRY, 'lastAssessment()'), '--json'))
-    exists, assessment = decoded['data'] if isinstance(decoded, dict) else decoded
+    exists, assessment, evidence = decoded['data'] if isinstance(decoded, dict) else decoded
     r.expect(exists, 'the certified block carries the service assessment')
     check_removal(r, before, after, victim['ident'], ack, assessment)
+    check_decision(r, before, after, assessment, evidence)
     r.expect(departure.stopped() == stopped, 'the silent services stayed stopped through certified progress')
     (directory / 'removal.json').write_text(json.dumps(dict(victim=victim, signed=signed, before=before, after=after,
-        assessment=assessment, ack=ack, baseline=baseline, later=later), indent=2))
+        assessment=assessment, evidence=evidence, ack=ack, baseline=baseline, later=later), indent=2))
     if publish:
         publish_after_removal(r, rec, baseline['height'])
     else:
@@ -260,7 +295,8 @@ def raise_stake(r):
     auth = vr_recover.authority_dir(r.gen, rec.compose, 1)
 
     def status(label):
-        report = rec.status(1, home, auth)
+        # A catch-up rate sample can take longer than the reservation itself.
+        report = rec.status(1, home, auth, sample='0s')
         (directory / f'status-{label}.json').write_text(json.dumps(report, indent=1) + '\n')
         return report
 
@@ -272,7 +308,9 @@ def raise_stake(r):
     r.expect(first['stake']['live'] == str(old) and installed(first) == (str(old), old_weight),
              'validator status shows the genesis stake live and installed', str(first['stake']))
     payee = vr_recover.genesis_identity(r.gen, 1)[1]
-    fund_rewards(rec, home, payee)
+    empty = int(plan['pos'].get('rewardFunding', vr_genesis.POS_REWARD_FUNDING)) == 0
+    if not empty:
+        fund_rewards(rec, home, payee)
     mounts = [(auth, '/home/authority:ro')]
     command = ('validator', 'top-up', '--amount', str(amount), '--expected-principal', str(old))
     preview = rec.cli(1, home, *command, '--dry-run', mounts=mounts)
@@ -308,7 +346,7 @@ def raise_stake(r):
                 (directory / 'status-reserved.json').write_text(json.dumps(report, indent=1) + '\n')
             reserved.append(seat)
 
-    after = r.wait('the next election installs the raised stake', boundary, 3 * RAISE_CADENCE['ucSeconds'], every=5)
+    after = r.wait('the next election installs the raised stake', boundary, 3 * RAISE_CADENCE['ucSeconds'], every=1)
     r.expect(not early, 'no effective weight changed before the epoch boundary', str(early[:1]))
     r.expect(reserved and reserved[0]['weight'] == old_weight + 1,
              'validator status showed the reserved stake and weight while the old weight was still installed', str(reserved[:1]))
@@ -326,8 +364,24 @@ def raise_stake(r):
     (directory / 'raise.json').write_text(json.dumps(dict(raiser=raiser, amount=str(amount), before=before, after=after,
         result=result, frozen=frozen, trust=trust, shard=conf), indent=2) + '\n')
 
+    if empty:
+        # Observe the reservation first. Settlement imports two records per
+        # step before closing an interval. Leave the next interval for the refill.
+        pool = rec.deployment['rewardPool']
+        count = r.view(SEAL_REGISTRY, 'recordCount()(uint64)')[0]
+        r.wait('custody has applied the handoff', lambda: r.view(rec.deployment['custody'],
+               'recordCursor()(uint64)')[0] >= count, 120)
+        output = reward(rec, home, 'settle', '--max-steps', str((count + 1) // 2 + 1))
+        closed = r.relayer_receipt(output, 'close')
+        r.expect(r.view(pool, 'available()(uint256)', block=closed['blockNumber'])[0] == 0,
+                 'the first interval closed with no funds')
+        # Cover the remaining intervals through the restart, including the
+        # short interval ending at the handoff and the following grid points.
+        fund_rewards(rec, home, payee, amount=10 * vr_genesis.POS_REWARD_RATE, settle=False)
+
     restart(rec, trust, q['shardEpoch'], old_session)
-    claim_rewards(rec, home, payee)
+    receipt = claim_rewards(rec, home, payee)
+    replay_rewards(rec, receipt, int(plan['pos']['rewardFunding']))
     pos_owner.retire(rec)
     check_empty_store(rec, trust, q['shardEpoch'])
 
@@ -464,17 +518,18 @@ def reward(rec, home, action, *args):
     return done.stderr
 
 
-def fund_rewards(rec, home, payee):
+def fund_rewards(rec, home, payee, *, amount=10 ** 15, settle=True):
     r, pool = rec.r, rec.deployment['rewardPool']
     r.expect(len(r.call('eth_getCode', [pool, 'latest'])) > 100, 'the reward pool has code')
-    r.wait_receipt_block(r.funder_send(payee, 10 ** 18))
+    r.wait_receipt_block(r.funder_send(payee, max(10 ** 18, amount)))
     before = r.balance(pool, validator=1)
-    amount = 10 ** 15
     output = reward(rec, home, 'fund', '--value-wei', str(amount))
     receipt = r.relayer_receipt(output, 'fund')
     r.expect_receipt_balance(pool, receipt, before + amount, 'the reward pool received the exact funding')
     pos_owner.expect_reverts(r, 'InsufficientCredit()', payee, pool, 'claim(uint256,address)', 1, pos_owner.DEAD,
                              receipt=receipt)
+    if not settle:
+        return
     output = reward(rec, home, 'settle', '--max-steps', '4')
     r.expect('reward pool idle after' in output, 'the genesis settlement reaches idle')
     r.expect(r.balance(pool, validator=1) == before + amount, 'settlement leaves the pool balance intact')
@@ -507,3 +562,26 @@ def claim_rewards(rec, home, payee):
                              recipient, receipt=receipt)
     r.expect(r.balance(recipient, validator=1) == credit and r.balance(pool, validator=1) == before - credit,
              'the refused claims moved nothing')
+    return receipt
+
+
+def replay_rewards(rec, receipt, funding):
+    """Run the existing event replay against one canonical execution block."""
+    r, d = rec.r, rec.deployment
+    r.wait_receipt_block(receipt)
+    block = receipt['blockNumber']
+    at = {'blockHash': receipt['blockHash'], 'requireCanonical': True}
+
+    class Chain:
+        def raw(self, address, signature, *args):
+            data = r.cast_run('calldata', signature, *map(str, args))
+            return rewards_check.words(r.ureth(1, 'eth_call', [{'to': address, 'data': data}, at]))
+
+    args = SimpleNamespace(block=int(block, 16), cast=r.cast, pool=d['rewardPool'], custody=d['custody'],
+                           policy=d['policy'], genesis_assignment=r.manifest['pos']['genesis_assignment'],
+                           initial_funding=funding, min_paid=1, require_exhaustion=funding == 0,
+                           require_refill=funding == 0)
+    logs = r.ureth(1, 'eth_getLogs', [{'address': args.pool, 'fromBlock': '0x0', 'toBlock': block}])
+    state = rewards_check.replay_check(args, Chain(), logs, compact=True)
+    (r.evh() / 'reward-replay.json').write_text(json.dumps(dict(block=block, state=state), indent=2))
+    r.say(f"  reward events, balances and credits agree with replay: {state['stats']}")
