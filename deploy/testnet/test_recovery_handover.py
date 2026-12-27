@@ -65,19 +65,19 @@ class Handover(unittest.TestCase):
         with self.assertRaises(AssertionError):
             handover.payment(run, 'during', 3, 2)
 
-    def test_ordinary_rebinding_is_replayed_from_service_rows(self):
+    def test_payee_change_is_not_an_authority_rebinding(self):
         seats = [dict(id=i, weight=10, principal=str(governed.vr_genesis.POS_BOND_UNIT)) for i in self.r.members()]
         before = dict(rootEpoch=3, shardEpoch=2, assignmentId='K', assignmentDigest='digest',
                       seats=seats, dueProgress='300', dueTime='600')
         status = dict(mode='Routine', resultId='new', assignmentId='K', assignmentDigest='digest',
                       rootEpoch=3, shardEpoch=2, samples=32, evaluatedAt=dict(progress=300, ucTime=600))
         after = dict(rootEpoch=4, shardEpoch=3, seats=seats, lastAssessment=status)
-        assessment = [0, 'new', [15, 0, 0, 0, 0, 0, 0], [0, 7, 0, 0]]
+        assessment = [0, 'new', [15, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0]]
         row = [32, 1, 1, 1, 1, 8, 8, 0, 8, 8]
         evidence = [0] * 8 + ['digest', 4, 32, 40, 0, [row] * 4]
 
         def check():
-            handover.check_election(self.r, before, after, 'new', assessment, evidence, 2)
+            handover.check_election(self.r, before, after, 'new', assessment, evidence)
 
         check()
         for key, wrong in [('mode', 'EmergencyRepair'), ('assignmentId', 'J'), ('resultId', 'stale'),
@@ -87,6 +87,13 @@ class Handover(unittest.TestCase):
         assessment[-1] = [7, 0, 0, 0]
         with self.assertRaises(AssertionError):
             check()
+
+    def test_only_the_requested_payee_changed(self):
+        old = {1: 'one', 2: 'two'}
+        handover.check_payees(self.r, old, old | {2: 'new'}, 2, 'new')
+        for wrong in (old, {1: 'new', 2: 'new'}):
+            with self.assertRaises(AssertionError):
+                handover.check_payees(self.r, old, wrong, 2, 'new')
 
 
 class Rewards(unittest.TestCase):

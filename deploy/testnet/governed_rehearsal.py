@@ -35,7 +35,6 @@ ASSESSMENT = ('lastAssessment()(bool,(uint64,bytes32,bytes32,(uint64,uint64),uin
               '(bytes32,bytes32,bytes32,uint64,uint8,uint64,uint64,uint64,bytes32,uint8,uint16,uint64,uint16,'
               '(uint16,uint16,uint16,uint16,uint16,uint8,uint8,uint32,uint8,uint8)[]))')
 POOR_SERVICE = 4
-AUTHORIZED_REBINDING = 7
 
 
 def require_profile(r, cadence=CADENCE, validators=5):
@@ -96,7 +95,7 @@ def quality(r):
     return report['quality']
 
 
-def check_decision(r, before, after, assessment, evidence, *, rebinding=None):
+def check_decision(r, before, after, assessment, evidence, *, payee_only=False):
     """Replay the certified service rows in the predecessor's staking-ID order."""
     ids = [s['id'] for s in before['seats']]
     old = tuple(reference.Seat(s['id'], int(s.get('principal', vr_genesis.POS_BOND_UNIT)), s['weight'])
@@ -115,16 +114,15 @@ def check_decision(r, before, after, assessment, evidence, *, rebinding=None):
         r.expect(mask == sum(1 << j for j, i in enumerate(ids) if i in group), 'independent service class agrees')
     r.expect(all(classes.poor_duties[i] == sum((mask >> j) & 1 for mask in masks[4:])
                  for j, i in enumerate(ids)), 'independent poor duty counts agree')
-    changes = tuple(reference.Seat(s.identity, s.principal, s.weight, binding=1)
-                    for s in old if s.identity == rebinding)
-    decision = reference.select(old, classes, (), params, rebindings=changes)
-    mode = reference.Mode.REPAIR if rebinding is None else reference.Mode.ROUTINE
+    # A payee change leaves the root and EVM authorities intact. The policy
+    # records a retained seat and applies the new payee separately in custody.
+    decision = reference.select(old, classes, (), params)
+    mode = reference.Mode.ROUTINE if payee_only else reference.Mode.REPAIR
     r.expect(decision.mode == mode and {s.identity: s.weight for s in decision.seats}
              == {s['id']: s['weight'] for s in after['seats']}, 'independent election roster and weights agree')
-    if rebinding is not None:
-        r.expect(decision.departures == ((rebinding, 'rebinding'),)
-                 and assessment[-1] == [AUTHORIZED_REBINDING if i == rebinding else 0 for i in ids],
-                 'the routine decision changes only the requested binding')
+    if payee_only:
+        r.expect(not decision.departures and assessment[-1] == [0] * len(ids)
+                 and before['seats'] == after['seats'], 'the routine decision retains every authority and stake')
         return
     r.expect(decision.departures == tuple((i, 'service') for i, why in zip(ids, assessment[-1]) if why == POOR_SERVICE),
              'independent service departures agree')

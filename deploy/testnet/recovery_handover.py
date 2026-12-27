@@ -79,7 +79,7 @@ def installations(run, roster, proof, epoch, shard):
     return nodes
 
 
-def check_election(r, before, after, result, assessment, evidence, member):
+def check_election(r, before, after, result, assessment, evidence):
     a = after['lastAssessment']
     r.expect((after['rootEpoch'], after['shardEpoch']) ==
              (before['rootEpoch'] + 1, before['shardEpoch'] + 1)
@@ -89,7 +89,12 @@ def check_election(r, before, after, result, assessment, evidence, member):
              and a['evaluatedAt']['progress'] >= int(before['dueProgress'])
              and a['evaluatedAt']['ucTime'] >= int(before['dueTime']),
              'the first ordinary assessment of the recovered assignment reached both clocks and was acknowledged')
-    governed.check_decision(r, before, after, assessment, evidence, rebinding=member)
+    governed.check_decision(r, before, after, assessment, evidence, payee_only=True)
+
+
+def check_payees(r, old, new, member, payee):
+    r.expect(member in old and old[member] != payee and new == old | {member: payee},
+             'only the requested payee changed in the acknowledged assignment')
 
 
 def follow_up(run, shard):
@@ -97,7 +102,8 @@ def follow_up(run, shard):
     previous = history(run, ev / 'utb-history.cbor', 3)
     before = r.wait('the participant sees the recovered assignment', lambda: q if (
         (q := governed.quality(r))['acknowledged'] and q['caughtUp'] and q['rootEpoch'] == 3) else None, 180)
-    r.expect(before['shardEpoch'] == shard and run.custody_state()['openOutput'] == ZERO,
+    custody = run.custody_state()
+    r.expect(before['shardEpoch'] == shard and custody['openOutput'] == ZERO,
              'the recovered assignment is installed before the ordinary election')
     payments = [payment(run, 'before-election', 3, shard)]
 
@@ -130,11 +136,17 @@ def follow_up(run, shard):
     decoded = json.loads(r.cast_run('abi-decode', governed.ASSESSMENT, read(VR_REGISTRY, 'lastAssessment()'), '--json'))
     exists, assessment, evidence = decoded['data'] if isinstance(decoded, dict) else decoded
     r.expect(exists and proof['result'] == result, 'the certified block carries the staged assessment and Ack')
-    member = run.idents[1]
-    check_election(r, before, after, result, assessment, evidence, member)
-    index = [s['id'] for s in after['seats']].index(member)
-    seat = read(rec.deployment['custody'], 'assignmentSeat(bytes32,uint256)', proof['assignment'], str(index))
-    r.expect(rewards_check.addr_of(rewards_check.words(seat)[6]) == payee, 'the acknowledged seat has the new payee')
+    check_election(r, before, after, result, assessment, evidence)
+
+    def payees(assignment):
+        result = {}
+        for index in range(len(run.members)):
+            seat = read(rec.deployment['custody'], 'assignmentSeat(bytes32,uint256)', assignment, str(index))
+            words = rewards_check.words(seat)
+            result[words[0]] = rewards_check.addr_of(words[6])
+        return result
+
+    check_payees(r, payees(custody['lastAckedAssignment']), payees(proof['assignment']), run.idents[1], payee)
     nodes = installations(run, roster, proof, 4, shard + 1)
     payments.append(payment(run, 'after-handover', 4, shard + 1))
     bundle = ev / 'utb-history-4.cbor'
