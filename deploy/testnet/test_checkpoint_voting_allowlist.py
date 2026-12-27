@@ -118,6 +118,32 @@ class GenerationSide(unittest.TestCase):
 
 
 
+class PoolCheck(unittest.TestCase):
+    def test_all_networks_fit_at_once_and_are_removed(self):
+        args = ['generate.py', '--check-network-pools', '--faucet-subnet', '10.1.0.0/24',
+                '--edge-subnet', '10.2.0.0/24', '--public-p2p-ip', '192.0.2.1']
+        with (mock.patch.object(sys, 'argv', args),
+              mock.patch.object(generate.docker_guard, 'create', return_value=True) as create,
+              mock.patch.object(generate.docker_guard, 'remove') as remove,
+              contextlib.redirect_stdout(io.StringIO()) as output):
+            generate.main()
+        self.assertEqual([c.kwargs['extra'] for c in create.call_args_list],
+                         [('--subnet', '10.1.0.0/24', '--gateway', '10.1.0.1'),
+                          ('--subnet', '10.2.0.0/24', '--gateway', '10.2.0.1'), (), (), ()])
+        self.assertEqual(remove.call_args_list,
+                         [mock.call(*c.args, owner=c.kwargs['owner']) for c in reversed(create.call_args_list)])
+        self.assertIn('3 automatic networks', output.getvalue())
+
+    def test_exhaustion_removes_only_successful_allocations(self):
+        error = generate.docker_guard.DockerError('no free pool')
+        with (mock.patch.object(generate.docker_guard, 'create', side_effect=[True, True, error]) as create,
+              mock.patch.object(generate.docker_guard, 'remove') as remove,
+              self.assertRaisesRegex(generate.docker_guard.DockerError, 'no free pool')):
+            generate.check_network_pools(generate.bridged_subnets(), False)
+        self.assertEqual(remove.call_args_list,
+                         [mock.call(*c.args, owner=c.kwargs['owner']) for c in reversed(create.call_args_list[:2])])
+
+
 class GenerationKeyIsolation(unittest.TestCase):
     root_genesis = '0x' + '99' * 32
 
@@ -203,7 +229,7 @@ class GenerationKeyIsolation(unittest.TestCase):
             raise subprocess.CalledProcessError(1, command)
         return json.dumps({'network': 3, 'genesis': self.root_genesis[2:], 'activeEpoch': epoch})
 
-    def ceremony(self, args):
+    def ceremony(self, args, permitted=()):
         stderr = io.StringIO()
         argv = ['generate.py', '--validators', '3', '--chain-id', '101', '--first-generation',
                 '--captcha-sitekey', 'synthetic', '--captcha-secret-file', str(self.scratch / 'unused'),
@@ -212,6 +238,7 @@ class GenerationKeyIsolation(unittest.TestCase):
               mock.patch.object(generate.compose_guard, 'DEFAULT_ROOT', self.inventory),
               mock.patch.object(generate.compose_guard, 'root', return_value=self.inventory),
               mock.patch.object(generate, 'load_image_records', return_value={}),
+              mock.patch.object(generate, 'build_checkpoint_voting_generations', return_value=list(permitted)),
               mock.patch.object(generate, 'require_pinned_bft_tools'),
               # This synthetic ceremony exercises the key gate with a matching fresh-network toolchain.
               mock.patch.object(generate.utb_protocol, 'CODEC4_ORDER', 'root-reputation-v3'),
@@ -242,6 +269,12 @@ class GenerationKeyIsolation(unittest.TestCase):
             self.assertFalse((self.keys / generate.KEY_PREPASS).exists())
             raise SystemExit(2)
         self.fail(f'unexpected call past the key gate: {command}')
+
+    def test_stale_allowlist_fails_before_initializing_node_homes(self):
+        error = self.ceremony(['--out', str(self.pre), '--prepare-only', '--prepare-for', str(self.gen)], [ONE])
+        self.assertIn('empty checkpoint voting list', error)
+        self.assertFalse(self.keys.exists())
+        self.assertFalse(self.pre.exists())
 
     def test_private_prepass_rejects_a_published_signing_key_before_signing(self):
         # A copied genesis key and one introduced by a later public epoch

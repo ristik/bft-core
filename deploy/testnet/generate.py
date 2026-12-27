@@ -16,6 +16,7 @@ import secrets
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 from urllib.parse import urlsplit
@@ -207,6 +208,20 @@ def docker_subnets():
     Read through deploy/testnet/docker_guard.py, the one door for the network subcommand (bft-core#1623)."""
     return {n['Name']: [c['Subnet'] for c in ((n.get('IPAM') or {}).get('Config') or []) if c.get('Subnet')]
             for n in docker_guard.networks()}
+
+def check_network_pools(subnets, public_p2p):
+    """Reserve the whole layout at once. A free explicit subnet says nothing about Docker's automatic pools."""
+    owner = 'tn-pool-check-' + secrets.token_hex(12)
+    automatic = 3 if public_p2p else 2
+    with ExitStack() as cleanup:
+        explicit = [('--subnet', net['subnet'], '--gateway', net['gateway']) for net in subnets.values()]
+        for i, extra in enumerate(explicit + [()] * automatic):
+            name = f'{owner}-{i}'
+            if not docker_guard.create('network', name, owner=owner, extra=extra):
+                raise ValueError(f'network already exists: {name}')
+            cleanup.callback(docker_guard.remove, 'network', name, owner=owner)
+    print(f'Docker address pools OK: faucet, edge and {automatic} automatic networks')
+
 
 def ureth_flags_of(profile_output):
     """The `ureth flags:` line `engine-api b1-profile` prints: the bindings that pin the paired client to the profile."""
@@ -733,6 +748,17 @@ def check_vr_profile(vr_pos, rule, profile):
 
 
 def main():
+    if sys.argv[1:2] == ['--check-network-pools']:
+        check = argparse.ArgumentParser(prog='generate.py --check-network-pools')
+        check.add_argument('--faucet-subnet', required=True)
+        check.add_argument('--edge-subnet', required=True)
+        check.add_argument('--public-p2p-ip', type=ipaddress.IPv4Address)
+        args = check.parse_args(sys.argv[2:])
+        try:
+            check_network_pools(bridged_subnets(args.faucet_subnet, args.edge_subnet), args.public_p2p_ip)
+        except (ValueError, docker_guard.DockerError, docker_guard.Refused, OSError, subprocess.SubprocessError) as error:
+            check.error(f'Docker address pools: {error}')
+        return
     p=build_parser()
     a=p.parse_args()
     try:
@@ -893,6 +919,8 @@ def main():
     ubft=str(a.ubft.resolve())
     try:
         require_pinned_bft_tools(ubft, a.b1genesis.resolve())
+        if a.prepare_only and not a.checkpoint_voting_generation and build_checkpoint_voting_generations(ubft):
+            p.error('the pre-pass needs a fresh ubft with an empty checkpoint voting list')
         a.utb_rule = utb_protocol.fresh_rule(a.utb, a.utb_rule, offline=a.offline_validation)
         if a.utb_rule:
             utb_protocol.require_binary(ubft, a.utb_rule)
