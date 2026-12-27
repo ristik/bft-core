@@ -241,7 +241,7 @@ class Progress(unittest.TestCase):
             new = ref.reweight(old[:3] + old[4:] + (ref.Seat(6, stake),), larger)
             args = (old, new, classes(old, EMPTY, bars), ref.Mode.ROUTINE, larger)
             self.assertTrue(ref.limits(*args, barred=bars))
-            errors = ref.limits(*args, service_departure=4, double_signed=bars, barred=bars)
+            errors = ref.limits(*args, double_signed=bars, barred=bars)
             self.assertEqual(not errors, votes is not None, errors)
             if votes:
                 self.assertEqual(new[-1].weight, votes)
