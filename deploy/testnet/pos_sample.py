@@ -277,6 +277,7 @@ def pos_observe(r):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('generation', type=Path)
+    p.add_argument('--public', action='store_true', help='sample a public generation under the generations root')
     p.add_argument('--out', type=Path, required=True, help='directory for samples.jsonl and summary.json')
     p.add_argument('--interval', type=float, default=60)
     g = p.add_mutually_exclusive_group()
@@ -288,19 +289,20 @@ def main():
     p.add_argument('--disk-limit', type=float, default=80)
     p.add_argument('--no-faucet', action='store_true', help='do not sample the faucet guard (its /healthz needs the signer, which a rehearsal does not start)')
     a = p.parse_args()
-    if not deployment_path(a.generation).exists():
-        p.error('the generation has no PoS deployment (use observe.py)')
     try:
+        compose_guard.project_of(a.generation, public=a.public, require_root=a.public)
+        if not deployment_path(a.generation).exists():
+            p.error('the generation has no PoS deployment (use observe.py)')
         endpoints = generation_ports.resolve(a.generation, ('rpc', 'faucet') if not a.no_faucet else ('rpc',))
-    except RuntimeError as error:
+    except (RuntimeError, compose_guard.Refused) as error:
         p.error(str(error))
     a.out.mkdir(parents=True, exist_ok=True)
-    transport = handoff_ops.DockerTransport(a.generation)
+    transport = handoff_ops.DockerTransport(a.generation, public=a.public)
     watch, pos_watch, alerts, start, n = observe.Watch(a.stall, a.disk_limit), PosWatch(a.stall, a.lag, a.open_limit), [], time.monotonic(), 0
     with (a.out / 'samples.jsonl').open('a') as out:
         while True:
             at = time.monotonic() - start
-            sample = observe.collect(a.generation, transport, faucet=not a.no_faucet, endpoints=endpoints)
+            sample = observe.collect(a.generation, transport, faucet=not a.no_faucet, endpoints=endpoints, public=a.public)
             sample['pos'] = pos_collect(a.generation, endpoints['rpc'])
             raised = watch.step(sample, at) + pos_watch.step(sample['pos'], at)
             sample['alerts'] = raised
