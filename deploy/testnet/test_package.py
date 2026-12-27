@@ -89,6 +89,21 @@ class BlockInterval(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out=Path(tmp)/'tn-fixture';out.mkdir()
             return generate.topology(out,n,{'root':['r%d'%i for i in range(n)],'evm':['e%d'%i for i in range(n)]},self.images,'captcha',**kw)
+    def test_root_evidence_journals(self):
+        for options, budget in (({}, '1073741824'), ({'evidence_budget': 6442450944}, '6442450944'),
+                                ({'evidence_journal': False}, None)):
+            cfg = self.topo(4, **options)
+            for name, service in cfg['services'].items():
+                args = service.get('entrypoint', [])
+                if budget and name.startswith('root'):
+                    self.assertIn(f'./validator{name[4:]}/root:/state', service['volumes'])
+                    self.assertEqual(args.count('--evidence-journal'), 1)
+                    self.assertEqual(args[args.index('--evidence-journal') + 1], '/state/evidence.db')
+                    self.assertEqual(args[args.index('--evidence-journal-budget-bytes') + 1], budget)
+                else:
+                    self.assertNotIn('--evidence-journal', args)
+                    self.assertNotIn('--evidence-journal-budget-bytes', args)
+
     def test_the_default_is_ten_seconds_and_t2_covers_it(self):
         self.assertEqual(generate.BLOCK_INTERVAL_MS,10000)
         self.assertEqual(generate.t2_for_block_interval(10000),20000)
@@ -1282,6 +1297,60 @@ class GovernedGenesisWeights(unittest.TestCase):
         self.assertEqual([10, 10, 10, 10], list(vr_genesis.genesis_weights(self.plan(2, 1, 1, 1)).values()))
 
 
+class HistoryRepair(unittest.TestCase):
+    def test_a_catch_up_from_an_earlier_start_is_not_taken_for_this_one(self):
+        import rehearse
+
+        def line(msg, **extra):
+            return 'aggregator-1 | ' + json.dumps(dict(msg=msg, **extra)) + '\n'
+
+        loaded, done = 'Signed trust-base history loaded', 'trust-base catch-up finished'
+        appended = line('trust-base entries appended from certification response')
+        kept = line(loaded, tipEpoch=3, start=0)
+        first = kept + line(loaded, tipEpoch=1, start=1) + appended + line(done, start=1)
+        second = first + line(loaded, tipEpoch=1, start=2)
+        # The second empty start is polled once before its own catch-up has finished.
+        logs = iter([kept, first, second, second + line(done, start=2)])
+        with tempfile.TemporaryDirectory() as tmp:
+            r = unittest.mock.MagicMock(gen=Path(tmp), manifest={'utb': {'aggregator_store': 'aggregator-utb', 'genesis_id': '0x01'}})
+            (r.gen / 'aggregator-utb').mkdir()
+            db = r.gen / 'aggregator-utb/utb-entries.db'
+            db.write_bytes(b'x')
+            history = r.gen / 'history'
+            history.write_bytes(b'same')
+            r.evh.return_value = r.gen
+            r.utb_genesis_epoch.return_value = 1
+            r.utb_history.return_value = (3, '0x02', history)
+            r.utb_page.return_value = (200, b'body')
+            polls = []
+
+            def compose(*args):
+                if args[0] == 'start':
+                    db.write_bytes(b'x')
+                return next(logs) if args[0] == 'logs' else ''
+
+            def wait(_, ready, *args):
+                while (got := ready()) is None:
+                    polls.append('again')
+                return got
+
+            def expect(ok, what, detail=''):
+                self.assertTrue(ok, f'{what}: {detail}')
+
+            def check(argv, **_):
+                rows = [json.loads(row) for row in Path(argv[3]).read_text().splitlines()]
+                self.assertEqual(sum(row['msg'] == loaded for row in rows), 1)
+                self.assertEqual(rows[-1]['msg'], done)
+                Path(argv[4]).write_text('repaired\n')
+                again = rows[0]['start'] == 1
+                return Mock(returncode=int(again), stderr='no successful catch-up raised the tip' if again else '')
+
+            r.compose, r.wait, r.expect = compose, wait, expect
+            with patch('governed_rehearsal.require_bridge'), patch.object(rehearse.subprocess, 'run', check):
+                rehearse.Rehearsal.utb_repair(r)
+        self.assertEqual(polls, ['again'])
+
+
 class RehearsalCalls(unittest.TestCase):
     def test_every_scanned_call_names_a_known_contract(self):
         # The workflow compares the signatures after building the contracts. A local helper it mistakes for a call fails here first.
@@ -1297,14 +1366,18 @@ class GovernedRaise(unittest.TestCase):
         import rehearse
         workflow = (generate.REPO / '.github/workflows/testnet-rehearsal.yml').read_text()
         self.assertTrue(callable(rehearse.Rehearsal.governed_raise))
-        self.assertIn('profiles=\'["governed","raise","join","recovery"]\'', workflow)
+        self.assertIn('profiles=\'["governed","raise","join","recovery","outages","penalties"]\'', workflow)
         self.assertIn('--stages up,governed-recovery', workflow)
+        outages = workflow.split("if: matrix.profile == 'outages'", 1)[1].split('- name:', 1)[0]
+        self.assertIn('rehearse.py --generation /srv/tn-rehearsal-pos --evidence', outages)
+        self.assertIn('--stages up,governed-outages', outages)
+        self.assertTrue(callable(rehearse.Rehearsal.governed_outages))
         self.assertIn('--vr-recovery-after 0', workflow)
         self.assertIn('-tags vrdev,h6hooks', workflow)
         self.assertIn('--stages up,governed-raise\n', workflow)
         for name, key in (('ROUNDS', 'rounds'), ('SECONDS_UC', 'ucSeconds')):
             self.assertIn(f"{name}: ${{{{ matrix.profile == 'governed' && '{stage.CADENCE[key]}' || '{stage.RAISE_CADENCE[key]}' }}}}", workflow)
-        self.assertIn("VALIDATORS: ${{ (matrix.profile == 'join' || matrix.profile == 'recovery') && '4' || '5' }}", workflow)
+        self.assertIn("VALIDATORS: ${{ matrix.profile == 'penalties' && '6' || (matrix.profile == 'join' || matrix.profile == 'recovery') && '4' || '5' }}", workflow)
         self.assertIn('--stages up,identity,first-tx,governed-join,utb-live', workflow)
         self.assertIn(('governed-join', 'governed_join'), rehearse.VR_STAGES)
 
@@ -2010,7 +2083,8 @@ class EntityNamespace(unittest.TestCase):
         self.assertEqual([rule['alert'] for rule in alerts],['TestnetTargetDown','TestnetRPCFailures'])
         rules=(monitoring/'validator-storage-alerts.yml').read_text()
         self.assertEqual(rules,(generate.HERE/'monitoring'/'validator-storage-alerts.yml').read_text())
-        for alert in ('UnicityRootEvidenceJournalNearCap','UnicityRootObservationBacklog',
+        for alert in ('UnicityRootVoteConflict','UnicityRootEvidenceShortSpan','UnicityRootEvidenceBudgetRefusal',
+                      'UnicityRootObservationBacklog',
                       'UnicityArchiveReplicasUnverified','UnicityShardJournalLowHeadroom'):
             self.assertIn(f'- alert: {alert}\n',rules)
         jobs={job['job_name']:job for job in config['scrape_configs']}
@@ -4057,7 +4131,7 @@ class NB2DriverKeys(unittest.TestCase):
                 smoke = checkout / 'smoke.ts'
                 smoke.write_bytes(b'// Native wallet smoke fixture\n')
                 smoke.chmod(0o600)
-                for module in ('lineage.ts', 'meter.ts', 'proof.ts', 'pressure.ts'):
+                for module in ('lineage.ts', 'meter.ts', 'proof.ts', 'pressure.ts', 'seal_load.ts', 'wuct.ts', 'wuct-books.ts'):
                     (checkout / module).write_bytes(b'// Private checkout module\n')
                 evidence = Path(tmp) / 'evidence'
                 argv = ['smoke_nb2.py', str(gen), '--evidence', str(evidence)]

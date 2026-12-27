@@ -40,12 +40,6 @@ elif [ -n "${POST_M2A_URETH_BIN:-}" ] || [ -n "${POST_M2A_URETH_COMMIT:-}" ]; th
   URETH_PIN_COMMIT=$POST_M2A_URETH_COMMIT
   M2_RUN_LOG_DIR=${M2_RUN_LOG_DIR:-/Users/risto/uni/agre/briefs/devnet-runs/m2-p2${LANE_RUN_TAG}-$(date -u +%Y%m%dT%H%M%SZ)}
   echo "profile-2 logs: $M2_RUN_LOG_DIR"
-elif [ "${VR_LANE:-0}" = 1 ] && [ "${M2_PROFILE2:-0}" = 1 ]; then
-  # The VR roots replay historical observations from their paired client. Use the VR resolver and
-  # archive-proof support from ureth #106 until the shared lane pin includes those changes.
-  URETH_PIN_COMMIT=b8bd8ef4aefb050defd4322bdd0c64ca480a038f
-  M2_RUN_LOG_DIR=${M2_RUN_LOG_DIR:-/Users/risto/uni/agre/briefs/devnet-runs/m2-p2${LANE_RUN_TAG}-$(date -u +%Y%m%dT%H%M%SZ)}
-  echo "profile-2 logs: $M2_RUN_LOG_DIR"
 elif [ "${M2_PROFILE2:-0}" = 1 ]; then
   URETH_PIN_COMMIT=ae6e6be94d6dc45d0df6574cb5fbedef398f5c2e
   M2_RUN_LOG_DIR=${M2_RUN_LOG_DIR:-/Users/risto/uni/agre/briefs/devnet-runs/m2-p2${LANE_RUN_TAG}-$(date -u +%Y%m%dT%H%M%SZ)}
@@ -63,7 +57,7 @@ fi
 postM2aMode=${POST_M2A_MODE:-}
 postM2aChainID=${POST_M2A_CHAIN_ID:-31337}
 if [ -n "$postM2aMode" ]; then
-  case "$postM2aMode" in f7 | t1 | t4 | t6) ;; *) echo "POST_M2A_MODE must be f7, t1, t4 or t6" >&2; exit 2 ;; esac
+  case "$postM2aMode" in f7 | t1 | t4 | treasury) ;; *) echo "POST_M2A_MODE must be f7, t1, t4 or treasury" >&2; exit 2 ;; esac
   [ "${M2_PROFILE2:-0}" = 1 ] || { echo "post-M2a evidence requires M2_PROFILE2=1" >&2; exit 2; }
   [ "$validators" -eq 4 ] || { echo "post-M2a evidence requires four validators" >&2; exit 2; }
   if [ "${POST_M2A_SKIP_HANDOFF:-0}" = 1 ] && [ "$postM2aMode" != t4 ]; then
@@ -71,70 +65,17 @@ if [ -n "$postM2aMode" ]; then
     exit 2
   fi
 fi
-if [ "${VR_POS16:-0}" = 1 ]; then
-  [ "${VR_LANE:-0}" = 1 ] && [ "${VR_POS:-0}" = 1 ] && [ "${VR_JOINER:-0}" = 1 ] &&
-    [ "${SIGNING:-local}" = authority ] && [ "${VR_UTB:-1}" = 1 ] && [ "$validators" -eq 15 ] ||
-    { echo "VR_POS16=1 needs the PoS VR lane, 15 incumbents plus a joiner, authority signing and UTB" >&2; exit 2; }
-  export VR_POS_LIMITS=15,16,16 VR_INCUMBENTS="$validators"
-fi
-if [ "${M2_PROFILE2:-0}" = 1 ] && [ "$validators" -ne 4 ] && [ "${VR_POS16:-0}" != 1 ] && [ "${INGRESS_LOSS_LANE:-0}" != 1 ]; then
+if [ "${M2_PROFILE2:-0}" = 1 ] && [ "$validators" -ne 4 ] && [ "${INGRESS_LOSS_LANE:-0}" != 1 ]; then
   echo "profile-2 handoff lane requires four validators" >&2
   exit 2
 fi
-# VR_LANE=1 (VT-14, scripts/lib/vr-lib.sh): a validator-registry generation. Its handoffs are VT-05b's, so every lane whose steps would be
-# skipped (or whose genesis path bypasses the VR plan and verify) is refused here, before setup wipes test-nodes; so are the restart and
-# restore probes the lane has not been run with.
-if [ "${VR_LANE:-0}" = 1 ]; then
-  # A long VR run (the Foundation's governance delay alone is 3600 s of certified time): the full-history journal of a shard node stops the chain after
-  # 256 blocks, so the archive stores are on (an archive-replica restore also needs them), the journal bounds are raised to the maximum the node accepts,
-  # and the shard node has an operator RPC (the root tells its paired shard node the staged successor there). Each can be overridden in the environment.
-  export VR_ARCHIVE=${VR_ARCHIVE:-1} EVM_OPERATOR_STATUS_RPC=${EVM_OPERATOR_STATUS_RPC:-1}
-  # the candidate bound is the existing knob (helper.sh emits the flag once); the replicas are derived by the node from the current assignment (as the P85 lane's),
-  # never named from the genesis validators, which an assignment change retires
-  export EVM_JOURNAL_CANDIDATES=${EVM_JOURNAL_CANDIDATES:-4096} EVM_ARCHIVE_DERIVED=${EVM_ARCHIVE_DERIVED-1}
-  export EVM_EXTRA_ARGS=${EVM_EXTRA_ARGS---journal-observations 8192 --journal-bytes 134217728}
-  [ "${Q3_B1:-0}" = 1 ] && [ "${M2_PROFILE2:-0}" = 1 ] || { echo "VR_LANE=1 requires Q3_B1=1 and M2_PROFILE2=1" >&2; exit 2; }
-  for vrConflict in P85_LANE P85_SHADOW Q4_LIVE_LANE H3_ASSIGNMENT_LANE Q3_WEIGHT_LANE H6_ABORT_LANE F8_MIXED_LANE ANYAGE_LANE UTB_LANE \
-    D2C_RESTART_PROBE H4_RESTORE_PROBE M2A_FINAL_RESTORE FAUCET_PROBE POST_M2A_SKIP_HANDOFF; do
-    [ "${!vrConflict:-0}" = 0 ] || { echo "VR_LANE=1 refuses $vrConflict=${!vrConflict}: its steps do not run on a VR generation" >&2; exit 2; }
-  done
-  [ -z "$postM2aMode" ] || { echo "VR_LANE=1 refuses POST_M2A_MODE=$postM2aMode: the manifest genesis path bypasses the VR plan and verify" >&2; exit 2; }
-  # The signed trust-base history (UTB, briefs/utb-signed-entries-design.md) is ON in a VR generation: its handoffs install epoch E+1 and an old-epoch token has to
-  # keep verifying across them. VR_UTB=0 runs without it (the runs before VT-UTB did). The paired VR launcher defines the UTB profile (scripts/lib/vr-lib.sh,
-  # UTB_LANE's consumers in helper.sh, h3-lib.sh and m2-handoff-lib.sh), so a VR run switches it on there; UTB_LANE itself is still refused from the environment above.
-  VR_UTB=${VR_UTB:-1}
-  case "$VR_UTB" in 0 | 1) ;; *) echo "VR_UTB must be 0 or 1" >&2; exit 2 ;; esac
-  if [ "$VR_UTB" = 1 ]; then export UTB_LANE=1 VR_UTB; fi
-  # The aggregator partition (aggregator-go as a BFT shard of the same root chain, scripts/lib/agg-lib.sh) is what the signed history is for: it verifies the history
-  # from the pinned genesis and certifies the tokens an old epoch must keep verifying. Off by default (VR_AGG=1 for the aggregator acceptance run, with VR_UTB=1); it takes the any-age lane's
-  # aggregator machinery (ANYAGE_LANE is refused from the environment above and set here, after the check). Needs AGG_BIN and MongoDB (agg-lib.sh).
-  VR_AGG=${VR_AGG:-0}
-  case "$VR_AGG" in 0 | 1) ;; *) echo "VR_AGG must be 0 or 1" >&2; exit 2 ;; esac
-  [ "$VR_AGG" = 0 ] || [ "$VR_UTB" = 1 ] || { echo "VR_AGG=1 needs VR_UTB=1" >&2; exit 2; }
-  if [ "$VR_AGG" = 1 ]; then
-    : "${AGG_BIN:?VR_AGG=1 needs AGG_BIN (the pinned aggregator-go binary; VR_AGG=0 runs without the aggregator)}"
-    export ANYAGE_LANE=1 VR_AGG
-    chainID=$postM2aChainID partitionID=8 rootRpcPort=$((25866+LANE_PORT_OFFSET))
-    source scripts/lib/agg-lib.sh
-  fi
-  source scripts/lib/vr-lib.sh || exit 2
-  vr_check_inputs || exit 2
-  # BRIDGE_RULE=1: the bridge-receipt limit (bft-core#1355) latched at this generation's genesis (scripts/lib/bridge-receipt-lib.sh)
-  if [ "${BRIDGE_RULE:-0}" = 1 ]; then source scripts/lib/bridge-receipt-lib.sh || exit 2; export BRIDGE_RULE; fi
-fi
-[ "${BRIDGE_RULE:-0}" = 0 ] || [ "${VR_LANE:-0}" = 1 ] || { echo "BRIDGE_RULE=1 needs VR_LANE=1: the rule is latched in VR" >&2; exit 2; }
+# Reject retired launch modes before setup replaces the local generation.
+for retired in VR_LANE VR_POS16 P85_LANE P85_SHADOW UTB_LANE ANYAGE_LANE H6_ABORT_LANE BRIDGE_RULE; do
+  [ "${!retired:-0}" = 0 ] || { echo "$retired is retired. Use deploy/testnet/generate.py for governed networks." >&2; exit 2; }
+done
 if [ "${M2A_FINAL_RESTORE:-0}" = 1 ] && { [ "${M2_PROFILE2:-0}" != 1 ] || [ "${SIGNING:-local}" != authority ] || [ "$validators" -ne 4 ]; }; then
   echo "M2a final restore requires M2_PROFILE2=1, SIGNING=authority and four validators" >&2
   exit 2
-fi
-if [ "${VR_LANE:-0}" != 1 ] && { [ "${ANYAGE_LANE:-0}" != 0 ] || [ "${H6_ABORT_LANE:-0}" != 0 ]; }; then
-  echo "standalone any-age and Abort runs have been retired" >&2
-  exit 2
-fi
-if [ "${UTB_LANE:-0}" = 1 ]; then
-  [ "${VR_LANE:-0}" = 1 ] && [ "${VR_UTB:-0}" = 1 ] || { echo "UTB_LANE=1 requires a VR generation" >&2; exit 2; }
-  source scripts/utb-evidence/check-pack.sh || exit 2
-  utb_resolve_verifier || exit 2
 fi
 partitionID=8
 if [ "${M1_FEE_ACCOUNTING:-0}" = 1 ] && { [ "$validators" -ne 4 ] || [ "$rounds" -lt 10 ]; }; then
@@ -157,11 +98,6 @@ fi
 
 rethEngineBase=$((18551+LANE_PORT_OFFSET))
 rethEthBase=$((18545+LANE_PORT_OFFSET))
-if [ "${VR_POS16:-0}" = 1 ]; then
-  rethEthBase=$(lane_port 18200)
-  rethEngineBase=$(lane_port 18220)
-  export rethEthBase rethEngineBase
-fi
 rethP2PBase=$((30401+LANE_PORT_OFFSET))
 engineProxyPort=$((18651+LANE_PORT_OFFSET))
 d2cPersistenceThreshold=${D2C_PERSISTENCE_THRESHOLD:-64}
@@ -172,8 +108,6 @@ echo "ureth engine.persistence-threshold=$d2cPersistenceThreshold blocks (D2C re
 # client and verifies it by revision. It used to run the stock `reth` on PATH; that client cannot
 # start a shard node, so every paired lane was pointed at a client it would refuse.
 urethPinResolve || exit 1
-urethPinRequireStateProofs "$URETH_BIN" || exit 2
-if [ "${VR_LANE:-0}" = 1 ]; then export VR_ARCHIVE_STATE_PROOFS=1; fi
 export URETH_PIN_FEE_COLLECTOR
 bftSourceCommit=${BFT_SOURCE_COMMIT:-$(git rev-parse HEAD 2>/dev/null)}
 echo "bft source commit=$bftSourceCommit"
@@ -239,10 +173,8 @@ cleanup() {
   stop_root_stall_watch
   lane_clear_root_watch_markers
   if [ "${INGRESS_LOSS_LANE:-0}" = 1 ]; then loss_load_stop; fi
-  if declare -F vrb_poa_resume_on_exit >/dev/null; then vrb_poa_resume_on_exit; fi
   dump_stalled_roots
   if [ "${F8_MIXED_LANE:-0}" = 1 ]; then f8_stop; fi
-  if [ "${ANYAGE_LANE:-0}" = 1 ]; then stop_aggs; fi   # by this run's own pid files
   ./stop-evm.sh -a >/dev/null 2>&1 || true
   stop_root_nodes
   # These daemons can outlive TERM while their P2P/RPC servers drain. Interrupt only
@@ -256,7 +188,7 @@ cleanup() {
   for i in $(seq 1 "$validators"); do
     stop_pidfile "test-nodes/auth$i/pid" 'ubft signing-authority run'
   done
-  # Lanes that start spare validators (the T6 rotation's evm5/auth5/reth5/root5) own processes beyond $validators; a step that aborts
+  # Spare validators own processes beyond $validators. If a step aborts
   # the shell never reaches its own teardown, and `wait` below would otherwise block on the orphans. Sweep by ownership.
   for p in $(owned_pids 'ubft signing-authority run|ubft shard-node (run|restore)'); do
     lane_signal_pid "$p" TERM || true
@@ -378,15 +310,9 @@ fi
 echo "=== 1. generate the shard topology and chain spec ==="
 rootValidators=3
 if [ "${M2_PROFILE2:-0}" = 1 ]; then rootValidators=4; fi
-if [ "${VR_POS16:-0}" = 1 ] || [ "${INGRESS_LOSS_LANE:-0}" = 1 ]; then rootValidators=$validators; fi
+if [ "${INGRESS_LOSS_LANE:-0}" = 1 ]; then rootValidators=$validators; fi
 ./setup-evm-nodes.sh -r "$rootValidators" -v "$validators" -c "$postM2aChainID" >/dev/null || { echo "setup failed" >&2; exit 1; }
 registry_layout_require || exit 1
-# VR_LANE=1 (VT-14, scripts/lib/vr-lib.sh): a validator-registry generation. The EVM shard configuration pins VR before the profile and the
-# genesis are derived from it; the roots start in VR mode from that pin.
-if [ "${VR_LANE:-0}" = 1 ]; then
-  vr_lane_conf || { echo "vr: pinning VR in the shard configuration failed" >&2; exit 1; }
-  if [ "${BRIDGE_RULE:-0}" = 1 ]; then br_lane_conf || { echo "bridge-receipts: pinning the tuple failed" >&2; exit 1; }; fi
-fi
 if [ "${Q3_B1:-0}" = 1 ]; then
   # the stock generated genesis is built with the legacy registry artifact; the fresh-B1 profile below replaces the registry (layout 3)
   echo "base genesis registry artifact (layout $(registry_layout), replaced by the B1 profile's registry genesis below) sha256=$(shasum -a 256 "$(registry_artifact)" | cut -d' ' -f1)"
@@ -400,17 +326,8 @@ echo "generated genesis sha256=$genesisSHA"
 # genesis (layout 3), of ureth's --unicity.* bindings and of the shard nodes' Update admission (--b1-profile).
 b1GasLimit=30000000
 if [ "${Q3_B1:-0}" = 1 ]; then
-  p85ProfileArgs=()
-  if [ "${P85_LANE:-0}" = 1 ]; then   # proof of stake (briefs/p85-recovery-lane.md): the contracts' genesis state is allocated, the profile pins the hooks
-    source scripts/lib/p85-lib.sh
-    p85_prepare_genesis || { echo "p85 genesis preparation failed" >&2; exit 1; }
-    p85ProfileArgs=($(p85_profile_args))
-  fi
-  if [ "${VR_LANE:-0}" = 1 ]; then p85ProfileArgs=($(vr_profile_args)); fi
   build/ubft engine-api b1-profile --shard-conf "test-nodes/shard-conf-${partitionID}_0.json" --trust-base test-nodes/trust-base.json \
-    --max-epochs-per-update "${Q3_B1_MAX_EPOCHS:-2}" --delta-ev "${Q3_B1_DELTA_EV:-16}" --delta-hold "${Q3_B1_DELTA_HOLD:-17}" --out test-nodes/b1-profile.json ${p85ProfileArgs[@]+"${p85ProfileArgs[@]}"} | tee test-nodes/b1-profile.out || { echo "b1-profile failed" >&2; exit 1; }
-  if [ "${P85_LANE:-0}" = 1 ]; then p85_write_pos_deployment test-nodes/b1-profile.json || exit 1; p85_check_hook_gas test-nodes/b1-profile.json || exit 1; fi
-  if [ "${VR_LANE:-0}" = 1 ]; then vr_prepare_genesis || { echo "vr: genesis preparation failed" >&2; exit 1; }; fi
+    --max-epochs-per-update "${Q3_B1_MAX_EPOCHS:-2}" --delta-ev "${Q3_B1_DELTA_EV:-16}" --delta-hold "${Q3_B1_DELTA_HOLD:-17}" --out test-nodes/b1-profile.json | tee test-nodes/b1-profile.out || { echo "b1-profile failed" >&2; exit 1; }
   b1GasLimit=$(python3 -c "import json;print(json.load(open('test-nodes/b1-profile.json'))['maxGas'])")
   export EVM_B1_PROFILE=test-nodes/b1-profile.json URETH_B1_PROFILE_OUT=test-nodes/b1-profile.out URETH_BUILDER_GASLIMIT=$b1GasLimit
 fi
@@ -420,7 +337,7 @@ fi
 # Fund one well-known test account so §6 can prove the adapter really builds and commits a block.
 # Real genesis funding is T1 (#28); this is test-only and derived from the generated file, so the
 # chainId and fork schedule still come from the shard conf.
-if [ "$postM2aMode" = t1 ] || [ "$postM2aMode" = t4 ] || [ "$postM2aMode" = t6 ]; then
+if [ "$postM2aMode" = t1 ] || [ "$postM2aMode" = t4 ] || [ "$postM2aMode" = treasury ]; then
   post_m2a_compile_manifest_genesis || { fail "default T1 manifest export/compile failed"; exit 1; }
   chainSpec=test-nodes/evm-genesis-finalized-funded.json
   fullShardConf=test-nodes/evm-full-shard-conf-v2.json
@@ -439,16 +356,6 @@ if __import__("os").environ.get("M1_FEE_ACCOUNTING") == "1":
     g["baseFeePerGas"] = "0xf4241"  # 1,000,001 wei; production floor is 1,000,000 wei
 json.dump(g, open("test-nodes/evm-genesis-funded.json", "w"), indent=2)
 PY
-if [ "${P85_LANE:-0}" = 1 ]; then
-  p85_reconcile_genesis_assignment test-nodes/evm-genesis-funded.json || exit 1   # before the P85 accounts are added: the genesis assignment id comes from the full configuration
-  p85_merge_alloc test-nodes/evm-genesis-funded.json || exit 1
-fi
-if [ "${VR_LANE:-0}" = 1 ]; then
-  if [ "${BRIDGE_RULE:-0}" = 1 ]; then br_fund test-nodes/evm-genesis-funded.json || exit 1; fi
-  vr_pos_reconcile test-nodes/evm-genesis-funded.json || exit 1   # a PoS generation: the genesis assignment id comes from the full configuration, before the accounts are added
-  vr_merge_alloc test-nodes/evm-genesis-funded.json || exit 1
-  if [ "${BRIDGE_RULE:-0}" = 1 ]; then br_merge test-nodes/evm-genesis-funded.json || exit 1; fi
-fi
 fundedSHA=$(shasum -a 256 test-nodes/evm-genesis-funded.json | cut -d' ' -f1)
 echo "funded genesis source sha256=$fundedSHA"
 # The funding edit replaces alloc, so finalize it again through U5a. That inserts the pinned
@@ -469,12 +376,6 @@ build/ubft engine-api genesis --shard-conf "test-nodes/shard-conf-${partitionID}
   --full-shard-conf "$fullShardConf" --registry-layout "$(registry_layout)" || { echo "finalized funded genesis failed" >&2; exit 1; }
 fi
 echo "finalized funded genesis sha256=$(shasum -a 256 "$chainSpec" | cut -d' ' -f1)"
-if [ "${P85_LANE:-0}" = 1 ]; then p85_assert_full_conf "$fullShardConf" || exit 1; fi
-if [ "${VR_LANE:-0}" = 1 ]; then
-  # the ureth vector verify certifies is the one every ureth launch evaluates: the same genesis spec, computed once
-  export URETH_GENESIS_SPEC=$chainSpec
-  vr_verify "$chainSpec" "$fullShardConf" || exit 1
-fi
 fi
 if [ "${SIGNING:-local}" = authority ]; then
   # The full configuration is the one the root chain will certify, so enroll against it rather
@@ -483,39 +384,6 @@ if [ "${SIGNING:-local}" = authority ]; then
   cp "$fullShardConf" "test-nodes/shard-conf-${partitionID}_0.json"
   enroll_evm_authorities "$validators" "$partitionID" || exit 1
   echo "enrolled $validators independent signing authorities against the full shard configuration"
-  if [ "${VR_LANE:-0}" = 1 ]; then
-    for i in $(seq 1 "$validators"); do provision_authority_fence "$i" || exit 1; done
-    echo "provisioned the activation fence of $validators signing authorities"
-  fi
-  if [ "${VR_POS:-0}" = 1 ]; then
-    for i in $(seq 1 "$validators"); do M2_CHAIN_ID="$postM2aChainID" vr_pos_pin_authority "$i" || exit 1; done
-  fi
-fi
-
-if [ "${UTB_LANE:-0}" = 1 ]; then
-  # The paired VR generation uses signed trust-base history from the first voting epoch. The genesis
-  # entry, its pin and the deployment manifest are generated once, here, from the epoch-1 trust base the roots will start with. A VR generation (VR_UTB) has
-  # no aggregator partition of its own here: its genesis entry came from `vr-genesis plan` and was checked by `vr-genesis verify`; the manifest is generated
-  # from the same trust base and must hold the same entry.
-  UTB_ROOT_FLAGS_FN=utb_root_flags UTB_AGG_ENV_FN=utb_agg_env
-  export UTB_ROOT_FLAGS_FN UTB_AGG_ENV_FN
-  if [ "${VR_UTB:-0}" = 1 ]; then
-    cp test-nodes/utb-genesis.cbor "$VR_DIR/utb-genesis.plan.cbor" && cp test-nodes/utb-genesis.id "$VR_DIR/utb-genesis.plan.id" || { echo "vr: the plan wrote no UTB genesis entry" >&2; exit 1; }
-  fi
-  UTB_COMPONENTS=${UTB_COMPONENTS:-$(utb_lane_components)} utb_prepare_genesis test-nodes/trust-base.json || { echo "the UTB genesis could not be generated" >&2; exit 1; }
-  if [ "${VR_UTB:-0}" = 1 ]; then
-    cmp -s "$VR_DIR/utb-genesis.plan.cbor" test-nodes/utb-genesis.cbor && cmp -s "$VR_DIR/utb-genesis.plan.id" test-nodes/utb-genesis.id ||
-      { echo "vr: the manifest's UTB genesis entry is not the one vr-genesis plan emitted" >&2; exit 1; }
-  fi
-  echo "UTB genesis entry $(utb_pin) (manifest $UTB_DIR/utb-manifest.json)"
-fi
-
-if [ "${ANYAGE_LANE:-0}" = 1 ] && [ -n "${ANYAGE_PREP_ONLY:-}" ]; then
-  # The VR aggregator prep verifies genesis and the shard configurations before startup.
-  # no reth, root, validator or aggregator process is started and no port is taken.
-  agg_prepare_confs || { echo "aggregator shard configuration failed" >&2; exit 1; }
-  echo "VR aggregator prep only: genesis and shard configurations generated; nothing started"
-  exit 0
 fi
 
 echo
@@ -945,11 +813,8 @@ if [ "${INGRESS_LOSS_LANE:-0}" = 1 ]; then
 fi
 # Both the standalone H4 probe and the M2a final lane need persistent archive
 # publication before they stop validator 1; M2a restores it after Handoff 2.
-if [ "${H3_ASSIGNMENT_LANE:-0}" = 1 ] || [ "${P85_LANE:-0}" = 1 ]; then   # the P85 joiner restores from a retained validator's archive (as the H3 joiner)
+if [ "${H3_ASSIGNMENT_LANE:-0}" = 1 ]; then
   export EVM_ARCHIVE_ROOT=test-nodes/h3-archives
-  mkdir -p "$EVM_ARCHIVE_ROOT"
-elif [ "${VR_LANE:-0}" = 1 ] && [ "${VR_ARCHIVE:-0}" = 1 ]; then   # a long VR run (the joiner's): the journal is pruned by the archive replicas, and a joiner restores from an archive
-  export EVM_ARCHIVE_ROOT=test-nodes/vr-archives
   mkdir -p "$EVM_ARCHIVE_ROOT"
 elif [ "${H4_RESTORE_PROBE:-0}" = 1 ] || [ "${M2A_FINAL_RESTORE:-0}" = 1 ]; then
   export EVM_ARCHIVE_ROOT=test-nodes/h4-archives
@@ -1010,8 +875,6 @@ pass "seeded three paid user transactions in every reth mempool before block 1"
 echo
 echo "=== 5. the v2 bootstrap certifies a real EVM block 1 ==="
 preflightFailures=$failures
-# the roots register every test-nodes/shard-conf-* file when they start: the aggregator partition's configurations must exist before
-if [ "${ANYAGE_LANE:-0}" = 1 ]; then agg_prepare_confs || { echo "aggregator shard configuration failed" >&2; exit 1; }; fi
 # All paired rehearsal lanes use this root launcher, including restarts and joiners.
 if [ "$laneStallDumpSecs" -gt 0 ] 2>/dev/null; then
   lane_clear_root_watch_markers || exit 1   # clear markers left by a previous run
@@ -1025,7 +888,6 @@ fi
     exit 1
   fi
 }
-if [ "${ANYAGE_LANE:-0}" = 1 ]; then root_alive && start_aggs || { echo "aggregator-go did not start (see test-nodes/agg*/stdout.log)" >&2; exit 1; }; fi
 
 echo "waiting for block 1 and a certificate (up to 180s) ..."
 mined=false
@@ -1108,20 +970,7 @@ if [ "${F8_MIXED_LANE:-0}" = 1 ]; then
   pass "three aggregator shards certified alongside the EVM partition; UC/TR/EVM trace recorded"
 fi
 
-if [ "${VR_LANE:-0}" = 1 ]; then
-  # a VR generation: the genesis committee reads back from VR through ureth; its handoffs are VT-05b's (the P85/Q3 operator handoffs do not
-  # apply in VR mode), so the profile-2 handoff steps are skipped
-  vr_readback "http://127.0.0.1:$rethEthBase" || { fail "the VR views do not read back the genesis committee"; exit 1; }
-  pass "VR reads back the genesis committee, the PoA module and GENESIS_RESULT through ureth"
-  echo "  info: VR lane: the profile-2 operator handoffs do not apply to a VR generation (its handoffs are VT-05b's); skipped"
-  if [ -n "${VR_STEPS:-}" ]; then   # a script of further steps on the running devnet
-    failures=${failures:-0}
-    source "$VR_STEPS"
-    echo "VR steps failures: $failures"
-    [ "$failures" -eq 0 ] && exit 0 || exit 1
-  fi
-fi
-if [ "${M2_PROFILE2:-0}" = 1 ] && [ "${POST_M2A_SKIP_HANDOFF:-0}" != 1 ] && [ "${VR_LANE:-0}" != 1 ]; then
+if [ "${M2_PROFILE2:-0}" = 1 ] && [ "${POST_M2A_SKIP_HANDOFF:-0}" != 1 ]; then
   echo "=== M2 profile-2: two certified root handoffs with paid execution ==="
   if [ "${F8_MIXED_LANE:-0}" = 1 ]; then
     f8_slow_stop_resume_evm || { fail "EVM delay/stop/resume probe failed"; exit 1; }
@@ -1133,8 +982,6 @@ if [ "${M2_PROFILE2:-0}" = 1 ] && [ "${POST_M2A_SKIP_HANDOFF:-0}" != 1 ] && [ "$
   if [ "${H3_ASSIGNMENT_LANE:-0}" = 1 ]; then handoffScript=scripts/h3-assignment-steps.sh; fi
   if [ "${Q3_WEIGHT_LANE:-0}" = 1 ]; then handoffScript=scripts/q3-weight-activation-steps.sh; fi   # Q3 #50 slice E
   if [ "${Q4_LIVE_LANE:-0}" = 1 ]; then handoffScript=scripts/q4-live-steps.sh; fi
-  if [ "${P85_LANE:-0}" = 1 ]; then handoffScript=scripts/p85-recovery-steps.sh; fi
-  if [ "${P85_SHADOW:-0}" = 1 ]; then handoffScript=scripts/x4-shadow-steps.sh; fi   # X4: the records hook without an election, and the shadow adapter's scripted scenario
   # the steps files act on the devnet at source time: they start only when this script, the runner, says so (and each lane adds its own flags)
   PAIRED_DEVNET_STEPS=1
   if ! source "$handoffScript"; then
@@ -1144,12 +991,6 @@ if [ "${M2_PROFILE2:-0}" = 1 ] && [ "${POST_M2A_SKIP_HANDOFF:-0}" != 1 ] && [ "$
   if [ "${Q4_LIVE_LANE:-0}" = 1 ]; then
     # The Q4 lane asserts its own stalls and recoveries; a stopped or killed root would trip the D1 monitor below.
     echo "Q4 lane failures: $failures"
-    [ "$failures" -eq 0 ] && exit 0 || exit 1
-  fi
-  if [ "${P85_LANE:-0}" = 1 ]; then
-    # The P85 lane asserts its own stalls and recoveries and tears its devnet down when its steps pass: the D1 monitor below would watch a stopped
-    # devnet (run 31: every step passed, then the monitor waited out its timeout on dead validators).
-    echo "P85 lane failures: $failures"
     [ "$failures" -eq 0 ] && exit 0 || exit 1
   fi
   if [ "${H3_ASSIGNMENT_LANE:-0}" = 1 ]; then
@@ -1304,24 +1145,6 @@ if [ -n "$postM2aMode" ]; then
     fi
   else
     fail "post-M2a evidence collection skipped because an earlier lane check failed"
-  fi
-fi
-
-# T6 rehearsal: one key-replacing coupled rotation after every existing T6 check (kept green by construction: they all ran before it).
-if [ "$postM2aMode" = t6 ] && [ "${T6_COUPLED_ROTATION:-0}" = 1 ]; then
-  echo
-  echo "=== T6: coupled key-replacing rotation s=1 (evm4 retires, evm5 joins) ==="
-  if [ "$failures" -eq 0 ]; then
-    source scripts/t6/coupled-rotation.sh
-    if t6_coupled_rotation_s1; then
-      pass "T6 coupled rotation s=1: authority-backed PoPs, handoff, acknowledgement (registry shard epoch 1), and a paid mint under the new set verified offline"
-    else
-      fail "T6 coupled rotation s=1 failed"
-    fi
-    stop_root_stall_watch
-    t6_rotation_teardown
-  else
-    fail "T6 coupled rotation skipped because an earlier lane check failed"
   fi
 fi
 

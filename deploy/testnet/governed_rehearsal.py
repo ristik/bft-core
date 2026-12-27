@@ -37,15 +37,15 @@ ASSESSMENT = ('lastAssessment()(bool,(uint64,bytes32,bytes32,(uint64,uint64),uin
 POOR_SERVICE = 4
 
 
-def require_profile(r, cadence=CADENCE):
+def require_profile(r, cadence=CADENCE, validators=5):
     pos = r.manifest.get('pos') or {}
     name = r.gen.name
     if (not re.fullmatch(r'tn-(?:rehearsal-pos|regen13-rehearsal-pos-[0-9]+)', name)
             or handoff_ops.compose_project(r.gen) != name
-            or r.n != 5 or pos.get('profile') != 'vr-pos16'
+            or r.n != validators or pos.get('profile') != 'vr-pos16'
             or (pos.get('cadence_rounds'), pos.get('cadence_seconds')) != (cadence['rounds'], cadence['ucSeconds'])
             or utb_protocol.generation_rule(r.manifest.get('utb') or {}) != utb_protocol.GOVERNED_GENESIS):
-        raise ValueError('governed removal and raise require a private rehearsal with five voters, governed genesis and their test clocks')
+        raise ValueError(f'the governed stage requires a private rehearsal with {validators} voters, governed genesis and its test clocks')
     checkpoint_live_gate.require_private_gateway(r.gen, r)
 
 
@@ -79,9 +79,11 @@ def election_work(r, member, log):
     """Give the next election something to do: an election that changes nothing publishes no result. Genesis member `member` gets a new payee; every
     member, key and lot stays. Use another member each time, so that each still has its original binding."""
     r.wait('the participant sees the acknowledged committee', lambda: (q := quality(r))['acknowledged'] and q['caughtUp'] or None, 180)
-    done = vr_recover.Recovery(r, member).rotate_genesis_payee(member, '0x' + secrets.token_hex(20))
+    payee = '0x' + secrets.token_hex(20)
+    done = vr_recover.Recovery(r, member).rotate_genesis_payee(member, payee)
     r.keep_redacted(log, done.stdout + done.stderr)
     r.say(f'  member {member} has a new payee: the next election has a result')
+    return payee
 
 
 def quality(r):
@@ -93,10 +95,11 @@ def quality(r):
     return report['quality']
 
 
-def check_decision(r, before, after, assessment, evidence):
+def check_decision(r, before, after, assessment, evidence, *, payee_only=False):
     """Replay the certified service rows in the predecessor's staking-ID order."""
     ids = [s['id'] for s in before['seats']]
-    old = tuple(reference.Seat(s['id'], vr_genesis.POS_BOND_UNIT, s['weight']) for s in before['seats'])
+    old = tuple(reference.Seat(s['id'], int(s.get('principal', vr_genesis.POS_BOND_UNIT)), s['weight'])
+                for s in before['seats'])
     samples, collectors, counted, rows = evidence[-4:]
     r.expect(evidence[8] == before['assignmentDigest'] and evidence[9] == len(ids) == len(rows)
              and samples == after['lastAssessment']['samples'] and not counted,
@@ -111,9 +114,16 @@ def check_decision(r, before, after, assessment, evidence):
         r.expect(mask == sum(1 << j for j, i in enumerate(ids) if i in group), 'independent service class agrees')
     r.expect(all(classes.poor_duties[i] == sum((mask >> j) & 1 for mask in masks[4:])
                  for j, i in enumerate(ids)), 'independent poor duty counts agree')
+    # A payee change leaves the root and EVM authorities intact. The policy
+    # records a retained seat and applies the new payee separately in custody.
     decision = reference.select(old, classes, (), params)
-    r.expect(decision.mode == reference.Mode.REPAIR and {s.identity: s.weight for s in decision.seats}
-             == {s['id']: s['weight'] for s in after['seats']}, 'independent repair roster and weights agree')
+    mode = reference.Mode.ROUTINE if payee_only else reference.Mode.REPAIR
+    r.expect(decision.mode == mode and {s.identity: s.weight for s in decision.seats}
+             == {s['id']: s['weight'] for s in after['seats']}, 'independent election roster and weights agree')
+    if payee_only:
+        r.expect(not decision.departures and assessment[-1] == [0] * len(ids)
+                 and before['seats'] == after['seats'], 'the routine decision retains every authority and stake')
+        return
     r.expect(decision.departures == tuple((i, 'service') for i, why in zip(ids, assessment[-1]) if why == POOR_SERVICE),
              'independent service departures agree')
 
@@ -388,8 +398,9 @@ def raise_stake(r):
         fund_rewards(rec, home, payee, amount=10 * vr_genesis.POS_REWARD_RATE, settle=False)
 
     restart(rec, trust, q['shardEpoch'], old_session)
-    receipt = claim_rewards(rec, home, payee)
-    replay_rewards(rec, receipt, int(plan['pos']['rewardFunding']))
+    receipt = claim_rewards(rec, home, payee, three_intervals=empty)
+    if not empty:
+        replay_rewards(rec, receipt, int(plan['pos']['rewardFunding']))
     pos_owner.retire(rec)
     check_empty_store(rec, trust, q['shardEpoch'])
 
@@ -543,11 +554,13 @@ def fund_rewards(rec, home, payee, *, amount=10 ** 15, settle=True):
     r.expect(r.balance(pool, validator=1) == before + amount, 'settlement leaves the pool balance intact')
 
 
-def claim_rewards(rec, home, payee):
+def claim_rewards(rec, home, payee, *, three_intervals=False):
     r, pool = rec.r, rec.deployment['rewardPool']
     output = reward(rec, home, 'settle', '--max-steps', '64')
     r.expect('reward pool idle after' in output, 'settlement reaches idle after the election')
     receipt = r.relayer_receipt(output, 'advance', 'close')
+    if three_intervals:
+        return claim_after_three(rec, home, payee, receipt)
     block = receipt['blockNumber']
     credit = r.view(pool, 'credits(address)(uint256)', payee, block=block)[0]
     before = r.balance(pool, validator=1)
@@ -573,7 +586,74 @@ def claim_rewards(rec, home, payee):
     return receipt
 
 
-def replay_rewards(rec, receipt, funding):
+def check_intervals(events):
+    """The first three closes must be consecutive, with a refill between the first two."""
+    closes = [i for i, ev in enumerate(events) if ev['kind'] == 'close']
+    if len(closes) < 3:
+        raise ValueError('fewer than three closed intervals')
+    first, second, third = closes[:3]
+    a, b, c = (events[i] for i in (first, second, third))
+    if a['budget'] != 0 or a['rate'] <= 0 or any(e['kind'] == 'fund' for e in events[:first]):
+        raise ValueError('the first interval must run dry')
+    if not any(e['kind'] == 'fund' and e['amount'] > 0 for e in events[first + 1:second]):
+        raise ValueError('missing refill before the next interval')
+    if a['end'] != b['start'] or b['end'] != c['start'] or min(b['distributed'], c['distributed']) <= 0:
+        raise ValueError('the next two consecutive intervals must pay')
+    if any(e['kind'] == 'claim' for e in events[:third + 1]):
+        raise ValueError('a claim preceded the third close')
+
+
+def check_books(events, state, balance):
+    funding = sum(e['amount'] for e in events if e['kind'] == 'fund')
+    paid = sum(e['amount'] for e in events if e['kind'] == 'claim')
+    outstanding = sum(state['credits'].values())
+    if (outstanding != state['totalCredits'] or balance != funding - paid
+            or state['available'] != funding - paid - outstanding):
+        raise ValueError('pool balance, available funds and outstanding credits do not reconcile')
+    return dict(funding=funding, paid=paid, outstanding=outstanding, balance=balance)
+
+
+def claim_after_three(rec, home, payee, receipt):
+    r, pool = rec.r, rec.deployment['rewardPool']
+    recipient = pos_owner.DEAD
+    payee = payee.lower()
+    before = replay_rewards(rec, receipt, 0, label='before-claim')
+    # A fast restart can finish before the next grid point. Only the relayer
+    # decides when a close is due. Keep the claim behind the third close.
+    deadline = time.monotonic() + 600
+    while before['state']['stats']['intervals'] < 3 and time.monotonic() < deadline:
+        time.sleep(10)
+        output = reward(rec, home, 'settle', '--max-steps', '64')
+        r.expect('reward pool idle after' in output, 'settlement reached idle')
+        if 'close:' in output:
+            receipt = r.relayer_receipt(output, 'close')
+            before = replay_rewards(rec, receipt, 0, label='before-claim')
+    check_intervals(before['events'])
+    credit = before['state']['credits'][payee]
+    r.expect(credit > 0 and r.balance(recipient, validator=1) == 0, 'the payee has credit and the recipient is empty')
+    output = reward(rec, home, 'claim', '--amount-wei', str(credit), '--to', recipient)
+    receipt = r.relayer_receipt(output, 'claim')
+    r.expect_receipt_balance(recipient, receipt, credit, 'the recipient received the entire replayed credit')
+    r.expect_receipt_balance(pool, receipt, before['books']['balance'] - credit, 'the pool paid exactly the credit')
+    after = replay_rewards(rec, receipt, 0)
+    claims = [e for e in after['events'] if e['kind'] == 'claim']
+    r.expect(len(claims) == 1 and claims[0]['payee'] == payee and claims[0]['amount'] == credit
+             and after['state']['credits'][payee] == 0, 'the only claim consumed the replayed credit', str(credit))
+    check_repeat_claim(r, payee, pool, credit, recipient, receipt, after['books']['balance'])
+    pos_owner.expect_reverts(r, 'InsufficientCredit()', pos_owner.STRANGER, pool, 'claim(uint256,address)', 1,
+                             recipient, receipt=receipt)
+    return receipt
+
+
+def check_repeat_claim(r, payee, pool, credit, recipient, receipt, balance):
+    pos_owner.expect_reverts(r, 'InsufficientCredit()', payee, pool, 'claim(uint256,address)', credit,
+                             recipient, receipt=receipt, what='the identical claim is refused')
+    r.expect(r.balance(recipient, validator=1) == credit and r.balance(pool, validator=1) == balance
+             and r.view(pool, 'credits(address)(uint256)', payee)[0] == 0,
+             'the refused claim moved nothing')
+
+
+def replay_rewards(rec, receipt, funding, *, label='replay'):
     """Run the existing event replay against one canonical execution block."""
     r, d = rec.r, rec.deployment
     r.wait_receipt_block(receipt)
@@ -591,5 +671,12 @@ def replay_rewards(rec, receipt, funding):
                            require_refill=funding == 0)
     logs = r.ureth(1, 'eth_getLogs', [{'address': args.pool, 'fromBlock': '0x0', 'toBlock': block}])
     state = rewards_check.replay_check(args, Chain(), logs, compact=True)
-    (r.evh() / 'reward-replay.json').write_text(json.dumps(dict(block=block, state=state), indent=2))
+    result = dict(block=block, state=state)
+    if funding == 0:
+        events = rewards_check.fetch_events(args, None, logs)
+        balance = int(r.ureth(1, 'eth_getBalance', [args.pool, at]), 16)
+        result.update(events=events, books=check_books(events, state, balance))
+        r.say(f"  reward events {events}, books {result['books']}")
+    (r.evh() / f'reward-{label}.json').write_text(json.dumps(result, indent=2))
     r.say(f"  reward events, balances and credits agree with replay: {state['stats']}")
+    return result

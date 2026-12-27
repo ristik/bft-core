@@ -1,9 +1,8 @@
 # STOCK reth control lane (formerly `real-reth-smoke`, F1c #90).
 #
 # What this is and is not. It runs the Go adapter and the paired funded-transaction devnet against the upstream, STOCK reth release the scripts pin (scripts/lib/reth-pin.sh,
-# upstream v2.5.0). It says nothing about the Unicity execution client (ureth) or its profile: that is tested by the `ci-lane` workflow (the attested Linux ureth, the combined,
-# over-bound, Abort and T6 lanes, and the targeted `reth-unicity-*` crate tests. Targeted tests only, no broad upstream
-# reth matrix). So this is a MANUAL control now: it no longer runs on pull requests, and its names no longer read like evidence about our profile.
+# upstream v2.5.0). The ci-lane workflow tests the pinned Linux Ureth build and the targeted reth-unicity crates.
+# This manual stock control runs on dispatch.
 #
 # Every step of the lane (obtaining and verifying the pinned stock client, the scenarios, evidence collection, archive validation, teardown) is scripts/reth-smoke.sh, the same
 # script a local run executes, so the refusal and collection paths are exercised locally and by scripts/reth-smoke-selftest.sh (run first here). There is no fake fallback: a wrong

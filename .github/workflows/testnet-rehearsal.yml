@@ -1,7 +1,7 @@
 name: testnet-rehearsal
 # The container package, built from pins.json and run on a hosted runner: deploy/testnet/rehearse.py. Evidence of the PACKAGE only (TN-1 #432/#433/#434/#435),
 # never of the host: nothing here measures capacity, DNS/TLS, real hCaptcha or a second operator. No third-party service is contacted (the faucet signer, which
-# verifies hCaptcha, is not started). The nightly run exercises recovery with the package pins.
+# verifies hCaptcha, is not started). The nightly run exercises recovery, outages and the penalties with the package pins.
 on:
   pull_request:
     # Opt in with rehearse (package pins) or rehearse-head (PR node and its paired VR fixtures).
@@ -24,8 +24,20 @@ on:
     - cron: '17 2 * * *'
   workflow_dispatch:
     inputs:
+      outages_only:
+        description: Run only the governed outages profile
+        type: boolean
+        default: false
       recovery_only:
-        description: Run only the governed recovery profile
+        description: Run only recovery and the next ordinary handover
+        type: boolean
+        default: false
+      raise_only:
+        description: Run only the governed stake raise and reward intervals
+        type: boolean
+        default: false
+      penalties_only:
+        description: Run only the penalty for conflicting votes
         type: boolean
         default: false
       stages:
@@ -62,7 +74,10 @@ jobs:
           EVENT: ${{ github.event_name }}
           DRAFT: ${{ github.event.pull_request.draft }}
           FULL: ${{ contains(github.event.pull_request.labels.*.name, 'rehearse') || contains(github.event.pull_request.labels.*.name, 'rehearse-head') }}
+          OUTAGES_ONLY: ${{ inputs.outages_only }}
           RECOVERY_ONLY: ${{ inputs.recovery_only }}
+          RAISE_ONLY: ${{ inputs.raise_only }}
+          PENALTIES_ONLY: ${{ inputs.penalties_only }}
           STAGES: ${{ inputs.stages }}
         run: |
           revision="$GITHUB_SHA"
@@ -71,17 +86,32 @@ jobs:
           build=true
           poa=false
           profiles='[]'
-          if [[ "$EVENT" == schedule || "$RECOVERY_ONLY" == true ]]; then
+          if [[ "$OUTAGES_ONLY$RECOVERY_ONLY$PENALTIES_ONLY$RAISE_ONLY" == *true*true* ]]; then
+            echo "Select only one profile" >&2
+            exit 1
+          elif [[ "$EVENT" == schedule ]]; then
+            profiles='["recovery","outages","penalties"]'
+          elif [[ "$OUTAGES_ONLY" == true ]]; then
+            profiles='["outages"]'
+          elif [[ "$RECOVERY_ONLY" == true ]]; then
             profiles='["recovery"]'
+          elif [[ "$RAISE_ONLY" == true ]]; then
+            profiles='["raise"]'
+          elif [[ "$PENALTIES_ONLY" == true ]]; then
+            profiles='["penalties"]'
           elif [[ "$EVENT" == workflow_dispatch || "$FULL" == true ]]; then
             poa=true
-            if [[ -z "$STAGES" ]]; then profiles='["governed","raise","join","recovery"]'; fi
+            if [[ -z "$STAGES" ]]; then profiles='["governed","raise","join","recovery","outages","penalties"]'; fi
           elif [[ "$EVENT" == pull_request && "$DRAFT" == true ]]; then
             build=false
           elif [[ "$EVENT" == pull_request ]]; then
             # Compare the PR merge commit with its base. A trigger-level paths filter
             # would also suppress the labels on unrelated PRs.
-            paths=(core/rootchain core/handoff core/epoch core/trustbase core/rootrecords
+            changed() {
+              git diff --quiet HEAD^1 HEAD -- "$@" && return 1
+              [[ $? == 1 ]] || exit 1
+            }
+            recovery=(core/rootchain core/handoff core/epoch core/trustbase core/rootrecords
                    core/continuity core/quorumweight core/signingauthority core/network/protocol/abdrc
                    evm/registry/root evm/registry/pairedadmission
                    ':(glob)**/*recover*.go' ':(glob)**/*handoff*.go'
@@ -90,13 +120,23 @@ jobs:
                    ':(glob)deploy/testnet/vr_exactk*.py' deploy/testnet/governed_rehearsal.py
                    deploy/testnet/checkpoint-evidence
                    .github/workflows/testnet-rehearsal.yml)
-            if git diff --quiet HEAD^1 HEAD -- "${paths[@]}"; then
-              build=false
-            elif [[ $? == 1 ]]; then
-              profiles='["recovery"]'
-            else
-              exit 1
-            fi
+            # Evidence, custody, retirement and election. The contracts arrive with the pin.
+            penalties=(core/rootevidence evm/pos evm/registry/schedule evm/registry/state evm/registry/root
+                       core/rootchain/consensus/pos_rejection.go core/rootchain/consensus/pos_submission.go
+                       ':(glob)core/rootchain/consensus/storage/*control*.go' cli/ubft/cmd/evidence.go
+                       scripts/s4-equivocate scripts/s4 deploy/testnet/pins.json deploy/testnet/governed_penalties.py
+                       deploy/testnet/governed_rehearsal.py .github/workflows/testnet-rehearsal.yml)
+            # Restarts depend on all of the above and on what the shard nodes keep and replay.
+            outages=("${recovery[@]}" deploy/testnet/rehearse.py
+                     deploy/testnet/governed_outages.py deploy/testnet/test_governed_outages.py
+                     deploy/testnet/check_rehearsal_abi.py deploy/testnet/service_lifecycle.py
+                     deploy/testnet/vr_genesis.py deploy/testnet/vr_participant.py deploy/testnet/generate.py
+                     evm/archive evm/registry cli/ubft/cmd/validator_status.go)
+            chosen=()
+            if changed "${recovery[@]}"; then chosen+=('"recovery"'); fi
+            if changed "${outages[@]}"; then chosen+=('"outages"'); fi
+            if changed "${penalties[@]}"; then chosen+=('"penalties"'); fi
+            if [[ ${#chosen[@]} == 0 ]]; then build=false; else profiles="[$(IFS=,; echo "${chosen[*]}")]"; fi
           fi
           printf 'build=%s\npoa=%s\nprofiles=%s\n' "$build" "$poa" "$profiles" >> "$GITHUB_OUTPUT"
   # The image build runs once; each profile then runs on its own runner from the same verified images and tools (the profile steps below are
@@ -345,7 +385,7 @@ jobs:
           path: ${{ runner.temp }}/evidence
 
   rehearse-pos:
-    name: ${{ matrix.profile == 'recovery' && 'Rehearse governed recovery' || matrix.profile == 'raise' && 'Rehearse governed stake raise' || matrix.profile == 'join' && 'Rehearse governed join' || 'Rehearse governed PoS' }}
+    name: ${{ matrix.profile == 'penalties' && 'Rehearse governed penalties' || matrix.profile == 'outages' && 'Rehearse governed outages' || matrix.profile == 'recovery' && 'Rehearse governed recovery' || matrix.profile == 'raise' && 'Rehearse governed stake raise' || matrix.profile == 'join' && 'Rehearse governed join' || 'Rehearse governed PoS' }}
     strategy:
       fail-fast: false
       matrix:
@@ -354,7 +394,7 @@ jobs:
     if: needs.plan.outputs.profiles != '[]'
     # ubuntu-22.04 as the build job: the same runtime as before the split (one profile per runner, after the same image build).
     runs-on: ubuntu-22.04
-    timeout-minutes: ${{ matrix.profile == 'join' && 45 || 60 }}
+    timeout-minutes: ${{ matrix.profile == 'outages' && 44 || matrix.profile == 'governed' && 60 || 45 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -403,8 +443,9 @@ jobs:
           echo rehearsal-not-a-real-secret > /tmp/captcha-secret
       - name: Governed PoS genesis with the test election clocks
         env:
-          # Join, recovery and raise use the bridge profile's shorter clocks. Genesis defaults to one bond per validator.
-          VALIDATORS: ${{ (matrix.profile == 'join' || matrix.profile == 'recovery') && '4' || '5' }}
+          # Every profile but governed uses the bridge profile's shorter clocks. Genesis defaults to one bond per validator.
+          VALIDATORS: ${{ matrix.profile == 'penalties' && '6' || (matrix.profile == 'join' || matrix.profile == 'recovery') && '4' || '5' }}
+          UNITS: ${{ matrix.profile == 'penalties' && '--quality-genesis-units 2,1,1,2,2,1' || matrix.profile == 'outages' && '--quality-genesis-units 20000,20000,20000,1,1' || '' }}
           ROUNDS: ${{ matrix.profile == 'governed' && '600' || '300' }}
           SECONDS_UC: ${{ matrix.profile == 'governed' && '1200' || '600' }}
           REWARDS: ${{ matrix.profile == 'raise' && '--empty-reward-rehearsal' || '' }}
@@ -414,7 +455,7 @@ jobs:
           sudo -E env "PATH=$PATH" python3 deploy/testnet/generate.py --first-generation --out /srv/tn-rehearsal-pos --validators "$VALIDATORS" --chain-id 31337 \
             --ubft pinned-bft/build/ubft --b1genesis /tmp/tn-b1genesis --keygen /tmp/tn-keygen --port-offset 1000 \
             --captcha-sitekey rehearsal-sitekey --captcha-secret-file /tmp/governed-captcha \
-            --vr-pos --utb --governed-genesis --quality-profile 1 $REWARDS $RECOVERY \
+            --vr-pos --utb --governed-genesis --quality-profile 1 $UNITS $REWARDS $RECOVERY \
             --pos-cadence-rounds "$ROUNDS" --pos-cadence-seconds "$SECONDS_UC" --pos-contracts pinned-contracts \
             --vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json
       - name: Check the rehearsal calls against the pinned contracts
@@ -438,7 +479,7 @@ jobs:
           sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-rehearsal-pos --evidence "$RUNNER_TEMP/evidence-pos" \
             --ubft pinned-bft/build/ubft --stages up,identity,first-tx,governed-join,utb-live
       - uses: actions/checkout@v4
-        if: matrix.profile == 'recovery'
+        if: matrix.profile == 'recovery' || matrix.profile == 'penalties'
         with:
           ref: ${{ steps.pins.outputs.bft }}
           path: recovery-bft
@@ -461,6 +502,31 @@ jobs:
           PY
           sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-rehearsal-pos --evidence "$RUNNER_TEMP/evidence-pos" \
             --ubft pinned-bft/build/ubft --checkpoint-evidence "$RUNNER_TEMP/checkpoint-evidence" --stages up,governed-recovery
+      - name: Stop the EVM shard, restart all roots, then restart a validator and its execution client
+        if: matrix.profile == 'outages'
+        run: |
+          sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-rehearsal-pos --evidence "$RUNNER_TEMP/evidence-pos" \
+            --ubft pinned-bft/build/ubft --stages up,governed-outages
+      - name: Governed PoS, penalties for conflicting votes and the elections after them
+        if: matrix.profile == 'penalties'
+        run: |
+          # The tag adds only the marker that holds a handover. The images stay as built.
+          go build -C recovery-bft -tags vrdev -o "$RUNNER_TEMP/penalties-ubft" ./cli/ubft
+          go build -o "$RUNNER_TEMP/vote-harness" ./scripts/s4-equivocate
+          sudo python3 - "$RUNNER_TEMP/penalties-ubft" <<'PY'
+          import json, pathlib, sys
+          path = pathlib.Path('/srv/tn-rehearsal-pos/compose.yaml')
+          doc = json.loads(path.read_text())
+          for i in range(1, 7):
+              root = doc['services'][f'root{i}']
+              root['entrypoint'] += ['--evidence-journal', '/state/evidence.db']
+              if i in (2, 3):   # the two offenders' logs name each round they signed
+                  root['entrypoint'] += ['--log-level', 'TRACE']
+              root['volumes'].append(f'{sys.argv[1]}:/usr/local/bin/ubft:ro')
+          path.write_text(json.dumps(doc))
+          PY
+          sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-rehearsal-pos --evidence "$RUNNER_TEMP/evidence-pos" \
+            --ubft pinned-bft/build/ubft --vote-harness "$RUNNER_TEMP/vote-harness" --stages up,governed-penalties
       - name: Preserve governed root and shard logs across the outage
         if: always()
         run: |

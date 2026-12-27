@@ -16,6 +16,7 @@ import secrets
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 from urllib.parse import urlsplit
@@ -208,6 +209,20 @@ def docker_subnets():
     return {n['Name']: [c['Subnet'] for c in ((n.get('IPAM') or {}).get('Config') or []) if c.get('Subnet')]
             for n in docker_guard.networks()}
 
+def check_network_pools(subnets, public_p2p):
+    """Reserve the whole layout at once. A free explicit subnet says nothing about Docker's automatic pools."""
+    owner = 'tn-pool-check-' + secrets.token_hex(12)
+    automatic = 3 if public_p2p else 2
+    with ExitStack() as cleanup:
+        explicit = [('--subnet', net['subnet'], '--gateway', net['gateway']) for net in subnets.values()]
+        for i, extra in enumerate(explicit + [()] * automatic):
+            name = f'{owner}-{i}'
+            if not docker_guard.create('network', name, owner=owner, extra=extra):
+                raise ValueError(f'network already exists: {name}')
+            cleanup.callback(docker_guard.remove, 'network', name, owner=owner)
+    print(f'Docker address pools OK: faucet, edge and {automatic} automatic networks')
+
+
 def ureth_flags_of(profile_output):
     """The `ureth flags:` line `engine-api b1-profile` prints: the bindings that pin the paired client to the profile."""
     lines = [l.split(':', 1)[1].split() for l in profile_output.splitlines() if l.startswith('ureth flags:')]
@@ -330,7 +345,7 @@ def check_checkpoint_voting(utb_pin, requested, permitted):
 
 def aggregator_environment(root_boot, rpc_bind, utb=None, utb_aggregator='integration', network_id=network_ids.PUBLIC_NETWORK_ID):
     """aggregator-go reads its configuration from the environment. One full-range shard runs SHARDING_MODE=standalone with BFT (aggregator-go refuses
-    bft-shard mode for the empty shard ID, scripts/lib/agg-lib.sh). Its signing key is the shard-node key file; BFT_RPC_ADDRESS is root 1's operator
+    bft-shard mode for the empty shard ID). Its signing key is the shard-node key file; BFT_RPC_ADDRESS is root 1's operator
     endpoint, which serves the trust bases of later root epochs and is loopback-only: hence the aggregator shares validator 1's namespace."""
     return {'PORT':str(AGGREGATOR_PORT),'HOST':'0.0.0.0','ENABLE_DOCS':'false','ENABLE_CORS':'false',
         'MONGODB_URI':'mongodb://mongo:27017/?replicaSet=rs0','MONGODB_DATABASE':'aggregator','MONGODB_MAX_POOL_SIZE':'20',
@@ -451,7 +466,7 @@ def check_shipped_ureth_flags(compose, path, n):
 def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, rpc_bind=operator_rpc.DEFAULT_BIND, utb=None, utb_aggregator='integration', *, network_id=network_ids.PUBLIC_NETWORK_ID,
              payout=FAUCET_PAYOUT, subnets=None, root_cpus=ROOT_CPUS, block_interval_ms=0, port_offset=0,
              vr_pos=False, vr_authority_follow=None, vr_paired_activation=None, captcha_secret_file='./faucet-secrets/hcaptcha-secret', public_p2p_ip=None,
-             ureth_peers=None, require_certified_block_interval=False, utb_protocol_pin=None, vr_standing=False, vr_recovery_after=TESTNET_VR_RECOVERY_AFTER, governed_genesis=False):
+             ureth_peers=None, require_certified_block_interval=False, utb_protocol_pin=None, vr_standing=False, vr_recovery_after=TESTNET_VR_RECOVERY_AFTER, governed_genesis=False, evidence_journal=True, evidence_budget=1 << 30):
     """JSON is a YAML subset, accepted directly by Docker Compose. `utb`: the pinned EntryID of the UTB genesis entry (0x..), or None for the package without the signed history.
     `payout`: the faucet signer's payout per claim (UCT, network.json's). `subnets`: bridged_subnets(), the faucet and edge networks. `root_cpus`: each root's CPU quota.
     `block_interval_ms`: the shard nodes' --target-block-interval (0: none). `port_offset`: added to every host-published port (HOST_PORTS), so
@@ -524,11 +539,12 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, rpc
                 environment={'UBFT_HOME': '/participant'}, depends_on=[f'authority{i}', f'root{i}', f'ureth{i}'])
         service('metrics%d'%i, images['rpc'], ['python3','-u','metrics_relay.py'], memory='64m', cpu=0.1, pod='pod%d'%i,
             environment={'ROOT_RPC':operator_rpc.listen(rpc_bind,operator_rpc.ROOT_PORT),'SHARD_RPC':operator_rpc.listen(rpc_bind,operator_rpc.SHARD_PORT)})
+        evidence = ['--evidence-journal', '/state/evidence.db', '--evidence-journal-budget-bytes', str(evidence_budget)] if evidence_journal else []
         service('root%d'%i, node, ['ubft','root-node','run','--home','/state','--address','/ip4/0.0.0.0/tcp/8000',
             '--bootnodes', ','.join('/dns4/root%d/tcp/8000/p2p/%s' % (j,ids['root'][j-1]) for j in range(1,n+1) if j!=i),
             '--profile-3','--q3-lane','--b1-registry'] + root_flags + [
             '--shard-conf','/network/full-shard-conf.json','--shard-conf','/network/aggregator-conf.json',
-            '--rpc-server-address',operator_rpc.listen(rpc_bind,operator_rpc.ROOT_PORT),'--metrics','prometheus'] + utb_node_flags(utb, utb_protocol_pin) + common,
+            '--rpc-server-address',operator_rpc.listen(rpc_bind,operator_rpc.ROOT_PORT),'--metrics','prometheus'] + evidence + utb_node_flags(utb, utb_protocol_pin) + common,
             # Root history and signing journals need room for mapped pages and restart recovery (#1709).
             root_mounts, memory='6g', memswap_limit='8g', cpu=root_cpus, pod='pod%d'%i)
         service('authority%d'%i, node, ['ubft','signing-authority','run','--home','/authority',
@@ -680,6 +696,10 @@ def build_parser(require_all=True):
         help=f'election cadence in ordinary root rounds (default {VR_POS_CADENCE_ROUNDS})')
     p.add_argument('--pos-cadence-seconds',type=int,
         help=f'election cadence in certified UC seconds (default {VR_POS_CADENCE_SECONDS})')
+    p.add_argument('--evidence-journal-budget-bytes', type=int, default=1 << 30,
+                   help='encoded vote budget per root (default 1073741824 bytes)')
+    p.add_argument('--evidence-journal', action=argparse.BooleanOptionalAction, default=True,
+                   help='record root votes in each validator’s root/evidence.db (1 GiB encoded per root, default on)')
     p.add_argument('--utb',action=argparse.BooleanOptionalAction,default=True,help='the signed trust-base entry (UTB) profile, ON by default: the roots produce and serve the signed history, shard nodes and the aggregator verify it from the genesis entry pinned in the manifest. --no-utb is the escape hatch for the package without it (old tests)')
     utb_protocol.add_rule_args(p)
     p.add_argument('--utb-aggregator',choices=UTB_AGGREGATORS,default='integration',help='with --utb: which aggregator the images carry (build-images.py --aggregator-variant): the integration aggregator (genesis entry file, own store) or the upstream-facing one (one-entry bundle, expected network, history in its MongoDB)')
@@ -733,8 +753,21 @@ def check_vr_profile(vr_pos, rule, profile):
 
 
 def main():
+    if sys.argv[1:2] == ['--check-network-pools']:
+        check = argparse.ArgumentParser(prog='generate.py --check-network-pools')
+        check.add_argument('--faucet-subnet', required=True)
+        check.add_argument('--edge-subnet', required=True)
+        check.add_argument('--public-p2p-ip', type=ipaddress.IPv4Address)
+        args = check.parse_args(sys.argv[2:])
+        try:
+            check_network_pools(bridged_subnets(args.faucet_subnet, args.edge_subnet), args.public_p2p_ip)
+        except (ValueError, docker_guard.DockerError, docker_guard.Refused, OSError, subprocess.SubprocessError) as error:
+            check.error(f'Docker address pools: {error}')
+        return
     p=build_parser()
     a=p.parse_args()
+    if not 0 < a.evidence_journal_budget_bytes < 1 << 64:
+        p.error('--evidence-journal-budget-bytes must be a positive uint64')
     try:
         check_vr_profile(a.vr_pos, a.utb_rule, a.quality_profile)
     except ValueError as error:
@@ -893,6 +926,8 @@ def main():
     ubft=str(a.ubft.resolve())
     try:
         require_pinned_bft_tools(ubft, a.b1genesis.resolve())
+        if a.prepare_only and not a.checkpoint_voting_generation and build_checkpoint_voting_generations(ubft):
+            p.error('the pre-pass needs a fresh ubft with an empty checkpoint voting list')
         a.utb_rule = utb_protocol.fresh_rule(a.utb, a.utb_rule, offline=a.offline_validation)
         if a.utb_rule:
             utb_protocol.require_binary(ubft, a.utb_rule)
@@ -1102,7 +1137,8 @@ def main():
             # the authorities are started from THIS compose and never recreated (their keys exist only in their memory): every argument their
             # entrypoint takes, the UTB lineage pin included, must be known here already (bft-core#1091: started without --lineage-utb-genesis,
             # every authority of a --utb generation refused the first activation); main() checks the final compose names the same entrypoints
-            topology_options=dict(network_id=network_id,utb=utb_pin,utb_aggregator=a.utb_aggregator,payout=a.faucet_payout,subnets=subnets,
+            topology_options=dict(evidence_journal=a.evidence_journal,evidence_budget=a.evidence_journal_budget_bytes,
+                network_id=network_id,utb=utb_pin,utb_aggregator=a.utb_aggregator,payout=a.faucet_payout,subnets=subnets,
                 utb_protocol_pin=protocol_pin,vr_standing=vr_standing,governed_genesis=governed,
                 require_certified_block_interval=bool(certified_interval_flags),
                 root_cpus=a.root_cpus,port_offset=check_port_offset(a.port_offset),block_interval_ms=a.block_interval_ms,

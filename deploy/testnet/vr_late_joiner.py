@@ -79,7 +79,7 @@ def max_gap(times):
 
 
 JOINER_STATE = 'joined.json'   # late-joiner/: what vr-joiner-exit continues from
-def vr_late_joiner(r):
+def vr_late_joiner(r, *, archive_only=False):
     if (r.manifest.get('pos') or {}).get('profile') != 'vr-pos16':
         raise ValueError('vr-late-joiner needs a VR/P85 Compose generation')
     r.expect(r.ubft is not None and bool(r.restore_pin), 'vr-late-joiner has the pinned ubft (--ubft) and h4-restore-pin (--restore-pin)')
@@ -199,6 +199,9 @@ def vr_late_joiner(r):
     r.expect('profile2 archive restore failed' not in log and 'configured context mismatch' not in log,
              'the restart did not replay the epoch-1 pin under the current root epoch')
     (ev / 'result.json').write_text(json.dumps({'rootEpoch': epoch, 'pinHeight': int(height.group(1)), 'firstHead': first, 'restartHead': again}, indent=1) + '\n')
+
+    if archive_only:
+        return j, epoch
 
     # 5. the join (#1321): the owner registers, bonds and delegates; every member and the joiner prove possession; the joiner leads rounds
     join_committee(r, rec, ev, j, val, auth, owner, owner_key, epoch, certified['shardEpoch'] + 1, override_path, info)

@@ -895,9 +895,30 @@ The table gives additional GiB per node for one epoch. Root storage assumes 1.05
 
 Use the 84-day rows for three times the 28-day volume. Add any still-retained prior epochs, timeout decisions, other root storage and the separate execution database. Adjust the projections using the measured arrival rate and disk growth of your node. The 21-validator rows model native root storage. Check the release's committee limits before planning a deployment of that size.
 
-Plan for full vote retention. Enable the observer with `root-node run --evidence-journal FILE`. The default budget is 32 GiB encoded, enough for the measured 28-day, 21-validator case with room for growth. For a four-validator deployment at the measured rate, 6 GiB (`--evidence-journal-budget-bytes 6442450944`) covers the same span. Provision about 91 GiB or 17 GiB of evidence disk respectively, using the observed allocation ratio. Add space and encoded budget for any prior epoch that remains actionable. The journal allocates disk as records arrive. Short testnets can explicitly select the former 1 GiB cap (`1073741824`).
+Generated networks and the validator container record votes by default. Each root creates `root/evidence.db` on its persistent volume, including on first start in an existing home. Use `--no-evidence-journal` with `generate.py` or `ubft-validator run` or `follow` to disable recording. Keep any existing journal.
 
-At 80% usage the observer warns with the encoded space left and estimates time to exhaustion at the latest observed growth rate. The warning says when it cannot estimate a rate. With `--metrics prometheus`, the shipped rules also alert on the cap, actual disk space, the age of queued registry observations, and replicas without a verified publication read-back. The journal remembers refusals across restarts. The observer reports `budgetRefusals` and incomplete coverage, and `ubft evidence scan` includes the count from the journals it reads. Raising the cap restores recording capacity while the existing gap remains visible. Retain the original signed evidence and the signing authority's durable decision replies.
+The packages default to 1 GiB encoded per root, about 2.8 GiB allocated at the table's measured ratio. This limits the initial disk commitment on small hosts. At the measured four-validator rate it covers about five days. Allow for file growth and check free space. The journal rolls forward by removing the oldest whole rounds of single votes at the budget. A separate 16 MiB reserve keeps conflicting pairs. If governance lengthens the evidence window, raise `--evidence-journal-budget-bytes` to cover the longer window.
+
+For a direct `root-node run`, enable the journal with `--evidence-journal FILE`. Its default budget is 32 GiB encoded, enough for the measured 28-day, 21-validator case with room for growth. For a four-validator deployment at the measured rate, 6 GiB (`--evidence-journal-budget-bytes 6442450944`) covers the same span. Provision about 91 GiB or 17 GiB of evidence disk respectively, using the observed allocation ratio. The journal allocates disk as records arrive.
+
+Check `rootProgress.voteCoverage` in `ubft-validator status` or the root's `evidence observer stats` line. The inclusive span from `oldestRound` to the current round is incomplete below the 1,000-round genesis window. The root warns below 1,500 rounds. This is a sizing guide. A retained span can still contain gaps. The `droppedRounds` count records rotation and `budgetRefusals` records refusals. The alerts distinguish a short span from a budget refusal. Preserve consistent copies for longer retention.
+
+Ordinary votes are batched about once a second without disk sync. A crash can lose recent votes. The root syncs newly recorded pairs immediately. After an unclean stop the evidence worker checks the journal before use while the root starts. If the worker sets the damaged file aside, preserve it and run `ubft evidence scan --journal FILE` on a copy of the saved file. Synced pairs can still be readable if the relevant pages and indexes survived. If the store fails during use, `rootProgress.voteCoverage.disabled` and `storeFailures` identify the failure. The root continues with recording disabled until restart.
+
+### Report conflicting root votes
+
+The root logs the author, epoch and round of a conflict. Check `voteConflicts` in the periodic `evidence observer stats` line and `rootProgress.voteConflicts` in `ubft-validator status`. The count survives restart and covers pairs recorded since conflict reporting was enabled. The [vote conflict alert](monitoring/runbooks.md#unicityrootvoteconflict) uses the root's Prometheus counter.
+
+On a governed PoS network, take a consistent snapshot of the journal or copy it while the root is stopped. Run `ubft evidence scan --journal copy.db` and check the pair and coverage. Repeat `--journal` for additional copies. Use the deployed Evidence address, the assignment for the voting epoch and a separate reporter account funded with UCT for gas. Use the public key from the scan for `KEY`.
+
+```sh
+ubft evidence submit --journal copy.db --eth-rpc "$RPC" --evidence "$EVIDENCE" \
+  --assignment "$ASSIGNMENT" --offender-key "$KEY" --sender-key "$REPORTER_KEY_FILE"
+```
+
+Include the same journal copies as in the scan. The key file holds the reporter's 0x-hex private key. After departure, repeat with `--settle`. Settlement credits the original reporter in StakeCustody with the policy's share of the actual debit, up to its bounty cap. The reporter withdraws the credit with `claim(uint256,address)`.
+
+### Shard journal
 
 The shipped validator's hot shard journal allows 4,096 candidates, 8,192 observations and 128 MiB (`--journal-candidates`, `--journal-observations`, `--journal-bytes`). Size it for the working set while publication and pruning catch up. Keep two verified remote copies so weeks of history can move out of the hot journal. The alert fires at 25 percent headroom on any logical limit. A shard node refuses to start with `--journal-bytes` below 50,724,864: that is room for six blocks of the largest size with their certificates. An existing journal requires its original limits on reopen. Budget separately for the archive, execution state and overlapping snapshots against the [outage target](#recover-from-an-archive-gap-above-the-catch-up-limit).
 

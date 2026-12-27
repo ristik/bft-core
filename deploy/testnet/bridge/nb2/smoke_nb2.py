@@ -24,7 +24,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('generation', type=Path)
     p.add_argument('--evidence', required=True, type=Path)
-    p.add_argument('--phase', choices=('all', 'mint', 'return', 'issuer', 'restore', 'peak'), default='all')
+    p.add_argument('--phase', choices=('all', 'mint', 'return', 'issuer', 'wuct', 'restore', 'peak'), default='all')
     p.add_argument('--asset', choices=('native', 'issuer', 'both'), default='both')
     p.add_argument('--transfers', type=int, default=48)
     p.add_argument('--splits', type=int, default=0)
@@ -44,6 +44,8 @@ def main():
     rpc = 'http://rpc:8545'
     manifest = json.loads((gen / 'manifest.json').read_text())
     vr_pos = is_vr_package(manifest)
+    if a.phase == 'wuct' and (not vr_pos or gen.name != 'tn-bridge-pos' or manifest['chain_id'] != 31337):
+        p.error('WUCT fixtures require the disposable governed bridge generation')
     services = active_services(gen, vr_pos=vr_pos)
     authority = execution_rpc(gen, 'ureth1', services['ureth1'], vr_pos=vr_pos)
     network = authority.network or validators_network(gen)
@@ -59,7 +61,7 @@ def main():
         # Stage only the smoke modules for the unprivileged tools user.
         with TemporaryDirectory(prefix='nb2-wallet-smoke-') as staged:
             Path(staged).chmod(0o755)
-            for name in ('smoke.ts', 'lineage.ts', 'meter.ts', 'proof.ts', 'pressure.ts'):
+            for name in ('smoke.ts', 'lineage.ts', 'meter.ts', 'proof.ts', 'pressure.ts', 'seal_load.ts', 'wuct.ts', 'wuct-books.ts'):
                 fixture = Path(staged) / name
                 shutil.copyfile(HERE / name, fixture)
                 fixture.chmod(0o644)
@@ -100,6 +102,15 @@ def main():
         if receipt.get('status') not in ('0x1', '1', 1):
             raise SystemExit('wallet funding transaction failed')
         (output / file).write_text(funding + '\n')
+
+    if a.phase == 'wuct':
+        directory = Path(mkdtemp(prefix='wuct-', dir=work))
+        if os.getuid() == 0:
+            os.chown(directory, 10001, 10001)
+        fund(run('key', directory=directory), 20 * 10**18, 'wuct-funding.json')
+        result = run('wuct', directory=directory)
+        (output / 'wuct.json').write_text(result + '\n')
+        print(result, flush=True)
 
     if a.phase == 'issuer':
         result = run('issuer', issuer_profile())
@@ -181,7 +192,8 @@ def main():
                        'reserveWei': burn['quotedFee'], 'actualFeeWei': str(actual),
                        'transactions': len(rows), 'signedBytes': sum(row['signedBytes'] for row in rows),
                        'gas': sum(int(row['gasUsed']) for row in rows), 'seals': len(payout['seals']),
-                       'pressureTransactions': len(pressure['rows']) if pressure else 0,
+                       'pressureTransactions': len(pressure['rows']) + pressure['retries'] if pressure else 0,
+                       'pressureRetries': pressure['retries'] if pressure else 0,
                        'durationMs': round((time.monotonic() - started) * 1000)}
             (output / f'{name}.json').write_text(json.dumps(summary) + '\n')
             print(json.dumps(summary), flush=True)

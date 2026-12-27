@@ -43,7 +43,7 @@ refused by the genesis comparison; incompatible binaries by the lane preflight (
 
 The governed recovery checks the primary and recovery entries against the pinned genesis. The bridge rehearsal checks history after both retained and empty starts, then compares the served bytes. The SDK clients verify the earlier token across the handover. The JS client also retries a new proof with a stale history.
 
-For an existing combined-lane pack, run `bash scripts/utb-evidence/check-pack.sh DIR` with `UBFT` and `UTB_VERIFIER` set to the verifier tools. The paired VR launcher still derives the genesis and flags in `scripts/lib/vr-lib.sh`.
+For an existing combined-lane pack, run `bash scripts/utb-evidence/check-pack.sh DIR` with `UBFT` and `UTB_VERIFIER` set to the verifier tools. The package generator derives the genesis and flags.
 
 **Shards of the profile.** A shard started with `--utb-genesis` builds its Q3 histories with the UTB genesis, enables the profile on its V2 history store (activation proofs, follower replay and
 archive bundle admission verify by the old epoch's UTB envelope) and keeps its own entry store; a plain shard still refuses a version 3 certificate.

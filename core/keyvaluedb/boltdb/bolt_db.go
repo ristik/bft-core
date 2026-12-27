@@ -38,7 +38,16 @@ func New(dbFile string) (*BoltDB, error) {
 
 // NewWithBatch can group concurrent writes in a single synced transaction.
 func NewWithBatch(dbFile string, batchWrites bool) (*BoltDB, error) {
-	db, err := bolt.Open(dbFile, 0600, &bolt.Options{Timeout: 3 * time.Second})
+	return open(dbFile, batchWrites, false)
+}
+
+// NewUnsynced opens a best-effort store. The owner chooses when to call Sync.
+func NewUnsynced(dbFile string) (*BoltDB, error) {
+	return open(dbFile, false, true)
+}
+
+func open(dbFile string, batchWrites, unsynced bool) (*BoltDB, error) {
+	db, err := bolt.Open(dbFile, 0600, &bolt.Options{Timeout: 3 * time.Second, NoSync: unsynced, NoGrowSync: unsynced})
 	if err != nil {
 		return nil, err
 	}
@@ -57,6 +66,8 @@ func NewWithBatch(dbFile string, batchWrites bool) (*BoltDB, error) {
 	}
 	return s, err
 }
+
+func (db *BoltDB) Sync() error { return db.db.Sync() }
 
 func (db *BoltDB) Path() string {
 	return db.db.Path()

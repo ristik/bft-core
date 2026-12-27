@@ -33,7 +33,6 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/delivery"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
-	"github.com/unicitynetwork/bft-core/core/keyvaluedb/boltdb"
 	"github.com/unicitynetwork/bft-core/core/logger"
 	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
@@ -77,35 +76,33 @@ type (
 		shardConfFlags
 		p2pFlags
 
-		RootDBFile               string // path to Bolt storage file
-		TrustBaseDBFile          string
-		OrchestrationDBFile      string
-		GenesisIdentitiesFile    string
-		PosGenesisIdentitiesFile string
-		PosDeploymentFile        string
-		VRDeploymentFile         string
-		PosEVMRPC                string
-		VRMemberEVMKeys          string
-		VRMemberAuthority        vrEVMAuthority
-		VRShardRPC               string
-		TrustHistoryDBFile       string
-		UTBGenesisFile           string // the canonical genesis entry of the signed trust-base chain (utb-genesis); enables the UTB profile
-		UTBGenesisID             string // its EntryID, the pin
-		CheckpointPair           bool
-		CheckpointStopReader     bool
-		RetainedSigningStore     string
-		SignerCustody            bool // a checkpoint-started home signs through its signer journal
-		NoSigningSync            bool
-		NoBoundarySync           bool
-		UTBEntriesDBFile         string
-		UTBProtocolConfigID      string // the pinned identity of the deployment's protocol tuple (pinnedProtocol)
-		EvidenceJournalFile      string // the root vote evidence journal (S3); empty disables the observer
-		EvidenceJournalBudget    uint64
-		UTBCaptureUCResp         string // lane diagnostics: write each distinct version 2 certification response that carries entries here, before it is sent
-		HandoffProfile           bool
-		InstallHandoffEpoch      uint64
-		InstallHandoffWait       time.Duration // how long an install waits for a root peer to serve an epoch this root does not hold itself (#1080)
-		CommitteeWarmup          time.Duration // how long a member waits for its committee to be connected before its first round (#1082)
+		RootDBFile            string // path to Bolt storage file
+		TrustBaseDBFile       string
+		OrchestrationDBFile   string
+		GenesisIdentitiesFile string
+		VRDeploymentFile      string
+		PosEVMRPC             string
+		VRMemberEVMKeys       string
+		VRMemberAuthority     vrEVMAuthority
+		VRShardRPC            string
+		TrustHistoryDBFile    string
+		UTBGenesisFile        string // the canonical genesis entry of the signed trust-base chain (utb-genesis); enables the UTB profile
+		UTBGenesisID          string // its EntryID, the pin
+		CheckpointPair        bool
+		CheckpointStopReader  bool
+		RetainedSigningStore  string
+		SignerCustody         bool // a checkpoint-started home signs through its signer journal
+		NoSigningSync         bool
+		NoBoundarySync        bool
+		UTBEntriesDBFile      string
+		UTBProtocolConfigID   string // the pinned identity of the deployment's protocol tuple (pinnedProtocol)
+		EvidenceJournalFile   string // the root vote evidence journal (S3); empty disables the observer
+		EvidenceJournalBudget uint64
+		UTBCaptureUCResp      string // lane diagnostics: write each distinct version 2 certification response that carries entries here, before it is sent
+		HandoffProfile        bool
+		InstallHandoffEpoch   uint64
+		InstallHandoffWait    time.Duration // how long an install waits for a root peer to serve an epoch this root does not hold itself (#1080)
+		CommitteeWarmup       time.Duration // how long a member waits for its committee to be connected before its first round (#1082)
 		// InProcessSwitch makes a running root switch into a committed Q3 activation in process (#1086)
 		InProcessSwitch bool
 		// RecordsPublicReads serves record reads (never cuts) of the records feed to any peer under recordsfeed.DefaultPublicLimits (#1048)
@@ -201,13 +198,9 @@ func rootNodeRunCmd(baseFlags *baseFlags) *cobra.Command {
 	cmd.Flags().StringVar(&flags.TrustBaseDBFile, "trust-base-db", "",
 		fmt.Sprintf("path to the trust base database (default: %s)", filepath.Join("$UBFT_HOME", trustBaseDBFileName)))
 	cmd.Flags().StringVar(&flags.GenesisIdentitiesFile, "genesis-identities", "",
-		"proof-of-authority genesis: JSON identity records of the genesis committee of the coupled EVM shard (`ubft genesis-identities generate`), recorded once as the incumbent baseline that the first coupled handoff's authorization names as K; a different set than the recorded one is refused")
-	cmd.Flags().StringVar(&flags.PosGenesisIdentitiesFile, "pos-genesis-identities", "",
-		"proof-of-stake: JSON identity records of the genesis committee as the custody genesis seeded them (`ubft pos-relayer genesis`), recorded once as the incumbent baseline K of the first coupled handoff; needs --pos-deployment, refused together with --genesis-identities")
-	cmd.Flags().StringVar(&flags.PosDeploymentFile, "pos-deployment", "",
-		"proof-of-stake: JSON pinning the custody deployment (networkWord, chainId, custody). Turns on the P85 control executor and the mandatory CloseLiability duty (profile 2 only); refused together with --genesis-identities")
+		"coupled genesis: JSON identity records of the genesis committee of the coupled EVM shard (`ubft genesis-identities generate`), recorded once as the incumbent baseline that the first coupled handoff's authorization names as K; a different set than the recorded one is refused")
 	cmd.Flags().StringVar(&flags.VRDeploymentFile, "vr-deployment", "",
-		"validator-registry generation (VT-14): the roots' VR deployment `ubft vr-genesis verify --out-root-deployment` wrote. Wires the VR-mode control executor (the Freeze v5 witness verifier, the VR-domain closure duty); the genesis EVM PDR must pin the same VR, and the genesis committee comes from --genesis-identities. Profile 3 only; refused together with --pos-deployment")
+		"validator-registry generation (VT-14): the roots' VR deployment `ubft vr-genesis verify --out-root-deployment` wrote. Wires the VR-mode control executor (the Freeze v5 witness verifier, the VR-domain closure duty); the genesis EVM PDR must pin the same VR, and the genesis committee comes from --genesis-identities. Profile 3 only")
 	cmd.Flags().StringVar(&flags.VRMemberEVMKeys, "vr-evm-keys", "", "VR mode: the keys.json of this node's EVM shard node: its EVM key signs the possession proof this node sends when an intent names it a successor member (VT-09). The root process then holds the EVM validator key too. vr-member.json in the home is a safety store: preserve it")
 	cmd.Flags().StringVar(&flags.VRMemberAuthority.Socket, "vr-evm-authority-socket", "", "VR mode: the possession-proof socket of this node's EVM signing authority (`signing-authority run --pop-socket`), instead of --vr-evm-keys: the EVM key stays in the authority, which signs only the structured handoff proof and keeps its enrollment checks. With --vr-evm-authority-credential")
 	cmd.Flags().StringVar(&flags.VRMemberAuthority.Credential, "vr-evm-authority-credential", "", "VR mode: the member's credential for --vr-evm-authority-socket (the authority's --pop-credential): it reaches the possession proof and nothing else")
@@ -258,7 +251,7 @@ func rootNodeRunCmd(baseFlags *baseFlags) *cobra.Command {
 	cmd.Flags().StringVar(&flags.EvidenceJournalFile, "evidence-journal", "",
 		"enable the root vote evidence observer (S3): the journal database file; it observes signed votes before the consensus filters and never affects consensus")
 	cmd.Flags().Uint64Var(&flags.EvidenceJournalBudget, "evidence-journal-budget-bytes", rootevidence.DefaultBudget,
-		"maximum encoded observation bytes for --evidence-journal (zero selects the default)")
+		"rolling single-vote budget in encoded bytes for --evidence-journal (zero selects the default), plus a separate pair reserve")
 	cmd.Flags().StringVar(&flags.TrustHistoryDBFile, "trust-history-db", "",
 		fmt.Sprintf("profile-2 trust history database (default: %s)", filepath.Join("$UBFT_HOME", rootTrustHistoryDBFileName)))
 
@@ -550,11 +543,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 	if err := loadShardConfs(orchestration, flags.HandoffProfile, shardConfs); err != nil {
 		return err
 	}
-	if flags.PosGenesisIdentitiesFile != "" && (flags.PosDeploymentFile == "" || flags.GenesisIdentitiesFile != "") {
-		return fmt.Errorf("%w: --pos-genesis-identities needs --pos-deployment and excludes --genesis-identities", ErrPosDeployment)
-	}
-	file := cmpOr(flags.GenesisIdentitiesFile, flags.PosGenesisIdentitiesFile)
-	if err := seedGenesisIdentities(orchestration, trustBase, shardConfs, file); err != nil {
+	if err := seedGenesisIdentities(orchestration, trustBase, shardConfs, flags.GenesisIdentitiesFile); err != nil {
 		return fmt.Errorf("recording the genesis committee identities: %w", err)
 	}
 
@@ -589,9 +578,6 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 	if !checkpointFollower || flags.SignerCustody {
 		// a qualified checkpoint voter takes part in automatic exact recovery; its signatures pass the voting gate like every other
 		options = append(options, consensus.WithVRAutoRecovery(flags.VRRecoveryAfter))
-	}
-	if protocol.Derived() && flags.PosDeploymentFile != "" {
-		return fmt.Errorf("%w: a network with successor derivation requires --vr-deployment for standing consent; standalone --pos-deployment is unsupported", ErrPosDeployment)
 	}
 	if !protocol.Derived() && flags.VRDeploymentFile != "" {
 		// the binaries of the older revisions order a registry handoff in three blocks, this one in one block: the two would split the network
@@ -700,35 +686,16 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 		options = append(options, consensus.WithFrontierSampler(samplerCfg), consensus.WithFrontierSigning())
 	}
 
-	if flags.HandoffProfile || flags.PosDeploymentFile != "" || flags.VRDeploymentFile != "" {
+	if flags.HandoffProfile || flags.VRDeploymentFile != "" {
 		// the witnesses of a block's controls, and the successor body and candidate a handoff's H needs (bft-core#1381), are fetched by hash
 		// from the other root nodes before the block is executed: every profile-3 deployment admits assignment Freezes
 		fetcher := poswitness.NewFetcher(poswitness.FromLibp2p(host))
 		options = append(options, consensus.WithWitnessFetcher(fetcher.Fetch))
 	}
+	var observer *rootevidence.Observer
 	if flags.EvidenceJournalFile != "" {
-		evidenceDB, dbErr := boltdb.New(flags.EvidenceJournalFile)
-		if dbErr != nil {
-			return fmt.Errorf("evidence journal: %w", dbErr)
-		}
-		defer evidenceDB.Close()
-		journal, dbErr := rootevidence.NewJournal(evidenceDB, flags.EvidenceJournalBudget)
-		if dbErr != nil {
-			return fmt.Errorf("evidence journal: %w", dbErr)
-		}
-		registerRootEvidenceMonitoring(monitoring.New(flags.observe.PrometheusRegisterer()), journal)
-		observer := rootevidence.NewObserver(journal, trustBaseStore, log, 0).WithCertificates(rootStore)
-		evidenceCtx, stopEvidence := context.WithCancel(ctx)
-		evidenceDone := make(chan struct{})
-		go func() {
-			defer close(evidenceDone)
-			observer.Run(evidenceCtx)
-		}()
-		defer func() {
-			stopEvidence()
-			<-evidenceDone
-		}()
-		go observer.LogStats(evidenceCtx, 15*time.Second)
+		observer = rootevidence.NewRollingObserver(flags.EvidenceJournalFile, flags.EvidenceJournalBudget,
+			trustBaseStore, log, checkEvidenceJournal).WithCertificates(rootStore)
 		options = append(options, consensus.WithEvidenceObserver(observer))
 	}
 	genesisPins := storage.GenesisPins{}
@@ -774,6 +741,30 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 	if err != nil {
 		return fmt.Errorf("failed initiate distributed consensus manager: %w", err)
 	}
+	var voteConflicts func() uint64
+	var voteCoverage func() rootevidence.Coverage
+	if observer != nil {
+		observer.WithRound(cm.CurrentRound)
+		registerRootEvidenceMonitoring(monitoring.New(flags.observe.PrometheusRegisterer()), observer)
+		voteConflicts = func() uint64 { return observer.Stats().Conflicts }
+		voteCoverage = observer.Coverage
+		evidenceCtx, stopEvidence := context.WithCancel(ctx)
+		evidenceDone := make(chan struct{})
+		statsDone := make(chan struct{})
+		go func() {
+			defer close(evidenceDone)
+			observer.Run(evidenceCtx)
+		}()
+		defer func() {
+			stopEvidence()
+			<-evidenceDone
+			<-statsDone
+		}()
+		go func() {
+			defer close(statsDone)
+			observer.LogStats(evidenceCtx, 15*time.Second)
+		}()
+	}
 	if cm.SafetyModule() != nil {
 		// the start's own read of the retained signing state (#1611), whatever this process was started to do: a contradiction is recorded and
 		// waits for the operator; a state that cannot be read yet keeps the hold while the start goes on and the read is retried
@@ -792,18 +783,9 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 	// received proposals are admitted from, and prioritized for, the roots the manager names (#1113); the manager sets this itself on an
 	// unwrapped network, a wrapped one (q4shim) is set here
 	libp2pNet.SetRootConsensusGate(cm)
-	if flags.PosDeploymentFile != "" {
-		if !flags.HandoffProfile {
-			return fmt.Errorf("%w: --pos-deployment needs --profile-3", ErrPosDeployment)
-		}
-		if err = enablePosClosure(ctx, cm, orchestration, trustBaseStore, trustBase, shardConfs, flags.PosDeploymentFile, flags.GenesisIdentitiesFile != "", flags.PosEVMRPC,
-			flags.PathWithDefault("", posRetirementStateFileName)); err != nil {
-			return err
-		}
-	}
 	if flags.VRDeploymentFile != "" {
-		if !flags.HandoffProfile || flags.PosDeploymentFile != "" || flags.GenesisIdentitiesFile == "" {
-			return fmt.Errorf("%w: --vr-deployment needs --profile-3 and --genesis-identities, and excludes --pos-deployment", ErrVRGenesis)
+		if !flags.HandoffProfile || flags.GenesisIdentitiesFile == "" {
+			return fmt.Errorf("%w: --vr-deployment needs --profile-3 and --genesis-identities", ErrVRGenesis)
 		}
 		if err = enableVRServices(cm, orchestration, trustBaseStore, trustBase, shardConfs, flags.VRDeploymentFile, protocol.StandingConsent(), flags.PosEVMRPC); err != nil {
 			return err
@@ -1090,7 +1072,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 				if flags.CheckpointPair {
 					signingStoreID = rootStore.SigningStoreID
 				}
-				rootQ3API{Status: cm.Q3Status, SigningFault: signingFaults.Active, SigningHolds: gate.Holds, SigningStoreID: signingStoreID, Rt: q3rt, Bundle: q3BundleProvider{cm: cm, rt: q3rt}.Q3Bundle, State: cm.GetStatusState,
+				rootQ3API{Status: cm.Q3Status, VoteConflicts: voteConflicts, VoteCoverage: voteCoverage, SigningFault: signingFaults.Active, SigningHolds: gate.Holds, SigningStoreID: signingStoreID, Rt: q3rt, Bundle: q3BundleProvider{cm: cm, rt: q3rt}.Q3Bundle, State: cm.GetStatusState,
 					Trust: func(epoch uint64) (*types.RootTrustBaseV1, error) { return trustBaseStore.GetByEpoch(epoch) },
 					ShardConfig: func(partition types.PartitionID, shard types.ShardID, epoch uint64) (*types.PartitionDescriptionRecord, error) {
 						return orchestration.ShardConfigByEpoch(partition, shard, epoch)
@@ -1100,7 +1082,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 						return q3delivery.Request(ctx, host, from, epoch)
 					}}.register(mux)
 			}
-			if !flags.CheckpointStopReader && (flags.PosDeploymentFile != "" || flags.VRDeploymentFile != "") {
+			if !flags.CheckpointStopReader && flags.VRDeploymentFile != "" {
 				mux.HandleFunc("POST /api/v1/pos/control", rootPosControlHandler(cm))
 			}
 			if vrHandoffOn && !flags.CheckpointStopReader {

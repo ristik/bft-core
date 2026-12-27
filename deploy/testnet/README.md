@@ -10,6 +10,9 @@ Each validator entity is a **four-container pod**: root, paired ureth, shard,
 signing authority. Separate containers give each process bounded resources,
 observable logs and independent restarts without a custom process supervisor.
 Each pod has separate root/shard/authority keys, Engine JWT, journals and archive.
+Each root records vote evidence in `validatorN/root/evidence.db` on its persistent volume.
+Use `generate.py --no-evidence-journal` to disable recording or set `--evidence-journal-budget-bytes`
+to change the 1 GiB encoded budget per root. See [disk sizing](../../docs/operations/validator-handbook.md#disk-space-for-long-epochs).
 The shard archive keeps one file per block under `archive/records/<hh>/` since #1049; a node migrates the directory-per-block
 layout of an earlier binary by itself, records readable throughout. **Do not roll a migrated archive back to a binary (or an
 `h4-restore-pin`) from before #1049**: it reads only the directory layout, so every packed record is missing to it.
@@ -540,8 +543,6 @@ duration, including `0s` and `0ms`, leaves the startup flag off and can run with
 an older release binary.
 Keep the flag and use the generation's pinned image or its digest-verified
 release binary through joins, rotations, restores and rollbacks.
-For standalone `vr_genesis.py` output, use the executable SHA-256 and startup
-flag recorded in `vr-genesis-summary.json`.
 
 Root certification accepts shard signatures even if an operator bypasses
 the launch check. The spacing bound therefore requires operators to restrict
@@ -933,7 +934,9 @@ periods after its certified reservation.
 
 The [rehearsal workflow](../../.github/workflows/testnet-rehearsal.yml) runs
 `governed-removal` for a silent validator, `governed-raise` for a stake increase
-and `governed-join` for two successive admissions. The join stage runs the
+and `governed-join` for two successive admissions. `governed-penalties` signs
+conflicting votes with two validators' own keys and follows both penalties to
+the reporter's reward. The join stage runs the
 participant command itself, so its `up` skips the participant services. It
 checks a decisive vote from the first joiner and verifies the signed history
 with `utb-live`. The [bridge workflow](../../.github/workflows/testnet-bridge-pos.yml)

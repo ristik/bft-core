@@ -113,6 +113,12 @@ class CheckpointContainer(unittest.TestCase):
                 run.assert_called_once_with('handoff-ubft', 'validator', 'status', '--custody', '0x' + 'ab'*20,
                                             '--json', '--sample', 0, output=True, check=False, timeout=25, poll=True)
 
+    def test_status_shows_root_vote_conflicts_without_governed_genesis(self):
+        report = {}
+        with patch.object(validator, 'root_status', return_value={'voteConflicts': 1}):
+            validator.append_root_and_governed_observations(report, None)
+        self.assertEqual(report['rootProgress']['voteConflicts'], 1)
+
     def test_governed_generation_status_reports_release_digests_and_pair_health(self):
         with tempfile.TemporaryDirectory() as d:
             release = Path(d)
@@ -136,7 +142,7 @@ class CheckpointContainer(unittest.TestCase):
                     io.BytesIO(json.dumps({'lastUCRound':5, 'lastUCRootRound':9,
                         'qualityPair':{'rootRound':9,'status':'available','lookups':3,'failures':1}}).encode())]
                 report = {}
-                validator.append_governed_observations(report, status)
+                validator.append_root_and_governed_observations(report, status)
             self.assertEqual(report['shardProgress']['lastUCRootRound'], 9)
             self.assertEqual(report['qualityPair']['status'], 'available')
             self.assertEqual(report['rootProgress']['activeEpoch'], 1)
@@ -1731,6 +1737,13 @@ class ValidatorContainer(unittest.TestCase):
                             node = {'ports':[1, 2, 3], 'announce':None}
                             shard = validator.shard_command(node, pins, 2)
                             root = validator.root_command(node, pins, 2)
+                            self.assertEqual(root[root.index('--evidence-journal') + 1], home/'root/evidence.db')
+                            self.assertEqual(root[root.index('--evidence-journal-budget-bytes') + 1], '1073741824')
+                            larger = validator.root_command(node, pins, 2, evidence_budget=6 << 30)
+                            self.assertEqual(larger[larger.index('--evidence-journal-budget-bytes') + 1], '6442450944')
+                            disabled = validator.root_command(node, pins, 2, evidence_journal=False)
+                            self.assertNotIn('--evidence-journal', disabled)
+                            self.assertNotIn('--evidence-journal-budget-bytes', disabled)
                             self.assertEqual(shard[:3], [validator.BINARIES['ubft'], 'shard-node', mode])
                             for entry in (shard, root):
                                 start = entry.index(utb_protocol.NODE_FLAG)
