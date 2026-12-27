@@ -237,15 +237,25 @@ Severity: warning.
 
 **Action.** Scan a consistent copy and review the voting assignment before submitting. Follow [Report conflicting root votes](../validator-handbook.md#report-conflicting-root-votes).
 
-## UnicityRootEvidenceJournalNearCap
+## UnicityRootEvidenceShortSpan
 
 Severity: warning.
 
-**What it means.** The root evidence journal has used at least 80 percent of its encoded-byte cap for two minutes.
+**What it means.** The root's retained single-vote span has been below 1,500 rounds for two minutes. This includes the initial fill period.
 
-**Confirm.** Compare `unicity_root_evidence_journal_bytes` with `unicity_root_evidence_journal_budget_bytes`. Check the evidence volume's actual free space and the observer's estimate of time left. If `unicity_root_evidence_journal_budget_refusals_total` has increased, coverage is incomplete.
+**Confirm.** Compare `unicity_root_evidence_oldest_round` with the current round and check `unicity_root_evidence_dropped_rounds_total`. A full single-vote budget normally rolls forward.
 
-**Fix.** Provision disk for the allocated size, including any actionable prior epochs, then raise `--evidence-journal-budget-bytes` on restart. Preserve the journal and the original signed evidence. An earlier refusal remains visible after raising the cap. [Disk space for long epochs](../validator-handbook.md#disk-space-for-long-epochs)
+**Action.** If the span stays short, check disk space and raise `--evidence-journal-budget-bytes` on restart. See [disk sizing](../validator-handbook.md#disk-space-for-long-epochs).
+
+## UnicityRootEvidenceBudgetRefusal
+
+Severity: warning.
+
+**What it means.** The root reported a budget refusal. A full pair reserve prevents new pairs from being saved.
+
+**Confirm.** Compare `unicity_root_evidence_pair_bytes` with the 16 MiB reserve. Check the observer log and the single-vote budget.
+
+**Action.** Preserve the journal and scan a consistent copy. If the reserve is full, retain the original file offline and start a fresh journal on a stopped root. Keep the saved copy for reporting. If one round exceeds the single-vote budget, raise the budget.
 
 ## UnicityRootObservationBacklog
 

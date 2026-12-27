@@ -2025,7 +2025,8 @@ class EntityNamespace(unittest.TestCase):
         self.assertEqual([rule['alert'] for rule in alerts],['TestnetTargetDown','TestnetRPCFailures'])
         rules=(monitoring/'validator-storage-alerts.yml').read_text()
         self.assertEqual(rules,(generate.HERE/'monitoring'/'validator-storage-alerts.yml').read_text())
-        for alert in ('UnicityRootEvidenceJournalNearCap','UnicityRootObservationBacklog',
+        for alert in ('UnicityRootVoteConflict','UnicityRootEvidenceShortSpan','UnicityRootEvidenceBudgetRefusal',
+                      'UnicityRootObservationBacklog',
                       'UnicityArchiveReplicasUnverified','UnicityShardJournalLowHeadroom'):
             self.assertIn(f'- alert: {alert}\n',rules)
         jobs={job['job_name']:job for job in config['scrape_configs']}
