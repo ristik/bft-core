@@ -1,5 +1,23 @@
 # Foundation handbook
 
+## Governed network settings
+
+| Setting | Who can change it |
+|---|---|
+| Committee minimum, target and maximum | Foundation via `committee-limits`, at a boundary within the deployment caps |
+| Base fee floor, change denominator, collector | Foundation via `fee-params`, effective at the reported EVM block |
+| Rule schedule and forced removal | Foundation via `schedule-activation` and `force-remove`, subject to release support and continuity |
+| Foundation signers | Foundation via `signers`, with three approvals and both delays. The threshold is fixed at three of five. |
+| Election module, governor, partitions, aggregator validators | Registry supports these changes. Prepare the payload separately for `propose raw`. |
+| Reward rate and economic protection policy | Foundation via the separate GovernanceParams contract. No ubft builder. A complete snapshot takes effect at an eligible election. |
+| Reward pool | Genesis allocation, then anyone may fund the pool. Funding cannot reopen a settled interval. |
+| Voting stake cap, minimum bond, bond unit, election cadence, quality profile and service thresholds | Fixed for this deployment |
+| Bridge calibration, emitter table, execution and gas profile, governance delays | Fixed at genesis or by the deployed contracts |
+
+## One-person testnet rehearsal
+
+Run `python3 deploy/testnet/foundation.py init "$HOME/foundation-testnet"` with the matching `ubft` on PATH. Give the generator only `signers.txt`. Back up the entire private directory to encrypted offline storage and keep the backup separate from the machine.
+
 The Foundation owns the Validator Registry governance workflow. The default governor is a three-of-five multisig. Signers independently check the chain ID, multisig, nonce, decoded call and intended effect. Keep signer keys offline. Any funded account can submit a complete approval bundle or execute a matured queue item.
 
 ## Governing a generation

@@ -259,11 +259,15 @@ func readSignerKey(path string) (*ecdsa.PrivateKey, error) {
 type govFlags struct {
 	RPC      string
 	Registry string
+	ChainID  uint64
+	Multisig string
 }
 
 func (f *govFlags) add(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.RPC, "rpc", "", "public JSON-RPC endpoint")
 	cmd.Flags().StringVar(&f.Registry, "registry", "", "ValidatorRegistry address (default 0xff..03)")
+	cmd.Flags().Uint64Var(&f.ChainID, "expect-chain-id", 0, "require this chain ID at the endpoint")
+	cmd.Flags().StringVar(&f.Multisig, "expect-multisig", "", "require this FoundationMultisig as the registry governor")
 }
 
 type govChain struct {
@@ -296,6 +300,9 @@ func (f *govFlags) dial(ctx context.Context) (*govChain, error) {
 		return fail(fmt.Errorf("eth_chainId at %s: %w", f.RPC, err))
 	}
 	gc.chainID = id.ToInt()
+	if f.ChainID != 0 && (!gc.chainID.IsUint64() || gc.chainID.Uint64() != f.ChainID) {
+		return fail(fmt.Errorf("expected chain %d, endpoint serves %s", f.ChainID, gc.chainID))
+	}
 	// one head for every read of the command
 	pinned, _, err := vrclient.New(c, reg).Pin(ctx)
 	if err != nil {
@@ -307,6 +314,9 @@ func (f *govFlags) dial(ctx context.Context) (*govChain, error) {
 	}
 	if gc.cfg.Governor == (common.Address{}) {
 		return fail(fmt.Errorf("VR at %s has no governor", reg.Hex()))
+	}
+	if f.Multisig != "" && (!common.IsHexAddress(f.Multisig) || gc.cfg.Governor != common.HexToAddress(f.Multisig)) {
+		return fail(fmt.Errorf("expected multisig %s, registry governor is %s", f.Multisig, gc.cfg.Governor.Hex()))
 	}
 	if gc.module, err = gc.vr.ActiveModule(ctx); err != nil {
 		return fail(fmt.Errorf("reading VR's active module: %w", err))
@@ -1298,6 +1308,8 @@ func executeChange(cmd *cobra.Command, f *executeFlags, gc *govChain, s vrclient
 func govListCmd() *cobra.Command {
 	var f govFlags
 	var only uint64
+	var machine bool
+	var proposal string
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "Show the multisig, the clock and the queued changes with their delays, state and expiry",
@@ -1310,10 +1322,18 @@ Rejected or Cancelled is no longer listed; --change N shows any change by its id
 				return err
 			}
 			defer gc.close()
+			if machine {
+				return listGovernanceJSON(cmd, gc, only, proposal)
+			}
+			if proposal != "" {
+				return fmt.Errorf("%w: --proposal requires --json", ErrGovernance)
+			}
 			return listChanges(cmd, gc, only)
 		}}
 	f.add(cmd)
 	cmd.Flags().Uint64Var(&only, "change", 0, "show this change only (in any state)")
+	cmd.Flags().BoolVar(&machine, "json", false, "show the pinned head, configuration and governance state as JSON")
+	cmd.Flags().StringVar(&proposal, "proposal", "", "with --json, check which changes match this queue proposal")
 	return cmd
 }
 
