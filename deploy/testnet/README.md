@@ -264,7 +264,7 @@ The faucet's settings are generator options: `--faucet-payout` (UCT per claim, d
 `--faucet-daily-claims` (default 50) and `--faucet-per-ip-limit` (off by default; see
 [faucet/README.md](faucet/README.md)). The manifest records them under `faucet`.
 
-For the next public network follow [the launch sequence](LAUNCH.md). Use the public opt-in for the final generation and the guarded startup. The bridge deployment needs a reviewed public path before launch.
+For the next public network follow [the launch sequence](LAUNCH.md). Use the public opt-in for the final generation and the guarded startup.
 
 `public_routes.py` writes `G/public/nginx/{zones,routes}.conf` (/rpc/<chain-id>, /rpc, /aggregator,
 /api/v1/trustbases, /faucet/ with /api/network and /api/claim, /demo/, /release/); its docstring has

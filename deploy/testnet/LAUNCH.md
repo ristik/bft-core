@@ -1,14 +1,17 @@
 # Next network
 
-Owner supplies five Foundation addresses and decides when to go live. Operators do the rest. Use Bash with `set -euo pipefail` from the package checkout. Keep the old network live. Stop on any failure. Resolve the public bridge blocker in step 3 before starting.
+Owner supplies five Foundation addresses and decides when to go live. Operators do the rest. Use Bash with `set -euo pipefail` from the package checkout. Keep the old network live. Stop on any failure.
 
-**1. Prepare.** Follow [build checks](README.md#build-artifacts-on-linux) and [governed genesis](../../docs/operations/testnet/OPERATOR.md#5a-governed-proof-of-stake). Use clean pinned sources, free ports and subnets, fresh public `GEN`, private `PRE` and `KEYS`. Verify [prior history and retired keys](README.md#retired-root-keys-1297). Record the printed chain ID as `CHAIN`.
+**1. Prepare.** Follow [build checks](README.md#build-artifacts-on-linux) and [governed genesis](../../docs/operations/testnet/OPERATOR.md#5a-governed-proof-of-stake). Use clean pinned sources, free ports and subnets, fresh public `GEN`, private `PRE` and `KEYS`. Set `OLD` and the authenticated `OLD_PIN`. Verify [prior history and retired keys](README.md#retired-root-keys-1297) into a fresh `PRIOR` directory. Record the printed chain ID as `CHAIN`.
 
 ```bash
 umask 022
 go build -o build/tn-keygen ./deploy/testnet/keygen
 go build -C "$BFT" -o build/b1genesis ./scripts/b1genesis
 make -C "$BFT" build
+sudo python3 deploy/testnet/root_keys.py "$OLD" --public --ubft "$BFT/build/ubft" --utb-genesis-id "$OLD_PIN" --out "$PRIOR"
+HISTORY="$PRIOR/history-keys.json"
+RETIRED="$PRIOR/retired-root-keys.json"
 ARGS=(--vr-pos --utb --bridge-receipt-rule --governed-genesis --quality-profile 1 --validators "$N" --quality-genesis-units "$UNITS" --governor-signers "$ADDRESSES" --governor-threshold 3 --public-rpc-url "$ORIGIN" --public-p2p-ip "$P2P" --port-offset "$OFFSET" --edge-subnet "$EDGE" --faucet-subnet "$FAUCET" --captcha-sitekey "$SITEKEY" --captcha-secret-file "$CAPTCHA" --prior-generation "$HISTORY" --prior-generation "$RETIRED" --pos-contracts "$CONTRACTS" --vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json --ubft "$BFT/build/ubft" --keygen "build/tn-keygen" --b1genesis "$BFT/build/b1genesis" --keys-dir "$KEYS")
 sudo -E python3 deploy/testnet/generate.py "${ARGS[@]}" --prepare-only --prepare-for "$GEN" --out "$PRE" --chain-id random
 PIN=$(sudo jq -er .utb_genesis_id "$PRE/utb-pin.json")
@@ -23,18 +26,19 @@ sudo -E python3 deploy/testnet/generate.py "${ARGS[@]}" --out "$GEN" --public-pr
 sudo python3 deploy/testnet/start_generation.py "$GEN" --public
 ```
 
-**3. Bridge.** Stop until the deployer supports public projects. Check [finalized deployment](bridge/README.md). Use reviewed digests for both issuer profiles.
+**3. Bridge.** Check [finalized deployment](bridge/README.md). Check both issuer profiles against the reviewed package pins.
 
 ```bash
 python3 deploy/testnet/bridge/build-bridge-image.py --bft-source "$BFT" --contracts-source "$CONTRACTS" --nbp-source "$PLUGINS"
 go build -o /tmp/nb2-evidence ./scripts/nb2-evidence
-sudo python3 deploy/testnet/bridge/nb2/deploy_nb2.py "$GEN" --nb2-evidence /tmp/nb2-evidence
+sudo python3 deploy/testnet/bridge/nb2/deploy_nb2.py "$GEN" --public --nb2-evidence /tmp/nb2-evidence
 PUBLIC="$GEN/bridge/nb2/public"
-publish() {
-  sudo python3 deploy/testnet/bridge/nb2/publish_admission.py "$GEN" "$PUBLIC/nb2-release.json" "deploy/testnet/bridge/nb2/issuer-calibration$1-v1.json" "$PUBLIC/issuer-network$1.json" --issuer-network --calibration-sha256 "$2"
-}
-publish "" "$CALIBRATION_SHA256"
-publish -batches "$BATCH_SHA256"
+for suffix in "" -batches; do
+  file="deploy/testnet/bridge/nb2/issuer-calibration$suffix-v1.json"
+  sha=$(jq -er --arg file "$file" '.sha256[$file]' deploy/testnet/governed-inputs.json)
+  printf '%s  %s\n' "$sha" "$file" | sha256sum -c -
+  sudo python3 deploy/testnet/bridge/nb2/publish_admission.py "$GEN" --public "$PUBLIC/nb2-release.json" "$file" "$PUBLIC/issuer-network$suffix.json" --issuer-network --calibration-sha256 "$sha"
+done
 ```
 
 **4. Stage.** Export in epoch one. Check both inventories. Stage [routes](README.md#one-public-host-name-staging) in an isolated TLS preview. Use fresh `EXPORT` and `WEB`.
@@ -73,4 +77,10 @@ sudo python3 deploy/testnet/compose_guard.py --public --require-root "$GEN" -- s
 sudo python3 deploy/testnet/publish_checkpoints.py --generation "$GEN" --public --stop
 ```
 
-**7. Retire.** Confirm duties ended. Save final verified history. Repeat stop commands with `OLD`. Use the same guard to stop old services by name, authorities last. Keep the release and retired records. Rollback ends when authorities stop.
+**7. Retire.** Confirm duties ended. While the old gateway and roots still run, save the final history in a fresh `FINAL` directory. Stop on any missing epoch. Keep the release and retired records. Stop old services by name, authorities last. Rollback ends when authorities stop.
+
+```bash
+sudo python3 deploy/testnet/root_keys.py "$OLD" --public --ubft "$BFT/build/ubft" --utb-genesis-id "$OLD_PIN" --out "$FINAL"
+sudo python3 deploy/testnet/compose_guard.py --public --require-root "$OLD" -- stop signer
+sudo python3 deploy/testnet/publish_checkpoints.py --generation "$OLD" --public --stop
+```

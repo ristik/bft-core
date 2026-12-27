@@ -124,7 +124,7 @@ A `progress` that stops rising, or `recordCursor` staying below `recordCount` fo
 ## 7. Integrate with the wallet or NB2
 
 SDK 4.0.0 is unreleased. For the next network use the [pinned SDK revisions](../../../deploy/testnet/sdk-clients/pins.json) or the [browser demo](NEXT-NETWORK.md#demo).
-The JavaScript acceptance client uses commit `4152485abd609b9fb6937289088a83f1a3ac37a6`. The demo uses a separate build from commit `c5840ef5f59201c52ea6cf7034ee02cb48d54007`.
+The JavaScript acceptance client and the demo use commit `4152485abd609b9fb6937289088a83f1a3ac37a6`. The demo uses the npm release candidate `4.0.0-rc.4152485`.
 SDK 3.0.1 can send requests and decode proofs, but it cannot verify them on this network because it counts signatures while the network weights votes by stake.
 It also cannot verify the signed history of root committee changes across epochs.
 
