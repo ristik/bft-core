@@ -287,13 +287,13 @@ cleanup() {
   done
   # A background client can inherit ignored INT. Give it time to drain, then
   # recheck ownership of the same PIDs before each escalation.
-  deadline=$((SECONDS + 5))
+  deadline=$((SECONDS + 20))
   for signal in TERM KILL; do
     while [ -n "$(jobs -p)" ] && [ "$SECONDS" -lt "$deadline" ]; do sleep 0.1; done
     for p in $rethPids; do
       if owned_pid "$p" 'reth.* node'; then lane_signal_pid "$p" "$signal" || true; fi
     done
-    deadline=$((SECONDS + 2))
+    deadline=$((SECONDS + 5))
   done
   while [ -n "$(jobs -p)" ] && [ "$SECONDS" -lt "$deadline" ]; do sleep 0.1; done
   if [ -z "$(jobs -p)" ]; then
