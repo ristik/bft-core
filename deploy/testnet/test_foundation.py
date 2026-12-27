@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import subprocess
+from types import SimpleNamespace
 from pathlib import Path
 import tempfile
 import unittest
@@ -51,6 +52,82 @@ class Foundation(unittest.TestCase):
         state = dict(clock=dict(Progress=40, UcTime=80))
         self.assertEqual(foundation.remaining(state, 40, 81), (0, 1))
         self.assertEqual(foundation.remaining(state, 41, 80), (1, 0))
+
+    def test_missing_or_old_ubft(self):
+        error = subprocess.CompletedProcess([], 1, '', 'unknown flag: --json')
+        for result in (FileNotFoundError(), error):
+            with patch.object(foundation.subprocess, 'run', side_effect=[result]):
+                with self.assertRaisesRegex(ValueError, 'Install the matching ubft'):
+                    foundation.run('list', '--json')
+
+    def test_finish_visits_each_terminal_change_once(self):
+        with patch.object(foundation, 'run', self.create), contextlib.redirect_stdout(io.StringIO()):
+            foundation.init(self.home)
+        registry, multisig = self.addresses[:2]
+        proposal = dict(chainId=3, registry=registry, multisig=multisig)
+        root = self.home / 'changes'
+        root.mkdir()
+        def save(number, fee):
+            path = root / str(number)
+            path.mkdir()
+            foundation.write(path / 'proposal.json', json.dumps(proposal))
+            foundation.write(path / 'approved', 'approved')
+            foundation.write(path / 'plan.json', json.dumps(dict(kind='fee-params', values=[fee, 8, registry])))
+        save(9, 1)
+        calls = []
+        fee = 1
+        def chain(args, *extra):
+            if not extra:
+                return {}
+            number = int(extra[1])
+            calls.append(number)
+            state = {10: 'Cancelled', 11: 'Rejected'}.get(number, 'Active')
+            return dict(changes=[dict(State=state, MatchesProposal=True, Description='fee', ActiveRootEpoch=1)],
+                        block='0x20', config=dict(FeesEffectiveBlock=1, FeesCurrent=dict(
+                            BaseFeeFloor=fee, ChangeDenominator=8, FeeCollector=registry)))
+        argv = ['foundation.py', '--dir', str(self.home), '--rpc', 'http://127.0.0.1:1234',
+                '--chain-id', '3', '--registry', registry, '--multisig', multisig, 'finish']
+        with patch('sys.argv', argv), patch.object(foundation, 'live', chain), contextlib.redirect_stdout(io.StringIO()):
+            foundation.main()
+            fee = 2
+            for number in (12, 11, 10):
+                save(number, fee)
+            foundation.main()
+            foundation.main()
+        self.assertEqual(calls, [9, 10, 11, 12])
+        self.assertEqual((root / '10' / 'verified').read_text().strip(), 'Cancelled')
+        self.assertEqual((root / '11' / 'verified').read_text().strip(), 'Rejected')
+
+    def test_old_set_can_execute_but_cannot_approve(self):
+        args = SimpleNamespace(directory=self.home, rpc='http://127.0.0.1:1234', pins=[], once=True,
+                               chain_id=3, registry=self.addresses[0], multisig=self.addresses[1])
+        state = dict(signers=[f'0x{x:040x}' for x in range(6, 11)])
+        state['changes'] = [dict(State='Queued', MatchesProposal=True, NotBeforeTime=1, NotBeforeProgress=1)]
+        path = self.root / '7'
+        path.mkdir()
+        foundation.write(path / 'proposal.json', json.dumps(dict(chainId=3, registry=args.registry,
+                                                                multisig=args.multisig)))
+        foundation.write(path / 'plan.json', '{}')
+        foundation.write(path / 'approved', 'approved')
+        with patch.object(foundation, 'addresses', return_value=self.addresses), \
+                patch.object(foundation, 'live', return_value=state), \
+                patch.object(foundation, 'wait_delay', return_value=True), \
+                patch.object(foundation, 'run') as run, \
+                patch.object(foundation, 'funded_key', return_value=self.home/'signer-1.key'):
+            foundation.finish(args, path)
+            run.assert_called_once_with('execute', '--change', '7', '--sender-key', self.home/'signer-1.key')
+            with self.assertRaisesRegex(ValueError, 'active Foundation'):
+                foundation.sender(args, state)
+
+    def test_unfunded_replacement_stops_before_prompt(self):
+        args = SimpleNamespace(command='replace-signers', new=self.home, rpc='http://127.0.0.1:1234')
+        state = dict(signers=[f'0x{x:040x}' for x in range(6, 11)])
+        with patch.object(foundation, 'addresses', return_value=self.addresses), \
+                patch('urllib.request.urlopen') as request, patch('builtins.input') as prompt:
+            request.return_value.__enter__.return_value.read.return_value = '{"result":"0x0"}'
+            with self.assertRaisesRegex(ValueError, min(self.addresses)):
+                foundation.work(args, state, self.root)
+            prompt.assert_not_called()
 
     def test_rate_limit_and_diagnostic_privacy(self):
         error = subprocess.CompletedProcess([], 1, 'private diagnostic', 'HTTP 429 private diagnostic')

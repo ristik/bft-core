@@ -14,6 +14,7 @@ import time
 
 LABEL = 'testnet only, all five keys held by one person'
 ADDRESS = re.compile(r'0x[0-9a-fA-F]{40}')
+UBFT_REQUIRED = 'Install the matching ubft with governance list --json and put it on PATH.'
 
 
 def write(path, data):
@@ -29,8 +30,11 @@ def run(*args):
     retryable = args[0] in ('list', 'sign', 'aggregate', 'propose') or args[:2] in (
         ('signers', 'propose'), ('signers', 'approve'))
     for attempt in range(4):
-        result = subprocess.run(['ubft', 'governance', *map(str, args)], capture_output=True,
-                                text=True, timeout=180, stdin=subprocess.DEVNULL)
+        try:
+            result = subprocess.run(['ubft', 'governance', *map(str, args)], capture_output=True,
+                                    text=True, timeout=180, stdin=subprocess.DEVNULL)
+        except FileNotFoundError:
+            raise ValueError(UBFT_REQUIRED) from None
         if not result.returncode or not retryable or '429' not in result.stderr or attempt == 3:
             break
         if '--out' in args and Path(args[args.index('--out') + 1]).exists():
@@ -42,6 +46,8 @@ def run(*args):
             raise ValueError('ubft could not create the signer')
         # Report only fixed diagnostic categories. Child output can contain private material.
         output = result.stdout + result.stderr
+        if args[0] == 'list' and ('unknown flag: --json' in output or 'unknown command' in output):
+            raise ValueError(UBFT_REQUIRED)
         reason = next((name for name in ('TooManyPending', 'NotInCommittee', 'TooManyForceRemoves',
                       'DelayNotElapsed', 'NotCancellable', 'StaleNonce', 'propose again',
                       'insufficient funds', 'nonce too low', '429', 'timed out', 'timeout')
@@ -110,7 +116,10 @@ def pin(args):
 
 
 def live(args, *extra):
-    state = json.loads(run('list', '--json', *args.pins, *extra))
+    try:
+        state = json.loads(run('list', '--json', *args.pins, *extra))
+    except json.JSONDecodeError:
+        raise ValueError(UBFT_REQUIRED) from None
     if (state['chainId'] != args.chain_id or state['registry'].lower() != args.registry.lower()
             or state['config']['Governor'].lower() != args.multisig.lower()):
         raise ValueError('chain, registry or multisig mismatch')
@@ -148,18 +157,22 @@ def show(state):
               *remaining(state, change['NotBeforeProgress'], change['NotBeforeTime']))
 
 
-def sender(args, state):
+def funded_key(rpc, directory, slots):
     import urllib.request
-    slots = addresses(args.directory)
-    if sorted(slots) != signer_set(state):
-        raise ValueError('local signer set differs from the active Foundation')
     for slot, address in enumerate(slots, 1):
-        request = urllib.request.Request(args.rpc, headers={'Content-Type': 'application/json'},
+        request = urllib.request.Request(rpc, headers={'Content-Type': 'application/json'},
             data=json.dumps(dict(jsonrpc='2.0', id=1, method='eth_getBalance', params=[address, 'latest'])).encode())
         with urllib.request.urlopen(request, timeout=15) as result:
             if int(json.load(result)['result'], 16):
-                return args.directory / f'signer-{slot}.key'
-    raise ValueError('no funded signer')
+                return directory / f'signer-{slot}.key'
+    raise ValueError(f'Fund {slots[0]} for transaction fees before continuing.')
+
+
+def sender(args, state, *, approval=True):
+    slots = addresses(args.directory)
+    if approval and sorted(slots) != signer_set(state):
+        raise ValueError('local signer set differs from the active Foundation')
+    return funded_key(args.rpc, args.directory, slots)
 
 
 def verify_proposal(args, p):
@@ -232,11 +245,18 @@ def finish(args, path):
             raise ValueError('change does not match the reviewed proposal')
         if change['State'] == 'Queued':
             if wait_delay(state, change['NotBeforeProgress'], change['NotBeforeTime']):
-                run('execute', *args.pins, '--change', path.name, '--sender-key', sender(args, state))
+                run('execute', *args.pins, '--change', path.name, '--sender-key', sender(args, state, approval=False))
         elif change['State'] == 'Active':
             if verify_effect(state, plan, change):
+                if not (path / 'verified').exists():
+                    write(path / 'verified', 'Active\n')
                 print('verified', path.name, change['Description'], 'at root epoch', change['ActiveRootEpoch'])
                 return
+        elif change['State'] in ('Cancelled', 'Rejected'):
+            if not (path / 'verified').exists():
+                write(path / 'verified', change['State'] + '\n')
+            print('change', path.name, change['State'])
+            return
         elif change['State'] not in ('Scheduled', 'Bound'):
             raise ValueError('change is ' + change['State'])
         if args.once:
@@ -274,6 +294,7 @@ def work(args, state, root):
         if next_set == signer_set(state):
             print('replacement already active')
             return
+        funded_key(args.rpc, args.new, next_set)
         command = ['signers', 'propose']
         for address in next_set:
             command.extend(['--signer', address])
@@ -430,9 +451,10 @@ def main():
     with (root / '.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.command == 'finish':
-            paths = [root / str(args.id)] if args.id else [p for p in root.iterdir() if p.name.isdecimal()
-                and (p / 'approved').exists() and not (p / 'cancel' / 'approved').exists()]
-            for path in sorted(paths):
+            paths = [root / str(args.id)] if args.id is not None else [
+                p for p in root.iterdir() if p.name.isdecimal() and (p / 'approved').exists()
+                and not (p / 'verified').exists()]
+            for path in sorted(paths, key=lambda p: int(p.name)):
                 finish(args, path)
         else:
             work(args, live(args), root)
