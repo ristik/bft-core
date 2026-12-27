@@ -148,7 +148,7 @@ func verifyCheckpointEvidence(raw []byte, m *Manifest, files map[string][]byte, 
 			v.TR.QualityPair = bytes.Clone(raw)
 		}
 	}
-	pin, err := resolveRestorePin(v, opt.Genesis, opt.Protocol, checkpointSource(v, opt.history), opt.Pins.ShardConf, opt.storeHistory, opt.prefix)
+	pin, err := resolveRestorePin(v, opt.Genesis, opt.Protocol, checkpointSource(v, opt.history), opt.Pins.ShardConf, opt)
 	if err != nil {
 		return nil, nil, err
 	}

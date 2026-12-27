@@ -81,10 +81,12 @@ func ResolveRestorePin(v *Verified, genesis *types.RootTrustBaseV1, protocol q3f
 			return nil, refuse("missing activation for epoch %d", epoch)
 		}
 		return bundles[epoch-2], nil
-	}, shardConf, nil, nil)
+	}, shardConf, CheckpointOptions{})
 }
 
-func resolveRestorePin(v *Verified, genesis *types.RootTrustBaseV1, protocol q3format.ProtocolConfig, source activationSource, shardConf *types.PartitionDescriptionRecord, save func(uint64, []byte) error, prefix *verifiedPrefix) (*RestorePin, error) {
+func resolveRestorePin(v *Verified, genesis *types.RootTrustBaseV1, protocol q3format.ProtocolConfig, source activationSource, shardConf *types.PartitionDescriptionRecord, opt CheckpointOptions) (*RestorePin, error) {
+	prefix := opt.prefix
+	opt.history = source
 	epoch := v.UC.GetRootEpoch()
 	if genesis == nil || genesis.Epoch != 1 {
 		return nil, refuse("the genesis trust base (epoch 1) is required")
@@ -169,48 +171,47 @@ func resolveRestorePin(v *Verified, genesis *types.RootTrustBaseV1, protocol q3f
 	}
 	var pending *verifiedPrefix
 	for e := lin.Tip() + 1; e <= epoch; e++ {
-		raw := current[0]
-		if e < epoch {
-			raw, err = source(e)
+		check := func(raw []byte) error {
+			prev := lin
+			next, step, err := lin.Extend(raw)
 			if err != nil {
-				return nil, err
+				return refuse("activation bundle %d does not verify from the genesis: %v", e, err)
 			}
-		}
-		prev := lin
-		next, step, err := lin.Extend(raw)
-		if err != nil {
-			return nil, refuse("activation bundle %d does not verify from the genesis: %v", e-1, err)
-		}
-		if step.Epoch != e || step.Replay {
-			return nil, refuse("expected activation for epoch %d, got %d", e, step.Epoch)
-		}
-		lin = next
-		// every amended handoff the restore relies on is opened, whether or not it changes the shard's configuration
-		if err := activationproof.OpenCheckpoint(prev, step, partition, shard); err != nil {
-			return nil, refuse("activation bundle %d: %v", e-1, err)
-		}
-		if path != nil && !path.done {
-			err := path.advance(func(active []byte) ([]byte, *types.PartitionDescriptionRecord, error) {
-				tr, err := activationproof.ShardTransition(prev, step, partition, shard, active)
+			if step.Epoch != e || step.Replay {
+				return refuse("expected activation for epoch %d, got %d", e, step.Epoch)
+			}
+			// Open every handoff, including those that leave the shard configuration unchanged.
+			if err := activationproof.OpenCheckpoint(prev, step, partition, shard); err != nil {
+				return refuse("activation bundle %d: %v", e, err)
+			}
+			if path != nil && !path.done {
+				err := path.advance(func(active []byte) ([]byte, *types.PartitionDescriptionRecord, error) {
+					tr, err := activationproof.ShardTransition(prev, step, partition, shard, active)
+					if err != nil {
+						return nil, nil, err
+					}
+					return tr.NextConfHash, tr.Conf, nil
+				})
 				if err != nil {
-					return nil, nil, err
+					return err
 				}
-				return tr.NextConfHash, tr.Conf, nil
-			})
-			if err != nil {
-				return nil, err
 			}
+			lin = next
+			if e == epoch {
+				pin.BodyID = step.Entry.BodyID()
+			}
+			return nil
 		}
-		if save != nil && e < epoch {
-			if err := save(e, raw); err != nil {
-				return nil, fmt.Errorf("saving verified activation for epoch %d: %w", e, err)
-			}
+		if e == epoch {
+			err = check(current[0])
+		} else {
+			err = opt.verifyActivation(e, check)
+		}
+		if err != nil {
+			return nil, err
 		}
 		if prefix != nil && protocol.Checkpoint() && e+1 == epoch {
 			pending = rememberPrefix(lin, path)
-		}
-		if e == epoch {
-			pin.BodyID = step.Entry.BodyID()
 		}
 	}
 	// the shard configuration the checkpoint's technical record names: carried from the supplied configuration through every verified activation

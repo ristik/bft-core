@@ -129,7 +129,7 @@ func (c *activatedChain) checkpoint(t *testing.T, height uint64) (*Manifest, map
 }
 
 func (c *activatedChain) options() CheckpointOptions {
-	return CheckpointOptions{Pins: Pins{GenesisID: c.genesisID, ShardConf: c.f.ShardConf}, Genesis: c.f.Old}
+	return CheckpointOptions{Pins: Pins{GenesisID: c.genesisID, ShardConf: c.f.ShardConf}, Genesis: c.f.Old, MaxBytes: 1 << 20}
 }
 
 func (c *activatedChain) tuple(t *testing.T, tuple func(uint64, [32]byte) q3format.ProtocolConfig) q3format.ProtocolConfig {
@@ -199,8 +199,9 @@ func TestHistoryProtocolSelectsTheTupleIndependentlyOfTheEvidence(t *testing.T) 
 }
 
 func TestCheckpointUsesSharedArchiveAndVerifiesOlderActivations(t *testing.T) {
-	first := newRevisionFourChain(t)
-	c := newActivatedChain(t, q3fixture.Options{After: first.f})
+	first := newActivatedChain(t, q3fixture.Options{Checkpoint: true})
+	c := newActivatedChain(t, q3fixture.Options{Checkpoint: true, After: first.f})
+	require.True(t, c.f.Protocol().Checkpoint())
 	opt := NewPublisher(c.options())
 	opt.Protocol = c.f.Protocol()
 	ctx := t.Context()
