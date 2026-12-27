@@ -350,6 +350,11 @@ For a seated validator use `ubft validator top-up` with the expected principal
 and the additional amount. Preview with `--dry-run` and verify the live stake
 after the payment. The installed weight changes only at an election boundary.
 
+At some committee sizes, leaving can require a replacement. Check `stake status`
+in `ubft validator status` or `stake.reason` in JSON. An `exit pending` message
+can say the last election found no feasible change. Keep serving and earning
+rewards until exclusion takes effect.
+
 Use `ubft validator exit` to request retirement. Keep the validator available
 through the handoff. Check the successor and wait for the retirement record,
 term anchors and maturity gates before withdrawing with `ubft validator claim`.

@@ -1,8 +1,22 @@
 # Next network
 
-Owner supplies five Foundation addresses and decides when to go live. Operators do the rest. Use Bash with `set -euo pipefail` from the package checkout. Keep the old network live. Stop on any failure. The five-validator rehearsal took about 62 minutes through retirement, including a rebuild and a second generation. Reserve separate time for approval and public cutover.
+The owner supplies five Foundation addresses and decides when to go live. Use Bash with `set -euo pipefail` from the package checkout. Keep the old network live. Stop on any failure. The five-validator rehearsal took about 62 minutes through retirement, including a rebuild and a second generation. Reserve separate time for approval and public cutover.
 
-**1. Prepare.** Follow [build checks](README.md#build-artifacts-on-linux) and [governed genesis](../../docs/operations/testnet/OPERATOR.md#5a-governed-proof-of-stake). Set `umask 022` **before checkout**. Set `CONTRACTS` to a new checkout path. Update the submodules again after checking out the pin. Use clean pinned sources, free ports and subnets, fresh public `GEN`, private `PRE` and `KEYS`. Check that Docker still has address pools for the automatically assigned networks. With public P2P it needs three in addition to the edge and faucet subnets. Keep Go, Forge and Cast on the host PATH. Check the compiler and test the same PATH under sudo before the pre-pass. Set `OLD` and the authenticated `OLD_PIN`. Verify [prior history and retired keys](README.md#retired-root-keys-1297) into a fresh `PRIOR` directory. Record the printed chain ID as `CHAIN`.
+**1. Prepare.** The owner runs this once on a private machine with the pinned `ubft` on PATH. Use a fresh directory outside Git. Keep an encrypted offline backup of the whole directory. Give the operator only `signers.txt`. The five keys stay with the owner. This one-person testnet rehearsal uses the contract’s three-of-five threshold.
+
+```bash
+python3 deploy/testnet/foundation.py init "$HOME/foundation-testnet"
+```
+
+Set `ADDRESSES` to the received file and use it unchanged for both passes. Follow [build checks](README.md#build-artifacts-on-linux) and [governed genesis](../../docs/operations/testnet/OPERATOR.md#5a-governed-proof-of-stake). Set `umask 022` before checking out the sources so UID 10001 can read the runtime files. Use fresh paths for `CONTRACTS`, `GEN`, `PRE` and `KEYS`. Update contract submodules after selecting the pin. Keep Go, Forge and Cast on the host PATH and check it under sudo.
+
+Before the first pre-pass, check all five Docker networks together. Use a package that includes [the pool check](https://github.com/ristik/bft-core/pull/1950). It creates temporary networks and removes them. Expect `Docker address pools OK: faucet, edge and 3 automatic networks`. Stop on any error. Free ports and two unused subnets alone cannot guarantee capacity for the three automatic networks.
+
+```bash
+python3 deploy/testnet/generate.py --check-network-pools --faucet-subnet "$FAUCET" --edge-subnet "$EDGE" --public-p2p-ip "$P2P"
+```
+
+Build the host binary with an empty checkpoint voting list. The check below must print `true`. A build from a previous ceremony can still carry its pin. Set `OLD` and the authenticated `OLD_PIN`. Verify [prior history and retired keys](README.md#retired-root-keys-1297) into a fresh `PRIOR` directory. Record the printed chain ID as `CHAIN`.
 
 ```bash
 umask 022
@@ -14,7 +28,8 @@ test -r deploy/testnet/faucet/relay.py
 test -r deploy/testnet/faucet/gateway.py
 go build -o build/tn-keygen ./deploy/testnet/keygen
 go build -C "$BFT" -o build/b1genesis ./scripts/b1genesis
-make -C "$BFT" build
+make -C "$BFT" build UBFT_LDFLAGS=
+"$BFT/build/ubft" build-info --json | jq -e '.checkpointVotingGenerations == []'
 sudo python3 deploy/testnet/root_keys.py "$OLD" --public --ubft "$BFT/build/ubft" --utb-genesis-id "$OLD_PIN" --out "$PRIOR"
 HISTORY="$PRIOR/history-keys.json"
 RETIRED="$PRIOR/retired-root-keys.json"
@@ -76,28 +91,19 @@ sudo nginx -t
 # Start or reload the isolated preview here.
 python3 deploy/testnet/public_routes.py verify-release "$RELEASE" "$ORIGIN/release" --resolve "$RESOLVE"
 sudo python3 deploy/testnet/publish_checkpoints.py --generation "$GEN" --public --release "$RELEASE" --release-sha256 "$DIGEST" --max-checkpoint-bytes "$BUDGET"
-# If the first attempt failed before the replica was ready, wait for a certified
-# parent and restart only the publisher. Otherwise the next attempt is six hours away.
+# The publisher waits for the replica and retries failures after 1, 2 and then 5 minutes.
 docker logs --tail 10 "${GEN##*/}-snapshot-publisher-1"
-if docker logs --tail 10 "${GEN##*/}-snapshot-publisher-1" 2>&1 | grep 'checkpoint publication failed:.*connection refused' >/dev/null; then
-  docker exec "${GEN##*/}-snapshot-shard-1" ubft shard-node certified-parent --url http://127.0.0.1:29352
-  sudo python3 - "$GEN" <<'PYCODE'
-import sys
-from pathlib import Path
-sys.path.insert(0, "deploy/testnet")
-import compose_guard
-gen = Path(sys.argv[1])
-compose_guard.run(gen, "restart", "snapshot-publisher", public=True, require_root=True,
-                  extra_files=[gen / "snapshot-replica/compose.json"], timeout=120, check=True)
-PYCODE
-fi
-timeout 480 bash -c 'until curl -fsS --resolve "$1" "$2/release/checkpoints/index.json" | jq -e ".checkpoints | length > 0"; do sleep 5; done' bash "$RESOLVE" "$ORIGIN"
+timeout 900 bash -c 'until curl -fsS --resolve "$1" "$2/release/checkpoints/index.json" | jq -e ".checkpoints | length > 0"; do sleep 5; done' bash "$RESOLVE" "$ORIGIN"
 sudo python3 deploy/testnet/compose_guard.py --public --require-root "$GEN" -- up -d --no-deps signer
 curl -fsS --resolve "$RESOLVE" "$ORIGIN/api/network" | jq -e --argjson id "$CHAIN" --arg hash "$(jq -er .genesis_hash "$RELEASE/manifest.json")" '.chain_id == $id and .genesis_hash == $hash'
 curl -fsS --resolve "$RESOLVE" "$ORIGIN/demo/" >/dev/null
 ```
 
-**6. Switch.** With owner approval, publish the [release pages and authenticated announcement](../../docs/operations/testnet/NEXT-NETWORK.md). Switch routes together. Run `sudo nginx -t && sudo nginx -s reload`. Repeat the checks against the public host without the preview mapping.
+**6. Switch.** Fill in the [release page](../../docs/operations/testnet/RELEASE.md) and [announcement](../../docs/operations/testnet/ANNOUNCEMENT.md) from the verified files. Use `RELEASE`, `ORIGIN`, `DIGEST` for `RELEASE_DIGEST` and `BUNDLE_DIGEST` from staging. Read `CHAIN_ID`, `GENESIS_HASH`, `PIN` and `RPC` from the checked release manifest and `IMAGE_ID` from the container manifest as in [release checks](../../docs/operations/testnet/NEXT-NETWORK.md). Use the announcement’s publication date as the launch date.
+
+Check whether SDK 4.0.0 has shipped. If it has, replace the single pending line on the release page with “SDK 4.0.0 is available. Use the released version or the browser demo.” The demo keeps its pinned candidate.
+
+With owner approval, switch routes together. Run `sudo nginx -t && sudo nginx -s reload`. Repeat the checks against the public host without the preview mapping. Publish the release page and authenticated announcement after these checks pass.
 
 ```bash
 python3 deploy/testnet/public_routes.py verify-release "$RELEASE" "$ORIGIN/release"
@@ -122,3 +128,10 @@ sudo python3 deploy/testnet/root_keys.py "$OLD" --public --ubft "$BFT/build/ubft
 sudo python3 deploy/testnet/compose_guard.py --public --require-root "$OLD" -- stop signer
 sudo python3 deploy/testnet/publish_checkpoints.py --generation "$OLD" --public --stop
 ```
+
+**Before launch, confirm these decisions and inputs.**
+
+- The owner supplies the five Foundation addresses and confirms the offline backup. Agree on the number of initial validators, their stake units and the testnet profile. Review the fixed voting cap, bond, cadence, pool allocation, fee settings and both issuer calibrations against the expected load.
+- The operator supplies pinned build paths, a fresh generation name and directories, host and public P2P address, port offset, free subnets, TLS and preview mapping, hCaptcha site key and private configuration, and the checkpoint size budget. Confirm faucet funding and limits.
+- Authenticate the prior genesis pin. Save and verify the prior history and retired identities. Prepare a route rollback and keep the old authorities serving.
+- Confirm the reviewed package and demo revisions, the SDK release status, the two inventory digests and the trusted announcement channel. Test the preview in both browsers. The owner chooses the cutover time and authorizes the switch. Confirm the end of old duties and verify final history before retirement.

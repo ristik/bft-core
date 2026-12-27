@@ -1090,7 +1090,7 @@ without an operator, once a progress deadline has passed.
 
 ## 6. Exit and retire
 
-On the next network an exit can wait for several elections. See [Leaving](#leaving).
+At some committee sizes, your departure may need a replacement. A smaller committee can tolerate fewer failures. Check `stake status` in `ubft validator status` or `stake.reason` in JSON. If the last election found no feasible change, it says `exit pending` and explains that another validator may have to take your place. Keep serving and earning rewards until the handoff excludes you. See [Leaving](#leaving).
 
 ```bash
 ubft validator exit --dry-run
@@ -1098,7 +1098,7 @@ ubft validator exit
 ubft validator status --custody "$CUSTODY" --json --exit-code
 ```
 
-On PoS, `validator exit` calls `StakeCustody.requestRetirement`. The next elections try to take the validator out. An exit can wait until another validator takes the place, because a smaller committee may tolerate fewer failures. Keep the validator running until then, and the stake stays locked. `ubft validator status` says so in the line `stake status`. A result already reserved can also delay the exit. Keep serving until the committee has excluded your identity through an acknowledged handoff. Wait for closure, the HolderRetirement record and custody's maturity gates. With the default withdrawal address, the operator account can then mature and claim. A different withdrawal address must claim its own credit through custody.
+On PoS, `validator exit` calls `StakeCustody.requestRetirement`. The next elections try to take the validator out. Your stake stays locked while you wait. A result already reserved can also delay the exit. Keep serving until the committee has excluded your identity through an acknowledged handoff. Wait for closure, the HolderRetirement record and custody's maturity gates. With the default withdrawal address, the operator account can then mature and claim. A different withdrawal address must claim its own credit through custody.
 
 Before stopping the nodes, verify that the next committee no longer needs them.
 
@@ -1354,6 +1354,8 @@ docker exec unicity-node ubft-validator join --yes --resume-paused
 If the authority is lost, follow [Authority loss](#authority-loss). A checkpoint volume refuses `recover`. Keep the signing store intact and contact the operator. On a supported replay installation, wait for the exclusion period to end before recovery.
 
 ### Leaving
+
+At some committee sizes a replacement must take your place before you can leave. Check `stake status` for `exit pending` and the reason. Keep serving and earning rewards until exclusion takes effect.
 
 For the commands, see [Retire and stop](#retire-and-stop) and [section 6](#6-exit-and-retire).
 

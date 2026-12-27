@@ -223,7 +223,7 @@ timeout 30s docker exec unicity-node ubft-validator status
 
 ### 7. Retire and reclaim the bond
 
-Read [retirement and maturity](../validator-handbook.md#check-pos-retirement-and-maturity) before requesting retirement. Keep the node and authority running through exclusion. An unchanged election can leave your retirement pending. When a replacement is needed, the new operator uses a fresh identity and volume.
+Read [retirement and maturity](../validator-handbook.md#check-pos-retirement-and-maturity) before requesting retirement. Keep the node and authority running through exclusion. At some committee sizes you may need a replacement. Check `stake.reason` in status for `exit pending` and the reason. Keep serving and earning rewards until exclusion takes effect. A replacement uses a fresh identity and volume.
 
 ```bash
 docker exec unicity-node ubft-validator status > before-exit.json
