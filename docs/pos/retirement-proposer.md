@@ -1,10 +1,7 @@
 # The root builds the Retirement itself ([X4 #58](https://github.com/ristik/bft-core/issues/58))
 
-This describes the historical standalone deployment. Current roots use the governed VR path with the paired execution RPC.
-
-
-An identity leaves the validator set by its owner's on-chain `requestRetirement(id)`. Nothing else is needed from an operator: a root that runs with
-`--pos-deployment` **and** `--pos-evm-rpc` builds the `Retirement` control itself, as the proposer, against the EVM state its selected proposal parent certified.
+An identity leaves the validator set by its owner's on-chain `requestRetirement(id)`. A governed root runs with `--vr-deployment` and `--pos-evm-rpc`.
+The proposer builds the `Retirement` control against the EVM state its selected proposal parent certified.
 The acceptance rules are unchanged (`storage/pos_control.go`: `certifiedState`, `VerifyRetirement`, the liability anchor, the in-flight handoff and acknowledgement
 exclusion). `POST /api/v1/pos/control` stays for explicit submissions.
 
@@ -33,14 +30,10 @@ exclusion). `POST /api/v1/pos/control` stays for explicit submissions.
 
 ## Status
 
-The proposer path has been exercised in unit tests against the real executor and store, not live: the X4 live lane (two exits, continuous EVM production, `retirement proof ready` latency and tuples recorded) is the end-to-end evidence and has to pass before this counts as done.
+The proposer tests exercise the real executor and store. The governed exit procedure is in `deploy/testnet/vr_late_joiner.py` under `vr_joiner_exit`.
 
 ## Liveness and what it assumes
 
 Retirement is optional, closure is not: a proposal never fails for lack of a Retirement. Inclusion needs the proof service to answer within the time between a block being
 proposed and the next leader proposing on it (roughly a round trip), and an honest leader; under continuous EVM production a proof that arrives one block late is for the
-wrong parent and the request waits for the next. The X4 live lane records proof latency, the parent tuple and the ordered/imported anchors for this reason.
-
-## Flags
-
-`--pos-evm-rpc URL` is now also accepted without an election in the deployment (it then only enables the Retirement builder); with an election it is still required.
+wrong parent and the request waits for the next.
