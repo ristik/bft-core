@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 import secrets
 
@@ -93,18 +94,28 @@ def check_removal(r, before, after, victim, ack, assessment):
              f'only silent identity {victim} departed for poor service', f'classes={classes}, departures={departures}')
 
 
+def publish_with_retry(r, rec, home, args, mounts):
+    """Only the execution exporter's persistence refusal can clear as the replica advances."""
+    deadline = time.monotonic() + 300
+    while (remaining := deadline - time.monotonic()) > 0:
+        result = rec.cli(1, home, *args, '--timeout', f'{remaining:.3f}s', mounts=mounts, check=False)
+        if result.returncode == 0:
+            return
+        output = result.stdout + '\n' + result.stderr
+        if not re.search(r'(?m)^Error: (?:no persisted finality|block \d+ is not persisted and finalized'
+                         r'(?: \(tip \d+, finalized \d+\))?)$', output):
+            raise RuntimeError(f'checkpoint publication failed: {r.scrub(output.strip()[-600:])}')
+        r.say('  checkpoint block not yet persisted, retrying publication')
+        time.sleep(min(5, max(0, deadline - time.monotonic())))
+    raise RuntimeError('checkpoint publication still waiting for persisted finality after 300 s')
+
+
 def publish_after_removal(r, rec, height):
     """Publish from the surviving replica, using its root's journal over loopback."""
-    if '--activation-rpc' not in rec.exec('root1', 'ubft', 'seed', 'publish', '--help').stdout:
-        r.say('The pinned package predates Q3 publisher support. Use rehearse-head to check publication.')
-        return
     network = r.gen / 'network'
     utb = r.manifest['utb']
     protocol = utb_protocol.generation_pin(network, utb)
     replica = r.gen / 'validator1'
-    # Leave room for execution persistence while still selecting a post-handover block.
-    r.wait('a persisted checkpoint after removal',
-           lambda: int(r.ureth(1, 'eth_blockNumber'), 16) >= height + 48, 125)
     status, history = r.utb_page(f'from={r.utb_genesis_epoch()}&maxEntries=64')
     r.expect(status == 200 and history, 'the aggregator serves the signed history after removal')
     with tempfile.TemporaryDirectory(dir=replica) as tmp:
@@ -112,15 +123,14 @@ def publish_after_removal(r, rec, height):
         os.chown(home, 10001, 10001)
         (home / 'history.cbor').write_bytes(history)
         (home / 'history.cbor').chmod(0o644)
-        rec.cli(1, home, 'seed', 'publish', '--activation-rpc', rec.root_rpc,
+        args = ['seed', 'publish', '--activation-rpc', rec.root_rpc,
                 '--utb-genesis-id', utb['genesis_id'], *utb_protocol.flag(protocol),
                 '--utb-bundle', '/home/history.cbor', '--trust-base', '/network/trust-base.json',
                 '--full-shard-conf', '/network/full-shard-conf.json', '--chain', '/network/genesis.json',
                 '--archive', '/archive', '--eth-rpc', 'http://127.0.0.1:8545', '--datadir', '/execution',
-                '--lag-blocks', '40', '--timeout', '40s', '--out', '/home/catalog',
-                '--max-checkpoint-bytes', str(1 << 30),
-                mounts=[(network, '/network:ro'), (replica / 'archive', '/archive:ro'),
-                        (replica / 'ureth', '/execution')])
+                '--lag-blocks', '70', '--out', '/home/catalog', '--max-checkpoint-bytes', str(1 << 30)]
+        mounts = [(network, '/network:ro'), (replica / 'archive', '/archive:ro'), (replica / 'ureth', '/execution')]
+        publish_with_retry(r, rec, home, args, mounts)
         catalog = home / 'catalog'
         digest = json.loads((catalog / 'index.json').read_text())['checkpoints'][0]
         manifest = json.loads((catalog / digest / 'manifest.json').read_text())
@@ -183,15 +193,26 @@ def run(r):
             return dict(height=int(block['number'], 16), uc=uc, qc=qc)
 
     baseline = r.wait('a certified EVM block and committed root quorum after removal', head, 180)
+    publish = '--activation-rpc' in rec.exec('root1', 'ubft', 'seed', 'publish', '--help').stdout
+    # Wait for the checkpoint margin alongside the existing quorum progress check.
+    # The engine can trail by 64 blocks. A 70-block lag leaves the target inside epoch 2.
+    target = baseline['height'] + 80
 
     def progressed():
+        if publish:
+            block = r.ureth(1, 'eth_getBlockByNumber', ['finalized', False])
+            finalized = int(block['number'], 16) if block else 0
+            r.say(f'  checkpoint progress after removal: finalized block {finalized}, need {target}')
+            if finalized < target:
+                return None
         current = head()
         if (current and current['height'] >= baseline['height'] + 5
                 and current['qc']['round'] > baseline['qc']['round']
                 and current['uc']['rootRound'] > baseline['uc']['rootRound']):
             return current
 
-    later = r.wait('five more certified EVM blocks and advancing root rounds with validator5 offline', progressed, 300)
+    later = r.wait('certified EVM progress and advancing root rounds with validator5 offline',
+                   progressed, 600 if publish else 300, every=10 if publish else 3)
 
     def read(address, signature):
         data = r.cast_run('calldata', signature)
@@ -206,7 +227,10 @@ def run(r):
     r.expect(departure.stopped() == stopped, 'the silent services stayed stopped through certified progress')
     (directory / 'removal.json').write_text(json.dumps(dict(victim=victim, signed=signed, before=before, after=after,
         assessment=assessment, ack=ack, baseline=baseline, later=later), indent=2))
-    publish_after_removal(r, rec, baseline['height'])
+    if publish:
+        publish_after_removal(r, rec, baseline['height'])
+    else:
+        r.say('The pinned package predates Q3 publisher support. Use rehearse-head to check publication.')
 
 
 def raise_stake(r):

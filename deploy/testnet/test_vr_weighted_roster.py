@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import governed_join
+import governed_rehearsal
 import joiner
 import vr_exactk_member
 import vr_weighted_roster
@@ -16,6 +17,38 @@ from vr_exactk import RECORD_ACK, word_hex
 
 
 class WeightedRosterTest(unittest.TestCase):
+    def test_checkpoint_retries_only_persistence_refusals(self):
+        r = Mock()
+        r.scrub.side_effect = lambda text: text
+        rec = Mock()
+        refused = subprocess.CompletedProcess(
+            [], 1, 'Error: block 92 is not persisted and finalized (tip 90, finalized 90)\n',
+            'Error: execution checkpoint export at block 92: exit status 1')
+        rec.cli.side_effect = [refused, subprocess.CompletedProcess([], 0, '', '')]
+        with patch.object(governed_rehearsal.time, 'sleep') as sleep:
+            governed_rehearsal.publish_with_retry(r, rec, Path('home'), ['seed', 'publish'], [])
+            self.assertEqual(rec.cli.call_count, 2)
+            sleep.assert_called_once()
+            rec.cli.reset_mock()
+            for error in ('invalid activation', 'execution checkpoint export at block 92: exit status 1'):
+                with self.subTest(error=error):
+                    rec.cli.reset_mock()
+                    rec.cli.side_effect = [subprocess.CompletedProcess([], 1, '', 'Error: ' + error)]
+                    with self.assertRaisesRegex(RuntimeError, error):
+                        governed_rehearsal.publish_with_retry(r, rec, Path('home'), ['seed', 'publish'], [])
+                    rec.cli.assert_called_once()
+            sleep.assert_called_once()
+
+    def test_checkpoint_retry_budget_includes_the_export(self):
+        rec = Mock()
+        rec.cli.return_value = subprocess.CompletedProcess([], 1, '', 'Error: no persisted finality')
+        with patch.object(governed_rehearsal.time, 'monotonic', side_effect=[0, 0, 299, 300]), \
+                patch.object(governed_rehearsal.time, 'sleep') as sleep:
+            with self.assertRaisesRegex(RuntimeError, 'after 300 s'):
+                governed_rehearsal.publish_with_retry(Mock(), rec, Path('home'), ['seed', 'publish'], [])
+        sleep.assert_called_once_with(1)
+        rec.cli.assert_called_once()
+
     def test_decisive_vote_uses_installed_stake_not_the_number_of_signers(self):
         weights = {'a': 14, 'b': 10, 'c': 10, 'd': 10, 'e': 10}
         trust = dict(epoch=2, quorumThreshold=37, rootNodes=[dict(nodeId=k, stake=v) for k, v in weights.items()])
