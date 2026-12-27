@@ -10,9 +10,11 @@ from pathlib import Path
 import secrets
 import sys
 from fractions import Fraction
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from core.continuity.testdata import validator_quality_reference as reference
+from scripts import rewards_check
 
 import checkpoint_live_gate
 import governed_join
@@ -305,7 +307,9 @@ def raise_stake(r):
     r.expect(first['stake']['live'] == str(old) and installed(first) == (str(old), old_weight),
              'validator status shows the genesis stake live and installed', str(first['stake']))
     payee = vr_recover.genesis_identity(r.gen, 1)[1]
-    fund_rewards(rec, home, payee)
+    empty = int(plan['pos'].get('rewardFunding', vr_genesis.POS_REWARD_FUNDING)) == 0
+    if not empty:
+        fund_rewards(rec, home, payee)
     mounts = [(auth, '/home/authority:ro')]
     command = ('validator', 'top-up', '--amount', str(amount), '--expected-principal', str(old))
     preview = rec.cli(1, home, *command, '--dry-run', mounts=mounts)
@@ -321,6 +325,16 @@ def raise_stake(r):
     paid = status('paid')
     r.expect(paid['stake']['live'] == str(new) and paid['stake']['reservedKnown'] and installed(paid) == (str(old), old_weight),
              'the raised stake is live at once and the installed weight is unchanged', str(paid['stake']))
+
+    if empty:
+        pool = rec.deployment['rewardPool']
+        r.wait('the first reward interval is due', lambda: r.view(SEAL_REGISTRY, 'progress()(uint64)')[0]
+               >= r.view(pool, 'nextStart()(uint64)')[0] + rewards_check.GRID, 900, every=5)
+        output = reward(rec, home, 'settle', '--max-steps', '4')
+        closed = r.relayer_receipt(output, 'close')
+        r.expect(r.view(pool, 'available()(uint256)', block=closed['blockNumber'])[0] == 0,
+                 'the first interval closed with no funds')
+        fund_rewards(rec, home, payee)
 
     reserved, early = [], []   # wait() swallows what a probe raises, so the probe records and the stage judges after it
     genesis = {s['id']: s['weight'] for s in before['seats']}
@@ -360,7 +374,8 @@ def raise_stake(r):
         result=result, frozen=frozen, trust=trust, shard=conf), indent=2) + '\n')
 
     restart(rec, trust, q['shardEpoch'], old_session)
-    claim_rewards(rec, home, payee)
+    receipt = claim_rewards(rec, home, payee)
+    replay_rewards(rec, receipt, int(plan['pos']['rewardFunding']))
     pos_owner.retire(rec)
     check_empty_store(rec, trust, q['shardEpoch'])
 
@@ -540,3 +555,26 @@ def claim_rewards(rec, home, payee):
                              recipient, receipt=receipt)
     r.expect(r.balance(recipient, validator=1) == credit and r.balance(pool, validator=1) == before - credit,
              'the refused claims moved nothing')
+    return receipt
+
+
+def replay_rewards(rec, receipt, funding):
+    """Run the existing event replay against one canonical execution block."""
+    r, d = rec.r, rec.deployment
+    r.wait_receipt_block(receipt)
+    block = receipt['blockNumber']
+    at = {'blockHash': receipt['blockHash'], 'requireCanonical': True}
+
+    class Chain:
+        def raw(self, address, signature, *args):
+            data = r.cast_run('calldata', signature, *args)
+            return rewards_check.words(r.ureth(1, 'eth_call', [{'to': address, 'data': data}, at]))
+
+    args = SimpleNamespace(block=int(block, 16), cast=r.cast, pool=d['rewardPool'], custody=d['custody'],
+                           policy=d['policy'], genesis_assignment=r.manifest['pos']['genesis_assignment'],
+                           initial_funding=funding, min_paid=1, require_exhaustion=funding == 0,
+                           require_refill=funding == 0)
+    logs = r.ureth(1, 'eth_getLogs', [{'address': args.pool, 'fromBlock': '0x0', 'toBlock': block}])
+    state = rewards_check.replay_check(args, Chain(), logs)
+    (r.evh() / 'reward-replay.json').write_text(json.dumps(dict(block=block, state=state), indent=2))
+    r.say(f"  reward events, balances and credits agree with replay: {state['stats']}")

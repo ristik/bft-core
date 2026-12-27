@@ -221,15 +221,16 @@ def topic(cast, sig):
     return subprocess.run([cast, "keccak", sig], text=True, capture_output=True, check=True).stdout.strip().lower()
 
 
-def fetch_events(a, c):
+def fetch_events(a, c, logs=None):
     """The pool's Funded / IntervalClosed / Claimed logs up to the pinned block, in (block, log index) order, decoded."""
     sigs = {topic(a.cast, "Funded(address,uint256)"): "fund", topic(a.cast, "IntervalClosed(uint256,uint64,uint64,uint128,uint256,uint256)"): "close",
             topic(a.cast, "Claimed(address,address,uint256)"): "claim"}
-    out = subprocess.run([a.cast, "logs", "--rpc-url", a.rpc, "--address", a.pool, "--from-block", "0", "--to-block", str(c.block), "--json"],
-                         text=True, capture_output=True)
-    if out.returncode:
-        raise SystemExit(f"cast logs failed: {out.stderr.strip()}")
-    logs = json.loads(out.stdout or "[]")
+    if logs is None:
+        out = subprocess.run([a.cast, "logs", "--rpc-url", a.rpc, "--address", a.pool, "--from-block", "0", "--to-block", str(c.block), "--json"],
+                             text=True, capture_output=True)
+        if out.returncode:
+            raise SystemExit(f"cast logs failed: {out.stderr.strip()}")
+        logs = json.loads(out.stdout or "[]")
     logs.sort(key=lambda l: (int(l["blockNumber"], 16), int(l["logIndex"], 16)))
     events = []
     for l in logs:
@@ -247,11 +248,11 @@ def fetch_events(a, c):
     return events
 
 
-def replay_check(a):
+def replay_check(a, chain=None, logs=None):
     block = a.block
     if block is None:
         block = int(subprocess.run([a.cast, "block-number", "--rpc-url", a.rpc], text=True, capture_output=True, check=True).stdout.strip())
-    c = Chain(a.rpc, a.cast, block)
+    c = chain if chain is not None else Chain(a.rpc, a.cast, block)
     n = c.raw(a.pool, "segmentCount()")[0]
     segments = []
     for i in range(n):
@@ -272,7 +273,7 @@ def replay_check(a):
         need(len(w) in (14, 15), "unexpected governance snapshot length")
         snaps.append((w[-2], w[-4]))
     start = c.raw(a.pool, "START()")[0]
-    events = fetch_events(a, c)
+    events = fetch_events(a, c) if logs is None else fetch_events(a, c, logs)
     state = replay(events, segments, members_of, start, snaps, a.initial_funding)
     got = {"available": c.raw(a.pool, "available()")[0], "totalCredits": c.raw(a.pool, "totalCredits()")[0], "nextStart": c.raw(a.pool, "nextStart()")[0]}
     for k in got:
@@ -291,6 +292,7 @@ def replay_check(a):
         need(any(e["kind"] == "close" and e["budget"] > 0 and e["start"] >= last_zero for e in events), "no interval was paid after the last empty one")
     print("REWARDS-REPLAY ok " + json.dumps(dict(s, block=block, events=len(events), segments=len(segments), nextStart=got["nextStart"], available=got["available"],
                                                  totalCredits=got["totalCredits"], payees=len(state["credits"]))))
+    return state
 
 
 def main():

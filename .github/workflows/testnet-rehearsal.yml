@@ -340,12 +340,13 @@ jobs:
           VALIDATORS: ${{ matrix.profile == 'join' && '4' || '5' }}
           ROUNDS: ${{ matrix.profile == 'governed' && '600' || '300' }}
           SECONDS_UC: ${{ matrix.profile == 'governed' && '1200' || '600' }}
+          REWARDS: ${{ matrix.profile == 'raise' && '--empty-reward-rehearsal' || '' }}
         run: |
           sudo install -o 10001 -m 0400 /tmp/captcha-secret /tmp/governed-captcha
           sudo -E env "PATH=$PATH" python3 deploy/testnet/generate.py --first-generation --out /srv/tn-rehearsal-pos --validators "$VALIDATORS" --chain-id 31337 \
             --ubft pinned-bft/build/ubft --b1genesis /tmp/tn-b1genesis --keygen /tmp/tn-keygen --port-offset 1000 \
             --captcha-sitekey rehearsal-sitekey --captcha-secret-file /tmp/governed-captcha \
-            --vr-pos --utb --governed-genesis --quality-profile 1 \
+            --vr-pos --utb --governed-genesis --quality-profile 1 $REWARDS \
             --pos-cadence-rounds "$ROUNDS" --pos-cadence-seconds "$SECONDS_UC" --pos-contracts pinned-contracts \
             --vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json
       - name: Check the rehearsal calls against the pinned contracts
