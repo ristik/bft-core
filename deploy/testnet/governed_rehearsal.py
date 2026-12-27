@@ -37,15 +37,15 @@ ASSESSMENT = ('lastAssessment()(bool,(uint64,bytes32,bytes32,(uint64,uint64),uin
 POOR_SERVICE = 4
 
 
-def require_profile(r, cadence=CADENCE):
+def require_profile(r, cadence=CADENCE, validators=5):
     pos = r.manifest.get('pos') or {}
     name = r.gen.name
     if (not re.fullmatch(r'tn-(?:rehearsal-pos|regen13-rehearsal-pos-[0-9]+)', name)
             or handoff_ops.compose_project(r.gen) != name
-            or r.n != 5 or pos.get('profile') != 'vr-pos16'
+            or r.n != validators or pos.get('profile') != 'vr-pos16'
             or (pos.get('cadence_rounds'), pos.get('cadence_seconds')) != (cadence['rounds'], cadence['ucSeconds'])
             or utb_protocol.generation_rule(r.manifest.get('utb') or {}) != utb_protocol.GOVERNED_GENESIS):
-        raise ValueError('governed removal and raise require a private rehearsal with five voters, governed genesis and their test clocks')
+        raise ValueError(f'the governed stage requires a private rehearsal with {validators} voters, governed genesis and its test clocks')
     checkpoint_live_gate.require_private_gateway(r.gen, r)
 
 

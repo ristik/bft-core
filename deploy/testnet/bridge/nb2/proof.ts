@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import { addressWord, decodePaid, decodeStateReturn, SELECTOR } from '../../../packages/native-bridge-plugin/src/nb2/abi.js';
 import { TOPIC } from '../../../packages/native-bridge-plugin/src/nb2/deposit.js';
-import { PayerCertificationPendingError } from '../../../packages/native-bridge-plugin/src/nb2/errors.js';
+import { PayerCertificationPendingError, SealTooSoonError } from '../../../packages/native-bridge-plugin/src/nb2/errors.js';
 import { bytesOf, qty, type EvmReader } from '../../../packages/native-bridge-plugin/src/nb2/rpc.js';
 import { burn, hx, resumePayout, retry, split, unhex, type GatewayAggregator, type Wallet } from '../../../wallet/core.js';
 import { hasPeerComplete, publishReturnBackup, restoreReturn, type PayerPolicy } from '../../../wallet/recovery.js';
@@ -117,9 +117,11 @@ export async function relay(w: Wallet, reader: EvmReader, work: string, policy: 
   while (Date.now() < deadline) {
     // A visible seal may still be waiting for its child certificate. Reconcile
     // the same wallet journal again, leaving the decision to send to the wallet.
+    // The vault also spaces its seals. A payout that closes a segment too early
+    // is refused unsent and stays the same return, so it is tried again.
     const result = await retry(() => resumePayout(w, rec, policy, false, true), undefined,
       30, 1000, ['CompanionUnknown', 'Unconfirmed'], false).catch(error => {
-      if (!(error instanceof PayerCertificationPendingError)) throw error;
+      if (!(error instanceof PayerCertificationPendingError || error instanceof SealTooSoonError)) throw error;
       return { state: 'pending' } as const;
     });
     if (result.state === 'pending') {

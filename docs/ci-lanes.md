@@ -8,6 +8,12 @@ Choose `recovery_only` on a manual dispatch to run recovery alone with the packa
 
 The job builds a separate root binary with `vrdev,h6hooks` from the exact selected BFT revision. Only the four roots in the fresh disposable generation mount it. The operator holds the recovery Commit, commits Abort, submits a payment, retries and checks that every root refuses a late Abort. The payment certifies when the recovered committee resumes. The stage also checks peer import, both signed entries, the liability anchors, a decisive vote and signing refusal after store loss. See `testnet-rehearsal-recovery-evidence`.
 
+## Governed penalties
+
+Choose `penalties_only` on a manual dispatch to run the penalty for conflicting votes alone. It also runs nightly, with a full dispatch or either rehearsal label, and on an unlabelled PR changing the evidence, custody, retirement or election paths.
+
+The job makes a private generation of six validators with 200, 100, 100, 200, 200 and 100 UCT. Every root keeps an evidence journal. The roots run a separate build with the `vrdev` tag, used only for the marker that holds a handover. `scripts/s4-equivocate` signs two statements for one round with a validator's own key and delivers them to two roots. The stage (`deploy/testnet/governed_penalties.py`) covers two offenders in successive epochs. It kills the submitter once its transaction is out and starts another, checks the refused variants, compares each amount with a calculation from the policy parameters and the genesis stake, and claims the reward. The first offender had already requested its exit, which stays held until its case is settled. The second case makes an open election result lost, and a new election replaces it. `testnet-rehearsal-penalties-evidence` holds the state at each step and the longest time without a new certified block.
+
 ## Exact-K recovery (manual package stage)
 
 `deploy/testnet/rehearse.py --stages up,vr-exactk-recover` (`deploy/testnet/vr_exactk.py`) runs on a fresh generation made with `--vr-pos --utb --governed-genesis --quality-profile 1 --vr-recovery-after 0`

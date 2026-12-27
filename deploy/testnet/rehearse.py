@@ -655,6 +655,10 @@ class Rehearsal:
         import governed_rehearsal
         governed_rehearsal.raise_stake(self)
 
+    def governed_penalties(self):
+        import governed_penalties
+        governed_penalties.run(self)
+
     def governed_foundation(self):
         import foundation
         import governed_rehearsal
@@ -706,6 +710,10 @@ class Rehearsal:
     def vr_silent_successor(self):
         import vr_standing_rehearsal
         vr_standing_rehearsal.run(self)
+
+    def governed_outages(self):
+        import governed_outages
+        governed_outages.run(self)
 
     def governed_recovery(self):
         import vr_exactk
@@ -1029,11 +1037,13 @@ class Rehearsal:
                 for line in self.compose('logs', '--no-color', 'aggregator').splitlines():
                     if 'trust-base' in line and '{' in line:
                         lines.append(json.loads(line[line.index('{'):]))
-                loaded = [row for row in lines if row.get('msg') == 'Signed trust-base history loaded']
-                if not loaded or (held < tip and not any(row.get('msg') == 'trust-base catch-up finished' for row in lines)):
+                # The container keeps the log of its earlier starts. Only lines after the latest start count.
+                starts = [i for i, row in enumerate(lines) if row.get('msg') == 'Signed trust-base history loaded']
+                lines = lines[starts[-1]:] if starts else []
+                if not lines or (held < tip and not any(row.get('msg') == 'trust-base catch-up finished' for row in lines)):
                     return None
                 status, body = self.utb_page(f'from=1&maxEntries=64&snapshotEnd={tip}&snapshotEntryId={entry}')
-                return lines[lines.index(loaded[-1]):] if status == 200 and body else None
+                return lines if status == 200 and body else None
 
             logs = self.wait('the aggregator serves the original snapshot after restart', ready, 180)
             self.expect(logs[0]['tipEpoch'] == held, f'{label} opened at the expected epoch', str(held))
@@ -1366,6 +1376,7 @@ def main():
     p.add_argument('--vr-target-epoch', type=int, default=2, help='root epoch to observe with vr-wait-epoch or install with vr-pos-advance')
     p.add_argument('--vr-recover-validator', type=int, help='vr-pos-recover: the genesis validator whose authority is lost (default: the last)')
     p.add_argument('--checkpoint-evidence', type=Path, help='vr-exactk-recover and vr-exactk-member: the helper built with go build -o BIN ./deploy/testnet/checkpoint-evidence')
+    p.add_argument('--vote-harness', type=Path, help='governed-penalties: the harness signer built with go build -o BIN ./scripts/s4-equivocate')
     p.add_argument('--checkpoint-archive', type=Path, help='cp-returning: the helper built with go build -o BIN ./deploy/testnet/checkpoint-archive')
     p.add_argument('--stages', default=','.join(s for s, _ in STAGES),
                    help='comma-separated stage names in catalogue order (defaults to the PoA stages). Run vr-reject alone on a clean VR/P85 generation and allow several hours.')
@@ -1380,6 +1391,7 @@ def main():
     r.pods = tuple(int(x) for x in a.pods.split(',') if x)
     r.recover_index = a.vr_recover_validator
     r.checkpoint_evidence = a.checkpoint_evidence.resolve() if a.checkpoint_evidence else None
+    r.vote_harness = a.vote_harness.resolve() if a.vote_harness else None
     r.checkpoint_archive = a.checkpoint_archive.resolve() if a.checkpoint_archive else None
     r.reset_args = {k[len('reset_'):]: v for k, v in vars(a).items() if k.startswith('reset_')}
     wanted = a.stages.split(',')
@@ -1391,18 +1403,27 @@ def main():
         ('vr-weighted-roster', 'vr_weighted_roster'),
         ('governed-removal', 'governed_removal'),
         ('governed-raise', 'governed_raise'),
+        ('governed-outages', 'governed_outages'),
+        ('governed-penalties', 'governed_penalties'),
         ('governed-foundation', 'governed_foundation'),
     )
     unknown = set(wanted) - {s for s, _ in ordered}
     if unknown:
         p.error(f'unknown stages {sorted(unknown)}')
-    for stage, clocks in (('governed-removal', 'CADENCE'), ('governed-raise', 'RAISE_CADENCE')):
+    for stage, clocks in (('governed-removal', 'CADENCE'), ('governed-raise', 'RAISE_CADENCE'),
+                          ('governed-outages', 'RAISE_CADENCE')):
         if stage in wanted:
             import governed_rehearsal
             try:
                 governed_rehearsal.require_profile(r, getattr(governed_rehearsal, clocks))
             except (RuntimeError, ValueError) as error:
                 p.error(str(error))
+    if 'governed-penalties' in wanted:
+        import governed_penalties
+        try:
+            governed_penalties.require_profile(r)
+        except (RuntimeError, ValueError) as error:
+            p.error(str(error))
     if 'vr-weighted-roster' in wanted:
         import vr_weighted_roster
         try:
