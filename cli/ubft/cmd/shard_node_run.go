@@ -834,6 +834,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 	// key configuration's signing key as before, or through a signing authority when one is configured
 	// (#105). In the second case no local signer is kept or passed to the round.
 	var checkCheckpointDuty func(context.Context) (checkpointDutyReport, error)
+	var installedCheckpointEpoch func() uint64
 	var checkpointConf atomic.Pointer[types.PartitionDescriptionRecord]
 	var checkpointConfByRoot sync.Map // activated root epoch to its verified shard configuration
 	if flags.CheckpointVoter {
@@ -1271,7 +1272,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 	role.subscribe(func() {
 		var committee *types.RootTrustBaseV1
 		if role.active() && q3rt != nil && q3Trust != nil {
-			if tb, err := q3Trust.Verified().GetByEpoch(ctx, q3rt.ActiveEpoch()); err == nil {
+			if tb, err := q3Trust.Verified().GetByEpoch(ctx, max(trustBases[0].GetEpoch(), q3rt.ActiveEpoch())); err == nil {
 				committee = tb
 			}
 		}
@@ -2300,11 +2301,14 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			}
 			return status, statusErr
 		}
+		installedCheckpointEpoch = func() uint64 {
+			return checkpointInstalledEpoch(q3rt, q3Trust, utbEntries, node.HeldPair)
+		}
 		if flags.CheckpointVoter {
 			// Run the recovery worker while the role is held. The journal may have durably admitted
 			// a certificate before the execution client's finality caught up on the previous start.
 			checkCheckpointDuty = func(ctx context.Context) (checkpointDutyReport, error) {
-				report, err := readCheckpointDuty(ctx, flags.CheckpointDutyRPC, bindingSource.binding, q3rt.ActiveEpoch)
+				report, err := readCheckpointDuty(ctx, flags.CheckpointDutyRPC, bindingSource.binding, installedCheckpointEpoch)
 				if err != nil || !role.checkpointStartPending() {
 					return report, err
 				}
@@ -2373,7 +2377,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		}
 		go activationGate.Watch(ctx, activationWatchInterval, func() uint64 {
 			if q3rt != nil {
-				return q3rt.ActiveEpoch()
+				return max(trustBases[0].GetEpoch(), q3rt.ActiveEpoch())
 			}
 			return trustBases[0].GetEpoch()
 		})
@@ -2411,9 +2415,9 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 	}
 	if certifiedBase {
 		laneEndpoints = append(laneEndpoints, func(mux *http.ServeMux) {
-			mux.HandleFunc("POST /api/v1/checkpoint-installed-trust", checkpointInstalledTrust(q3rt.ActiveEpoch, q3Trust.Verified().GetByEpoch))
+			mux.HandleFunc("POST /api/v1/checkpoint-installed-trust", checkpointInstalledTrust(installedCheckpointEpoch, q3Trust.Verified().GetByEpoch))
 			mux.HandleFunc("POST /api/v1/q3/shard-conf", checkpointShardConfiguration(checkpointConf.Load, bindingSource.binding))
-			mux.HandleFunc("POST /api/v1/checkpoint-installed-conf", checkpointInstalledConfiguration(q3rt.ActiveEpoch,
+			mux.HandleFunc("POST /api/v1/checkpoint-installed-conf", checkpointInstalledConfiguration(installedCheckpointEpoch,
 				func(epoch uint64) *types.PartitionDescriptionRecord {
 					value, _ := checkpointConfByRoot.Load(epoch)
 					conf, _ := value.(*types.PartitionDescriptionRecord)

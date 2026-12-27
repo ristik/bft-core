@@ -12,9 +12,77 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	q3shard "github.com/unicitynetwork/bft-core/core/epoch/shard"
+	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
+	"github.com/unicitynetwork/bft-core/core/trustbase"
+	"github.com/unicitynetwork/bft-core/core/trustbase/store"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
+
+func TestCheckpointEnrollmentAtCertifiedGenesis(t *testing.T) {
+	ctx := t.Context()
+	pin, _ := realPin(t)
+	require.NoError(t, pin.UC.Verify(pin.Genesis, crypto.SHA256, pin.Shard.Partition, pin.Shard.Shard, pin.Shard.ConfHash))
+	require.NoError(t, pin.TR.HashMatches(pin.UC.TRHash))
+	rt, err := q3active.New(q3active.Config{DB: memorydb.New(), Genesis: pin.Genesis, Protocol: pin.Protocol})
+	require.NoError(t, err)
+	history, err := shardnode.NewHistoricalTrustBaseStore(ctx, memorydb.New(), pin.Genesis, [32]byte{1}, true)
+	require.NoError(t, err)
+	trust := q3shard.NewQ3TrustStore(ctx, history, rt)
+	genesis, err := utb.BuildUnsigned(nil, utb.FromProjection(pin.Genesis))
+	require.NoError(t, err)
+	id, err := genesis.EntryID()
+	require.NoError(t, err)
+	entries, err := utbstore.Open(memorydb.New(), genesis, id)
+	require.NoError(t, err)
+	held := func() (*types.UnicityCertificate, *certification.TechnicalRecord) { return pin.UC, pin.TR }
+	require.Zero(t, rt.ActiveEpoch(), "no handover has happened")
+	active := func() uint64 { return checkpointInstalledEpoch(rt, trust, entries, held) }
+	binding := shardnode.Binding{NodeID: "joiner", ShardConfHash: "genesis", History: []shardnode.HistoryEntry{{Epoch: 1}}}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(checkpointDutyReport{NodeID: binding.NodeID, RootEpoch: 1,
+			ShardConfHash: binding.ShardConfHash, AuthorityFingerprint: "first-use-authority"})
+	}))
+	defer srv.Close()
+	duty := func() error {
+		_, err := readCheckpointDuty(ctx, srv.URL, func() shardnode.Binding { return binding }, active)
+		return err
+	}
+	require.NoError(t, duty())
+	installed := httptest.NewServer(checkpointInstalledTrust(active, trust.Verified().GetByEpoch))
+	defer installed.Close()
+	var base types.RootTrustBaseV1
+	require.NoError(t, firstPost(ctx, []string{installed.URL}, "", q3EpochRequest{Epoch: 1}, &base))
+	require.EqualValues(t, 1, base.Epoch)
+	require.Error(t, firstPost(ctx, []string{installed.URL}, "", q3EpochRequest{Epoch: 2}, &base))
+	conf := loadPinGeneration(t).shardConf(t)
+	config := httptest.NewServer(checkpointInstalledConfiguration(active,
+		func(uint64) *types.PartitionDescriptionRecord { return conf },
+		func(uint64) ([]byte, bool) { return pin.Shard.ConfHash, true }))
+	defer config.Close()
+	var got types.PartitionDescriptionRecord
+	require.NoError(t, firstPost(ctx, []string{config.URL}, "", q3EpochRequest{Epoch: 1}, &got))
+	require.Equal(t, conf.Epoch, got.Epoch)
+	bundle := httptest.NewServer(installedCheckpointBundle(rt))
+	defer bundle.Close()
+	require.Error(t, firstPost(ctx, []string{bundle.URL}, "", q3EpochRequest{Epoch: 1}, &q3BundleResponse{}))
+
+	uc := pin.UC
+	pin.UC = nil
+	require.ErrorIs(t, duty(), errCheckpointDuty, "no admitted certificate")
+	require.Error(t, firstPost(ctx, []string{installed.URL}, "", q3EpochRequest{Epoch: 1}, &base))
+	pin.UC = uc
+	require.Zero(t, checkpointInstalledEpoch(rt, nil, entries, held), "no verified root trust")
+	require.Zero(t, checkpointInstalledEpoch(rt, trust, nil, held), "no verified UTB genesis")
+	id[0] ^= 1
+	entries, err = utbstore.Open(memorydb.New(), genesis, id)
+	require.ErrorIs(t, err, utbstore.ErrGenesis)
+	require.ErrorIs(t, duty(), errCheckpointDuty, "wrong genesis pin")
+	require.Error(t, firstPost(ctx, []string{config.URL}, "", q3EpochRequest{Epoch: 1}, &got))
+}
 
 func TestCheckpointEnrollmentNeedsLiveEligibilityWithoutDemandingAVote(t *testing.T) {
 	binding := shardnode.Binding{NodeID: "node", ShardEpoch: 2, ShardConfHash: "conf",

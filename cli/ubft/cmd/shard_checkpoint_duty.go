@@ -17,7 +17,10 @@ import (
 	"time"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	q3shard "github.com/unicitynetwork/bft-core/core/epoch/shard"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
+	"github.com/unicitynetwork/bft-core/core/trustbase/store"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -36,6 +39,31 @@ type checkpointDutyReport struct {
 }
 
 var errCheckpointDuty = errors.New("checkpoint validator has no live admission for the installed scope")
+
+// The runtime publishes completed handovers. Before the first one, the shard
+// already holds genesis if its pinned UTB, installed trust and admitted head agree.
+func checkpointInstalledEpoch(rt *q3active.Runtime, trust *q3shard.Q3TrustStore, entries *utbstore.Store,
+	held func() (*types.UnicityCertificate, *certification.TechnicalRecord)) uint64 {
+	if rt == nil || trust == nil {
+		return 0
+	}
+	if epoch := rt.ActiveEpoch(); epoch != 0 {
+		return epoch
+	}
+	// openShardUTBStore binds the operator's pin to the same genesis trust base
+	// that opens the runtime. A staged successor is never an installed epoch.
+	if entries == nil || entries.Tip().Epoch != 1 {
+		return 0
+	}
+	if epoch, ok := trust.CurrentRootEpoch(); !ok || epoch != 1 {
+		return 0
+	}
+	uc, tr := held()
+	if uc == nil || uc.InputRecord == nil || tr == nil || uc.GetRootEpoch() != 1 || tr.HashMatches(uc.TRHash) != nil {
+		return 0
+	}
+	return 1
+}
 
 func validateCheckpointDutyURL(base string) error {
 	u, err := url.Parse(base)
