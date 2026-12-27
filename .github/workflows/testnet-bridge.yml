@@ -85,6 +85,11 @@ jobs:
       - name: Refuse a bridge release without the genesis table
         working-directory: deploy/testnet
         run: python3 -m unittest test_package.NB2Release.test_no_provisional_release_without_the_exact_genesis_table
+      - name: Check WUCT ledger arithmetic with the pinned bridge tools
+        run: |
+          img=$(python3 -c "import sys; sys.path.insert(0, 'deploy/testnet/bridge'); import deploy_bridge; print(deploy_bridge.image())")
+          docker run --rm --read-only --network none -v "$PWD/deploy/testnet/bridge/nb2:/tests:ro" "$img" \
+            node --experimental-strip-types --test /tests/wuct-books.test.ts
       - name: Pinned reference wallet unit tests
         run: |
           img=$(python3 -c "import sys; sys.path[:0] = ['deploy/testnet/bridge', 'deploy/testnet']; import deploy_bridge; print(deploy_bridge.image())")

@@ -58,6 +58,7 @@ type certificateScan struct {
 	cursorKey     []byte
 	pendingPrefix []byte
 	after         uint64
+	dirty         bool
 	retryAfter    uint64
 	backfill      bool
 }
@@ -75,7 +76,7 @@ func (o *Observer) scanCertificates(ctx context.Context, scan *certificateScan) 
 			return err
 		}
 		key := append([]byte("cert/cursor/"), id[:]...)
-		if _, err = o.journal.db.Read(key, &scan.after); err != nil {
+		if _, err = o.journal.readCursor(key, &scan.after); err != nil {
 			return err
 		}
 		scan.cursorKey = key
@@ -105,6 +106,10 @@ func (o *Observer) scanCertificates(ctx context.Context, scan *certificateScan) 
 		case err != nil:
 			return fmt.Errorf("checking certificates at cut sequence %d: %w", event.Seq, err)
 		default:
+			if o.journal.rolling != nil {
+				scan.dirty = true
+				break
+			}
 			if err := o.journal.db.Write(scan.cursorKey, event.Seq); err != nil {
 				return err
 			}
@@ -120,25 +125,8 @@ func (o *Observer) retryCertificateEvents(ctx context.Context, scan *certificate
 	if scan.retryAfter == math.MaxUint64 {
 		scan.retryAfter = 0
 	}
-	it := o.journal.db.Find(scan.pendingKey(scan.retryAfter + 1))
-	var seqs []uint64
-	for ; it.Valid() && len(seqs) < cutBatch; it.Next() {
-		key := it.Key()
-		if !bytes.HasPrefix(key, scan.pendingPrefix) {
-			break
-		}
-		if len(key) != len(scan.pendingPrefix)+8 {
-			_ = it.Close()
-			return errors.New("invalid pending evidence certificate event key")
-		}
-		seq := binary.BigEndian.Uint64(key[len(scan.pendingPrefix):])
-		if seq == 0 {
-			_ = it.Close()
-			return errors.New("invalid pending evidence certificate event sequence")
-		}
-		seqs = append(seqs, seq)
-	}
-	if err := it.Close(); err != nil {
+	seqs, err := o.journal.pendingEvents(scan)
+	if err != nil {
 		return err
 	}
 	if len(seqs) == 0 {
@@ -163,7 +151,7 @@ func (o *Observer) retryCertificateEvents(ctx context.Context, scan *certificate
 		case err != nil:
 			return err
 		default:
-			if err := o.journal.db.Delete(scan.pendingKey(seq)); err != nil {
+			if err := o.journal.deletePending(scan.pendingKey(seq)); err != nil {
 				return err
 			}
 		}
@@ -197,7 +185,10 @@ func (o *Observer) checkCertificate(ctx context.Context, qc *types.QuorumCert) e
 		if err != nil {
 			return err
 		}
-		held, err := o.journal.Get(v.Slot())
+		if !o.inRange(v.Round) {
+			continue
+		}
+		held, err := o.held(v.Slot())
 		if err != nil {
 			return err
 		}
@@ -223,9 +214,53 @@ func (o *Observer) checkCertificate(ctx context.Context, qc *types.QuorumCert) e
 				return err
 			}
 			if res == Paired {
+				delete(o.pending, v.Slot())
 				o.log.WarnContext(ctx, "two different signed statements of one slot", "author", author, "epoch", v.Epoch, "round", v.Round)
 			}
 		}
 	}
 	return deferred
+}
+
+// Keep the recovery boundary around journal access only. Certificate
+// verification and reads of the consensus store remain outside it.
+func (j *Journal) readCursor(key []byte, after *uint64) (found bool, err error) {
+	if j.rolling != nil {
+		defer j.recoverStore(&err)
+	}
+	return j.db.Read(key, after)
+}
+
+func (j *Journal) deletePending(key []byte) (err error) {
+	if j.rolling != nil {
+		defer j.recoverStore(&err)
+	}
+	return j.db.Delete(key)
+}
+
+func (j *Journal) pendingEvents(scan *certificateScan) (seqs []uint64, err error) {
+	if j.rolling != nil {
+		defer j.recoverStore(&err)
+	}
+	it := j.db.Find(scan.pendingKey(scan.retryAfter + 1))
+	for ; it.Valid() && len(seqs) < cutBatch; it.Next() {
+		key := it.Key()
+		if !bytes.HasPrefix(key, scan.pendingPrefix) {
+			break
+		}
+		if len(key) != len(scan.pendingPrefix)+8 {
+			_ = it.Close()
+			return nil, errors.New("invalid pending evidence certificate event key")
+		}
+		seq := binary.BigEndian.Uint64(key[len(scan.pendingPrefix):])
+		if seq == 0 {
+			_ = it.Close()
+			return nil, errors.New("invalid pending evidence certificate event sequence")
+		}
+		seqs = append(seqs, seq)
+	}
+	if err := it.Close(); err != nil {
+		return nil, err
+	}
+	return seqs, nil
 }

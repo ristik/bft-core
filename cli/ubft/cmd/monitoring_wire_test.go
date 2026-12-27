@@ -82,9 +82,12 @@ func TestRootEvidenceJournalMonitoring(t *testing.T) {
 	require.NoError(t, fixture.Store.ActivateSigning(2, fixture.Config))
 	first := fixture.Observe(t, "1", 2, 12, true, 1)
 	next := fixture.Observe(t, "1", 2, 13, true, 2)
+	conflict := fixture.Observe(t, "1", 2, 12, true, 2)
 	probe := evidencefixture.NewJournal(t, 0)
 	require.Equal(t, uint64(32)<<30, probe.Budget())
 	_, err = probe.Record(first)
+	require.NoError(t, err)
+	_, err = probe.Record(conflict)
 	require.NoError(t, err)
 	cap, err := probe.Used()
 	require.NoError(t, err)
@@ -92,11 +95,13 @@ func TestRootEvidenceJournalMonitoring(t *testing.T) {
 	journal := evidencefixture.NewJournal(t, cap)
 	_, err = journal.Record(first)
 	require.NoError(t, err)
+	_, err = journal.Record(conflict)
+	require.NoError(t, err)
 	_, err = journal.Record(next)
 	require.ErrorIs(t, err, rootevidence.ErrBudget)
 
 	registry := prometheus.NewRegistry()
-	registerRootEvidenceMonitoring(monitoring.New(registry), journal)
+	registerRootEvidenceMonitoring(monitoring.New(registry), rootevidence.NewObserver(journal, fixture.Store, nil, 0))
 	families, err := registry.Gather()
 	require.NoError(t, err)
 	values := make(map[string]float64, len(families))
@@ -105,6 +110,12 @@ func TestRootEvidenceJournalMonitoring(t *testing.T) {
 		values[family.GetName()] = sample.GetGauge().GetValue() + sample.GetCounter().GetValue()
 	}
 	require.Equal(t, map[string]float64{
+		"unicity_root_evidence_store_failures_total":          0,
+		"unicity_root_evidence_dropped_rounds_total":          0,
+		"unicity_root_evidence_pair_bytes":                    0,
+		"unicity_root_evidence_oldest_round":                  0,
+		"unicity_root_evidence_span_rounds":                   0,
+		"unicity_root_evidence_conflicts_total":               1,
 		"unicity_root_evidence_journal_bytes":                 float64(cap),
 		"unicity_root_evidence_journal_budget_bytes":          float64(cap),
 		"unicity_root_evidence_journal_budget_refusals_total": 1,

@@ -1,4 +1,4 @@
-// Package utbmirror lets shard nodes mirror the finalized UTB entries they hold to non-active followers, so that a follower extends its
+// Package utbmirror lets shard nodes mirror the finalized UTB entries they hold to other shard nodes, so that a follower extends its
 // trust-base chain without asking a root. A served entry is untrusted bytes: the follower appends it to its own utbstore, which accepts it
 // only as the authenticated successor of the tip it already validated forward from its provisioned pin.
 package utbmirror
@@ -12,12 +12,14 @@ import (
 	"io"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	libp2pnetwork "github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/unicitynetwork/bft-go-base/types"
 
+	"github.com/unicitynetwork/bft-core/core/trustbase/query"
 	"github.com/unicitynetwork/bft-core/core/trustbase/store"
 )
 
@@ -147,31 +149,83 @@ func Fetch(ctx context.Context, host Host, id peer.ID, from uint64) ([][]byte, e
 	return resp.Entries, nil
 }
 
-// Follower extends a store from mirrors: the entries after its tip, appended in order. Append authenticates each from its predecessor;
-// the first entry a mirror serves that does not authenticate ends that mirror's turn.
+// Follower extends the store in order from its authenticated tip. A refused entry ends that source's turn.
 type Follower struct {
 	Store   Store
 	Host    Host
 	Mirrors func() []peer.ID
+	// Roots returns the currently permitted root sources, empty for a root-free follower.
+	Roots       func() []peer.ID
+	RootClient  gettrustbase.Fetcher
+	Network     types.NetworkID
+	unavailable atomic.Bool
+	round       atomic.Uint64
 	// OnEntry, when set, receives each entry this follower appended (authenticated by the store), in epoch order.
 	OnEntry func(*types.RootTrustBaseV2)
-	// Interval is the pause between rounds; zero is two seconds.
+	// Wake requests an early round after a certification gap or role change.
+	Wake <-chan struct{}
+	// Interval is the pause between healthy rounds with root access. Mirror-only and failed rounds retry after two seconds.
 	Interval time.Duration
 	Log      *slog.Logger
 }
 
-// Sync asks each mirror in turn for entries after the tip and appends what authenticates. It reports how many entries were appended.
+// trackingSink counts only this worker's appends, even when certification responses arrive concurrently.
+type trackingSink struct {
+	Store
+	onEntry func(*types.RootTrustBaseV2)
+	added   int
+}
+
+func (s *trackingSink) Append(raw []byte) (bool, error) {
+	ok, err := s.Store.Append(raw)
+	if ok {
+		s.added++
+		if s.onEntry != nil {
+			if e, err := types.DecodeRootTrustBaseV2(raw); err == nil {
+				s.onEntry(e)
+			}
+		}
+	}
+	return ok, err
+}
+
+// SourceUnavailable reports whether the last round had no usable source, including an empty peer list.
+func (f *Follower) SourceUnavailable() bool { return f.unavailable.Load() }
+
+// Sync asks the permitted roots and mirrors for the missing suffix. A round has a time budget even when
+// the history spans many pages. The next round resumes at the authenticated tip.
 func (f *Follower) Sync(ctx context.Context) int {
-	added := 0
-	for _, id := range f.Mirrors() {
-		for {
-			entries, err := Fetch(ctx, f.Host, id, f.Store.Tip().Epoch+1)
-			if err != nil || len(entries) == 0 {
+	ctx, cancel := context.WithTimeout(ctx, deadline)
+	defer cancel()
+	sink := &trackingSink{Store: f.Store, onEntry: f.OnEntry}
+	available := false
+	round := f.round.Add(1) - 1
+	var roots []peer.ID
+	if f.Roots != nil {
+		roots = f.Roots()
+	}
+	mirrorCtx := ctx
+	if len(roots) != 0 {
+		// Reserve time for the root even when the first mirror stalls.
+		var stop context.CancelFunc
+		mirrorCtx, stop = context.WithTimeout(ctx, deadline/2)
+		defer stop()
+	}
+	mirrors := f.Mirrors()
+	for i := range mirrors {
+		id := mirrors[(int(round%uint64(len(mirrors)))+i)%len(mirrors)]
+		for mirrorCtx.Err() == nil {
+			entries, err := Fetch(mirrorCtx, f.Host, id, f.Store.Tip().Epoch+1)
+			if err != nil {
+				break
+			}
+			if len(entries) == 0 {
+				available = true
 				break
 			}
 			progressed := false
 			for _, raw := range entries {
-				ok, err := f.Store.Append(raw)
+				ok, err := sink.Append(raw)
 				if err != nil {
 					if f.Log != nil {
 						f.Log.WarnContext(ctx, "mirrored trust-base entry refused", "mirror", id.String(), "error", err)
@@ -179,34 +233,39 @@ func (f *Follower) Sync(ctx context.Context) int {
 					break
 				}
 				if ok {
-					added++
 					progressed = true
-					if f.OnEntry != nil {
-						if e, err := types.DecodeRootTrustBaseV2(raw); err == nil {
-							f.OnEntry(e)
-						}
-					}
 				}
 			}
 			if !progressed {
 				break
 			}
 		}
+		if available && len(roots) != 0 {
+			break // rotate the first mirror each round when a root is also available
+		}
 	}
-	return added
+	if sink.added == 0 && len(roots) != 0 && ctx.Err() == nil {
+		// An empty mirror can itself be behind. Check one root and rotate on each round.
+		root := roots[round%uint64(len(roots))]
+		_, err := gettrustbase.Sync(ctx, f.RootClient, sink, []peer.ID{root}, gettrustbase.SyncOptions{Network: f.Network, Rounds: 1})
+		available = available || err == nil
+	}
+	f.unavailable.Store(!available && sink.added == 0)
+	return sink.added
 }
 
 // Run syncs until ctx ends; it returns nil on cancellation.
 func (f *Follower) Run(ctx context.Context) error {
-	interval := f.Interval
-	if interval <= 0 {
-		interval = 2 * time.Second
-	}
 	for {
 		f.Sync(ctx)
+		interval := f.Interval
+		if interval <= 0 || f.SourceUnavailable() || (f.Roots != nil && len(f.Roots()) == 0) {
+			interval = 2 * time.Second
+		}
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-f.Wake:
 		case <-time.After(interval):
 		}
 	}

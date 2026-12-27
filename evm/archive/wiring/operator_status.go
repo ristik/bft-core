@@ -88,8 +88,9 @@ const (
 )
 
 type OperatorStatus struct {
-	CurrentRootEpoch uint64 `json:"currentRootEpoch"`
-	UTBEpoch         uint64 `json:"utbEpoch,omitempty"` // last finalized entry of the locally verified UTB chain
+	CurrentRootEpoch     uint64 `json:"currentRootEpoch"`
+	UTBEpoch             uint64 `json:"utbEpoch,omitempty"`             // last finalized entry of the locally verified UTB chain
+	UTBSourceUnavailable bool   `json:"utbSourceUnavailable,omitempty"` // last background round had no usable source
 	// StartedFrom is how this node's history began, from its durable journal. HistoryFrom is the first block it holds a certified record
 	// of; FollowOnly says that it never votes, also when the shard configuration names it.
 	StartedFrom          string              `json:"startedFrom"`

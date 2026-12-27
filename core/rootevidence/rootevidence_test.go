@@ -119,6 +119,7 @@ func TestJournalSlots(t *testing.T) {
 	require.Equal(t, Duplicate, res, "the other half again")
 	res, err = j.Record(c)
 	require.NoError(t, err)
+	require.EqualValues(t, 1, j.Conflicts())
 	require.Equal(t, AlreadyPaired, res, "a third variant adds no offence and is not kept")
 
 	rec, err = j.Get(a.Slot())
@@ -135,6 +136,24 @@ func TestJournalSlots(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, Stored, res)
 	}
+}
+
+func TestSplitConflictNeedsBothJournals(t *testing.T) {
+	f := newFixture(t)
+	left, right := evidencefixture.NewJournal(t, 0), evidencefixture.NewJournal(t, 0)
+	for i, j := range []*Journal{left, right} {
+		res, err := j.Record(f.Observe(t, "1", 2, 12, true, byte(i+1)))
+		require.NoError(t, err)
+		require.Equal(t, Stored, res)
+		require.Zero(t, j.Conflicts())
+		alone, err := Collect(j)
+		require.NoError(t, err)
+		require.Empty(t, alone.Pairs())
+	}
+	combined, err := Collect(left, right)
+	require.NoError(t, err)
+	require.Len(t, combined.Pairs(), 1)
+	require.Zero(t, combined.Gaps)
 }
 
 func TestJournalSurvivesRestart(t *testing.T) {
@@ -162,6 +181,7 @@ func TestJournalSurvivesRestart(t *testing.T) {
 	require.True(t, rec.Paired())
 	next, err := j.NextSeq()
 	require.NoError(t, err)
+	require.EqualValues(t, 1, j.Conflicts())
 	require.EqualValues(t, 2, next, "sequence numbers continue across a restart")
 	res, err := j.Record(f.Observe(t, "2", 2, 12, false, 0x01))
 	require.NoError(t, err)
@@ -322,9 +342,9 @@ func TestObserverTapIsIndependentOfConsensusAdmission(t *testing.T) {
 	o.Offer(f.Vote(t, "3", 2, 15, true, 0x0a))
 	require.Eventually(t, func() bool {
 		rec, err := j.Get(Slot{Author: "3", Epoch: 2, Round: 15})
-		return err == nil && rec != nil && rec.Paired()
+		return err == nil && rec != nil && rec.Paired() && o.Stats().Kept == 2
 	}, 5*time.Second, 10*time.Millisecond)
-	require.Equal(t, Stats{Kept: 2}, o.Stats())
+	require.Equal(t, Stats{Kept: 2, Conflicts: 1}, o.Stats())
 	require.True(t, o.Healthy())
 
 	// a vote that does not verify is counted, never kept
@@ -466,6 +486,7 @@ func TestObserverLogsItsCounters(t *testing.T) {
 	go func() { o.LogStats(ctx, 5*time.Millisecond); close(done) }()
 	first := <-lines
 	require.Equal(t, "evidence observer stats", first["msg"])
+	require.EqualValues(t, 0, first["voteConflicts"])
 	require.EqualValues(t, 0, first["dropped"])
 	require.EqualValues(t, 0, first["failed"])
 	require.Equal(t, true, first["healthy"])

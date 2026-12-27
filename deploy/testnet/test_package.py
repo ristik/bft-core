@@ -89,6 +89,21 @@ class BlockInterval(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out=Path(tmp)/'tn-fixture';out.mkdir()
             return generate.topology(out,n,{'root':['r%d'%i for i in range(n)],'evm':['e%d'%i for i in range(n)]},self.images,'captcha',**kw)
+    def test_root_evidence_journals(self):
+        for options, budget in (({}, '1073741824'), ({'evidence_budget': 6442450944}, '6442450944'),
+                                ({'evidence_journal': False}, None)):
+            cfg = self.topo(4, **options)
+            for name, service in cfg['services'].items():
+                args = service.get('entrypoint', [])
+                if budget and name.startswith('root'):
+                    self.assertIn(f'./validator{name[4:]}/root:/state', service['volumes'])
+                    self.assertEqual(args.count('--evidence-journal'), 1)
+                    self.assertEqual(args[args.index('--evidence-journal') + 1], '/state/evidence.db')
+                    self.assertEqual(args[args.index('--evidence-journal-budget-bytes') + 1], budget)
+                else:
+                    self.assertNotIn('--evidence-journal', args)
+                    self.assertNotIn('--evidence-journal-budget-bytes', args)
+
     def test_the_default_is_ten_seconds_and_t2_covers_it(self):
         self.assertEqual(generate.BLOCK_INTERVAL_MS,10000)
         self.assertEqual(generate.t2_for_block_interval(10000),20000)
@@ -2068,7 +2083,8 @@ class EntityNamespace(unittest.TestCase):
         self.assertEqual([rule['alert'] for rule in alerts],['TestnetTargetDown','TestnetRPCFailures'])
         rules=(monitoring/'validator-storage-alerts.yml').read_text()
         self.assertEqual(rules,(generate.HERE/'monitoring'/'validator-storage-alerts.yml').read_text())
-        for alert in ('UnicityRootEvidenceJournalNearCap','UnicityRootObservationBacklog',
+        for alert in ('UnicityRootVoteConflict','UnicityRootEvidenceShortSpan','UnicityRootEvidenceBudgetRefusal',
+                      'UnicityRootObservationBacklog',
                       'UnicityArchiveReplicasUnverified','UnicityShardJournalLowHeadroom'):
             self.assertIn(f'- alert: {alert}\n',rules)
         jobs={job['job_name']:job for job in config['scrape_configs']}
@@ -4115,7 +4131,7 @@ class NB2DriverKeys(unittest.TestCase):
                 smoke = checkout / 'smoke.ts'
                 smoke.write_bytes(b'// Native wallet smoke fixture\n')
                 smoke.chmod(0o600)
-                for module in ('lineage.ts', 'meter.ts', 'proof.ts', 'pressure.ts'):
+                for module in ('lineage.ts', 'meter.ts', 'proof.ts', 'pressure.ts', 'wuct.ts', 'wuct-books.ts'):
                     (checkout / module).write_bytes(b'// Private checkout module\n')
                 evidence = Path(tmp) / 'evidence'
                 argv = ['smoke_nb2.py', str(gen), '--evidence', str(evidence)]
