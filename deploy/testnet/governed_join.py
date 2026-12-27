@@ -85,8 +85,8 @@ def check_vote(rec, epoch, trust, voter, index, directory, filename):
                                                     voter=voter, stopped=stopped), indent=2))
 
 
-def check_excess(r, parent, predecessor, member, votes):
-    """Try the full award against the same installed assignment as the actual second bid."""
+def frozen_candidate(r, parent, predecessor):
+    """Read the actual published result and its incumbent assignment at the certified Freeze parent."""
     at = {'blockHash': parent, 'requireCanonical': True}
 
     def call(data):
@@ -101,6 +101,63 @@ def check_excess(r, parent, predecessor, member, votes):
     # for checkLimits. The primary roster is the second of the three dynamic tails.
     r.expect(raw[:2] == [1, 64], 'the published quality output is available at the freeze parent')
     body = raw[2:]
+    def limits(candidate):
+        data = '0xf14627f2' + ''.join(word_hex(w)[2:] for w in [32, *candidate])
+        return r.inner_reply('http://ureth1:8545', 'eth_call', [{'to': VR_REGISTRY, 'data': data}, at])
+
+    r.expect(limits(body).get('result') == word_hex(1), 'the published candidate passes the registry limits')
+    return body, limits, lambda: call(assignment) == before
+
+
+def two_replacements(body):
+    """Keep the original policy, weights and exact recovery. Change the last two primary seats only."""
+    departures, primary, recovery = (offset // 32 for offset in body[60:63])
+    if any(body[i] != 4 for i in (departures, primary, recovery)):
+        raise ValueError('expected four incumbent seats and four departures')
+    seats = [primary + 1 + 11 * i for i in range(4)]
+    if (any(body[departures + 1:departures + 5]) or len({body[i + 2] for i in seats}) != 1
+            or any(body[i] != body[recovery + 1 + 11 * j] for j, i in enumerate(seats))):
+        raise ValueError('expected a retained equal-weight committee')
+    trial = body.copy()
+    for j, i in enumerate(seats[2:], 2):
+        trial[departures + 1 + j] = 3  # GovernanceRemoval
+        trial[i] = body[seats[-1]] + j - 1
+        # The limits predicate uses the identity and the two node/key pairs.
+        # These are distinct synthetic bindings for a read-only candidate.
+        trial[i+4:i+8] = [value ^ (1 << 255) for value in body[i+4:i+8]]
+    return trial
+
+
+def bridge_refusal(r):
+    import governed_rehearsal
+    import vr_recover
+    governed_rehearsal.require_bridge(r)
+    rec = vr_recover.Recovery(r, 1)
+    epoch = 2
+    parent, _ = certified_freeze_parent(rec.activation_record(1, epoch), epoch)
+
+    def state():
+        roots = [r.root_epoch(i, rec.transport) for i in r.members()]
+        assignment = r.view_text(VR_REGISTRY, 'lastAcked()(bytes32)')
+        return roots, assignment
+
+    before = state()
+    r.expect(before[0] == [epoch] * 4, 'all four roots are in the bridge epoch', str(before[0]))
+    body, limits, unchanged = frozen_candidate(r, parent, epoch - 1)
+    trial = two_replacements(body)
+    result = limits(trial)
+    r.expect(result.get('result') == word_hex(0), 'two of four replacements refused by checkLimits', str(result))
+    after = state()
+    r.expect(unchanged() and before == after, 'the assignment and every root epoch stayed unchanged')
+    (r.evidence / 'two-replacements.json').write_text(json.dumps({
+        'parent': parent, 'before': before, 'after': after, 'distance': '16/16', 'limit': '1/2',
+        'control': [word_hex(w) for w in body], 'trial': [word_hex(w) for w in trial], 'accepted': False,
+    }, indent=2))
+
+
+def check_excess(r, parent, predecessor, member, votes):
+    """Try the full award against the same installed assignment as the actual second bid."""
+    body, limits, unchanged = frozen_candidate(r, parent, predecessor)
     first = body[61] // 32
     seats = [first + 1 + 11 * i for i in range(body[first])]
     entrant, = [i for i in seats if body[i] == member['ident']]
@@ -108,20 +165,15 @@ def check_excess(r, parent, predecessor, member, votes):
     r.expect(body[entrant + 2:entrant + 4] == [votes, votes] and full == 2 * votes,
              'the second bid was awarded half its backed votes')
 
-    def limits():
-        data = '0xf14627f2' + ''.join(word_hex(w)[2:] for w in [32, *body])
-        return r.inner_reply('http://ureth1:8545', 'eth_call', [{'to': VR_REGISTRY, 'data': data}, at])
-
-    r.expect(limits().get('result') == word_hex(1), 'the published candidate passes the registry limits')
     # Twenty votes exceed the quarter cap, so load() rejects the snapshot
     # before the service margin is tested. Fifteen fits the cap but fails that margin.
     body[entrant + 2:entrant + 4] = [full, full]
-    error = limits().get('error', {})
+    error = limits(body).get('error', {})
     r.expect(error.get('data') == r.cast_run('sig', 'InvalidSnapshot()'),
              'the registry rejects the full award as an invalid snapshot', str(error))
     body[entrant + 2:entrant + 4] = [15, 15]
-    r.expect(limits().get('result') == word_hex(0), 'the registry refuses the fifteen-vote award')
-    r.expect(call(assignment) == before, 'the refusal left the assignment unchanged')
+    r.expect(limits(body).get('result') == word_hex(0), 'the registry refuses the fifteen-vote award')
+    r.expect(unchanged(), 'the refusal left the assignment unchanged')
 
 
 class GovernedJoin(vr_weighted_roster.Rehearsal):
