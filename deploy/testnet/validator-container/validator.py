@@ -1020,7 +1020,10 @@ def vr_recovery_after():
 def root_command(n, pins, k, *, evidence_journal=True):
     d = auth_dir(k)
     utb = [*UTB, '--utb-genesis-id', pins['utb_genesis_id'], *utb_protocol.flag(pins.get('utb_protocol_config_id'))]
-    evidence = ['--evidence-journal', HOME/'root/evidence.db', '--evidence-journal-budget-bytes', '1073741824'] if evidence_journal else []
+    evidence = []
+    if evidence_journal:
+        evidence = ['--evidence-journal', HOME/'root/evidence.db', '--evidence-journal-budget-bytes', '1073741824',
+                    '--metrics', 'prometheus']
     return [BINARIES['ubft'], 'root-node', 'run', '--home', HOME/'root', *evidence, *p2p(n, 'root', 0), '--bootnodes', ','.join(peers('root')),
             '--rpc-server-address', '127.0.0.1:26852', '--trust-base', RELEASE/'trust-base.json',
             '--shard-conf', RELEASE/'full-shard-conf.json', '--shard-conf', RELEASE/'aggregator-conf.json',
@@ -1711,14 +1714,14 @@ def governed_generation_status():
             'contractCodeHashes': {k: v for k, v in deployment.items() if k.endswith(('CodeHash', 'CodeHashes'))}}
 
 
-def append_governed_observations(report, generation):
-    if generation is None:
-        return
-    report['generation'] = generation
+def append_root_and_governed_observations(report, generation):
     try:
         report['rootProgress'] = root_status()
     except (OSError, ValueError, subprocess.SubprocessError):
         report['rootProgress'] = None
+    if generation is None:
+        return
+    report['generation'] = generation
     try:
         with urllib.request.urlopen(ROOT + '/api/v1/roundInfo', timeout=2) as response:
             root = json.load(response)
@@ -1749,7 +1752,7 @@ def show_status(a, _pins):
             except (OSError, ValueError, subprocess.SubprocessError):
                 report['quality'] = None
         container_step(report, a.operator_builds)
-        append_governed_observations(report, generation)
+        append_root_and_governed_observations(report, generation)
         print(json.dumps(report, indent=2))
         return 0
     result = local_status('--root-rpc', ROOT, *quality_args)
@@ -1777,7 +1780,7 @@ def show_status(a, _pins):
         if observed.returncode == 0:
             report['lastSignedUC'] = json.loads(observed.stdout)
     container_step(report, a.operator_builds)
-    append_governed_observations(report, generation)
+    append_root_and_governed_observations(report, generation)
     print(json.dumps(report, indent=2))
     return result.returncode
 

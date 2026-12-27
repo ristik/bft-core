@@ -24,7 +24,8 @@ type rootQ3API struct {
 	Status func() (consensus.Q3Status, error)
 	// SigningFault is the confirmed signing conflict this root is fenced by, nil when there is none: it is reported for as long as it exists, so an
 	// operator sees a root that has stopped signing without reading its log (#1611)
-	SigningFault func() (*rootSigningFault, error)
+	SigningFault  func() (*rootSigningFault, error)
+	VoteConflicts func() uint64
 	// SigningHolds are the temporary holds of the start that still stand (#1611): a retained state not read yet, a resume not compared yet
 	SigningHolds   func() map[string]string
 	SigningStoreID func() ([]byte, error)
@@ -164,7 +165,8 @@ type q3StatusResponse struct {
 	// would (#1306): a refused Prepare or Freeze leaves the election result to expire through RejectResult
 	HandoffRefused []q3HandoffRefusedResponse `json:"handoffRefused,omitempty"`
 	// SigningFault is the uncleared conflict this root signs nothing under: present for as long as it exists, cleared only by an operator
-	SigningFault *rootSigningFault `json:"signingFault,omitempty"`
+	SigningFault  *rootSigningFault `json:"signingFault,omitempty"`
+	VoteConflicts *uint64           `json:"voteConflicts,omitempty"`
 	// SigningHolds are the temporary holds this root signs nothing under, until their condition is met
 	SigningHolds   map[string]string `json:"signingHolds,omitempty"`
 	SigningStoreID string            `json:"signingStoreId,omitempty"`
@@ -208,6 +210,10 @@ func (a rootQ3API) statusResponse() (q3StatusResponse, error) {
 		return q3StatusResponse{}, err
 	}
 	out := q3StatusResponse{Network: st.Network, Genesis: hex.EncodeToString(st.Genesis[:]), ActiveEpoch: st.ActiveEpoch, Follower: st.Follower}
+	if a.VoteConflicts != nil {
+		count := a.VoteConflicts()
+		out.VoteConflicts = &count
+	}
 	if a.SigningFault != nil {
 		fault, err := a.SigningFault()
 		if err != nil {

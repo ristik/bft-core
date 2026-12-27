@@ -116,7 +116,7 @@ func TestCertificateConflictEitherOrderAcrossRestart(t *testing.T) {
 			}
 			require.Eventually(t, func() bool {
 				rec, err := j.Get(original.Slot())
-				return err == nil && rec != nil && rec.Paired()
+				return err == nil && rec != nil && rec.Paired() && o.Stats().Conflicts == 1
 			}, 3*time.Second, time.Millisecond)
 			col, err := Collect(j)
 			require.NoError(t, err)
@@ -126,6 +126,7 @@ func TestCertificateConflictEitherOrderAcrossRestart(t *testing.T) {
 			stored, err := j.Get(original.Slot())
 			require.NoError(t, err)
 			require.Greater(t, stored.PairSeq, stored.FirstSeq)
+			require.EqualValues(t, 1, o.Stats().Conflicts)
 		})
 	}
 }

@@ -113,6 +113,12 @@ class CheckpointContainer(unittest.TestCase):
                 run.assert_called_once_with('handoff-ubft', 'validator', 'status', '--custody', '0x' + 'ab'*20,
                                             '--json', '--sample', 0, output=True, check=False, timeout=25, poll=True)
 
+    def test_status_shows_root_vote_conflicts_without_governed_genesis(self):
+        report = {}
+        with patch.object(validator, 'root_status', return_value={'voteConflicts': 1}):
+            validator.append_root_and_governed_observations(report, None)
+        self.assertEqual(report['rootProgress']['voteConflicts'], 1)
+
     def test_governed_generation_status_reports_release_digests_and_pair_health(self):
         with tempfile.TemporaryDirectory() as d:
             release = Path(d)
@@ -136,7 +142,7 @@ class CheckpointContainer(unittest.TestCase):
                     io.BytesIO(json.dumps({'lastUCRound':5, 'lastUCRootRound':9,
                         'qualityPair':{'rootRound':9,'status':'available','lookups':3,'failures':1}}).encode())]
                 report = {}
-                validator.append_governed_observations(report, status)
+                validator.append_root_and_governed_observations(report, status)
             self.assertEqual(report['shardProgress']['lastUCRootRound'], 9)
             self.assertEqual(report['qualityPair']['status'], 'available')
             self.assertEqual(report['rootProgress']['activeEpoch'], 1)

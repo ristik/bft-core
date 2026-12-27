@@ -21,6 +21,16 @@ groups:
           summary: 'Less than 3 percent of the disk is free, or it cannot be read.'
           description: 'Volume {{ $labels.volume }} of {{ $labels.job }} on validator {{ $labels.validator }} is nearly full: the node will fail to write its state.'
           runbook: docs/operations/monitoring/runbooks.md#unicitydiskcritical
+      - alert: UnicityRootVoteConflict
+        expr: |
+          increase(unicity_root_evidence_conflicts_total[1h]) > 0
+          or (unicity_root_evidence_conflicts_total > 0 unless unicity_root_evidence_conflicts_total offset 1h)
+        labels:
+          severity: warning
+        annotations:
+          summary: 'A root recorded conflicting votes.'
+          description: 'Check the vote evidence journal on validator {{ $labels.validator }}.'
+          runbook: docs/operations/monitoring/runbooks.md#unicityrootvoteconflict
       - alert: UnicityRootEvidenceJournalNearCap
         expr: unicity_root_evidence_journal_bytes / unicity_root_evidence_journal_budget_bytes >= 0.80
         for: 2m

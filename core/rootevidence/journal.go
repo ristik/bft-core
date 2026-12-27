@@ -76,9 +76,11 @@ type Journal struct {
 	budget         uint64
 	m              sync.Mutex
 	budgetRefusals atomic.Uint64
+	conflicts      atomic.Uint64
 }
 
 var (
+	keyConflicts      = []byte("m/conflicts")
 	keySeq            = []byte("m/seq")
 	keyBytes          = []byte("m/bytes")
 	keyFloor          = []byte("m/floor") // the highest event sequence ever pruned
@@ -97,10 +99,19 @@ func NewJournal(db keyvaluedb.KeyValueDB, budget uint64) (*Journal, error) {
 	if _, err := db.Read(keyBudgetRefusals, &refusals); err != nil {
 		return nil, fmt.Errorf("reading evidence budget refusals: %w", err)
 	}
+	var conflicts uint64
+	if _, err := db.Read(keyConflicts, &conflicts); err != nil {
+		return nil, fmt.Errorf("reading evidence conflict count: %w", err)
+	}
 	j := &Journal{db: db, budget: budget}
+	j.conflicts.Store(conflicts)
 	j.budgetRefusals.Store(refusals)
 	return j, nil
 }
+
+// Conflicts counts first pair transitions recorded since conflict reporting was enabled.
+// Like budget refusals, it survives restart and subsequent removal of the slot.
+func (j *Journal) Conflicts() uint64 { return j.conflicts.Load() }
 
 // BudgetRefusals is the cumulative number of budget refusals durably recorded by this journal.
 func (j *Journal) BudgetRefusals() uint64 { return j.budgetRefusals.Load() }
@@ -153,7 +164,7 @@ func (j *Journal) recordWithCertificate(o, other *Observation, received bool) (R
 		if res == Duplicate || res == AlreadyPaired {
 			return res, nil
 		}
-		return res, tx.Commit()
+		return j.commitObservation(tx, res)
 	}
 	pair, err := j.recordObservation(tx, other)
 	if err != nil {
@@ -165,7 +176,22 @@ func (j *Journal) recordWithCertificate(o, other *Observation, received bool) (R
 	if res == Duplicate && pair == Duplicate {
 		return res, nil
 	}
-	return pair, tx.Commit()
+	return j.commitObservation(tx, pair)
+}
+
+func (j *Journal) commitObservation(tx keyvaluedb.DBTransaction, res Result) (Result, error) {
+	if res != Paired {
+		return res, tx.Commit()
+	}
+	count := j.conflicts.Load() + 1
+	if err := tx.Write(keyConflicts, count); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	j.conflicts.Store(count)
+	return res, nil
 }
 
 func (j *Journal) recordObservation(tx keyvaluedb.DBTransaction, o *Observation) (Result, error) {

@@ -706,6 +706,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 		fetcher := poswitness.NewFetcher(poswitness.FromLibp2p(host))
 		options = append(options, consensus.WithWitnessFetcher(fetcher.Fetch))
 	}
+	var voteConflicts func() uint64
 	if flags.EvidenceJournalFile != "" {
 		evidenceDB, dbErr := boltdb.New(flags.EvidenceJournalFile)
 		if dbErr != nil {
@@ -716,6 +717,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 		if dbErr != nil {
 			return fmt.Errorf("evidence journal: %w", dbErr)
 		}
+		voteConflicts = journal.Conflicts
 		registerRootEvidenceMonitoring(monitoring.New(flags.observe.PrometheusRegisterer()), journal)
 		observer := rootevidence.NewObserver(journal, trustBaseStore, log, 0).WithCertificates(rootStore)
 		evidenceCtx, stopEvidence := context.WithCancel(ctx)
@@ -1090,7 +1092,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 				if flags.CheckpointPair {
 					signingStoreID = rootStore.SigningStoreID
 				}
-				rootQ3API{Status: cm.Q3Status, SigningFault: signingFaults.Active, SigningHolds: gate.Holds, SigningStoreID: signingStoreID, Rt: q3rt, Bundle: q3BundleProvider{cm: cm, rt: q3rt}.Q3Bundle, State: cm.GetStatusState,
+				rootQ3API{Status: cm.Q3Status, VoteConflicts: voteConflicts, SigningFault: signingFaults.Active, SigningHolds: gate.Holds, SigningStoreID: signingStoreID, Rt: q3rt, Bundle: q3BundleProvider{cm: cm, rt: q3rt}.Q3Bundle, State: cm.GetStatusState,
 					Trust: func(epoch uint64) (*types.RootTrustBaseV1, error) { return trustBaseStore.GetByEpoch(epoch) },
 					ShardConfig: func(partition types.PartitionID, shard types.ShardID, epoch uint64) (*types.PartitionDescriptionRecord, error) {
 						return orchestration.ShardConfigByEpoch(partition, shard, epoch)

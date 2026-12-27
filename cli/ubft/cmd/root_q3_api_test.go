@@ -40,7 +40,7 @@ func TestTheRootStatusReportsTheChainAndTheStagedCandidate(t *testing.T) {
 	digest[0], body[0] = 1, 2
 	genesis := [32]byte{9}
 	staged := &consensus.Q3Staged{CandidateDigest: digest, BodyID: body, Attempt: 3}
-	a := rootQ3API{Status: func() (consensus.Q3Status, error) {
+	a := rootQ3API{VoteConflicts: func() uint64 { return 1 }, Status: func() (consensus.Q3Status, error) {
 		return consensus.Q3Status{Network: 5, Genesis: genesis, Staged: staged, ActiveEpoch: 2}, nil
 	}}
 	rec := callQ3(t, a, "/api/v1/q3/status", "127.0.0.1:1", struct{}{})
@@ -48,6 +48,8 @@ func TestTheRootStatusReportsTheChainAndTheStagedCandidate(t *testing.T) {
 	var got q3StatusResponse
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
 	require.EqualValues(t, 5, got.Network)
+	require.NotNil(t, got.VoteConflicts)
+	require.EqualValues(t, 1, *got.VoteConflicts)
 	require.Equal(t, hex.EncodeToString(genesis[:]), got.Genesis)
 	require.Equal(t, hex.EncodeToString(digest[:]), got.Staged.CandidateDigest)
 	require.NotNil(t, got.Staged.Attempt)

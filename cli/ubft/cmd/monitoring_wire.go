@@ -111,6 +111,8 @@ func registerRootObservationMonitoring(mon *monitoring.Registry, store storage.B
 }
 
 func registerRootEvidenceMonitoring(mon *monitoring.Registry, journal *rootevidence.Journal) {
+	mon.CounterFunc("unicity_root_evidence_conflicts_total", "Conflicting vote pairs recorded by this root, including across restart.",
+		func() float64 { return float64(journal.Conflicts()) })
 	mon.GaugeFunc("unicity_root_evidence_journal_bytes", "Encoded bytes held in the local root vote evidence journal.", func() float64 {
 		used, err := journal.Used()
 		if err != nil {

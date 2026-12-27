@@ -108,13 +108,13 @@ func (o *Observer) process(ctx context.Context, v *abdrc.VoteMsg) {
 }
 
 // Stats are the observer's counters.
-type Stats struct{ Kept, Rejected, Dropped, Failed, BudgetRefusals uint64 }
+type Stats struct{ Kept, Rejected, Dropped, Failed, BudgetRefusals, Conflicts uint64 }
 
 // Stats returns the counters.
 func (o *Observer) Stats() Stats {
 	refused := o.journal.BudgetRefusals()
 	return Stats{Kept: o.kept.Load(), Rejected: o.rejected.Load(), Dropped: o.dropped.Load(),
-		Failed: o.failed.Load() + refused - o.initialRefusals, BudgetRefusals: refused}
+		Failed: o.failed.Load() + refused - o.initialRefusals, BudgetRefusals: refused, Conflicts: o.journal.Conflicts()}
 }
 
 // Gaps is the number of votes the observer knows it did not capture: queue overflow and failed journal writes.
@@ -144,7 +144,7 @@ func (o *Observer) LogStats(ctx context.Context, interval time.Duration) {
 		s := o.Stats()
 		used, err := o.journal.Used()
 		o.log.InfoContext(logCtx, "evidence observer stats", "kept", s.Kept, "rejected", s.Rejected, "dropped", s.Dropped, "failed", s.Failed,
-			"budgetRefusals", s.BudgetRefusals, "healthy", o.Healthy())
+			"budgetRefusals", s.BudgetRefusals, "voteConflicts", s.Conflicts, "healthy", o.Healthy())
 		if err != nil {
 			o.log.WarnContext(logCtx, "evidence journal usage unavailable", "err", err)
 			return
