@@ -25,6 +25,7 @@ groups:
         expr: |
           increase(unicity_root_evidence_conflicts_total[1h]) > 0
           or (unicity_root_evidence_conflicts_total > 0 unless unicity_root_evidence_conflicts_total offset 1h)
+        for: 0s
         labels:
           severity: warning
         annotations:
@@ -44,6 +45,7 @@ groups:
         expr: |
           increase(unicity_root_evidence_journal_budget_refusals_total[1h]) > 0
           or (unicity_root_evidence_journal_budget_refusals_total > 0 unless unicity_root_evidence_journal_budget_refusals_total offset 1h)
+        for: 0s
         labels:
           severity: warning
         annotations:
