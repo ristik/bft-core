@@ -136,9 +136,12 @@ Build on Debian 12/bookworm (the runtime ABI); building on a newer glibc host
 can produce incompatible ELF files. Build requirements and Go/Rust versions are in [the operator guide](../../docs/operations/testnet/OPERATOR.md#2-prerequisites).
 Linux packaging is new groundwork; H6's native macOS evidence does not validate it.
 
-From this PR's repository root, on the target Linux build host:
+From the repository root, on the target Linux build host, use a build umask
+that lets UID 10001 read and execute the binaries copied into the node image.
+Keep the generation itself private as shown below.
 
 ```sh
+umask 022
 python3 deploy/testnet/build-images.py \
   --bft-source /srv/src/bft-pinned \
   --ureth-source /srv/src/ureth-pinned \
@@ -418,9 +421,13 @@ PYTHON
 ### Checkpoint voting
 
 For a checkpoint-voting package, run `--prepare-only --prepare-for "$GEN"`
-with a fresh `--keys-dir`. `--out` for the pre-pass is a different scratch
-path. Once the images are built for the reported UTB genesis ID, generate
-with `--out "$GEN" --keys-dir "$KEYS" --checkpoint-voting-generation "$PIN"`.
+with a fresh `--keys-dir`. Give the scratch output its own valid generation
+name, such as `--out /srv/testnet/tn-regen13-example-prepass`. If you pass
+`--chain-id random`, record the printed EVM chain ID. Read the UTB genesis
+EntryID from the pre-pass output and pass it to `build-images.py` with
+`--checkpoint-voting-generation "$PIN"`. For the final ceremony use
+`--out "$GEN" --keys-dir "$KEYS" --checkpoint-voting-generation "$PIN"`
+and the same numeric chain ID and validator count.
 The generator binds the pre-pass to that final path, chain ID, and root
 identities and consumes it before signing. Generate fresh keys for another
 generation, including a private rehearsal of a public package.
@@ -665,8 +672,10 @@ Stage the release with `public_routes.py --release-source` and serve it at
 `/release/`. Before announcing the release, check the deployed HTTPS route
 with `python3 deploy/testnet/public_routes.py verify-release "$RELEASE" "$ORIGIN/release"`.
 This downloads both manifests and every file they name. Announce the release
-URL, chain ID, execution genesis hash, UTB genesis EntryID, and the digest
-from `sha256sum "$RELEASE/validator-container/SHA256SUMS"`. Outside operators
+URL, chain ID, execution genesis hash, UTB genesis EntryID, both inventory
+digests and the image ID and handoff revision from
+`validator-container/manifest.json`. The export writes the two inventories.
+Publish the authenticated announcement separately. Outside operators
 follow the [validator container quick start](../../docs/operations/validator-handbook.md#quick-start-with-the-validator-container).
 
 Start [execution checkpoint publication](../../docs/operations/sync-seed.md#publishing-execution-checkpoints)
