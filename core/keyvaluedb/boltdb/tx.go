@@ -1,6 +1,7 @@
 package boltdb
 
 import (
+	"bytes"
 	"fmt"
 
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb"
@@ -29,6 +30,19 @@ func NewBoltTx(db *bolt.DB, bucket []byte, e EncodeFn, d DecodeFn) (*Tx, error) 
 		enc: e,
 		dec: d,
 	}, nil
+}
+
+// Seek returns the first matching key at or after start and decodes its value
+// within this transaction, including uncommitted changes.
+func (t *Tx) Seek(prefix, start []byte, value any) ([]byte, error) {
+	if t.tx.DB() == nil {
+		return nil, bolt.ErrTxClosed
+	}
+	key, raw := t.b.Cursor().Seek(start)
+	if !bytes.HasPrefix(key, prefix) {
+		return nil, nil
+	}
+	return bytes.Clone(key), t.dec(raw, value)
 }
 
 func (t *Tx) Read(key []byte, value any) (bool, error) {

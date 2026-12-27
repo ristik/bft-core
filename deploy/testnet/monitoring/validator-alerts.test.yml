@@ -839,19 +839,14 @@ tests:
         exp_alerts: []
   - interval: 15s
     input_series:
-      - series: 'unicity_root_evidence_journal_bytes{job="root",instance="a",validator="1"}'
-        values: '79x12 80x10'
-      - series: 'unicity_root_evidence_journal_budget_bytes{job="root",instance="a",validator="1"}'
-        values: '100x23'
+      - series: 'unicity_root_evidence_conflicts_total{job="root",instance="a",validator="1"}'
+        values: '0x240 1x240'
     alert_rule_test:
-      - eval_time: 3m
-        alertname: UnicityRootEvidenceJournalNearCap
+      - eval_time: 1h
+        alertname: UnicityRootVoteConflict
         exp_alerts: []
-      - eval_time: 4m
-        alertname: UnicityRootEvidenceJournalNearCap
-        exp_alerts: []
-      - eval_time: 5m15s
-        alertname: UnicityRootEvidenceJournalNearCap
+      - eval_time: 1h15m
+        alertname: UnicityRootVoteConflict
         exp_alerts:
           - exp_labels:
               severity: warning
@@ -859,9 +854,63 @@ tests:
               instance: a
               validator: '1'
             exp_annotations:
-              summary: 'The root evidence journal is at least 80 percent full.'
-              description: 'The encoded evidence journal on validator 1 has used 80% of its budget.'
-              runbook: docs/operations/monitoring/runbooks.md#unicityrootevidencejournalnearcap
+              summary: 'A root recorded conflicting votes.'
+              description: 'Check the vote evidence journal on validator 1.'
+              runbook: docs/operations/monitoring/runbooks.md#unicityrootvoteconflict
+      - eval_time: 2h15m
+        alertname: UnicityRootVoteConflict
+        exp_alerts: []
+  - interval: 15s
+    input_series:
+      - series: 'unicity_root_evidence_span_rounds{job="root",instance="a",validator="1"}'
+        values: '1500x12 1499x10'
+      - series: 'unicity_root_evidence_store_failures_total{job="root",instance="b",validator="2"}'
+        values: '0x12 1x10'
+      - series: 'unicity_root_evidence_journal_budget_refusals_total{job="root",instance="a",validator="1"}'
+        values: '0x12 1x10'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: UnicityRootEvidenceShortSpan
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: UnicityRootEvidenceShortSpan
+        exp_alerts: []
+      - eval_time: 5m15s
+        alertname: UnicityRootEvidenceShortSpan
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: root
+              instance: a
+              validator: '1'
+            exp_annotations:
+              summary: 'The vote journal covers fewer than 1,500 rounds or recording is disabled.'
+              description: 'Check the retained vote span on validator 1.'
+              runbook: docs/operations/monitoring/runbooks.md#unicityrootevidenceshortspan
+          - exp_labels:
+              severity: warning
+              job: root
+              instance: b
+              validator: '2'
+            exp_annotations:
+              summary: 'The vote journal covers fewer than 1,500 rounds or recording is disabled.'
+              description: 'Check the retained vote span on validator 2.'
+              runbook: docs/operations/monitoring/runbooks.md#unicityrootevidenceshortspan
+      - eval_time: 3m
+        alertname: UnicityRootEvidenceBudgetRefusal
+        exp_alerts: []
+      - eval_time: 3m15s
+        alertname: UnicityRootEvidenceBudgetRefusal
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: root
+              instance: a
+              validator: '1'
+            exp_annotations:
+              summary: 'The vote journal refused evidence at its budget.'
+              description: 'Check the conflict reserve and journal budget on validator 1.'
+              runbook: docs/operations/monitoring/runbooks.md#unicityrootevidencebudgetrefusal
   - interval: 15s
     input_series:
       - series: 'unicity_shard_journal_headroom_ratio{job="shard",instance="b",validator="2",resource="candidates"}'

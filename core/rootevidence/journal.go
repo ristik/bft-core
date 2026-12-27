@@ -23,8 +23,7 @@ const (
 	DefaultBudget uint64 = 32 << 30
 )
 
-// ErrBudget is returned when a new record would exceed the journal's budget. The journal then stops accepting new slots and reports
-// incomplete coverage; it never evicts an actionable record to make room.
+// ErrBudget is returned when a new record would exceed the journal's budget. A rolling journal uses a separate reserve for pairs.
 var ErrBudget = errors.New("rootevidence: journal budget exhausted")
 
 // Result is what Record did with an observation.
@@ -70,15 +69,18 @@ type Page struct {
 	prunedGap      bool
 }
 
-// Journal is the durable observer journal. Every accepted observation and pair transition is committed before Record returns.
+// Journal holds authenticated statements. The running observer batches ordinary votes and syncs new pairs.
 type Journal struct {
 	db             keyvaluedb.KeyValueDB
 	budget         uint64
+	rolling        *rollingJournal
 	m              sync.Mutex
 	budgetRefusals atomic.Uint64
+	conflicts      atomic.Uint64
 }
 
 var (
+	keyConflicts      = []byte("m/conflicts")
 	keySeq            = []byte("m/seq")
 	keyBytes          = []byte("m/bytes")
 	keyFloor          = []byte("m/floor") // the highest event sequence ever pruned
@@ -97,10 +99,19 @@ func NewJournal(db keyvaluedb.KeyValueDB, budget uint64) (*Journal, error) {
 	if _, err := db.Read(keyBudgetRefusals, &refusals); err != nil {
 		return nil, fmt.Errorf("reading evidence budget refusals: %w", err)
 	}
+	var conflicts uint64
+	if _, err := db.Read(keyConflicts, &conflicts); err != nil {
+		return nil, fmt.Errorf("reading evidence conflict count: %w", err)
+	}
 	j := &Journal{db: db, budget: budget}
+	j.conflicts.Store(conflicts)
 	j.budgetRefusals.Store(refusals)
 	return j, nil
 }
+
+// Conflicts counts first pair transitions recorded since conflict reporting was enabled.
+// Like budget refusals, it survives restart and subsequent removal of the slot.
+func (j *Journal) Conflicts() uint64 { return j.conflicts.Load() }
 
 // BudgetRefusals is the cumulative number of budget refusals durably recorded by this journal.
 func (j *Journal) BudgetRefusals() uint64 { return j.budgetRefusals.Load() }
@@ -134,15 +145,24 @@ func (j *Journal) Record(o *Observation) (Result, error) {
 
 // recordWithCertificate commits both halves together. A received vote still has
 // priority when only it fits. A pair derived entirely from certificates is atomic.
-func (j *Journal) recordWithCertificate(o, other *Observation, received bool) (Result, error) {
+func (j *Journal) recordWithCertificate(o, other *Observation, received bool) (result Result, err error) {
+	if j.rolling != nil {
+		defer j.recoverStore(&err)
+	}
 	j.m.Lock()
 	defer j.m.Unlock()
 	tx, err := j.db.StartTx()
 	if err != nil {
 		return 0, err
 	}
+	var state *rollingState
+	if j.rolling != nil {
+		next := *j.rolling.state.Load()
+		next.remaining = maxRollStep
+		state = &next
+	}
 	defer tx.Rollback() //nolint:errcheck // also releases the transaction on error
-	res, err := j.recordObservation(tx, o)
+	res, err := j.recordObservation(tx, o, state, other != nil)
 	if received && errors.Is(err, ErrBudget) {
 		return res, j.commitBudgetRefusal(tx)
 	}
@@ -153,11 +173,22 @@ func (j *Journal) recordWithCertificate(o, other *Observation, received bool) (R
 		if res == Duplicate || res == AlreadyPaired {
 			return res, nil
 		}
-		return res, tx.Commit()
+		return j.commitObservation(tx, res, state)
 	}
-	pair, err := j.recordObservation(tx, other)
+	pair, err := j.recordObservation(tx, other, state, false)
 	if err != nil {
 		if received && errors.Is(err, ErrBudget) {
+			if state != nil && res == Stored {
+				// Neither half of a new pair may leak into the single-vote budget.
+				if err := tx.Rollback(); err != nil {
+					return 0, err
+				}
+				tx, err = j.db.StartTx()
+				if err != nil {
+					return 0, err
+				}
+				defer tx.Rollback() //nolint:errcheck
+			}
 			return res, j.commitBudgetRefusal(tx)
 		}
 		return 0, err
@@ -165,10 +196,40 @@ func (j *Journal) recordWithCertificate(o, other *Observation, received bool) (R
 	if res == Duplicate && pair == Duplicate {
 		return res, nil
 	}
-	return pair, tx.Commit()
+	return j.commitObservation(tx, pair, state)
 }
 
-func (j *Journal) recordObservation(tx keyvaluedb.DBTransaction, o *Observation) (Result, error) {
+func (j *Journal) commitObservation(tx keyvaluedb.DBTransaction, res Result, state *rollingState) (Result, error) {
+	if state != nil {
+		if err := j.saveRolling(tx, state); err != nil {
+			return 0, err
+		}
+	}
+	if res != Paired {
+		if err := tx.Commit(); err != nil {
+			return 0, err
+		}
+		if state != nil {
+			j.rolling.state.Store(state)
+		}
+		return res, nil
+	}
+	count := j.conflicts.Load() + 1
+	if err := tx.Write(keyConflicts, count); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	j.conflicts.Store(count)
+	if state != nil {
+		j.rolling.state.Store(state)
+		return res, j.rolling.db.Sync()
+	}
+	return res, nil
+}
+
+func (j *Journal) recordObservation(tx keyvaluedb.DBTransaction, o *Observation, state *rollingState, pairFirst bool) (Result, error) {
 	raw, err := types.Cbor.Marshal(o)
 	if err != nil {
 		return 0, err
@@ -176,7 +237,7 @@ func (j *Journal) recordObservation(tx keyvaluedb.DBTransaction, o *Observation)
 	if len(raw) > MaxStatementBytes {
 		return 0, ErrTooLarge
 	}
-	return j.record(tx, o, uint64(len(raw)))
+	return j.record(tx, o, uint64(len(raw)), state, pairFirst)
 }
 
 // commitBudgetRefusal records just the coverage loss. It neither consumes
@@ -199,7 +260,10 @@ func (j *Journal) commitBudgetRefusal(tx keyvaluedb.DBTransaction) error {
 
 // deferCertificateEvent saves the outstanding check, advances the new-event
 // cursor, and records the existing budget coverage marker in one transaction.
-func (j *Journal) deferCertificateEvent(cursor, pending []byte, seq uint64) error {
+func (j *Journal) deferCertificateEvent(cursor, pending []byte, seq uint64) (err error) {
+	if j.rolling != nil {
+		defer j.recoverStore(&err)
+	}
 	j.m.Lock()
 	defer j.m.Unlock()
 	tx, err := j.db.StartTx()
@@ -207,8 +271,10 @@ func (j *Journal) deferCertificateEvent(cursor, pending []byte, seq uint64) erro
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := tx.Write(pending, true); err != nil {
-		return err
+	if j.rolling == nil {
+		if err := tx.Write(pending, true); err != nil {
+			return err
+		}
 	}
 	if err := tx.Write(cursor, seq); err != nil {
 		return err
@@ -219,7 +285,7 @@ func (j *Journal) deferCertificateEvent(cursor, pending []byte, seq uint64) erro
 	return nil
 }
 
-func (j *Journal) record(tx keyvaluedb.DBTransaction, o *Observation, size uint64) (Result, error) {
+func (j *Journal) record(tx keyvaluedb.DBTransaction, o *Observation, size uint64, state *rollingState, pairFirst bool) (Result, error) {
 	key := slotKey(o.Slot())
 	var rec SlotRecord
 	found, err := tx.Read(key, &rec)
@@ -246,7 +312,11 @@ func (j *Journal) record(tx keyvaluedb.DBTransaction, o *Observation, size uint6
 			return AlreadyPaired, nil
 		}
 	}
-	if used+size > j.budget {
+	if state != nil {
+		if err := j.admit(tx, state, o, &rec, size, &used, found, pairFirst); err != nil {
+			return 0, err
+		}
+	} else if used+size > j.budget {
 		return 0, ErrBudget
 	}
 	seq++
@@ -271,7 +341,10 @@ func (j *Journal) record(tx keyvaluedb.DBTransaction, o *Observation, size uint6
 }
 
 // Get returns the record of a slot.
-func (j *Journal) Get(s Slot) (*SlotRecord, error) {
+func (j *Journal) Get(s Slot) (record *SlotRecord, err error) {
+	if j.rolling != nil {
+		defer j.recoverStore(&err)
+	}
 	var rec SlotRecord
 	found, err := j.db.Read(slotKey(s), &rec)
 	if err != nil || !found {
@@ -393,6 +466,9 @@ func (j *Journal) NextSeq() (uint64, error) {
 
 // Used is the sum of the record encodings held, the quantity the budget bounds.
 func (j *Journal) Used() (uint64, error) {
+	if j.rolling != nil {
+		return j.rolling.state.Load().UsedBytes, nil
+	}
 	var v uint64
 	if _, err := j.db.Read(keyBytes, &v); err != nil {
 		return 0, err

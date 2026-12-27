@@ -161,7 +161,7 @@ func newEvidenceCmd() *cobra.Command {
 	for _, f := range []string{"journal", "eth-rpc", "evidence", "assignment", "sender-key"} {
 		_ = submit.MarkFlagRequired(f)
 	}
-	root.AddCommand(scan, submit)
+	root.AddCommand(scan, submit, checkEvidenceJournalCmd())
 	return root
 }
 

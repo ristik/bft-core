@@ -33,7 +33,6 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/delivery"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
-	"github.com/unicitynetwork/bft-core/core/keyvaluedb/boltdb"
 	"github.com/unicitynetwork/bft-core/core/logger"
 	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
@@ -258,7 +257,7 @@ func rootNodeRunCmd(baseFlags *baseFlags) *cobra.Command {
 	cmd.Flags().StringVar(&flags.EvidenceJournalFile, "evidence-journal", "",
 		"enable the root vote evidence observer (S3): the journal database file; it observes signed votes before the consensus filters and never affects consensus")
 	cmd.Flags().Uint64Var(&flags.EvidenceJournalBudget, "evidence-journal-budget-bytes", rootevidence.DefaultBudget,
-		"maximum encoded observation bytes for --evidence-journal (zero selects the default)")
+		"rolling single-vote budget in encoded bytes for --evidence-journal (zero selects the default), plus a separate pair reserve")
 	cmd.Flags().StringVar(&flags.TrustHistoryDBFile, "trust-history-db", "",
 		fmt.Sprintf("profile-2 trust history database (default: %s)", filepath.Join("$UBFT_HOME", rootTrustHistoryDBFileName)))
 
@@ -706,29 +705,10 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 		fetcher := poswitness.NewFetcher(poswitness.FromLibp2p(host))
 		options = append(options, consensus.WithWitnessFetcher(fetcher.Fetch))
 	}
+	var observer *rootevidence.Observer
 	if flags.EvidenceJournalFile != "" {
-		evidenceDB, dbErr := boltdb.New(flags.EvidenceJournalFile)
-		if dbErr != nil {
-			return fmt.Errorf("evidence journal: %w", dbErr)
-		}
-		defer evidenceDB.Close()
-		journal, dbErr := rootevidence.NewJournal(evidenceDB, flags.EvidenceJournalBudget)
-		if dbErr != nil {
-			return fmt.Errorf("evidence journal: %w", dbErr)
-		}
-		registerRootEvidenceMonitoring(monitoring.New(flags.observe.PrometheusRegisterer()), journal)
-		observer := rootevidence.NewObserver(journal, trustBaseStore, log, 0).WithCertificates(rootStore)
-		evidenceCtx, stopEvidence := context.WithCancel(ctx)
-		evidenceDone := make(chan struct{})
-		go func() {
-			defer close(evidenceDone)
-			observer.Run(evidenceCtx)
-		}()
-		defer func() {
-			stopEvidence()
-			<-evidenceDone
-		}()
-		go observer.LogStats(evidenceCtx, 15*time.Second)
+		observer = rootevidence.NewRollingObserver(flags.EvidenceJournalFile, flags.EvidenceJournalBudget,
+			trustBaseStore, log, checkEvidenceJournal).WithCertificates(rootStore)
 		options = append(options, consensus.WithEvidenceObserver(observer))
 	}
 	genesisPins := storage.GenesisPins{}
@@ -773,6 +753,30 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 	)
 	if err != nil {
 		return fmt.Errorf("failed initiate distributed consensus manager: %w", err)
+	}
+	var voteConflicts func() uint64
+	var voteCoverage func() rootevidence.Coverage
+	if observer != nil {
+		observer.WithRound(cm.CurrentRound)
+		registerRootEvidenceMonitoring(monitoring.New(flags.observe.PrometheusRegisterer()), observer)
+		voteConflicts = func() uint64 { return observer.Stats().Conflicts }
+		voteCoverage = observer.Coverage
+		evidenceCtx, stopEvidence := context.WithCancel(ctx)
+		evidenceDone := make(chan struct{})
+		statsDone := make(chan struct{})
+		go func() {
+			defer close(evidenceDone)
+			observer.Run(evidenceCtx)
+		}()
+		defer func() {
+			stopEvidence()
+			<-evidenceDone
+			<-statsDone
+		}()
+		go func() {
+			defer close(statsDone)
+			observer.LogStats(evidenceCtx, 15*time.Second)
+		}()
 	}
 	if cm.SafetyModule() != nil {
 		// the start's own read of the retained signing state (#1611), whatever this process was started to do: a contradiction is recorded and
@@ -1090,7 +1094,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 				if flags.CheckpointPair {
 					signingStoreID = rootStore.SigningStoreID
 				}
-				rootQ3API{Status: cm.Q3Status, SigningFault: signingFaults.Active, SigningHolds: gate.Holds, SigningStoreID: signingStoreID, Rt: q3rt, Bundle: q3BundleProvider{cm: cm, rt: q3rt}.Q3Bundle, State: cm.GetStatusState,
+				rootQ3API{Status: cm.Q3Status, VoteConflicts: voteConflicts, VoteCoverage: voteCoverage, SigningFault: signingFaults.Active, SigningHolds: gate.Holds, SigningStoreID: signingStoreID, Rt: q3rt, Bundle: q3BundleProvider{cm: cm, rt: q3rt}.Q3Bundle, State: cm.GetStatusState,
 					Trust: func(epoch uint64) (*types.RootTrustBaseV1, error) { return trustBaseStore.GetByEpoch(epoch) },
 					ShardConfig: func(partition types.PartitionID, shard types.ShardID, epoch uint64) (*types.PartitionDescriptionRecord, error) {
 						return orchestration.ShardConfigByEpoch(partition, shard, epoch)
