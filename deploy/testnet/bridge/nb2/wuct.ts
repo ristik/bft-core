@@ -140,11 +140,13 @@ export async function wuct(work: string, pub: string, rpc: string, reader: EvmRe
   const plan = await bridge.planDeposit(amount, wallet.ownerPub(0), amount);
   const deposit = await retry(() => bridge.submitDeposit(plan, signer), undefined, 30, 2000, ['Unconfirmed'], false);
   await snapshot('lock', deposit.blockNumber, 2);
-  const held = await retry(() => bridge.mint(plan.intent));
+  const proof = await retry(() => bridge.collectDepositProof(plan.intent));
+  assert.equal(proof.depositNumber, deposit.depositNumber);
+  const held = await bridge.mint(plan.intent);
   assert.equal((await bridge.verifyToken(held)).amount, amount);
   await snapshot('mint', deposit.blockNumber, 0);
   const admission = { erc20Recovery: recovery };
-  const returned = await bridge.planReturn(held, signer.address, signer.address, { admission });
+  const returned = await retry(() => bridge.planReturn(held, signer.address, signer.address, { admission }));
   await bridge.burn(returned.returnId, wallet.owner(0), admission, signer.address);
   await snapshot('burn', (await bridge.certifiedHead()).header.number, 0);
   const paid = await bridge.submitRedeem(returned.returnId, signer, {

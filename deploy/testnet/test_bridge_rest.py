@@ -69,6 +69,11 @@ class ArchiveContinuity(unittest.TestCase):
 
 
 class Workflow(unittest.TestCase):
+    def test_wuct_collects_the_deposit_proof_before_mint(self):
+        source = (Path(__file__).parent / 'bridge/nb2/wuct.ts').read_text()
+        self.assertLess(source.index('bridge.submitDeposit('), source.index('bridge.collectDepositProof('))
+        self.assertLess(source.index('bridge.collectDepositProof('), source.index('bridge.mint('))
+
     def test_the_disposable_job_has_all_three_checks(self):
         workflow = (Path(__file__).resolve().parents[2] / '.github/workflows/testnet-bridge-pos.yml').read_text()
         self.assertIn("matrix.profile == 'rest' && 44", workflow)
