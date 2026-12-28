@@ -9,6 +9,7 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/handshake"
 	testpeer "github.com/unicitynetwork/bft-core/internal/testutils/peer"
@@ -28,7 +29,8 @@ type lapsedFeedNet struct {
 	response   *certification.CertificationResponse
 }
 
-func (n *lapsedFeedNet) Send(_ context.Context, msg any, _ ...peer.ID) error {
+func (n *lapsedFeedNet) Send(ctx context.Context, msg any, _ ...peer.ID) error {
+	network.WatchSend(ctx)(false)
 	switch msg.(type) {
 	case *handshake.Handshake, handshake.Handshake:
 	default:
@@ -149,7 +151,7 @@ func TestSubscriptionWatchdogMeasuresFromTheFirstSuccessfulSend(t *testing.T) {
 	first := w.c.outstanding.submittedAt
 	require.False(t, first.IsZero())
 	w.c.resendStale(ctx, first.Add(t2-time.Millisecond))
-	require.Equal(t, 1, w.c.outstanding.resent)
+	require.EqualValues(t, 1, w.c.outstanding.resent.Load())
 	w.accept(t, w.f.ucMine)
 	w.accept(t, w.uc(t, 3, 40))
 

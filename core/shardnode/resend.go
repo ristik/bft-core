@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"sync/atomic"
 	"time"
 
+	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -40,7 +42,8 @@ import (
 //     certificate and generation) keep the attempt and its retry budget.
 //
 // It is due once both the attempt's last send and the last delivery (deliveryClock) are older than the interval, the send plus its jitter: the
-// first paces the re-sends, the second is the stall the UC relay also reads. The re-sends of both kinds count toward MaxResubmits. The roots
+// first paces the re-sends, the second is the stall the UC relay also reads. The re-sends of both kinds count toward MaxResubmits, each when it
+// puts a copy on the way: none starts to a root the one before is still being sent to, unless that fails (countedResend). The roots
 // take a byte-identical request as idempotent (rootchain.Node.countRequest).
 const (
 	// DefaultResendInterval is the base of the timed re-send's delay (see BFTClientOptions.ResendInterval).
@@ -306,6 +309,25 @@ func (c *BFTClient) firstSend(ctx context.Context, o *outstandingRequest, held *
 	return err
 }
 
+// countedResend counts a re-send toward MaxResubmits once, when its first copy starts. The network does not start a copy to a root while the
+// one before it is under way: it sends it if that fails, and it counts then.
+type countedResend struct {
+	o       *outstandingRequest
+	counted atomic.Bool
+}
+
+func (r *countedResend) count() {
+	if r.counted.CompareAndSwap(false, true) {
+		r.o.resent.Add(1)
+	}
+}
+
+// SendStarted is network.SendWatch.
+func (r *countedResend) SendStarted() func(cancelled bool) {
+	r.count()
+	return func(bool) {}
+}
+
 // resendPending is the one admission, send and cancellation of both re-send triggers: the current attempt, of the current generation, still
 // pending on held (the certificate held now, when held is nil), within its budget and due by the trigger's own pacing, is sent again, its
 // frozen bytes, to the roots selected from held. An attempt of an older generation, or one built before the installed root activation, is
@@ -336,20 +358,27 @@ func (c *BFTClient) resendPending(ctx context.Context, held *types.UnicityCertif
 		c.mu.Unlock()
 		return
 	}
-	if o.on != (deliveryAttempt{partitionRound: held.GetRoundNumber(), rootRound: held.GetRootRoundNumber()}) || o.resent >= limit || !due(o) {
+	if o.on != (deliveryAttempt{partitionRound: held.GetRoundNumber(), rootRound: held.GetRootRoundNumber()}) || int(o.resent.Load()) >= limit || !due(o) {
 		c.mu.Unlock()
 		return
 	}
-	o.resent++
 	o.lastSent, o.jitter = now, c.resendJitter()
-	attempt := o.resent
 	c.mu.Unlock()
 
-	err := c.sendAttempt(ctx, o, held)
+	retry := &countedResend{o: o}
+	err := c.sendAttempt(network.WithSendWatch(ctx, retry), o, held)
+	if err != nil {
+		retry.count()
+	}
+	attempt := int(o.resent.Load())
 	c.mu.Lock()
 	c.settleLocked(ctx, o, err)
 	c.mu.Unlock()
 	switch {
+	case err == nil && !retry.counted.Load():
+		if c.log != nil {
+			c.log.DebugContext(ctx, "certification request still being sent", slog.String("trigger", trigger), slog.Uint64("round", o.req.InputRecord.RoundNumber))
+		}
 	case err == nil:
 		if c.log != nil {
 			c.log.InfoContext(ctx, "certification request still outstanding, re-sent unchanged", slog.String("trigger", trigger),

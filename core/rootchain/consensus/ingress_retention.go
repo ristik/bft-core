@@ -5,8 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"sync/atomic"
+	"sync"
 
+	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/unicitynetwork/bft-go-base/types"
 
 	"github.com/unicitynetwork/bft-core/core/logger"
@@ -23,25 +24,46 @@ import (
 type retainedRequest struct {
 	msg    *abdrc.IrChangeReqMsg // signed once: every send carries the shard's proof byte for byte
 	sentAt uint64                // the last round it was sent or buffered in: one send per entry per round
-	active atomic.Int32          // sends under way
 	ctx    context.Context       // of all its sends
 	stop   context.CancelFunc    // ends them: the request is stale
+
+	mu     sync.Mutex
+	active map[peer.ID]struct{} // the leaders a copy is under way to
 }
 
 func newRetainedRequest(ctx context.Context, msg *abdrc.IrChangeReqMsg) *retainedRequest {
-	r := &retainedRequest{msg: msg}
-	r.ctx, r.stop = context.WithCancel(network.WithSendWatch(ctx, r))
+	r := &retainedRequest{msg: msg, active: make(map[peer.ID]struct{})}
+	r.ctx, r.stop = context.WithCancel(ctx)
 	return r
 }
 
-// maxForwards is how many copies of a request are under way at a time. A large one can take longer than a round, and more copies would slow
-// each other down. With two, one slow or dead leader does not hold the request up.
+// maxForwards is how many leaders a request is under way to at a time, one copy to each. A large one can take longer than a round, and more
+// copies would slow each other down. With two, one slow or dead leader does not hold the request up.
 const maxForwards = 2
 
-// SendStarted counts the sends under way (network.SendWatch).
-func (r *retainedRequest) SendStarted() func(cancelled bool) {
-	r.active.Add(1)
-	return func(bool) { r.active.Add(-1) }
+// mayForward reports whether a copy may be sent to the leader now.
+func (r *retainedRequest) mayForward(to peer.ID) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, sending := r.active[to]
+	return !sending && len(r.active) < maxForwards
+}
+
+// retainedForward is the copy of a request on its way to one leader (network.SendWatch).
+type retainedForward struct {
+	*retainedRequest
+	to peer.ID
+}
+
+func (f retainedForward) SendStarted() func(cancelled bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.active[f.to] = struct{}{}
+	return func(bool) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		delete(f.active, f.to)
+	}
 }
 
 type retainedVerdict int
@@ -175,7 +197,7 @@ func (x *ConsensusManager) sendRetained(ctx context.Context, key types.Partition
 		return
 	}
 	req := entry.msg.IrChangeReq
-	if next != x.id && entry.active.Load() >= maxForwards {
+	if next != x.id && !entry.mayForward(next) {
 		return // a leader it reaches too late keeps it for its next proposal
 	}
 	entry.sentAt = round
@@ -185,7 +207,7 @@ func (x *ConsensusManager) sendRetained(ctx context.Context, key types.Partition
 		}
 		return
 	}
-	if err := x.net.Send(entry.ctx, entry.msg, next); err != nil {
+	if err := x.net.Send(network.WithSendWatch(entry.ctx, retainedForward{entry, next}), entry.msg, next); err != nil {
 		x.log.WarnContext(ctx, "failed to send a retained IR change request", logger.Shard(req.Partition, req.Shard), logger.Error(err))
 		return
 	}

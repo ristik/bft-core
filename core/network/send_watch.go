@@ -2,8 +2,9 @@ package network
 
 import "context"
 
-// SendWatch is told of each message to a peer that a Send leaves being sent in the background: SendStarted is called before Send returns
-// and the function it returns when the send ends, with whether it failed because the context of the Send was cancelled. It only measures.
+// SendWatch is told of each message to a peer that a Send leaves being sent in the background: SendStarted is called when the
+// send starts and the function it returns when it ends, with whether it failed because the context of the Send was cancelled. A send starts
+// before Send returns, except a repeat that waits for the copy before it (SendProtocolDescription.OnlyLatest): that starts later or never.
 type SendWatch interface {
 	SendStarted() (done func(cancelled bool))
 }

@@ -44,8 +44,8 @@ type (
 		MinRate uint64
 		// MaxTime, when set, bounds the sending of a message to one receiver, all attempts together. It is asked for every message.
 		MaxTime func() time.Duration
-		// OnlyLatest sends one message at a time to each receiver: the same message is not sent again beside itself, and a different one
-		// ends the send before it.
+		// OnlyLatest sends one message at a time to each receiver. The same message is not sent again beside itself, only at once after the
+		// first copy has failed. A different message ends the send before it.
 		OnlyLatest bool
 		// MaxFrameSize, when non-zero, is the receivers' limit: a message with a larger encoding is not sent, and Send returns
 		// ErrFrameTooLarge.
@@ -395,33 +395,44 @@ func (n *LibP2PNetwork) sendEncoded(ctx context.Context, protocol *sendProtocolD
 			continue
 		}
 		started = true
-		sendCtx, sent := ctx, func() {}
+		sendCtx, pending := ctx, (*pendingSend)(nil)
 		if protocol.latest != nil {
 			var ok bool
-			if sendCtx, sent, ok = protocol.latest.begin(ctx, receiver, data); !ok {
+			if pending, sendCtx, ok = protocol.latest.begin(ctx, receiver, data); !ok {
 				done.end()
 				continue
 			}
 		}
 		watched := WatchSend(ctx)
-		go func(ctx context.Context, host *Peer, receiverID peer.ID) {
-			defer sent()
+		go func(ctx context.Context) {
 			defer done.end()
-			ctx, span := n.tracer.Start(ctx, "LibP2PNetwork.sendAsync.func", trace.WithNewRoot(), trace.WithLinks(trace.LinkFromContext(ctx)), trace.WithAttributes(attribute.String("protocol", protocol.protocolID)))
-			defer span.End()
-			// network nodes
-			attempts, err := n.sendWithRetries(ctx, host, protocol, data, receiverID)
-			watched(err != nil && errors.Is(ctx.Err(), context.Canceled))
-			if err != nil {
-				level := slog.LevelWarn
-				if errors.Is(ctx.Err(), context.Canceled) {
-					level = slog.LevelDebug // the sender no longer wants it sent
+			err := n.sendInBackground(ctx, protocol, data, receiver, watched)
+			for pending != nil {
+				repeat, ok := protocol.latest.end(receiver, pending, err != nil)
+				if !ok {
+					return
 				}
-				n.log.Log(ctx, level, fmt.Sprintf("sending %s to %v (%d attempts)", protocol.protocolID, receiverID, attempts), logger.Error(err))
+				err = n.sendInBackground(repeat, protocol, data, receiver, WatchSend(repeat))
 			}
-		}(sendCtx, n.self, receiver)
+		}(sendCtx)
 	}
 	return nil
+}
+
+func (n *LibP2PNetwork) sendInBackground(ctx context.Context, protocol *sendProtocolData, data []byte, receiverID peer.ID, watched func(cancelled bool)) error {
+	ctx, span := n.tracer.Start(ctx, "LibP2PNetwork.sendAsync.func", trace.WithNewRoot(), trace.WithLinks(trace.LinkFromContext(ctx)), trace.WithAttributes(attribute.String("protocol", protocol.protocolID)))
+	defer span.End()
+	// network nodes
+	attempts, err := n.sendWithRetries(ctx, n.self, protocol, data, receiverID)
+	watched(err != nil && errors.Is(ctx.Err(), context.Canceled))
+	if err != nil {
+		level := slog.LevelWarn
+		if errors.Is(ctx.Err(), context.Canceled) {
+			level = slog.LevelDebug // the sender no longer wants it sent
+		}
+		n.log.Log(ctx, level, fmt.Sprintf("sending %s to %v (%d attempts)", protocol.protocolID, receiverID, attempts), logger.Error(err))
+	}
+	return err
 }
 
 // sendWithRetries sends data to the receiver, each attempt with the protocol's timeout, and again (up to protocol.retries more times) while

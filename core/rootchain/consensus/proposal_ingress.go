@@ -26,7 +26,7 @@ type admittedRoots struct {
 	ids       map[string]struct{}
 }
 
-// CurrentRoot limits extended proposal reads to the installed committee.
+// CurrentRoot reports whether id is a root of the installed committee: only these forward requests and have the time a large proposal needs.
 func (x *ConsensusManager) CurrentRoot(id peer.ID) bool {
 	tb := x.trustBase.Load()
 	name := id.String()

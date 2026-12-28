@@ -77,9 +77,10 @@ const (
 )
 
 // RootConsensusGate is what the root consensus network asks the consensus manager about the authenticated sender of a frame, before
-// reading it: KnownRoot, a root of the installed committee or of the staged successor; EligibleProposer, the leader of the current or the
+// reading it: KnownRoot, a root of the installed committee or of the staged successor; CurrentRoot, one of the installed committee, which
+// alone forwards requests and has more time for a large frame; EligibleProposer, the leader of the current or the
 // next round; AwaitsState, a root this node has asked for its state and that has not answered yet: a call that returns true uses the request
-// up. All must be cheap and safe for concurrent use. Until a gate is set, no proposal and no state answer is admitted.
+// up. All must be cheap and safe for concurrent use. Until a gate is set, no proposal, forwarded request or state answer is admitted.
 type RootConsensusGate interface {
 	KnownRoot(id peer.ID) bool
 	CurrentRoot(id peer.ID) bool
@@ -171,11 +172,11 @@ func NewLibP2RootConsensusNetwork(self *Peer, capacity uint, sendTimeout time.Du
 	}
 	receiveProtocolDescriptions := []ReceiveProtocolDescription{
 		{
-			// a forwarded request goes into a proposal, so it is read like one and within the same budget
+			// a forwarded request goes into a proposal, so it is read like one and within the same budget; only members forward
 			ProtocolID:     ProtocolRootIrChangeReq,
 			TypeFn:         func() any { return &abdrc.IrChangeReqMsg{} },
-			AdmitPeer:      n.rootGate.knownRoot,
-			RevalidatePeer: n.rootGate.knownRoot,
+			AdmitPeer:      n.rootGate.currentRoot,
+			RevalidatePeer: n.rootGate.currentRoot,
 			MaxFrameSize:   abdrc.MaxProposalFrame,
 			Ingress:        proposalIngress,
 			PacePeer:       n.rootGate.currentRoot,

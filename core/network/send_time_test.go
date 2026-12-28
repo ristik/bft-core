@@ -3,6 +3,7 @@ package network
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"reflect"
 	"sync"
@@ -227,22 +228,23 @@ func TestForwardedRequestIsReadAtThePaceOfAProposal(t *testing.T) {
 	expectNone(t, received, 100*time.Millisecond, "the other root's request was delivered")
 }
 
-// A repeat of a request is not sent beside the first copy while that is under way, and a new request ends the old one.
+// A repeat of a request is not sent beside the first copy while that is under way, and a new request ends the old one. If the first copy
+// fails, the repeat goes out at once.
 func TestOneRequestAtATimeToEachRoot(t *testing.T) {
 	n, err := NewShardNetwork(createPeer(t), observability.NOPObservability(), DefaultShardNetworkOptions)
 	require.NoError(t, err)
 	type send struct {
 		ctx context.Context
 		to  peer.ID
-		end chan struct{}
+		end chan error
 	}
 	sends := make(chan send, 10)
 	n.sendData = func(ctx context.Context, _ *Peer, _ string, _ []byte, to peer.ID) error {
-		s := send{ctx, to, make(chan struct{})}
+		s := send{ctx, to, make(chan error, 1)}
 		sends <- s
 		select {
-		case <-s.end:
-			return nil
+		case err := <-s.end:
+			return err
 		case <-ctx.Done():
 			return ctx.Err()
 		}
@@ -262,12 +264,18 @@ func TestOneRequestAtATimeToEachRoot(t *testing.T) {
 	b := <-sends
 	require.Equal(t, peer.ID("b"), b.to, "the other root gets its copy")
 	none()
+	a.end <- errors.New("lost")
+	a = <-sends
+	require.Equal(t, peer.ID("a"), a.to)
+	none()
+	require.NoError(t, n.Send(t.Context(), requestWithProof(500_000), "a"))
 	next := requestWithProof(400_000)
 	require.NoError(t, n.Send(t.Context(), next, "a"))
 	replaced := <-sends
 	require.ErrorIs(t, a.ctx.Err(), context.Canceled)
 	require.NoError(t, replaced.ctx.Err())
 	require.NoError(t, b.ctx.Err())
+	none() // the repeat of the old request went with it
 	close(replaced.end)
 	require.Eventually(t, func() bool {
 		require.NoError(t, n.Send(t.Context(), next, "a")) // after the first has ended the same request may go again
@@ -282,17 +290,18 @@ func TestOneRequestAtATimeToEachRoot(t *testing.T) {
 	close(b.end)
 }
 
-// Forwarded requests share the budget and the frame limit of the proposals, and only the roots the gate knows send them.
+// Forwarded requests share the budget and the frame limit of the proposals, and only members of the installed committee send them.
 func TestForwardedRequestIngress(t *testing.T) {
 	f := newProposalIngressFixture(t)
 	f.in.SetRootConsensusGate(f.gate)
 	received := f.in.ReceivedChannel()
 	member, out := f.sender(t, true, false)
-	_, unknown := f.sender(t, false, false)
+	f.gate.current = map[peer.ID]bool{member.ID(): true}
+	_, other := f.sender(t, true, false)
 	msg := &abdrc.IrChangeReqMsg{Author: "a", IrChangeReq: &drctypes.IRChangeReq{Partition: 1, Requests: []*certification.BlockCertificationRequest{requestWithProof(1000)}}}
 
-	require.NoError(t, unknown.Send(t.Context(), msg, f.recv.ID()))
-	expectNone(t, received, 500*time.Millisecond, "a request of a root the gate does not know was admitted")
+	require.NoError(t, other.Send(t.Context(), msg, f.recv.ID()))
+	expectNone(t, received, 500*time.Millisecond, "a request of a root outside the installed committee was admitted")
 	require.NoError(t, out.Send(t.Context(), msg, f.recv.ID()))
 	select {
 	case got := <-received:

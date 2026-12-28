@@ -1090,6 +1090,8 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 				}
 			case *abdrc.StateRequestMsg:
 				err = origin.names(rsp.NodeId)
+			case *abdrc.IrChangeReqMsg:
+				err = origin.signed(rsp.Author)
 			case *abdrc.CommitCertRequestMsg:
 				err = origin.names(rsp.NodeId)
 			case *abdrc.CommitCertMsg:

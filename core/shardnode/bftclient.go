@@ -403,7 +403,7 @@ type outstandingRequest struct {
 	firstSent   time.Time       // the first submission of this logical attempt: a re-send never changes it (lastSent does)
 	submittedAt time.Time       // the first transport-successful send, which arms the subscription watchdog
 	lastSent    time.Time
-	resent      int
+	resent      atomic.Int32 // re-sends that put a copy on the way or failed
 	// gen is the generation the attempt was made in (resend.go). It never changes; wire, req, on and rootEpoch never change either.
 	gen uint64
 	// wire is the request's canonical encoding, frozen when the attempt is made: every send puts exactly these bytes on the wire, and req is
