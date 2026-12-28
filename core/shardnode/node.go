@@ -42,6 +42,9 @@ type Node struct {
 	journalRecovery JournalRecovery
 	log             *slog.Logger
 	metrics         *Metrics
+
+	// setInterval is the interval of SetBlockInterval until a timing record replaces it.
+	setInterval time.Duration
 }
 
 // runnable is implemented by Disseminators with their own background
@@ -137,6 +140,7 @@ func New(
 
 	client.SetDriver(&persistingDriver{driver: round, store: store})
 	round.SetSupersessionWatch(client.WatchSupersession)
+	round.watchNewer = client.WatchNewer
 
 	health := NewHealth()
 	client.SetHealth(health)
@@ -230,6 +234,33 @@ func (n *Node) SetAwaitTimeout(d time.Duration) {
 // SetBlockInterval sets the best-effort minimum interval between this node's blocks (Round.SetBlockInterval); zero disables it.
 func (n *Node) SetBlockInterval(d time.Duration) {
 	n.round.SetBlockInterval(d)
+	n.client.blockInterval.Store(int64(max(d, 0)))
+	n.setInterval = d
+}
+
+// SetPaceSource makes the node take the block interval, T2 and the waits that follow from them from the timing record of the chain, for each
+// block from the state of its certified parent. They replace SetBlockInterval, SetAwaitTimeout and the values of the options. On a chain
+// without a record nothing changes. Call before Run.
+func (n *Node) SetPaceSource(source PaceSource) {
+	n.round.SetPaceSource(source, n.usePace)
+	n.client.observeCertification = n.round.observeCertification
+}
+
+func (n *Node) usePace(p certification.Pace) {
+	n.client.recordedT2.Store(int64(p.T2))
+	n.client.blockInterval.Store(int64(p.BlockInterval))
+	if n.log == nil {
+		return
+	}
+	if n.setInterval > 0 {
+		n.log.Info("--target-block-interval has no effect: the registry has a timing record, which sets the interval", slog.Duration("flag", n.setInterval))
+		n.setInterval = 0
+	}
+	n.log.Info("timing values of the chain", slog.Duration("blockInterval", p.BlockInterval), slog.Duration("t2Timeout", p.T2),
+		slog.Duration("rootRound", p.RootRound), slog.Duration("earlyEnd", p.EarlyEnd), slog.Duration("leaderAwaitTimeout", AwaitTimeoutForT2(p.T2)))
+	if err := CheckInactivityMargin(p.BlockInterval, p.T2, rootBlockRateOf(p), n.client.opts.InactivityTimeout); err != nil {
+		n.log.Warn("the block interval is close to the inactivity timeout", slog.String("reason", err.Error()))
+	}
 }
 
 // SetMetrics attaches an optional Metrics recorder to both the round loop

@@ -8,6 +8,7 @@ import (
 	"math"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/leader"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
@@ -315,7 +316,8 @@ func (e *progressEpoch) rootClass(at, parent *storage.CutEntry, round, seats uin
 }
 
 // prepareOver reports whether the window of the Prepare in c has ended in round, judged as the chain judges it: by the rounds and by the
-// certified time of the parent block. known is false where only the time decides and the parent or the installed configuration is missing.
+// certified time of the parent block. known is false where only the time decides and the parent or the window is missing. With a timing record
+// the state holds the window that the Prepare was ordered with; else it comes from the installed configuration.
 func (e *progressEpoch) prepareOver(c *handoffstate.ControlState, parent *storage.CutEntry, round uint64) (over, known bool) {
 	if !storage.PrepareLapsed(c, backoff.Moment{Round: round, ParentTime: math.MaxUint64}) {
 		return false, true // the rounds alone keep it open
@@ -323,8 +325,19 @@ func (e *progressEpoch) prepareOver(c *handoffstate.ControlState, parent *storag
 	if storage.PrepareLapsed(c, backoff.StateMoment(round)) {
 		return true, true // no time is recorded, or the next attempt has opened
 	}
-	if parent == nil || parent.Cut.Qc == nil || parent.Cut.Qc.VoteInfo == nil || e.prepareSeconds == nil {
+	if parent == nil || parent.Cut.Qc == nil || parent.Cut.Qc.VoteInfo == nil {
 		return false, false
 	}
-	return storage.PrepareLapsed(c, backoff.Moment{Round: round, ParentTime: parent.Cut.Qc.VoteInfo.Timestamp, WindowSeconds: *e.prepareSeconds}), true
+	state, err := rootregistry.DecodeRootState(c.VR)
+	if err != nil {
+		return false, false
+	}
+	seconds := state.PrepareSeconds
+	if seconds == 0 {
+		if e.prepareSeconds == nil {
+			return false, false
+		}
+		seconds = *e.prepareSeconds
+	}
+	return storage.PrepareLapsed(c, backoff.Moment{Round: round, ParentTime: parent.Cut.Qc.VoteInfo.Timestamp, WindowSeconds: seconds}), true
 }

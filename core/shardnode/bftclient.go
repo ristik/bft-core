@@ -178,6 +178,10 @@ type BFTClient struct {
 
 	observeCertification func(certifiedExecutionParent) // set by Node when the signing interval is enabled
 
+	// recordedT2 is the T2 of the chain's timing record, zero without one. blockInterval is the interval of this node's blocks, which the
+	// relay adds to its delay. Both are durations, and the round replaces them while the client runs.
+	recordedT2, blockInterval atomic.Int64
+
 	// arrived is when the response now being delivered was queued, for the slow step's log line; Run alone touches it
 	arrived time.Time
 
@@ -667,8 +671,11 @@ func (c *BFTClient) Run(ctx context.Context) error {
 	heartbeat := time.NewTicker(c.opts.HeartbeatInterval)
 	defer heartbeat.Stop()
 	var relayC <-chan time.Time
+	var relay *time.Ticker
+	var relayEvery time.Duration
 	if c.relay != nil {
-		relay := time.NewTicker(max(c.relay.after/4, 10*time.Millisecond))
+		relayEvery = c.relayCheckEvery()
+		relay = time.NewTicker(relayEvery)
 		defer relay.Stop()
 		relayC = relay.C
 	}
@@ -771,6 +778,10 @@ func (c *BFTClient) Run(ctx context.Context) error {
 		case now := <-relayC:
 			if c.relayDue(now) {
 				c.relayStart(ctx) // in the background: the loop never waits on a relay peer
+			}
+			if every := c.relayCheckEvery(); every != relayEvery {
+				relayEvery = every
+				relay.Reset(every)
 			}
 		case p := <-c.relayResults():
 			// a relayed pair: admitted only under the role and batch it was asked under, then through the same verification,

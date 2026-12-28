@@ -33,6 +33,22 @@ type ClientConfig struct {
 	// Timeout bounds one whole operation, the reconnect below included. A caller's own deadline
 	// applies when it is earlier. Zero means DefaultTimeout.
 	Timeout time.Duration
+	// CallerDeadline lets a caller's own deadline apply when it is later than Timeout too. Timeout then
+	// bounds only the calls without a deadline.
+	CallerDeadline bool
+}
+
+// deadline is the end of an operation that starts now.
+func (cfg ClientConfig) deadline(ctx context.Context) time.Time {
+	timeout := cfg.Timeout
+	if timeout <= 0 {
+		timeout = DefaultTimeout
+	}
+	configured := time.Now().Add(timeout)
+	if caller, ok := ctx.Deadline(); ok && (cfg.CallerDeadline || caller.Before(configured)) {
+		return caller
+	}
+	return configured
 }
 
 /*
