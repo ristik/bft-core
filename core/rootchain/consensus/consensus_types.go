@@ -157,7 +157,8 @@ func WithTargetBlockInterval(target time.Duration) Option {
 }
 
 // Trial values of T_ack (design exactk-auto-recovery v2.1 section 6), to be settled from measured healthy H-to-acknowledgement progress:
-// DefaultVRRecoveryAfter (about 10 minutes at 2 rounds/s) for 10 s EVM blocks, TestnetVRRecoveryAfter (about 2 minutes) for 1 s EVM blocks.
+// DefaultVRRecoveryAfter (10 to 16 minutes with root rounds of 500 to 800 ms) for 10 s EVM blocks, TestnetVRRecoveryAfter (2 to 3 minutes) for
+// 1 s EVM blocks.
 const (
 	DefaultVRRecoveryAfter uint64 = 1200
 	TestnetVRRecoveryAfter uint64 = 240

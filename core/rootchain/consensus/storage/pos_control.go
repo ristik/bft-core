@@ -58,7 +58,7 @@ var (
 // ResultReservationLifetimeProgress is how many canonical progress rounds an election result may stay reserved before any root validator
 // may reject it (contracts#73): an explicit reservation deadline in the registry's progress clock,
 // which the result's reservation progress is stamped from. A result proven lost needs no age. One consensus constant: no override.
-// 16,384 rounds is about two hours at the observed ~2.2 progress rounds per second: an attended operator handoff's budget, counted from the
+// 16,384 rounds are 2.3 to 3.6 hours at 500 to 800 ms per round, more with network delay: an attended operator handoff's budget, counted from the
 // reservation (publication and approvals neither reset nor protect it; only a root-ordered live handoff does), not a measured SLA.
 const ResultReservationLifetimeProgress = 16384
 

@@ -116,7 +116,7 @@ DEFAULT_SUBNETS = {'faucet': '172.30.88.0/24', 'edge': '172.30.89.0/24'}
 # The install restart recreates a root from compose.yaml (compose.install-epoch-N.json sets no limits), so the quota holds across handoffs.
 ROOT_CPUS = 2.0
 # Trial value (to be settled by measurement): the VR generations' T_ack, `ubft root-node run --vr-recovery-after`, in canonical root progress units
-# (about one per root round, about 2 rounds/s: ~2 minutes; the mainnet trial value is 1200). One value per generation: every compose root gets it here and the release
+# (about one per root round, so 2 to 3 minutes; the mainnet trial value is 1200). One value per generation: every compose root gets it here and the release
 # manifest ('vr_recovery_after') carries the same constant to the off-host validator container (consensus.TestnetVRRecoveryAfter).
 TESTNET_VR_RECOVERY_AFTER = 240
 # Preserve the legacy build target outside governed genesis. Revision 5
