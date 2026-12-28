@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -43,9 +44,13 @@ func (bt *BlockTree) requestShards(round uint64, qc *rctypes.QuorumCert) (*rctyp
 	if !found {
 		return nil, nil, fmt.Errorf("block for round %v not found", round)
 	}
+	record, err := timingRecord(parent.data.ShardState.Control)
+	if err != nil {
+		return nil, nil, err
+	}
 	shards := make([]*ShardInfo, 0, len(parent.data.ShardState.States))
 	for _, si := range parent.data.ShardState.States {
-		shards = append(shards, si.withReference(si.Reference.Next(qc)))
+		shards = append(shards, si.withReference(si.Reference.Next(qc)).WithTiming(record))
 	}
 	return parent.data.BlockData, shards, nil
 }
@@ -85,6 +90,13 @@ func (si *ShardInfo) withReference(ref rctypes.ShardReference) *ShardInfo {
 	return &c
 }
 
+// WithTiming is the state under the timing record in force in the parent of the block that it is prepared for, nil for the genesis values.
+func (si *ShardInfo) WithTiming(record *certification.Pace) *ShardInfo {
+	c := *si
+	c.timing = record
+	return &c
+}
+
 // committedShard is what a shard's requests are collected against: its state in the committed root, with the reference that is known now
 // that the root is committed, by its own certificate and then by the one that committed it. Collecting is provisional: the leader judges
 // every request again on the exact parent of its proposal (RequestParents). A shard whose reference this root cannot derive gets none, and
@@ -103,5 +115,9 @@ func (x *ExecutedBlock) committedShard(key types.PartitionShardID) *ShardInfo {
 	case si.Reference.Inherited || si.Reference.Own:
 		ref = rctypes.ShardReference{}
 	}
-	return si.withReference(ref)
+	record, err := timingRecord(x.ShardState.Control)
+	if err != nil {
+		return nil
+	}
+	return si.withReference(ref).WithTiming(record)
 }
