@@ -10,8 +10,8 @@ import subprocess
 import sys
 import types
 
-MODEL = "bae28e8f96aff804281ed1d15957e236e376ebc8"
-SHA = "110d16f2d74a62cdaf198b24314d92bb70b2a95d0c6bac73cd560776c4df5fe5"
+MODEL = "b46cfad88e12fa9bd29b07bcef674ff2a3c159ae"
+SHA = "4f504cb1b73e97e970eeb88bc4caffd4c68bf46693d53819fa6455f6de920a80"
 SHARED = "15fb75af17f59215acd8f78d987dfa3ab29195fd"
 HERE = Path(__file__).resolve().parent
 raw = subprocess.check_output(["git", "-C", str(HERE), "show",
@@ -97,6 +97,23 @@ def vectors():
             results.append(dict(id=f"{mode.value}-{size}-boundary",old=seats(old),next=seats(nxt),minimum=4,maximum=16,
                                 mode=2 if mode==model.Mode.REPAIR else 1,healthy=mask(healthy),poor=mask(poor),silent=mask(silent),unknown=0,
                                 reasons=[(4 if mode==model.Mode.REPAIR else 3) if s.identity in departed else 0 for s in old],accepted=expected))
+    # Keep the service classes fixed while changing the voting unit.
+    for size, count in ((7, 2), (10, 3)):
+        for votes in (1, 10):
+            old = tuple(model.Seat(i + 1, votes, votes) for i in range(size))
+            nxt = old[1:] + (model.Seat(size + 1, votes, votes),)
+            poor = frozenset(range(1, count + 1))
+            healthy = frozenset(range(1, size + 1)) - poor
+            classes = model.Classes(healthy, poor, frozenset(), frozenset(), {i: 1 for i in poor})
+            expected = not model.limits(old, nxt, classes, model.Mode.ROUTINE, model.Parameters(max_voting_stake=20))
+            assert expected
+            def seats(roster):
+                return [[s.identity, 0, str(votes), str(votes), str(votes)] for s in roster]
+            mask = (1 << count) - 1
+            results.append(dict(id=f"replacement-{size}-{votes}", old=seats(old), next=seats(nxt),
+                                minimum=4, maximum=16, mode=1, healthy=(1 << size) - 1 - mask,
+                                poor=mask, silent=0, unknown=0, reasons=[4] + [0] * (size - 1),
+                                accepted=expected))
     # Import the shared continuity cases verbatim at their corpus pin. The Go
     # fixture represents principal in bond units only; the candidate admission
     # tests separately bind the full 256-bit base-unit principal.

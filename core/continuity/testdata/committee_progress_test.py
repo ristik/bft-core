@@ -240,7 +240,9 @@ class Progress(unittest.TestCase):
             # of the search for a smaller award on a rejected large bid.
             new = ref.reweight(old[:3] + old[4:] + (ref.Seat(6, stake),), larger)
             args = (old, new, classes(old, EMPTY, bars), ref.Mode.ROUTINE, larger)
-            self.assertTrue(ref.limits(*args, barred=bars))
+            # The two poor weights already exceed the ordinary reserve.
+            # Proof still cannot waive the remaining fraction test.
+            self.assertEqual(not ref.limits(*args, barred=bars), votes is not None)
             errors = ref.limits(*args, double_signed=bars, barred=bars)
             self.assertEqual(not errors, votes is not None, errors)
             if votes:
