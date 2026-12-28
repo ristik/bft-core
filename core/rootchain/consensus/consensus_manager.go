@@ -2759,7 +2759,7 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 	// every root refuses a proposal frame over abdrc.MaxProposalFrame before reading it (#1113): the change requests that do not fit are
 	// left out, before the controls are ordered, since a control is placed only if the block it joins executes (a request in the block can
 	// change what a control finds), so the requests the controls were judged with are the ones the block carries
-	dropped, err := fitProposal(proposalMsg, abdrc.MaxProposalFrame-proposalSignatureRoom-proposalControlRoom)
+	dropped, err := fitProposal(proposalMsg, abdrc.MaxProposalFrame-proposalSignatureRoom-proposalControlRoom, timedOutShards)
 	for _, r := range dropped {
 		x.log.WarnContext(ctx, "change request left out of the proposal: the proposal frame limit", logger.Shard(r.Partition, r.Shard))
 	}
@@ -2824,6 +2824,7 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 func (x *ConsensusManager) ordinaryPayload(ctx context.Context, round uint64, parents *storage.RequestParents, timedOutShards []*storage.ShardInfo,
 	resolver ViewResolver, profile uint64, parentQC *drctypes.QuorumCert) (*drctypes.Payload, bool) {
 	var payload *drctypes.Payload
+	x.irReqBuffer.choose = x.requestChoice(round, parentQC)
 	if resolver != nil {
 		var perr error
 		if payload, perr = x.irReqBuffer.GeneratePayloadView(round, timedOutShards, resolver, x.irReqVerifier); perr != nil {
