@@ -36,7 +36,7 @@ const (
 
 // The ingress of root proposals (#1113). A proposal frame is bounded by abdrc.MaxProposalFrame, a validity rule the leader keeps when it
 // builds the proposal, and refused before its payload is read when larger. Its bytes in flight and queued are reserved before they are read
-// (IngressBudget): one peer at most one maximal frame, every peer together at most RootProposalIngressBytes, of which
+// (IngressBudget), together with those of the shard requests the roots forward to the next leader: one peer at most one maximal frame, every peer together at most RootProposalIngressBytes, of which
 // RootProposalIngressProtected is kept for the leaders of the current and the next round (RootConsensusGate.EligibleProposer), so the
 // other admitted roots cannot fill it against them. Only roots of the installed committee, of its staged successor and of the stored
 // committees of the adjacent epochs are admitted (RootConsensusGate.KnownRoot).
@@ -171,12 +171,17 @@ func NewLibP2RootConsensusNetwork(self *Peer, capacity uint, sendTimeout time.Du
 	}
 	receiveProtocolDescriptions := []ReceiveProtocolDescription{
 		{
-			ProtocolID: ProtocolRootIrChangeReq,
-			TypeFn:     func() any { return &abdrc.IrChangeReqMsg{} },
-			PacePeer:   n.rootGate.currentRoot,
-			Grace:      rootProposalGrace,
-			MinRate:    rootProposalMinRate,
-			ReadLimit:  n.rootGate.roundTimeout,
+			// a forwarded request goes into a proposal, so it is read like one and within the same budget
+			ProtocolID:     ProtocolRootIrChangeReq,
+			TypeFn:         func() any { return &abdrc.IrChangeReqMsg{} },
+			AdmitPeer:      n.rootGate.knownRoot,
+			RevalidatePeer: n.rootGate.knownRoot,
+			MaxFrameSize:   abdrc.MaxProposalFrame,
+			Ingress:        proposalIngress,
+			PacePeer:       n.rootGate.currentRoot,
+			Grace:          rootProposalGrace,
+			MinRate:        rootProposalMinRate,
+			ReadLimit:      n.rootGate.roundTimeout,
 		},
 		{
 			ProtocolID:     ProtocolRootProposal,

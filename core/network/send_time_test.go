@@ -2,6 +2,7 @@ package network
 
 import (
 	"context"
+	"encoding/binary"
 	"io"
 	"reflect"
 	"sync"
@@ -186,12 +187,12 @@ func (c *countedSends) running() int {
 	return c.n
 }
 
-// A forwarded request that arrives over more than a second is read from a member of the committee, and not from another host.
+// A forwarded request that arrives over more than a second is read from a member of the committee, but not from another root.
 func TestForwardedRequestIsReadAtThePaceOfAProposal(t *testing.T) {
 	f := newProposalIngressFixture(t)
 	f.in.streamReadTimeout = 0
 	member, _ := f.sender(t, true, false)
-	other, _ := f.sender(t, false, false)
+	other, _ := f.sender(t, true, false)
 	f.gate.current = map[peer.ID]bool{member.ID(): true}
 	f.in.SetRootConsensusGate(f.gate)
 	received := f.in.ReceivedChannel()
@@ -223,7 +224,7 @@ func TestForwardedRequestIsReadAtThePaceOfAProposal(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the forwarded request was not delivered")
 	}
-	expectNone(t, received, 100*time.Millisecond, "the other host's request was delivered")
+	expectNone(t, received, 100*time.Millisecond, "the other root's request was delivered")
 }
 
 // A repeat of a request is not sent beside the first copy while that is under way, and a new request ends the old one.
@@ -279,4 +280,48 @@ func TestOneRequestAtATimeToEachRoot(t *testing.T) {
 		}
 	}, 5*time.Second, 5*time.Millisecond)
 	close(b.end)
+}
+
+// Forwarded requests share the budget and the frame limit of the proposals, and only the roots the gate knows send them.
+func TestForwardedRequestIngress(t *testing.T) {
+	f := newProposalIngressFixture(t)
+	f.in.SetRootConsensusGate(f.gate)
+	received := f.in.ReceivedChannel()
+	member, out := f.sender(t, true, false)
+	_, unknown := f.sender(t, false, false)
+	msg := &abdrc.IrChangeReqMsg{Author: "a", IrChangeReq: &drctypes.IRChangeReq{Partition: 1, Requests: []*certification.BlockCertificationRequest{requestWithProof(1000)}}}
+
+	require.NoError(t, unknown.Send(t.Context(), msg, f.recv.ID()))
+	expectNone(t, received, 500*time.Millisecond, "a request of a root the gate does not know was admitted")
+	require.NoError(t, out.Send(t.Context(), msg, f.recv.ID()))
+	select {
+	case got := <-received:
+		require.IsType(t, msg, got)
+	case <-time.After(30 * time.Second):
+		t.Fatal("the request was not delivered")
+	}
+
+	budget := f.in.ingress[0]
+	require.Eventually(t, func() bool { return budget.Used() == 0 }, 10*time.Second, time.Millisecond)
+	announce := func(protocolID string, length uint64) libp2pNetwork.Stream {
+		s, err := member.CreateStream(t.Context(), f.recv.ID(), protocolID)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = s.Reset() })
+		_, err = s.Write(binary.AppendUvarint(nil, length))
+		require.NoError(t, err)
+		return s
+	}
+	refused := func(s libp2pNetwork.Stream) {
+		t.Helper()
+		require.NoError(t, s.SetReadDeadline(time.Now().Add(10*time.Second)))
+		_, err := s.Read(make([]byte, 1))
+		require.ErrorIs(t, err, libp2pNetwork.ErrReset)
+	}
+	refused(announce(ProtocolRootIrChangeReq, abdrc.MaxProposalFrame+1))
+	require.Zero(t, budget.Used())
+	announce(ProtocolRootIrChangeReq, RootProposalIngressPerPeer)
+	require.Eventually(t, func() bool { return budget.Used() == RootProposalIngressPerPeer }, 10*time.Second, time.Millisecond)
+	refused(announce(ProtocolRootProposal, RootProposalIngressPerPeer))
+	refused(announce(ProtocolRootIrChangeReq, RootProposalIngressPerPeer))
+	require.EqualValues(t, RootProposalIngressPerPeer, budget.Used())
 }
