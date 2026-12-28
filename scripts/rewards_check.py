@@ -5,9 +5,10 @@
                            --initial-funding WEI [--extra-funding WEI] [--genesis-time SECONDS] [--block N]
 
 Rewards count certified seconds. The tool derives the timeline from the registry's root records (who owns which seconds), compares it with the pool's segments,
-recomputes every interval and credit from scratch (the grid, the owner's end, the rate, the committed weights, floor division, exhaustion, dust) and compares
-the result with the pool's cursor, available funding, total credits and each payee's credit. The recomputation shares no code with the contract.
-Exit 0 and one `REWARDS-CHECK ok ...` line on agreement.
+recomputes every interval and credit from scratch (the grid, the owner's end, the rate changes, the committed weights, floor division, exhaustion, dust) and
+compares the result with the pool's cursor, available funding, total credits and each payee's credit. The recomputation shares no code with the contract.
+Exit 0 and one `REWARDS-CHECK ok ...` line on agreement, exit 1 on a mismatch. While the pool, custody or the registry has not taken in every record of the
+source log, the last interval cannot be settled and the books cannot be compared: `REWARDS-CHECK incomplete ...` and exit 3.
 """
 import argparse
 import json
@@ -44,11 +45,11 @@ def shares_at(members, budget, end):
     return shares, unpaid
 
 
-def model(segments, now, rate, available, members_of):
+def model(segments, now, snapshots, available, members_of):
     """segments: [(assignment, start, end|None)] in order, in certified seconds; members_of(assignment) -> [Member] or legacy [(weight, payee)].
-    Returns (credits, next_start, available, intervals). Intervals are half-open [a, b), b the earliest of the owner's end and the next grid point,
-    closed only up to `now`. A stretch owned by NONE is skipped."""
-    credits, intervals = {}, 0
+    snapshots: [(effectiveTime, rate)] indexed by policy id (index 0 unused). Returns (credits, next_start, available, intervals). Intervals are half-open
+    [a, b), b the earliest of the owner's end, the next grid point and the next rate change, closed only up to `now`. A stretch owned by NONE is skipped."""
+    credits, intervals, policy = {}, 0, 1
     a = segments[0][1]
     seg = 0
     while True:
@@ -63,9 +64,13 @@ def model(segments, now, rate, available, members_of):
         b = (a // GRID + 1) * GRID
         if s_end is not None and s_end < b:
             b = s_end
+        while policy + 1 < len(snapshots) and snapshots[policy + 1][0] <= a:
+            policy += 1
+        if policy + 1 < len(snapshots) and snapshots[policy + 1][0] < b:
+            b = snapshots[policy + 1][0]
         if b > now:
             break
-        nominal = rate * (b - a) // RATE_UNITS
+        nominal = snapshots[policy][1] * (b - a) // RATE_UNITS
         budget = min(nominal, available)
         available -= budget
         if budget:
@@ -110,6 +115,10 @@ def timeline(records, session, genesis_assignment, start):
 
 class ReplayError(AssertionError):
     pass
+
+
+class IncompleteRecords(Exception):
+    """Not every record of the source log has reached the pool: there is nothing wrong, and nothing to compare yet."""
 
 
 def need(cond, message):
@@ -280,18 +289,38 @@ def read_timeline(a, c):
     return segments
 
 
+def read_snapshots(a, c):
+    """The rate history at the pinned block: [(effectiveTime, rate)] indexed by policy id, index 0 unused."""
+    snaps = [(0, 0)]
+    for i in range(1, c.raw(a.policy, "currentPolicyID()")[0] + 1):
+        w = c.raw(a.policy, "snapshotAt(uint32)", i)
+        # Both policy versions end with rewardRate, hash, effectiveProgress, effectiveTime.
+        need(len(w) in (14, 15), "unexpected governance snapshot length")
+        snaps.append((w[-1], w[-4]))
+    return snaps
+
+
+def need_all_records(a, c):
+    """The pool settles the open interval only when it, custody and the registry hold every record of the source log."""
+    counts = {"pool": c.raw(a.pool, "recordCursor()")[0], "custody": c.raw(a.custody, "recordCursor()")[0],
+              "registry": c.raw(a.registry, "recordCount()")[0], "target": c.raw(a.registry, "recordTargetCount()")[0]}
+    need(list(counts.values()) == sorted(counts.values()), f"a record count is ahead of its source: {counts}")
+    if len(set(counts.values())) != 1:
+        raise IncompleteRecords(json.dumps(dict(counts, block=c.block)))
+
+
 def check(a):
     block = a.block
     if block is None:
         block = int(subprocess.run([a.cast, "block-number", "--rpc-url", a.rpc], text=True, capture_output=True, check=True).stdout.strip())
     c = Chain(a.rpc, a.cast, block)
     segments = read_timeline(a, c)
+    need_all_records(a, c)
     members_of = member_reader(c, a.custody, compact=getattr(a, "compact", False))
 
     now = c.raw(a.registry, "ucTime()")[0]
-    rate = c.raw(a.policy, "currentRewardRate()")[0]
     funded = a.initial_funding + a.extra_funding
-    credits, next_start, available, intervals = model(segments, now, rate, funded, members_of)
+    credits, next_start, available, intervals = model(segments, now, read_snapshots(a, c), funded, members_of)
 
     got_next, got_avail, got_total = c.raw(a.pool, "nextStart()")[0], c.raw(a.pool, "available()")[0], c.raw(a.pool, "totalCredits()")[0]
     need(got_next == next_start, f"nextStart {got_next}, recomputed {next_start}")
@@ -363,13 +392,7 @@ def replay_check(a, chain=None, logs=None, *, compact=False, stops=None):
     segments = read_timeline(a, c)
     members_of = member_reader(c, a.custody, compact=compact)
 
-    count = c.raw(a.policy, "currentPolicyID()")[0]
-    snaps = [(0, 0)]   # index 0 unused
-    for i in range(1, count + 1):
-        w = c.raw(a.policy, "snapshotAt(uint32)", i)
-        # Both policy versions end with rewardRate, hash, effectiveProgress, effectiveTime.
-        need(len(w) in (14, 15), "unexpected governance snapshot length")
-        snaps.append((w[-1], w[-4]))
+    snaps = read_snapshots(a, c)
     events = fetch_events(a, c) if logs is None else fetch_events(a, c, logs)
     state = replay(events, segments, members_of, snaps, a.initial_funding)
     got = {"available": c.raw(a.pool, "available()")[0], "totalCredits": c.raw(a.pool, "totalCredits()")[0], "nextStart": c.raw(a.pool, "nextStart()")[0]}
@@ -418,6 +441,9 @@ def main():
     a = p.parse_args()
     try:
         replay_check(a, compact=a.compact) if a.cmd == "replay" else check(a)
+    except IncompleteRecords as e:
+        print(f"REWARDS-{a.cmd.upper()} incomplete {e}")
+        sys.exit(3)
     except AssertionError as e:
         sys.exit(f"REWARDS-{a.cmd.upper()} FAILED: {e}")
 

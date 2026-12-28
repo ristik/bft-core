@@ -32,7 +32,7 @@ RES, FOREIGN = "0x" + "01" * 32, "0x" + "02" * 32
 
 class Model(unittest.TestCase):
     def run_model(self, segments, now, rate=UCT, available=10_000 * UCT):
-        return rc.model(segments, now, rate, available, lambda a: MEMBERS[a])
+        return rc.model(segments, now, [(0, 0), (0, rate)], available, lambda a: MEMBERS[a])
 
     def test_a_single_owner_closes_whole_grid_intervals_only(self):
         credits, nxt, avail, n = self.run_model([("G", 0, None)], 4_321)
@@ -78,7 +78,7 @@ class Model(unittest.TestCase):
     def test_exclusion_follows_identity_across_a_return(self):
         members = [rc.Member(1, "a", 1, 1001), rc.Member(1, "b", 2)]
         segments = [("G", 0, 1000), ("J", 1000, 1000), ("K", 1000, None)]
-        got = rc.model(segments, 2000, 2000, 4000, lambda a: members)
+        got = rc.model(segments, 2000, [(0, 0), (0, 2000)], 4000, lambda a: members)
         self.assertEqual(got, ({"a": 1000, "b": 2000}, 2000, 1000, 2))
 
     def test_a_gap_is_refused(self):
@@ -117,7 +117,7 @@ class FakeChain:
     state = {}
 
     def __init__(self, rpc, cast, block):
-        self.state = FakeChain.state
+        self.state, self.block = FakeChain.state, block
 
     def raw(self, to, sig, *args):
         st = self.state
@@ -126,6 +126,13 @@ class FakeChain:
             return [42]
         if k == "excludedFrom":
             return st.get("excludedFrom", [])
+        if k == "recordCursor":
+            return [st["custodyCursor" if to == "k" else k]]
+        if k == "currentPolicyID":
+            return [len(st["snapshots"]) - 1]
+        if k == "snapshotAt":
+            time, rate = st["snapshots"][args[0]]
+            return [0] * 11 + [rate, 0, 2 * time + 77, time]
         if k == "segmentCount":
             return [len(st["segments"])]
         if k == "segmentAt":
@@ -152,15 +159,16 @@ def record(index, kind, at, first=0, second=0):
 class CheckAgainstTheRecords(unittest.TestCase):
     """check(): the pool's segments against the records, and its books against the model."""
     SEGMENTS = [(GA, 500, 2_991), (GJ, 2_991, 2_991), (GK, 2_991, None)]
+    SNAPS = [(0, 0), (0, UCT)]
 
     def args(self, **change):
         return SimpleNamespace(**{**dict(block=976, rpc="r", cast="c", pool="p", custody="k", registry="g", policy="y", genesis_assignment=GA,
                                          genesis_time=500, initial_funding=10_000 * UCT, extra_funding=0), **change})
 
     def right(self):
-        credits, nxt, avail, _ = rc.model(self.SEGMENTS, 3_500, UCT, 10_000 * UCT, lambda a: [(1, PAYEE)])
+        credits, nxt, avail, _ = rc.model(self.SEGMENTS, 3_500, self.SNAPS, 10_000 * UCT, lambda a: [(1, PAYEE)])
         return {"segments": self.SEGMENTS, "records": [record(0, 4, 2_990), record(1, rc.RECOVERY_ACK, 2_991, int(RES, 16), int(GK, 16)), record(2, 6, 2_991)],
-                "recordCursor": 3, "ucTime": 3_500, "currentRewardRate": UCT, "nextStart": nxt, "available": avail,
+                "recordCursor": 3, "custodyCursor": 3, "recordCount": 3, "recordTargetCount": 3, "ucTime": 3_500, "snapshots": self.SNAPS, "nextStart": nxt, "available": avail,
                 "totalCredits": sum(credits.values()), "credit": credits[PAYEE]}
 
     def run_check(self, args=None, **change):
@@ -172,6 +180,38 @@ class CheckAgainstTheRecords(unittest.TestCase):
     def test_the_right_state_passes(self):
         self.assertEqual(self.right()["nextStart"], 3_000)
         self.run_check()
+
+    def changed_rate(self, credit, available):
+        """One owner and one payee from 5,000 to 6,000; the rate goes from 1,000 to 2,000 at 5,037."""
+        self.run_check(self.args(genesis_time=5_000, initial_funding=10_000), segments=[(GA, 5_000, None)], records=[],
+                       recordCursor=0, custodyCursor=0, recordCount=0, recordTargetCount=0, ucTime=6_000,
+                       snapshots=[(0, 0), (0, 1_000), (5_037, 2_000)], nextStart=6_000, available=available, totalCredits=credit, credit=credit)
+
+    def test_a_rate_change_splits_the_interval_at_its_effective_time(self):
+        self.changed_rate(37 + 1_926, 10_000 - 1_963)
+        for wrong in (2_000, 1_000):   # the new or the old rate for all of it
+            with self.assertRaisesRegex(rc.ReplayError, "available"):
+                self.changed_rate(wrong, 10_000 - wrong)
+
+    def test_missing_records_are_reported_apart_from_a_mismatch(self):
+        for behind in (dict(recordTargetCount=40), dict(recordCount=4, recordTargetCount=4), dict(custodyCursor=4, recordCount=4, recordTargetCount=4)):
+            with self.subTest(behind), self.assertRaisesRegex(rc.IncompleteRecords, '"pool": 3'):
+                self.run_check(nextStart=2_991, **behind)   # the open interval is rightly not settled yet
+        with self.assertRaisesRegex(rc.ReplayError, "ahead of its source"):
+            self.run_check(recordCount=2)
+        with self.assertRaisesRegex(rc.ReplayError, "differ from the records"):   # what was read is still compared
+            self.run_check(recordTargetCount=40, segments=[(GA, 500, 2_991), (GJ, 2_991, None)])
+
+    def test_the_command_exits_3_on_missing_records_and_1_on_a_mismatch(self):
+        argv = ["rewards_check.py", "check", "--rpc", "r", "--cast", "c", "--pool", "p", "--custody", "k", "--registry", "g", "--policy", "y",
+                "--genesis-assignment", GA, "--genesis-time", "500", "--initial-funding", str(10_000 * UCT), "--block", "976"]
+        for change, code in ((dict(recordTargetCount=40), 3), (dict(nextStart=4_000), 1)):
+            FakeChain.state = {**self.right(), **change}
+            with self.subTest(change), patch.object(rc, "Chain", FakeChain), patch.object(sys, "argv", argv), self.assertRaises(SystemExit) as stop:
+                rc.main()
+            self.assertEqual(stop.exception.code if code == 3 else 1, code)
+            if code == 1:
+                self.assertIn("REWARDS-CHECK FAILED", stop.exception.code)
 
     def test_a_boundary_that_is_not_the_records_time_fails(self):
         for at in (2_990, 2 * 2_991 + 77):
