@@ -54,7 +54,8 @@ func requireOnlyCompleteDelivered(t *testing.T, cases []messagecases.Case, out *
 func TestMalformedRootConsensusMessagesAreRefusedAfterDecoding(t *testing.T) {
 	f := newProposalIngressFixture(t)
 	f.in.SetRootConsensusGate(f.gate)
-	_, out := f.sender(t, true, true)
+	member, out := f.sender(t, true, true)
+	f.gate.current = map[peer.ID]bool{member.ID(): true} // which alone forwards requests
 	requireOnlyCompleteDelivered(t, messagecases.RootConsensus(), out, f.recv.ID(), f.in.ReceivedChannel())
 	for _, b := range f.in.ingress {
 		require.Eventually(t, func() bool { return b.Used() == 0 }, 5*time.Second, 10*time.Millisecond, "nothing stays reserved for a refused message")

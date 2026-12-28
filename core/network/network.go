@@ -951,9 +951,10 @@ func (n *LibP2PNetwork) registerReceiveProtocol(protoc ReceiveProtocolDescriptio
 			return errors.New("an ingress budget needs a frame limit")
 		}
 		n.ingressMu.Lock()
-		n.ingress = append(n.ingress, protoc.Ingress)
-		if protoc.IngressOther != nil {
-			n.ingress = append(n.ingress, protoc.IngressOther)
+		for _, b := range []*IngressBudget{protoc.Ingress, protoc.IngressOther} {
+			if b != nil && !slices.Contains(n.ingress, b) { // protocols can share a budget
+				n.ingress = append(n.ingress, b)
+			}
 		}
 		n.ingressMu.Unlock()
 	}
