@@ -3,6 +3,7 @@ package shardnode
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -17,7 +18,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
+	testcertificates "github.com/unicitynetwork/bft-core/internal/testutils/certificates"
 	"github.com/unicitynetwork/bft-core/internal/testutils/registryvectors"
+	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -182,99 +185,248 @@ func TestNoRecordChangesNothing(t *testing.T) {
 	})
 }
 
-// A node that cannot read the record, or reads an impossible one, builds nothing. It reads again by itself: one delivery is enough.
+// recordClient is a recordNode behind the real client loop, which gets its certificates from a network with a queue of the given size.
+type recordClient struct {
+	*recordNode
+	client *BFTClient
+	net    *admissionTestNet
+	logs   *capturingHandler
+	ended  chan error
+	// certificate is a new response each time: for the genesis block, seen by the roots in rootRound, it orders round.
+	certificate func(rootRound, round uint64) *certification.CertificationResponse
+}
+
+func runRecordClient(t *testing.T, ctx context.Context, queue int, source PaceSource) *recordClient {
+	t.Helper()
+	signer, err := abcrypto.NewInMemorySecp256K1Signer()
+	require.NoError(t, err)
+	conf := &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: authPartitionID}
+	confHash, err := conf.Hash(crypto.SHA256)
+	require.NoError(t, err)
+	n := &recordClient{recordNode: newRecordNode(t, "leader", newSeqExecutor(), NewLoopbackDisseminator(), source),
+		net: &admissionTestNet{received: make(chan any, queue)}, logs: &capturingHandler{}, ended: make(chan error, 1)}
+	n.exec.addEntries([]byte{1})
+	n.round.SetHealth(NewHealth())
+	n.round.log = slog.New(n.logs)
+	zero := make([]byte, 32)
+	n.certificate = func(rootRound, round uint64) *certification.CertificationResponse {
+		tr := &certification.TechnicalRecord{Round: round, Leader: "leader", StatHash: zero, FeeHash: zero}
+		trHash, err := tr.Hash()
+		require.NoError(t, err)
+		uc := testcertificates.CreateUnicityCertificate(t, signer, &types.InputRecord{Version: 1, SummaryValue: []byte{}, Timestamp: 1000}, conf, rootRound, zero, trHash)
+		return &certification.CertificationResponse{Partition: authPartitionID, Technical: *tr, UC: *uc}
+	}
+	roots, ok := testtrustbase.NewTrustBase(t, signer).(*types.RootTrustBaseV1)
+	require.True(t, ok)
+	n.client = &BFTClient{partitionID: authPartitionID, shardConfHash: confHash, nodeID: "leader", net: n.net, driver: n.round, log: slog.New(n.logs),
+		trustBaseStore: stubTrustBaseStore{tb: roots},
+		opts:           BFTClientOptions{HandshakeNodes: 1, CertNodes: 1, HeartbeatInterval: time.Second, InactivityTimeout: 5 * time.Second}}
+	go func() { n.ended <- n.client.Run(ctx) }()
+	return n
+}
+
+// send fails if the client leaves its queue full.
+func (n *recordClient) send(t *testing.T, rootRound, round uint64) {
+	t.Helper()
+	select {
+	case n.net.received <- n.certificate(rootRound, round):
+	case <-time.After(time.Minute):
+		t.Fatal("the client doesn't take the certificate")
+	}
+}
+
+func (n *recordClient) vote(t *testing.T) timedCertificationVote {
+	t.Helper()
+	select {
+	case vote := <-n.votes:
+		return vote
+	case <-time.After(time.Minute):
+		t.Fatal("no vote")
+		return timedCertificationVote{}
+	}
+}
+
+func (n *recordClient) held() uint64 {
+	uc, _ := n.client.Held()
+	return uc.GetRootRoundNumber()
+}
+
+// A node that cannot read the record, or reads an impossible one, builds nothing. It reads again by itself: one delivery is enough. Meanwhile
+// its loop goes on with everything else, for example the subscription.
 func TestRecordIsReadAgainWithoutAnotherDelivery(t *testing.T) {
 	good, impossible := paceOf(t, 800, 500, 10_000, 18_000), paceOf(t, 800, 500, 10_000, 15_999)
-	start := func(t *testing.T, chain *recordChain) (*recordNode, *supersession, chan error) {
-		n := newRecordNode(t, "leader", newSeqExecutor(), NewLoopbackDisseminator(), chain.read)
-		newest := &supersession{}
-		n.round.watchNewer = newest.registerNewer
-		n.round.SetHealth(NewHealth())
-		n.exec.addEntries([]byte{1})
-		done := make(chan error, 1)
-		go func() {
-			_, err := n.deliver(t.Context(), genesisIR, 5, 1, "leader")
-			done <- err
-		}()
-		return n, newest, done
-	}
-	seen := func(t *testing.T, s *supersession, ir *types.InputRecord, rootRound uint64) {
-		raw, err := ir.Bytes()
-		require.NoError(t, err)
-		s.observe(&certificationAuthorization{inputRecord: string(raw), rootRound: rootRound})
-	}
-	other := &types.InputRecord{Version: 1, RoundNumber: 1, Hash: []byte{1}}
-
-	t.Run("the read works again", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			chain := &recordChain{fail: errors.New("no answer")}
-			n, newest, done := start(t, chain)
-			seen(t, newest, genesisIR, 5)
-			seen(t, newest, other, 4) // older
-			time.Sleep(60 * time.Second)
-			require.Empty(t, done, "still at it")
-			require.Zero(t, n.exec.nextID, "nothing was built")
-			require.False(t, n.round.health.Snapshot().Voting)
-			require.Contains(t, n.round.health.Snapshot().NonVotingReason, "no answer")
-			chain.set(map[uint64]certification.Pace{0: impossible}, nil)
-			time.Sleep(10 * time.Second)
-			require.Zero(t, n.exec.nextID, "an impossible record is no better")
-			require.Equal(t, 6*time.Second, n.round.pacer.interval)
-			back := time.Now()
-			chain.set(map[uint64]certification.Pace{0: good}, nil)
-			require.NoError(t, <-done)
-			require.Len(t, n.votes, 1)
-			require.LessOrEqual(t, (<-n.votes).at.Sub(back), paceRetryPause, "the interval had passed meanwhile")
-			require.Equal(t, good, n.round.pace)
-			require.True(t, n.round.health.Snapshot().Voting)
-		})
-	})
-	for name, ir := range map[string]*types.InputRecord{"a repeat certificate": genesisIR, "the certificate of the next block": other} {
-		t.Run(name+" ends it", func(t *testing.T) {
+	run := func(name string, chain *recordChain, test func(t *testing.T, n *recordClient, stop func())) {
+		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				n, newest, done := start(t, &recordChain{fail: errors.New("no answer")})
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				n := runRecordClient(t, ctx, 4, chain.read)
+				n.send(t, 5, 1)
 				time.Sleep(time.Minute)
-				newer := time.Now()
-				seen(t, newest, ir, 6)
-				require.NoError(t, <-done)
-				require.Zero(t, time.Since(newer))
 				require.Empty(t, n.votes)
-				require.Zero(t, n.exec.nextID)
+				require.Zero(t, n.exec.nextID, "nothing was built")
+				require.False(t, n.round.health.Snapshot().Voting)
+				test(t, n, cancel)
+				cancel()
+				require.ErrorIs(t, <-n.ended, context.Canceled)
 			})
 		})
 	}
-	t.Run("the end of its context or role ends it", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			n, _, done := start(t, &recordChain{fail: errors.New("no answer")})
-			time.Sleep(time.Minute)
-			n.round.SetRole(funcRole{func() bool { return true }})
-			require.NoError(t, <-done)
-			chain := &recordChain{fail: errors.New("no answer")}
-			m := newRecordNode(t, "leader", newSeqExecutor(), NewLoopbackDisseminator(), chain.read)
-			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-			defer cancel()
-			took, err := m.deliver(ctx, genesisIR, 5, 1, "leader")
-			require.ErrorIs(t, err, context.DeadlineExceeded)
-			require.ErrorIs(t, err, chain.fail)
-			require.Equal(t, time.Minute, took)
-		})
+	outage := func() *recordChain { return &recordChain{fail: errors.New("no answer")} }
+
+	chain := outage()
+	run("the read works again", chain, func(t *testing.T, n *recordClient, _ func()) {
+		require.Contains(t, n.round.health.Snapshot().NonVotingReason, "no answer")
+		require.Greater(t, n.net.handshakes(), 10, "one for each 5 s without a new certificate")
+		require.Len(t, n.logs.atLevel(slog.LevelWarn), 1+n.net.handshakes()-2, "one line for the record, beside those of the subscription")
+		require.Empty(t, n.logs.atLevel(slog.LevelError))
+		chain.set(map[uint64]certification.Pace{0: impossible}, nil)
+		time.Sleep(10 * time.Second)
+		require.Zero(t, n.exec.nextID, "an impossible record is no better")
+		require.Equal(t, 6*time.Second, n.round.pacer.interval)
+		back := time.Now()
+		chain.set(map[uint64]certification.Pace{0: good}, nil)
+		require.LessOrEqual(t, n.vote(t).at.Sub(back), recordRetryPause, "the interval had passed meanwhile")
+		synctest.Wait()
+		require.Equal(t, good, n.round.pace)
+		require.True(t, n.round.health.Snapshot().Voting)
+		reads := len(chain.reads)
+		time.Sleep(time.Minute)
+		require.Len(t, chain.reads, reads, "it is over")
+		require.Empty(t, n.votes)
 	})
-	t.Run("a read that hangs", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			var hang atomic.Bool
-			hang.Store(true)
-			n := newRecordNode(t, "leader", newSeqExecutor(), NewLoopbackDisseminator(), func(ctx context.Context, _ BlockRef) (certification.Pace, bool, error) {
-				if hang.Load() {
-					<-ctx.Done()
-					return certification.Pace{}, false, ctx.Err()
+
+	// The reader of the loop holds as many messages as the queue. The newer certificate stands behind them.
+	chain = outage()
+	run("a newer certificate behind a full queue", chain, func(t *testing.T, n *recordClient, _ func()) {
+		for range 2 * cap(n.net.received) {
+			n.send(t, 5, 1)
+		}
+		sent := time.Now()
+		n.send(t, 6, 2)
+		synctest.Wait()
+		require.EqualValues(t, 6, n.held(), "it got through during the outage")
+		require.Zero(t, time.Since(sent))
+		time.Sleep(time.Minute)
+		require.Empty(t, n.votes)
+		chain.set(map[uint64]certification.Pace{0: good}, nil)
+		require.EqualValues(t, 2, n.vote(t).req.InputRecord.RoundNumber, "only the round of the newer one is signed")
+		time.Sleep(time.Minute)
+		require.Empty(t, n.votes)
+	})
+
+	chain = outage()
+	run("the end of the role ends it", chain, func(t *testing.T, n *recordClient, _ func()) {
+		n.round.SetRole(funcRole{func() bool { return true }})
+		time.Sleep(time.Second)
+		reads := len(chain.reads)
+		time.Sleep(time.Minute)
+		require.LessOrEqual(t, len(chain.reads), reads)
+	})
+}
+
+// A read without an answer ends after a while. The loop runs between two of them.
+func TestReadOfTheRecordIsBounded(t *testing.T) {
+	good := paceOf(t, 800, 500, 10_000, 18_000)
+	synctest.Test(t, func(t *testing.T) {
+		var answers atomic.Bool
+		source := func(ctx context.Context, _ BlockRef) (certification.Pace, bool, error) {
+			if !answers.Load() {
+				<-ctx.Done()
+				return certification.Pace{}, false, ctx.Err()
+			}
+			return good, true, nil
+		}
+		alone := newRecordNode(t, "leader", newSeqExecutor(), NewLoopbackDisseminator(), source)
+		alone.round.SetAwaitTimeout(time.Hour)
+		took, err := alone.deliver(t.Context(), genesisIR, 5, 1, "leader")
+		require.ErrorIs(t, err, errRecordUnread)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Equal(t, paceReadLimit, took)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		n := runRecordClient(t, ctx, 4, source)
+		n.send(t, 5, 1)
+		time.Sleep(time.Second)
+		for range 2 * cap(n.net.received) {
+			n.send(t, 5, 1)
+		}
+		n.send(t, 6, 2)
+		time.Sleep(2 * paceReadLimit)
+		require.EqualValues(t, 6, n.held())
+		answers.Store(true)
+		require.EqualValues(t, 2, n.vote(t).req.InputRecord.RoundNumber)
+		cancel()
+		require.ErrorIs(t, <-n.ended, context.Canceled)
+	})
+}
+
+// slowAuthority answers each request after its delay, within the deadline of the caller, or without one within its configured limit, as the
+// client of the real authority does.
+type slowAuthority struct {
+	localKeySigner
+	configured, delay time.Duration
+	asked             []time.Duration // time left for each request
+}
+
+func (*slowAuthority) signsOnlyWhatAnIndependentRecordAdmits() {}
+
+func (a *slowAuthority) answer(ctx context.Context) error {
+	limit := a.configured
+	if deadline, ok := ctx.Deadline(); ok {
+		limit = time.Until(deadline)
+	}
+	a.asked = append(a.asked, limit)
+	time.Sleep(min(limit, a.delay))
+	if a.delay > limit {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+func (a *slowAuthority) RestoreReadiness(ctx context.Context, _ uint64) error { return a.answer(ctx) }
+
+func (a *slowAuthority) Sign(ctx context.Context, uc *types.UnicityCertificate, tr *certification.TechnicalRecord, req *certification.BlockCertificationRequest) (*certification.BlockCertificationRequest, error) {
+	delay := a.delay
+	a.delay = 0
+	defer func() { a.delay = delay }()
+	if err := a.answer(ctx); err != nil {
+		return nil, err
+	}
+	return a.localKeySigner.Sign(ctx, uc, tr, req)
+}
+
+// A restored process asks its authority whether it may sign. That question has the deadline of the signature: T2 of the record, and not T2 of
+// the configuration, which stays the old one after a change. Both together have one T2.
+func TestReadinessCheckAfterARestartUsesTheRecordedT2(t *testing.T) {
+	short, long := paceOf(t, 800, 500, 10_000, 18_000), paceOf(t, 800, 500, 10_000, 20_000)
+	for name, c := range map[string]struct {
+		configured, recorded certification.Pace
+		signs                bool
+	}{"T2 raised": {short, long, true}, "T2 lowered": {long, short, false}} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				chain := &recordChain{pace: map[uint64]certification.Pace{0: c.recorded}}
+				n := newRecordNode(t, "leader", newSeqExecutor(), NewLoopbackDisseminator(), chain.read)
+				authority := &slowAuthority{localKeySigner: localKeySigner{signer: n.round.signer}, configured: c.configured.T2, delay: 19 * time.Second}
+				n.round.SetCertificationSigner(authority)
+				n.round.SetHealth(NewHealth())
+				n.round.MarkRestored(0)
+				n.exec.addEntries([]byte{1})
+				_, err := n.deliver(t.Context(), genesisIR, 5, 1, "leader")
+				require.NoError(t, err)
+				if !c.signs {
+					require.Equal(t, []time.Duration{18 * time.Second}, authority.asked)
+					require.Empty(t, n.votes)
+					require.False(t, n.round.health.Snapshot().Voting)
+					return
 				}
-				return good, true, nil
+				require.Equal(t, []time.Duration{20 * time.Second, time.Second}, authority.asked)
+				require.Len(t, n.votes, 1)
 			})
-			time.AfterFunc(20*time.Second, func() { hang.Store(false) })
-			_, waited := n.lead(t, genesisIR, 1, 1)
-			require.Less(t, waited, 26*time.Second)
 		})
-	})
+	}
 }
 
 // For every step of the shared vectors, one side has the old values and the other the new ones. The node makes the block at the worst moment:

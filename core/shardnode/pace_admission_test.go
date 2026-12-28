@@ -129,7 +129,6 @@ func newPacedNetwork(t *testing.T, ctx context.Context, record certification.Pac
 		node := &pacedNode{recordNode: newRecordNode(t, id, newSeqExecutor(), n.board, source), inbox: make(chan certificate, 16)}
 		node.round.submitter = n.votes
 		node.round.SetSupersessionWatch(node.newest.register)
-		node.round.watchNewer = node.newest.registerNewer
 		verifier, err := node.round.signer.Verifier()
 		require.NoError(t, err)
 		key, err := verifier.MarshalPublicKey()

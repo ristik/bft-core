@@ -9,17 +9,22 @@ import (
 	"time"
 
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
-	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 // PaceSource reads the timing record in the state of a certified block. It holds for the child of that block. ok is false if the chain has no
 // record. Such a chain never gets one, so the round does not ask again.
 type PaceSource func(ctx context.Context, parent BlockRef) (pace certification.Pace, ok bool, err error)
 
-// paceRetryPause is the pause between two reads of a record that could not be read.
-const paceRetryPause = 500 * time.Millisecond
+const (
+	// paceReadLimit ends a read of the record that gets no answer. The round holds its lock meanwhile.
+	paceReadLimit = 5 * time.Second
+	// recordRetryPause is the pause before the client hands over a certificate again whose record could not be read.
+	recordRetryPause = 500 * time.Millisecond
+)
 
-var errNewerCertificate = errors.New("a newer certificate has arrived")
+// errRecordUnread ends the handling of a certificate before the node builds, votes or signs. The certificate counts as not applied, so it is
+// handed over again: by the client's loop (recordRetry), or by the admission journal, which repeats every failed delivery itself.
+var errRecordUnread = errors.New("the timing record could not be read")
 
 // SetPaceSource makes the round take its waits from the record. use, if set, is told each new value. Call before the first certificate.
 func (r *Round) SetPaceSource(source PaceSource, use func(certification.Pace)) {
@@ -35,19 +40,21 @@ func (r *Round) SetPaceSource(source PaceSource, use func(certification.Pace)) {
 // and the wait for a silent leader. The roots switch at another moment. The rule for a step of the record keeps both sides compatible meanwhile.
 //
 // The state root of parent is the certified one. A repeat certificate has the same parent and so the same values. The node makes no block without
-// a readable record. It reads again by itself, because no other message has to arrive: until the record is there, ctx ends (its error) or a newer
-// certificate than held is known (errNewerCertificate).
-func (r *Round) followPace(ctx context.Context, held *types.UnicityCertificate, parent BlockRef) error {
+// a readable record: it returns errRecordUnread and does not wait here, where the round is locked and newer certificates could not get through.
+func (r *Round) followPace(ctx context.Context, parent BlockRef) error {
 	if r.paceSource == nil || (r.pace != (certification.Pace{}) && bytes.Equal(r.paceParent, parent.Hash)) {
 		return nil
 	}
 	pace, ok, err := r.readPace(ctx, parent)
 	if err != nil {
-		pace, ok, err = r.retryPace(ctx, held, parent, err)
+		r.health.updateVoting(false, err.Error())
+		if r.log != nil && (r.paceUnread == nil || !bytes.Equal(r.paceUnread, parent.Hash)) {
+			r.log.WarnContext(ctx, "no block or vote until the timing record can be read; trying again", slog.Uint64("block", parent.Number), slog.String("err", err.Error()))
+		}
+		r.paceUnread = append(Hash{}, parent.Hash...)
+		return fmt.Errorf("%w: %w", errRecordUnread, err)
 	}
-	if err != nil {
-		return err
-	}
+	r.paceUnread = nil
 	if !ok {
 		r.paceSource = nil
 		return nil
@@ -71,7 +78,7 @@ func (r *Round) followPace(ctx context.Context, held *types.UnicityCertificate, 
 }
 
 func (r *Round) readPace(ctx context.Context, parent BlockRef) (certification.Pace, bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, r.awaitTimeout)
+	ctx, cancel := context.WithTimeout(ctx, min(r.awaitTimeout, paceReadLimit))
 	defer cancel()
 	pace, ok, err := r.paceSource(ctx, parent)
 	if err == nil && !ok && r.pace != (certification.Pace{}) {
@@ -86,41 +93,23 @@ func (r *Round) readPace(ctx context.Context, parent BlockRef) (certification.Pa
 	return pace, ok, nil
 }
 
-func (r *Round) retryPace(ctx context.Context, held *types.UnicityCertificate, parent BlockRef, failed error) (certification.Pace, bool, error) {
-	r.health.updateVoting(false, failed.Error())
-	if r.log != nil {
-		r.log.WarnContext(ctx, "no block or vote until the timing record can be read; trying again", slog.Uint64("block", parent.Number), slog.String("err", failed.Error()))
-	}
-	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	if r.watchNewer != nil {
-		defer r.watchNewer(held, func() { cancel(errNewerCertificate) })()
-	}
-	for {
-		select {
-		case <-ctx.Done():
-			return certification.Pace{}, false, fmt.Errorf("%w (%w)", context.Cause(ctx), failed)
-		case <-time.After(paceRetryPause):
-		}
-		if r.leaseLost() {
-			return certification.Pace{}, false, ErrFollower
-		}
-		pace, ok, err := r.readPace(ctx, parent)
-		if err == nil {
-			return pace, ok, nil
-		}
-		if ctx.Err() == nil {
-			failed = err
-		}
-	}
-}
-
-// signingBound ends a request to the signing authority after the T2 of the timing record: a later signature is of no use to the round.
+// signingBound ends the requests to the signing authority for one signature, the readiness check of a restored process included, after the T2 of
+// the timing record: a later signature is of no use to the round.
 func (r *Round) signingBound(ctx context.Context) (context.Context, context.CancelFunc) {
 	if r.pace.T2 == 0 {
 		return ctx, func() {}
 	}
 	return context.WithTimeout(ctx, r.pace.T2)
+}
+
+// recordRetry is the certificate that the client's loop hands to the round again, because the timing record could not be read. Only Run uses it.
+type recordRetry struct {
+	due      <-chan time.Time
+	response *certification.CertificationResponse
+}
+
+func (c *BFTClient) retryRecordLater(cr *certification.CertificationResponse) {
+	c.recordRetry = recordRetry{due: time.After(recordRetryPause), response: cr}
 }
 
 // rootBlockRateOf is the time between two root blocks that the checks of T2 reserve: two rounds in which a shard request waits.

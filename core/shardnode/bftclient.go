@@ -184,6 +184,8 @@ type BFTClient struct {
 
 	// arrived is when the response now being delivered was queued, for the slow step's log line; Run alone touches it
 	arrived time.Time
+	// recordRetry is the certificate to hand to the round again (pace_record.go); Run alone touches it
+	recordRetry recordRetry
 
 	admissionFactory     CertificateAdmissionFactory
 	admissionGate        FinalityBoundary
@@ -754,6 +756,12 @@ func (c *BFTClient) Run(ctx context.Context) error {
 			if deliver(msg) {
 				return errors.New("shardnode: network received channel closed")
 			}
+		case <-c.recordRetry.due:
+			cr := c.recordRetry.response
+			c.recordRetry = recordRetry{}
+			if deliver(cr) {
+				return errors.New("shardnode: network received channel closed")
+			}
 		case cr := <-c.followed:
 			// a follow source's certificate: the same verification, admission and driver as a root's response
 			if err := c.handleCertificationResponse(ctx, cr); err != nil && c.log != nil {
@@ -1059,7 +1067,11 @@ func (c *BFTClient) handleMessage(ctx context.Context, msg any) {
 		return
 	}
 	if err := c.handleCertificationResponse(ctx, cr); err != nil && c.log != nil {
-		c.log.ErrorContext(ctx, "processing certification response", slog.String("err", err.Error()))
+		level := slog.LevelError
+		if errors.Is(err, errRecordUnread) {
+			level = slog.LevelDebug // the round has told it, once for all repeats
+		}
+		c.log.Log(ctx, level, "processing certification response", slog.String("err", err.Error()))
 	}
 }
 
@@ -1689,6 +1701,7 @@ func (c *BFTClient) handleCertificationResponse(ctx context.Context, cr *certifi
 	c.mu.Unlock()
 
 	trace.Worked()
+	c.recordRetry = recordRetry{} // of an older certificate, or this one
 	endRound := trace.Phase("round")
 	err = driver.HandleCertificate(ctx, &cr.UC, &cr.Technical)
 	endRound()
@@ -1721,6 +1734,9 @@ func (c *BFTClient) handleCertificationResponse(ctx context.Context, cr *certifi
 		metrics.recordIRDivergence(ctx, "delivery_send_failed")
 	default:
 		c.unapplied = &deliveryAttempt{partitionRound: cr.UC.GetRoundNumber(), rootRound: cr.UC.GetRootRoundNumber()}
+		if errors.Is(err, errRecordUnread) {
+			c.retryRecordLater(cr)
+		}
 	}
 	c.mu.Unlock()
 	return err

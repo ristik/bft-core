@@ -140,7 +140,6 @@ func New(
 
 	client.SetDriver(&persistingDriver{driver: round, store: store})
 	round.SetSupersessionWatch(client.WatchSupersession)
-	round.watchNewer = client.WatchNewer
 
 	health := NewHealth()
 	client.SetHealth(health)
