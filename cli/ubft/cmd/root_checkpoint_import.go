@@ -108,9 +108,9 @@ func rootCheckpointImportCmd(base *baseFlags) *cobra.Command {
 				if conf == nil {
 					return errors.New("missing genesis shard configuration")
 				}
-				if err := storage.ValidatePrepareFreezeCadence(conf); err != nil {
-					return err
-				}
+			}
+			if err := storage.ValidatePrepareFreezeCadence(shards...); err != nil {
+				return err
 			}
 			target, err = filepath.Abs(target)
 			if err != nil {

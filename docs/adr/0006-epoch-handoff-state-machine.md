@@ -67,9 +67,11 @@ apply a terminal repeat as a timeout or reject a subsequent new UC.
    4, `L` is 24. Revision 4 and later fix `L` at Prepare as
    `max(24, ceil(3 × EVM interval / nominal root-round duration))`. Both inputs
    are the pace of the network at the Prepare's parent, today the values of the
-   genesis EVM shard configuration, which every handoff keeps.
+   genesis shard configurations, which every handoff keeps.
    `min_certified_block_interval` absent or zero selects the 24-round minimum.
-   `nominal_root_round_duration` counts as `1s` here when it is absent and must be positive when set.
+   `nominal_root_round_duration` must be positive when set. Any genesis shard
+   configuration may set it, and the EVM shard follows it if it has none of its
+   own. It counts as `1s` here when no shard sets it.
    In the genesis configuration it is also the pace of the roots and the unit
    in which T2 is counted (ADR 0013).
    The durations use Go duration syntax. A calculation above 120 rounds or one

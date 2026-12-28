@@ -3,6 +3,8 @@ package storage
 import (
 	"bytes"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
@@ -28,6 +30,12 @@ func PaceAt(orchestration Orchestration, _ *handoffstate.ControlState) (certific
 	if err != nil {
 		return certification.Pace{}, fmt.Errorf("loading the genesis shard configurations: %w", err)
 	}
+	return networkPace(slices.Collect(maps.Values(configs)))
+}
+
+// networkPace is the pace of a network with these genesis shard configurations. A network has one root round length. Any shard may set it, and a
+// shard without a value of its own follows it.
+func networkPace(configs []*types.PartitionDescriptionRecord) (certification.Pace, error) {
 	var network, evm certification.Pace
 	for _, conf := range configs {
 		if conf == nil {
@@ -127,37 +135,22 @@ func (s *BlockStore) PrepareMoment(control *handoffstate.ControlState, round, pa
 	return undecided
 }
 
-// ValidatePrepareFreezeCadence checks the EVM cadence when admitting configurations for revision 4.
-func ValidatePrepareFreezeCadence(conf *types.PartitionDescriptionRecord) error {
-	if conf == nil || conf.PartitionTypeID != EVMPartitionTypeID {
-		return nil
-	}
-	pace, err := certification.PaceOf(conf)
+// ValidatePrepareFreezeCadence checks that a network with these genesis shard configurations has a usable revision 4 Prepare window.
+func ValidatePrepareFreezeCadence(genesis ...*types.PartitionDescriptionRecord) error {
+	return validPrepareWindow(networkPace(genesis))
+}
+
+// ValidateInstalledPrepareFreezeCadence checks the same on startup or state import, with the pace that execution uses.
+func (s *BlockStore) ValidateInstalledPrepareFreezeCadence() error {
+	return validPrepareWindow(PaceAt(s.orchestration, s.tree().Root().ShardState.Control))
+}
+
+func validPrepareWindow(pace certification.Pace, err error) error {
 	if err == nil {
 		_, err = PrepareFreezeRounds(pace)
 	}
 	if err != nil {
-		return fmt.Errorf("EVM shard %s_%s cadence: %w", conf.PartitionID, conf.ShardID, err)
-	}
-	return nil
-}
-
-// ValidateInstalledPrepareFreezeCadence checks the active EVM configuration on startup or state import.
-func (s *BlockStore) ValidateInstalledPrepareFreezeCadence() error {
-	root := s.tree().Root()
-	round := root.GetRound()
-	if isEpochAnchorRoot(root) {
-		// The anchor is one slot before the successor's configurations take effect.
-		round++
-	}
-	configs, err := s.orchestration.ShardConfigs(round)
-	if err != nil {
-		return fmt.Errorf("loading installed shard configurations for Prepare: %w", err)
-	}
-	for _, conf := range configs {
-		if err := ValidatePrepareFreezeCadence(conf); err != nil {
-			return err
-		}
+		return fmt.Errorf("network pace: %w", err)
 	}
 	return nil
 }

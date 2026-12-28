@@ -126,6 +126,32 @@ func TestPaceAt(t *testing.T) {
 	require.Equal(t, certification.Pace{T2: 5 * time.Second}, got)
 	_, err = pace(conf(1, EVMPartitionTypeID+1, 5*time.Second, map[string]string{certification.RootRoundLengthParam: "1s"}), conf(8, EVMPartitionTypeID, 18*time.Second, evm))
 	require.ErrorIs(t, err, ErrNetworkProfile)
+
+	// an EVM shard without a length of its own follows the one another shard sets, also in the window
+	delete(evm, certification.RootRoundLengthParam)
+	aggregator := conf(1, EVMPartitionTypeID+1, 5*time.Second, map[string]string{certification.RootRoundLengthParam: "800ms"})
+	got, err = pace(aggregator, conf(8, EVMPartitionTypeID, 18*time.Second, evm))
+	require.NoError(t, err)
+	require.Equal(t, certification.Pace{RootRound: 800 * time.Millisecond, EarlyEnd: 500 * time.Millisecond, T2: 18 * time.Second,
+		BlockInterval: 8 * time.Second, PrepareWindow: 24 * time.Second}, got)
+	rounds, err := PrepareFreezeRounds(got)
+	require.NoError(t, err)
+	require.EqualValues(t, 30, rounds)
+}
+
+// The check of a genesis counts the window in the rounds of the network, as execution does.
+func TestValidatePrepareFreezeCadenceOfSeveralShards(t *testing.T) {
+	genesis := func(interval, length string) []*types.PartitionDescriptionRecord {
+		return []*types.PartitionDescriptionRecord{
+			{PartitionID: 8, PartitionTypeID: EVMPartitionTypeID, PartitionParams: map[string]string{certification.MinCertifiedBlockIntervalParam: interval}},
+			{PartitionID: 9, PartitionTypeID: EVMPartitionTypeID + 1, PartitionParams: map[string]string{certification.RootRoundLengthParam: length}},
+		}
+	}
+	require.NoError(t, ValidatePrepareFreezeCadence(genesis("32s", "800ms")...))
+	require.ErrorContains(t, ValidatePrepareFreezeCadence(genesis("40s", "800ms")...), "exceeds 120 rounds") // 120 rounds of 1 s, 150 of 800 ms
+	require.NoError(t, ValidatePrepareFreezeCadence(genesis("40s", "800ms")[:1]...))
+	require.NoError(t, ValidatePrepareFreezeCadence(genesis("45s", "1400ms")...)) // 135 rounds of 1 s, 97 of 1.4 s
+	require.ErrorIs(t, ValidatePrepareFreezeCadence(append(genesis("8s", "800ms"), genesis("8s", "1s")[1])...), ErrNetworkProfile)
 }
 
 func TestPrepareWindowSeconds(t *testing.T) {

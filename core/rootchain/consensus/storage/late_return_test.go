@@ -57,8 +57,13 @@ func (f *vxPartitions) exactReturn(t *testing.T, predecessor []byte, earliest ui
 // window's certified time: after its rounds, and after the activation round its Prepare named. The return completes all the same: the Commit
 // moves the activation behind itself, the old committee acknowledges, and the EVM goes on.
 func TestExactReturnWithAFreezeAfterThePreparedActivationRound(t *testing.T) {
-	t.Run("24 rounds", func(t *testing.T) { lateReturn(t, nil, 24) })
-	t.Run("30 rounds of 800 ms, derived from the configuration, up to the Freeze", func(t *testing.T) { lateReturn(t, derivedRules{}, 30) })
+	evm := map[string]string{certification.MinCertifiedBlockIntervalParam: "8s", certification.RootRoundLengthParam: "800ms"}
+	t.Run("24 rounds", func(t *testing.T) { lateReturn(t, evm, nil, nil, 24) })
+	t.Run("30 rounds of 800 ms, derived from the configuration, up to the Freeze", func(t *testing.T) { lateReturn(t, evm, nil, derivedRules{}, 30) })
+	t.Run("30 rounds, the length set by another shard, up to the Freeze", func(t *testing.T) {
+		lateReturn(t, map[string]string{certification.MinCertifiedBlockIntervalParam: "8s"},
+			map[string]string{certification.RootRoundLengthParam: "800ms"}, derivedRules{}, 30)
+	})
 }
 
 // derivedRules marks a chain that derives the rounds of the window. Its Prepare carries the successor.
@@ -66,8 +71,8 @@ type derivedRules struct{ storage.V3FreezeRules }
 
 func (derivedRules) Derived() bool { return true }
 
-func lateReturn(t *testing.T, rules storage.V3FreezeRules, windowRounds uint64) {
-	f := newVXPartitionsWith(t, map[string]string{certification.MinCertifiedBlockIntervalParam: "8s", certification.RootRoundLengthParam: "800ms"}, nil, false)
+func lateReturn(t *testing.T, evm, aggregator map[string]string, rules storage.V3FreezeRules, windowRounds uint64) {
+	f := newVXPartitionsWith(t, evm, aggregator, nil, false)
 	checkpoint, primary, retained := f.committed(t)
 	require.NoError(t, storage.InstallCommittedForTest(retained, f.orch, checkpoint, primary))
 	first, err := f.activate(t, checkpoint, primary, retained)

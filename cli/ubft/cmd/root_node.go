@@ -535,10 +535,8 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 		orchestration.EnableGovernedGenesis()
 	}
 	if protocol.Derived() {
-		for _, conf := range shardConfs {
-			if err := storage.ValidatePrepareFreezeCadence(conf); err != nil {
-				return err
-			}
+		if err := storage.ValidatePrepareFreezeCadence(shardConfs...); err != nil {
+			return err
 		}
 	}
 	if err := loadShardConfs(orchestration, flags.HandoffProfile, shardConfs); err != nil {
