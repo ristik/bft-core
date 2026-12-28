@@ -22,6 +22,10 @@ import vr_genesis  # noqa: E402
 
 
 class GovernedInputs(unittest.TestCase):
+    def test_the_node_fixtures_and_the_package_name_the_same_contracts(self):
+        fixtures = json.loads((REPO / 'xrepo/fixtures.json').read_text())['contracts']['commit']
+        self.assertEqual(fixtures, json.loads((HERE / 'pins.json').read_text())['vr-contracts'])
+
     @unittest.skipUnless(os.environ.get("QUALITY_LAYOUT_CONTRACTS"), "needs the pinned Foundry checkout")
     def test_quality_storage_matches_compiler(self):
         import quality_layout

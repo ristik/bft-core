@@ -22,11 +22,10 @@ def admitted(p, old, out=None, bid=None, bar=None):
 
 def path(p):
     old = ref.reweight(tuple(ref.Seat(i, 2 if i == 1 else 1) for i in range(1, 9)), p)
-    # The original path now stops on the W=10 -> 9 step. Even
-    # proven departure may not lift three remaining unit votes over F.
+    # A proven departure spends one vote of the old allowance.
     ten = admitted(p, old, 2, ref.Seat(9, 2))
     nine = tuple(s for s in ten if s.identity != 3)
-    assert 'group' in ref.limits(ten, nine, healthy(ten), ref.Mode.ROUTINE, p,
+    assert 'group' not in ref.limits(ten, nine, healthy(ten), ref.Mode.ROUTINE, p,
                                  barred=frozenset([3]), double_signed=frozenset([3]))
     # Exercise the six-seat starting state directly, independent of genesis.
     old = tuple(s for s in nine if s.identity != 4)
@@ -58,7 +57,9 @@ def check(limit):
                 new = ref.reweight(new, p)
                 errors = ref.limits(old, new, healthy(old), ref.Mode.ROUTINE, p,
                                     barred=bar, double_signed=bar)
-                assert errors, (out, entrant, rebind, new)
+                if not errors:
+                    assert out and out.identity == 9
+                    continue
                 counts[errors] += 1
                 if out is None or out.identity == 9:
                     print('out', out and out.identity, 'in', entrant, 'distance',

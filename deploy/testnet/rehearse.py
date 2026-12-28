@@ -663,6 +663,10 @@ class Rehearsal:
         import governed_rehearsal
         governed_rehearsal.raise_stake(self)
 
+    def governed_lost_members(self):
+        import governed_lost_members
+        governed_lost_members.run(self)
+
     def governed_penalties(self):
         import governed_penalties
         governed_penalties.run(self)
@@ -1415,6 +1419,7 @@ def main():
         ('governed-raise', 'governed_raise'),
         ('governed-outages', 'governed_outages'),
         ('governed-penalties', 'governed_penalties'),
+        ('governed-lost-members', 'governed_lost_members'),
         ('governed-foundation', 'governed_foundation'),
     )
     unknown = set(wanted) - {s for s, _ in ordered}
@@ -1428,6 +1433,12 @@ def main():
                 governed_rehearsal.require_profile(r, getattr(governed_rehearsal, clocks))
             except (RuntimeError, ValueError) as error:
                 p.error(str(error))
+    if 'governed-lost-members' in wanted:
+        import governed_lost_members
+        try:
+            governed_lost_members.require_profile(r)
+        except (RuntimeError, ValueError) as error:
+            p.error(str(error))
     if 'governed-penalties' in wanted:
         import governed_penalties
         try:

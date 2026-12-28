@@ -74,14 +74,12 @@ struct Election {
         if(3*incoming>=v || 3*gone>=w)return false;
         int distance=gone*v+incoming*w, uncertain=incoming, charged=incoming, silence=0, least=v;
         if(a && bid==awarded)least=incoming;
-        bool gains=false;
         for(int i=0,k=0;i<n;++i){
             if(i==out)continue;
             Seat s=old[i]; int y=next[k++].w;
             assert(s.state==next[k-1].state);
             if(s.excluded() && y>s.w)return false;
             least=min(least,y);
-            gains|=y>s.w;
             distance+=abs(s.w*v-y*w);
             uncertain+=y*s.risk();
             charged+=y*(s.risk()||s.excluded());
@@ -103,11 +101,14 @@ struct Election {
         // overlap and distance exchange sides; shrink reference remains O.
         assert(3*(v-incoming)>2*v && 3*(w-gone)>2*w);
         // Knapsack over all remaining stable identities, including rebindings.
-        if(g<f || gains || (key && incoming>gone)){
-            int budget=f, dp[65]={};
+        // This search assumes persistent duties and a completed wait.
+        bool lost = d && !key && (old[out].excluded() || old[out].silent()
+            || (old[out].state/4 == EXIT/4 && !old[out].poor()));
+        if(g<f){
+            int budget=max(0, f-(lost ? gone : 0)), dp[65]={};
             assert(budget>=0);
             for(int i=0,k=0;i<n;++i){
-                int y=i==out?(key?incoming:0):next[k++].w;
+                int y=min(old[i].w, i==out?(key?incoming:0):next[k++].w);
 
                 for(int j=budget;j>=old[i].w;--j)dp[j]=max(dp[j],dp[j-old[i].w]+y);
             }
