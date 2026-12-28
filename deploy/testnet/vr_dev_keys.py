@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The DEV keys of a validator-registry development generation (VT-14): one key per identity owner (payee = owner) and the five
 FoundationMultisig signers, in the order the plan takes them (owners in id order, signers ascending). Shared by deploy/testnet/vr_genesis.py
---dev-fund and the paired devnet's VR lane (scripts/lib/vr-lib.sh), so both generate the same shapes.
+--dev-fund.
 
 Written into a NEW directory (mode 0700):
   keys.json     the private keys, created atomically at 0600 (O_EXCL): never a network file, never logged

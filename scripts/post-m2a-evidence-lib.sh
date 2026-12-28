@@ -4,10 +4,7 @@
 # shellcheck disable=SC2154 # These lane variables are initialized by reth-paired-devnet.sh before source.
 
 post_m2a_default_manifest=registrygenesis/testdata/allocation-build-v1.example.json
-if [ "$postM2aMode" = t6 ]; then
-  source scripts/t6/lane-actions.sh
-fi
-if [ "$postM2aMode" = t1 ] || [ "$postM2aMode" = t4 ] || [ "$postM2aMode" = t6 ]; then
+if [ "$postM2aMode" = t1 ] || [ "$postM2aMode" = t4 ] || [ "$postM2aMode" = treasury ]; then
   POST_M2A_FEE_COLLECTOR=$(python3 - "$post_m2a_default_manifest" <<'PY'
 import json, sys
 print(json.load(open(sys.argv[1], encoding="utf-8"))["feeBeneficiary"])
@@ -21,9 +18,9 @@ post_m2a_compile_manifest_genesis() {
   local signer treasurySigner
   signer=$(go run ./scripts/evmtx -address) || return 1
   treasurySigner=
-  if [ "$postM2aMode" = t6 ]; then
-    [ -n "${T6_TREASURY_TEST_KEY:-}" ] || { fail "T6 disposable treasury test key is unset"; return 1; }
-    treasurySigner=$(go run ./scripts/evmtx -private-key "$T6_TREASURY_TEST_KEY" -address) || return 1
+  if [ "$postM2aMode" = treasury ]; then
+    [ -n "${TREASURY_TEST_KEY:-}" ] || { fail "Treasury fixture disposable treasury test key is unset"; return 1; }
+    treasurySigner=$(go run ./scripts/evmtx -private-key "$TREASURY_TEST_KEY" -address) || return 1
   fi
   python3 - "$post_m2a_default_manifest" "$signer" "$treasurySigner" "$postM2aMode" \
     test-nodes/post-m2a-allocation-build-v1.json <<'PY' || return 1
@@ -47,13 +44,13 @@ budgets = [item for item in manifest["bootstrapGasBudgets"]
 if len(budgets) != 1:
     raise SystemExit("expected the default gas budget for the third bootstrap EOA")
 budgets[0]["recipient"] = signer
-if mode == "t6":
+if mode == "treasury":
     foundations = [item for item in manifest["allocations"]
                    if item.get("purpose") == "foundation_treasury" and item.get("kind") == "eoa"]
     if len(foundations) != 1 or not treasury_signer:
-        raise SystemExit("T6 needs one placeholder foundation treasury and its funded disposable test key")
+        raise SystemExit("Treasury fixture needs one placeholder foundation treasury and its funded disposable test key")
     if signer.lower() == treasury_signer.lower():
-        raise SystemExit("T6 requires distinct funded user and treasury test accounts")
+        raise SystemExit("Treasury fixture requires distinct funded user and treasury test accounts")
     manifest["addresses"]["treasury"] = treasury_signer
     foundations[0]["recipient"] = treasury_signer
 total = sum((Decimal(item["amount"]) for item in manifest["allocations"]), Decimal(0))
@@ -311,12 +308,6 @@ PY
 post_m2a_after_bootstrap() {
   post_m2a_wait_initial_transactions || return 1
   mkdir -p test-nodes/post-m2a-evidence
-  if [ "$postM2aMode" = t6 ]; then
-    t6_start_finality_monitor || return 1
-    # The F7 demo verifier intentionally pins the default signer and deployment nonce 3.
-    # Generate and verify that bundle before any other evidence transaction or handoff.
-    t6_exercise_f7 || return 1
-  fi
   if [ "$postM2aMode" = f7 ]; then
     local initcode deployHash contract lockHash receipt emitter topic
     initcode=$(go run ./scripts/evmtx -lock-initcode) || return 1
@@ -361,6 +352,8 @@ PY
     M2_NEXT_NONCE=$((M2_NEXT_NONCE + 1))
     pass "deployed the payable lock contract with a typed receipt"
     pass "locked 42 wei; recorded (blockHash, txIndex, logIndex) from the certified real ureth receipt"
+  elif [ "$postM2aMode" = treasury ]; then
+    post_m2a_treasury || return 1
   else
     local vault beneficiary sender collector beforeBeneficiary afterBeneficiary beforeCollector afterCollector
     local claimHash claimBlock claimNumber afterBlock readTag
@@ -378,7 +371,6 @@ PY
     sender=$(go run ./scripts/evmtx -address) || return 1
     collector=$POST_M2A_FEE_COLLECTOR
     readTag=latest
-    [ "$postM2aMode" = t6 ] && readTag=finalized
     beforeBeneficiary=$(rpc "http://127.0.0.1:$rethEthBase" eth_getBalance "[\"$beneficiary\",\"$readTag\"]" | pyget "['result']") || return 1
     beforeCollector=$(rpc "http://127.0.0.1:$rethEthBase" eth_getBalance "[\"$collector\",\"$readTag\"]" | pyget "['result']") || return 1
     post_m2a_send_transaction "$M2_NEXT_NONCE" -to "$vault" -call 'release()' -gas-limit 200000 -value 0 || return 1
@@ -391,7 +383,6 @@ PY
     claimBlock=$(printf '%s' "$POST_M2A_RECEIPT" | pyget "['result']['blockHash']")
     claimNumber=$(printf '%s' "$POST_M2A_RECEIPT" | pyget "['result']['blockNumber']")
     afterBlock=$(printf '%s' "$claimNumber" | python3 -c 'import sys; print(hex(int(sys.stdin.read().strip(),16)))')
-    [ "$postM2aMode" = t6 ] && afterBlock=finalized
     afterBeneficiary=$(rpc "http://127.0.0.1:$rethEthBase" eth_getBalance "[\"$beneficiary\",\"$afterBlock\"]" | pyget "['result']") || return 1
     afterCollector=$(rpc "http://127.0.0.1:$rethEthBase" eth_getBalance "[\"$collector\",\"$afterBlock\"]" | pyget "['result']") || return 1
     if ! python3 - "$beforeBeneficiary" "$afterBeneficiary" "$beforeCollector" "$afterCollector" "$POST_M2A_RECEIPT" <<'PY'
@@ -433,9 +424,6 @@ PY
   fi
   if [ "$postM2aMode" = t4 ]; then
     post_m2a_t4_exercise_contracts || return 1
-  fi
-  if [ "$postM2aMode" = t6 ]; then
-    t6_exercise_contracts || return 1
   fi
 }
 
@@ -484,9 +472,66 @@ PY
       }
     pass "certified block history and incrementally captured per-block SELFDESTRUCT trace coverage captured"
   fi
-  if [ "$postM2aMode" = t6 ]; then
-    t6_stop_finality_monitor || return 1
-    t6_finalized_wallet_check test-nodes/post-m2a-evidence/t6-wallet-finalized-after-restore.json 1 2 || return 1
-    pass "post-restore wallet reads through the restored validator 1's own RPC and log resolve at certified finalized state (certified tip from survivor validator 2)"
-  fi
+}
+
+# Exercise the placeholder fee collector with distinct disposable sender and treasury accounts.
+post_m2a_treasury() {
+  local collector treasury_signer split_hash treasury_hash treasury_topic
+  local credit_selector credit_before credit_decimal treasury_paid treasury_before treasury_after
+  collector=$(python3 - "$post_m2a_default_manifest" <<'PY'
+import json,sys
+print(json.load(open(sys.argv[1],encoding="utf-8"))["addresses"]["feeCollector"])
+PY
+  ) || return 1
+  treasury_signer=$(go run ./scripts/evmtx -private-key "$TREASURY_TEST_KEY" -address) || return 1
+  post_m2a_send_transaction "$M2_NEXT_NONCE" -to "$collector" -call 'split()' \
+    -gas-limit 200000 -value 0 || return 1
+  split_hash=$POST_M2A_TX_HASH
+  post_m2a_wait_certified_receipt "$split_hash" 1 || return 1
+  printf '%s\n' "$POST_M2A_RECEIPT" >test-nodes/post-m2a-evidence/treasury-fee-split.receipt.json
+  M2_NEXT_NONCE=$((M2_NEXT_NONCE + 1))
+  credit_selector=$(go run ./scripts/evmtx -method-selector 'treasuryCredit()') || return 1
+  credit_before=$(rpc "http://127.0.0.1:$rethEthBase" eth_call \
+    "[{\"to\":\"$collector\",\"data\":\"$credit_selector\"},\"finalized\"]" | pyget "['result']") || return 1
+  credit_decimal=$(python3 -c "print(int('$credit_before',16))") || return 1
+  [ "$credit_decimal" -gt 0 ] || { fail "certified FeeCollector split created no treasury credit"; return 1; }
+  pass "certified FeeCollector split created a nonzero treasury liability"
+
+  treasury_topic=$(go run ./scripts/evmtx -event-topic 'TreasuryWithdrawn(address,uint256)') || return 1
+  treasury_before=$(rpc "http://127.0.0.1:$rethEthBase" eth_getBalance \
+    "[\"$treasury_signer\",\"finalized\"]" | pyget "['result']") || return 1
+  post_m2a_send_transaction 0 -private-key "$TREASURY_TEST_KEY" -to "$collector" \
+    -call 'withdraw()' -gas-limit 200000 -value 0 || return 1
+  treasury_hash=$POST_M2A_TX_HASH
+  post_m2a_wait_certified_receipt "$treasury_hash" 1 || return 1
+  treasury_after=$(rpc "http://127.0.0.1:$rethEthBase" eth_getBalance \
+    "[\"$treasury_signer\",\"finalized\"]" | pyget "['result']") || return 1
+  treasury_paid=$(python3 - "$POST_M2A_RECEIPT" "$collector" "$treasury_topic" "$treasury_signer" \
+    "$credit_decimal" "$treasury_before" "$treasury_after" <<'PY'
+import json,sys
+r=json.loads(sys.argv[1])["result"]
+if r.get("status")!="0x1": raise SystemExit("treasury withdrawal receipt is not successful")
+logs=[x for x in r.get("logs",[]) if x.get("address","").lower()==sys.argv[2].lower()
+      and x.get("topics",[""])[0].lower()==sys.argv[3].lower()]
+if len(logs)!=1 or len(logs[0].get("topics",[]))<2 or logs[0]["topics"][1].lower()[-40:]!=sys.argv[4].lower().removeprefix("0x"):
+    raise SystemExit("TreasuryWithdrawn event is missing or names a different treasury")
+amount=int(logs[0].get("data","0x0"),16)
+if amount!=int(sys.argv[5]) or amount<=0: raise SystemExit("withdrawn amount differs from certified treasury credit")
+gas_cost=int(r["gasUsed"],16)*int(r["effectiveGasPrice"],16)
+delta=int(sys.argv[7],16)-int(sys.argv[6],16)
+if delta!=amount-gas_cost:
+    raise SystemExit(f"treasury balance delta {delta} differs from pull credit less withdrawal gas {amount-gas_cost}")
+print(amount)
+PY
+  ) || { fail "treasury withdrawal did not reconcile with its certified credit"; return 1; }
+  python3 - "$POST_M2A_RECEIPT" "$treasury_before" "$treasury_after" "$treasury_paid" \
+    >test-nodes/post-m2a-evidence/treasury-treasury-withdraw.json <<'PY'
+import json,sys
+receipt=json.loads(sys.argv[1])["result"]
+amount=int(sys.argv[4]); gas=int(receipt["gasUsed"],16)*int(receipt["effectiveGasPrice"],16)
+json.dump({"receipt":receipt,"treasuryBalanceBefore":sys.argv[2],"treasuryBalanceAfter":sys.argv[3],
+           "pullCreditWei":str(amount),"gasCostWei":str(gas),
+           "netBalanceIncreaseWei":str(amount-gas)},sys.stdout,indent=2); print()
+PY
+  pass "placeholder-manifest treasury withdrew its certified $treasury_paid wei pull credit"
 }

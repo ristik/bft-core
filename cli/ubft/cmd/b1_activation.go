@@ -20,7 +20,6 @@ import (
 	"github.com/unicitynetwork/bft-core/evm/registry/projection/authority"
 	"os"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -270,7 +269,7 @@ func checkRecordedHookGas(f b1ProfileFile, p b1state.Profile) error {
 		return nil
 	}
 	if f.HookMeasurement == nil || f.HookCaps == nil {
-		return errors.New("the records hook has no recorded cold measurement of its worst record or no deployment caps (--hook-measurement)")
+		return errors.New("the records hook has no recorded cold measurement of its worst record or no deployment caps")
 	}
 	if err := b1state.CheckHookRecordGas(p, *f.HookCaps, *f.HookMeasurement); err != nil {
 		return fmt.Errorf("hookRecordGas %d against the measured %s record %d at V=%d L=%d C=%d: %w", p.HookRecordGas, f.HookMeasurement.Kind,
@@ -334,37 +333,18 @@ func deriveB1Profile(tb *types.RootTrustBaseV1, conf *types.PartitionDescription
 	}
 	for _, h := range hooks {
 		p.RecordsCustody, p.HRecords, p.HookRecordGas = h.RecordsCustody, h.HRecords, h.HookRecordGas
-		if h.VR != nil {
-			p.ElectionContract = h.ElectionContract
-			if p.ElectGas, err = b1state.VRElectGas(*h.VR); err != nil {
-				return b1state.Profile{}, err
-			}
-			if quality != 0 {
-				p.HookRecordGas, p.ElectGas = b1state.GovernedRecordGas, b1state.GovernedElectGas
-			}
-			if err := b1state.CheckVRHookGas(p, h.VR.RegistryCodeHash, h.VR.ModuleCodeHash, *h.VR); err != nil {
-				return b1state.Profile{}, err
-			}
+		if h.VR == nil {
 			continue
 		}
-		if p.HookEnabled() {
-			if h.HookMeasurement == nil || h.HookCaps == nil {
-				return b1state.Profile{}, errors.New("the records hook needs the cold measurement of its worst record (--hook-measurement) and the deployment caps (--elect-caps)")
-			}
-			if err := b1state.CheckHookRecordGas(p, *h.HookCaps, *h.HookMeasurement); err != nil {
-				min, _ := b1state.MinHookRecordGas(*h.HookMeasurement)
-				return b1state.Profile{}, fmt.Errorf("--hook-record-gas %d: the measured cold %s record at V=%d L=%d C=%d is %d; the reservation needs at least %d (x1.25): %w",
-					p.HookRecordGas, h.HookMeasurement.Kind, h.HookMeasurement.V, h.HookMeasurement.L, h.HookMeasurement.C, h.HookMeasurement.Gas, min, err)
-			}
-		}
 		p.ElectionContract = h.ElectionContract
-		if p.ElectionContract != ([20]byte{}) {
-			if h.Measurement == nil {
-				return b1state.Profile{}, errors.New("the election hook needs a worst-case measurement (--elect-measurement): its price is derived, never typed")
-			}
-			if p.ElectGas, err = b1state.ElectGasFor(*h.Measurement); err != nil {
-				return b1state.Profile{}, err
-			}
+		if p.ElectGas, err = b1state.VRElectGas(*h.VR); err != nil {
+			return b1state.Profile{}, err
+		}
+		if quality != 0 {
+			p.HookRecordGas, p.ElectGas = b1state.GovernedRecordGas, b1state.GovernedElectGas
+		}
+		if err := b1state.CheckVRHookGas(p, h.VR.RegistryCodeHash, h.VR.ModuleCodeHash, *h.VR); err != nil {
+			return b1state.Profile{}, err
 		}
 	}
 	if p.SystemGas, err = p.RequiredSystemGas(); err != nil {
@@ -391,241 +371,13 @@ type b1Hooks struct {
 	HRecords         uint32
 	HookRecordGas    uint64
 	ElectionContract [20]byte
-	Measurement      *b1state.ElectMeasurement
-	Caps             *b1state.ElectCaps
-	HookMeasurement  *b1state.HookMeasurement
-	HookCaps         *b1state.ElectCaps
-	// VR is the complete-path measurement of a VR generation (exclusive with the four P85 measurements).
-	VR *b1state.VRHookMeasurement
-}
-
-// readElectMeasurement reads a measurement file strictly.
-func readElectMeasurement(path string) (b1state.ElectMeasurement, error) {
-	raw, err := os.ReadFile(path) // #nosec G304 -- operator-supplied config path
-	if err != nil {
-		return b1state.ElectMeasurement{}, fmt.Errorf("reading the election measurement %q: %w", path, err)
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	var m b1state.ElectMeasurement
-	if err := dec.Decode(&m); err != nil || dec.More() {
-		return b1state.ElectMeasurement{}, fmt.Errorf("decoding the election measurement %q: %v", path, err)
-	}
-	if err := m.Valid(); err != nil {
-		return b1state.ElectMeasurement{}, fmt.Errorf("%q: %w", path, err)
-	}
-	return m, nil
-}
-
-// parseElectCaps reads "vMax,lMax,nMax".
-func parseElectCaps(s string) (b1state.ElectCaps, error) {
-	var c b1state.ElectCaps
-	parts := strings.Split(s, ",")
-	if len(parts) != 3 {
-		return c, fmt.Errorf("--elect-caps %q: want vMax,lMax,nMax", s)
-	}
-	var v [3]uint32
-	for i, p := range parts {
-		n, err := strconv.ParseUint(strings.TrimSpace(p), 10, 32)
-		if err != nil {
-			return c, fmt.Errorf("--elect-caps %q: %w", s, err)
-		}
-		v[i] = uint32(n)
-	}
-	c = b1state.ElectCaps{VMax: v[0], LMax: v[1], NMax: v[2]}
-	return c, c.Valid()
-}
-
-func parseB1Hooks(custody string, h uint32, recordGas uint64, election, measurement, caps, hookMeasurement string) (b1Hooks, error) {
-	var out b1Hooks
-	if custody == "" {
-		if h != 0 || recordGas != 0 || election != "" || measurement != "" || caps != "" || hookMeasurement != "" {
-			return out, errors.New("hook pins without --records-custody")
-		}
-		return out, nil
-	}
-	if !common.IsHexAddress(custody) {
-		return out, fmt.Errorf("--records-custody %q is not an address", custody)
-	}
-	out.RecordsCustody, out.HRecords, out.HookRecordGas = common.HexToAddress(custody), h, recordGas
-	// The records hook's reservation is checked against the cold measurement of its worst record at the deployment's caps, whatever else is pinned.
-	if hookMeasurement == "" || caps == "" {
-		return out, errors.New("--records-custody needs --hook-measurement (script/measure-hook-gas.sh at the deployment's caps) and --elect-caps (vMax,lMax,nMax)")
-	}
-	hc, err := parseElectCaps(caps)
-	if err != nil {
-		return out, err
-	}
-	hm, err := readHookMeasurement(hookMeasurement)
-	if err != nil {
-		return out, err
-	}
-	if !hm.AtCaps(hc) {
-		return out, fmt.Errorf("the hook measurement (V=%d L=%d C=%d) is not at the deployed caps (vMax=%d lMax=%d nMax=%d): measure at the caps the manifest is set to",
-			hm.V, hm.L, hm.C, hc.VMax, hc.LMax, hc.NMax)
-	}
-	out.HookMeasurement, out.HookCaps = &hm, &hc
-	switch {
-	case election == "" && measurement == "":
-		// no election: --elect-caps still names the deployment's caps for the records hook's measurement
-	case election == "" || measurement == "":
-		return out, errors.New("--election and --elect-measurement go together (and need --elect-caps)")
-	case !common.IsHexAddress(election):
-		return out, fmt.Errorf("--election %q is not an address", election)
-	default:
-		m, err := readElectMeasurement(measurement)
-		if err != nil {
-			return out, err
-		}
-		c, err := parseElectCaps(caps)
-		if err != nil {
-			return out, err
-		}
-		if !m.AtCaps(c) {
-			return out, fmt.Errorf("the measurement (V=%d L=%d C=%d) is not at the deployed caps (vMax=%d lMax=%d nMax=%d): measure at the caps the manifest is set to",
-				m.V, m.L, m.C, c.VMax, c.LMax, c.NMax)
-		}
-		out.ElectionContract, out.Measurement, out.Caps = common.HexToAddress(election), &m, &c
-	}
-	return out, nil
-}
-
-// readHookMeasurement reads the JSON lines of unicity-pos-contracts script/measure-hook-gas.sh ({"kind","v","l","c","cold_gas"}) and reduces them to the largest cold
-// record. The record kinds that scale with the committee (ack, stage, closure, recovery) must all be present, so a partial file cannot hide the largest; the
-// election kinds are not records and are ignored; every line must be at the same (V, L, C).
-func readHookMeasurement(path string) (b1state.HookMeasurement, error) {
-	var best b1state.HookMeasurement
-	raw, err := os.ReadFile(path) // #nosec G304 -- operator-supplied config path
-	if err != nil {
-		return best, fmt.Errorf("reading the hook measurement %q: %w", path, err)
-	}
-	need := map[string]bool{"ack": false, "stage": false, "closure": false, "recovery": false}
-	var first *b1state.HookMeasurement
-	for i, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		dec := json.NewDecoder(strings.NewReader(line))
-		dec.DisallowUnknownFields()
-		var l struct {
-			Kind    string `json:"kind"`
-			V       uint32 `json:"v"`
-			L       uint32 `json:"l"`
-			C       uint32 `json:"c"`
-			ColdGas uint64 `json:"cold_gas"`
-			Error   string `json:"error"`
-		}
-		if err := dec.Decode(&l); err != nil || dec.More() {
-			return best, fmt.Errorf("the hook measurement %q line %d: %v", path, i+1, err)
-		}
-		if l.Error != "" || l.ColdGas == 0 {
-			return best, fmt.Errorf("the hook measurement %q line %d (%s) is not a measurement: %q", path, i+1, l.Kind, l.Error)
-		}
-		if _, record := need[l.Kind]; !record {
-			continue // elect, elect-heavy
-		}
-		need[l.Kind] = true
-		m := b1state.HookMeasurement{V: l.V, L: l.L, C: l.C, Gas: l.ColdGas, Kind: l.Kind}
-		if err := m.Valid(); err != nil {
-			return best, fmt.Errorf("the hook measurement %q line %d: %w", path, i+1, err)
-		}
-		if first == nil {
-			first = &m
-		} else if m.V != first.V || m.L != first.L || m.C != first.C {
-			return best, fmt.Errorf("the hook measurement %q mixes caps (V=%d L=%d C=%d and V=%d L=%d C=%d)", path, first.V, first.L, first.C, m.V, m.L, m.C)
-		}
-		if m.Gas > best.Gas {
-			best = m
-		}
-	}
-	for _, k := range []string{"ack", "stage", "closure", "recovery"} {
-		if !need[k] {
-			return best, fmt.Errorf("the hook measurement %q has no %q record: all four kinds are needed so the largest cannot be left out", path, k)
-		}
-	}
-	return best, nil
-}
-
-func engineAPICheckHookGasCmd() *cobra.Command {
-	var profilePath, freshPath string
-	cmd := &cobra.Command{
-		Use:   "check-hook-gas",
-		Short: "Refuse a profile whose per-record hook gas is below a fresh cold measurement of its worst record, with the margin",
-		Long: `The genesis check of the records hook's reservation: the profile must carry the cold measurement of its worst record, taken at exactly the deployed
-caps (the manifest's vMax and lMax, the election's nMax), and hookRecordGas must be at least that measurement with the margin (x1.25, rounded up); the same
-must hold for a fresh measurement at those caps (unicity-pos-contracts script/measure-hook-gas.sh V L C). A fresh measurement of other caps is refused.
-Run it before genesis and whenever the contracts change.`,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			if profilePath == "" || freshPath == "" {
-				return errors.New("--b1-profile and --measurement are required")
-			}
-			p, f, err := readB1ProfileFile(profilePath)
-			if err != nil {
-				return err
-			}
-			if f.HookMeasurement == nil || f.HookCaps == nil {
-				return fmt.Errorf("%w: the profile has no hook measurement or deployment caps", ErrB1Profile)
-			}
-			fresh, err := readHookMeasurement(freshPath)
-			if err != nil {
-				return err
-			}
-			if err := b1state.CheckHookGas(p, *f.HookCaps, *f.HookMeasurement, fresh); err != nil {
-				return err
-			}
-			fmt.Fprintf(cmd.OutOrStdout(), "hook record gas %d covers the fresh %s record %d x1.25 (recorded %d for V=%d L=%d C=%d)\n",
-				p.HookRecordGas, fresh.Kind, fresh.Gas, f.HookMeasurement.Gas, f.HookMeasurement.V, f.HookMeasurement.L, f.HookMeasurement.C)
-			return nil
-		},
-	}
-	cmd.Flags().StringVar(&profilePath, "b1-profile", "", "the profile file (required)")
-	cmd.Flags().StringVar(&freshPath, "measurement", "", "a fresh measurement (the JSON lines of measure-hook-gas.sh) (required)")
-	return cmd
-}
-
-func engineAPICheckElectGasCmd() *cobra.Command {
-	var profilePath, freshPath string
-	cmd := &cobra.Command{
-		Use:   "check-elect-gas",
-		Short: "Refuse a profile whose pinned election price is below a fresh worst-case measurement",
-		Long: `The genesis check of the election hook's price: the profile must carry the measurement its price was pinned from (x1.25, rounded
-up), the measurement must have been taken at exactly the deployed caps (the manifest's vMax and lMax, the election's nMax) and the price
-must still cover a fresh measurement at those same caps (unicity-pos-contracts script/measure-elect.sh V L C). A fresh measurement of any
-other (V, L, C) is refused. Run it before genesis and whenever the contracts change.`,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			if profilePath == "" || freshPath == "" {
-				return errors.New("--b1-profile and --measurement are required")
-			}
-			p, f, err := readB1ProfileFile(profilePath)
-			if err != nil {
-				return err
-			}
-			if f.ElectMeasurement == nil || f.ElectCaps == nil {
-				return fmt.Errorf("%w: the profile has no election measurement or deployment caps", ErrB1Profile)
-			}
-			fresh, err := readElectMeasurement(freshPath)
-			if err != nil {
-				return err
-			}
-			if err := b1state.CheckElectGas(p, *f.ElectCaps, *f.ElectMeasurement, fresh); err != nil {
-				return err
-			}
-			fmt.Fprintf(cmd.OutOrStdout(), "election price %d covers the fresh measurement %d (recorded %d for V=%d L=%d C=%d, margin x1.25)\n",
-				p.ElectGas, fresh.Gas, f.ElectMeasurement.Gas, f.ElectMeasurement.V, f.ElectMeasurement.L, f.ElectMeasurement.C)
-			return nil
-		},
-	}
-	cmd.Flags().StringVar(&profilePath, "b1-profile", "", "the profile file (required)")
-	cmd.Flags().StringVar(&freshPath, "measurement", "", "a fresh measurement JSON (required)")
-	return cmd
+	VR               *b1state.VRHookMeasurement
 }
 
 func engineAPIB1ProfileCmd(baseFlags *baseFlags) *cobra.Command {
 	var trustBasePath, out string
 	var maxEpochs, deltaEV, deltaHold, capacity, genesisUCTime uint64
-	var recordsCustody, electionContract, electMeasurementPath, electCapsFlag, hookMeasurementPath, vrMeasurementPath string
-	var hRecords uint32
-	var hookRecordGas uint64
+	var vrMeasurementPath string
 	flags := &shardConfFlags{}
 	cmd := &cobra.Command{
 		Use:   "b1-profile",
@@ -634,9 +386,7 @@ func engineAPIB1ProfileCmd(baseFlags *baseFlags) *cobra.Command {
 ` + "`shard-node run --b1-profile`" + ` admits Updates under it, and the printed ureth flags pin the paired client to it. The root genesis
 identity comes from the trust base's own history; the gas envelope is the frozen oracle envelope for the certificate window.
 
-The mandatory hooks are pinned with --records-custody/--h-records/--hook-record-gas and --election. The election's price is never typed: it is
-the margin (x1.25, rounded up) over --elect-measurement, the worst-case election measured for the chosen (V, L, C) by
-unicity-pos-contracts script/measure-elect.sh, and the profile file records the measurement beside the price.`,
+VR generations pin both hooks with --vr-hook-measurement.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if trustBasePath == "" || out == "" {
 				return fmt.Errorf("--trust-base and --out are required")
@@ -654,9 +404,6 @@ unicity-pos-contracts script/measure-elect.sh, and the profile file records the 
 			}
 			var hooks b1Hooks
 			if vrMeasurementPath != "" {
-				if recordsCustody != "" || hRecords != 0 || hookRecordGas != 0 || electionContract != "" || electMeasurementPath != "" || electCapsFlag != "" || hookMeasurementPath != "" {
-					return errors.New("--vr-hook-measurement pins both hooks on VR by itself: it excludes the P85 hook and election flags")
-				}
 				m, err := readVRHookMeasurement(vrMeasurementPath)
 				if err != nil {
 					return err
@@ -669,8 +416,6 @@ unicity-pos-contracts script/measure-elect.sh, and the profile file records the 
 				if hooks, err = vrHooks(m); err != nil {
 					return err
 				}
-			} else if hooks, err = parseB1Hooks(recordsCustody, hRecords, hookRecordGas, electionContract, electMeasurementPath, electCapsFlag, hookMeasurementPath); err != nil {
-				return err
 			}
 			p, err := deriveB1Profile(tb, confs[0], maxEpochs, deltaEV, deltaHold, capacity, genesisUCTime, hooks)
 			if err != nil {
@@ -685,8 +430,6 @@ unicity-pos-contracts script/measure-elect.sh, and the profile file records the 
 				return err
 			}
 			file := b1ProfileFileOf(p)
-			file.ElectMeasurement, file.ElectCaps = hooks.Measurement, hooks.Caps
-			file.HookMeasurement, file.HookCaps = hooks.HookMeasurement, hooks.HookCaps
 			file.VRHookMeasurement = hooks.VR
 			enc, err := json.MarshalIndent(file, "", "  ")
 			if err != nil {
@@ -709,14 +452,7 @@ unicity-pos-contracts script/measure-elect.sh, and the profile file records the 
 	cmd.Flags().Uint64Var(&deltaEV, "delta-ev", 31, "P85 evidence window in rounds (DeltaEV); independent of certificate age, which no longer expires")
 	cmd.Flags().Uint64Var(&deltaHold, "delta-hold", 32, "P85 hold window in rounds (DeltaHold); must exceed --delta-ev")
 	cmd.Flags().Uint64Var(&capacity, "ordinary-capacity", 60_000_000, "ordinary transaction gas capacity of a block (the block gas limit is this plus the system reservation); one transaction may use all of it. 60M holds the largest measured bridge redemption, 1,000 leaves under original seals at 48M (B7 PR 3)")
-	cmd.Flags().StringVar(&recordsCustody, "records-custody", "", "the custody contract the mandatory records hook applies root records to (0x-hex address)")
-	cmd.Flags().Uint32Var(&hRecords, "h-records", 0, "most records one block's hook applies (1..32; needs --records-custody)")
-	cmd.Flags().Uint64Var(&hookRecordGas, "hook-record-gas", 0, "gross gas reserved per applied record (needs --records-custody)")
-	cmd.Flags().StringVar(&electionContract, "election", "", "the ElectionPolicy module whose elect(origin) the hook calls (needs the records hook and --elect-measurement)")
-	cmd.Flags().StringVar(&electMeasurementPath, "elect-measurement", "", "the worst-case election measurement JSON from unicity-pos-contracts script/measure-elect.sh; pins ElectGas = ceil(gas x 1.25)")
-	cmd.Flags().StringVar(&hookMeasurementPath, "hook-measurement", "", "the cold measurement of the records hook's worst record: the JSON lines of unicity-pos-contracts script/measure-hook-gas.sh V L C at the deployment's caps (required with --records-custody); --hook-record-gas is refused below the largest figure x1.25")
-	cmd.Flags().StringVar(&electCapsFlag, "elect-caps", "", "vMax,lMax,nMax the contracts manifest is deployed with (limits.vMax, limits.lMax, election nMax); the measurement must be taken at exactly these caps. Devnet/testnet: 16,2,8")
-	cmd.Flags().StringVar(&vrMeasurementPath, "vr-hook-measurement", "", "a validator-registry generation (VT-14): the complete-path VR hook measurement (ureth tests/vr_hook.rs vr_hook_measurement); pins both hooks on VR with the fixed H-record batch allowance and ElectGas, and excludes the P85 hook flags")
+	cmd.Flags().StringVar(&vrMeasurementPath, "vr-hook-measurement", "", "a validator-registry generation (VT-14): the complete-path VR hook measurement (ureth tests/vr_hook.rs vr_hook_measurement); pins both hooks on VR with the fixed H-record batch allowance and ElectGas")
 	cmd.Flags().Uint64Var(&genesisUCTime, "genesis-uc-time", 1000, "the pinned genesis UC time recorded in the registry (records.ucTime) before any import (VR PoS defaults to generation time in Unix seconds)")
 	return cmd
 }

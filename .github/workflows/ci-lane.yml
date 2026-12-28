@@ -1,39 +1,14 @@
-# The P85, X4 and T6 lanes on GitHub-hosted STANDARD runners (docs/ci-lanes.md).
-#
-# Dispatch: Actions -> ci-lane -> Run workflow (workflow_dispatch). A workflow_dispatch workflow must exist on the default branch to be dispatchable (a dispatch with
-# --ref <branch> of a workflow that only exists on that branch answers HTTP 404; verified 2026-10-20), so before this file is on the default branch the lane is run by
-# pushing a branch named ci-lane-run/<anything>: the push event reads its inputs from scripts/ci/run-inputs.json of that branch.
-#
-# Pull requests (step 3): a pull_request run classifies the change by path (scripts/ci/classify.py, rules scripts/ci/pr-paths.json) and runs only the lane jobs the change can
-# affect; docs-only changes run none. `lane-gate` ALWAYS reports (it is the check to require): it passes when everything the plan selected succeeded, and fails when a selected job
-# failed, was cancelled or never ran; jobs that were not selected are skipped and never block. The workflow itself is not path-filtered, precisely so that its checks exist on every PR.
-#
-# Builds publish compact binaries and pinned sources; the run job downloads only those (no Rust target, no Go build cache, no Go/Rust toolchain).
-#
-# The focused P85 over-bound control (overbound), the T6 rehearsal
-# on Linux (t6, its own Foundry v1.8.3 pin) and the targeted ureth crate tests (ureth-targeted). `all-live` is overbound + t6, each on its own VM
-# (one devnet per VM). The nightly (schedule) runs all-live and ureth-targeted at the integration branch tip, resolved once in `plan` and recorded; a schedule fires only from the
-# default branch's copy of this file (docs/ci-lanes.md).
+# Pinned Ureth builds, targeted crate tests and CI selftests.
 name: ci-lane
 
 on:
   workflow_dispatch:
     inputs:
       lane:
-        description: "overbound | t6 | ureth-targeted | all-live (overbound, t6) | x4-shadow (the declared 90-minute PoA-authoritative shadow observation, manual; not part of all-live or the nightly) | x4-exit (the exit lifecycle on the recovery lane's chain: the joiner's identity requests retirement, the roots order the Retirement, the lots mature and are claimed; manual, ~2.5 h) | x4-rewards (the PoS campaign's reward steps on a small-funded shadow chain, manual) | build-only (the builds and their provenance checks only)"
+        description: "Run the targeted Ureth tests or build the pinned binary"
         type: choice
-        options: [overbound, t6, ureth-targeted, all-live, x4-shadow, x4-rewards, x4-exit, build-only]
-        default: overbound
-      product:
-        description: "checkout (default): ubft and the Go tools are built from the commit under test | pinned: from the bft-core commit pinned in scripts/ci/lane-pins.json (a campaign run; the harness stays the commit under test)"
-        type: choice
-        options: [checkout, pinned]
-        default: checkout
-      inject_failure:
-        description: "Harness failure to test the failure path (honoured only by this workflow): none | after-builds | in-lane"
-        type: choice
-        options: [none, after-builds, in-lane]
-        default: none
+        options: [ureth-targeted, build-only]
+        default: ureth-targeted
   push:
     # integration/enshrined-evm: only a push that changes the ureth pin or how it is built or tested runs anything (lane `warm`: build-ureth and ureth-targeted,
     # whose cache entries pull requests into integration then restore); every other push plans nothing and the gate passes at once.
@@ -42,7 +17,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     branches: [integration/enshrined-evm, main]
   schedule:
-    - cron: '17 1 * * *'   # nightly, UTC: all-live + ureth-targeted at the integration tip (only fires once this file is on the default branch)
+    - cron: '17 1 * * *'   # nightly, UTC: ureth-targeted and selftests at the integration tip (only fires once this file is on the default branch)
 
 permissions:
   contents: read
@@ -58,13 +33,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       sha: ${{ steps.in.outputs.sha }}
-      inject: ${{ steps.in.outputs.inject }}
-      product: ${{ steps.in.outputs.product }}
-      lanes: ${{ steps.in.outputs.lanes }}
-      t6: ${{ steps.in.outputs.t6 }}
       targeted: ${{ steps.in.outputs.targeted }}
       need_ureth: ${{ steps.in.outputs.need_ureth }}
-      need_lane_builds: ${{ steps.in.outputs.need_lane_builds }}
       selftests: ${{ steps.in.outputs.selftests }}
       note: ${{ steps.in.outputs.note }}
     steps:
@@ -79,8 +49,6 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           IN_LANE: ${{ inputs.lane }}
-          IN_INJECT: ${{ inputs.inject_failure }}
-          IN_PRODUCT: ${{ inputs.product }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_DRAFT: ${{ github.event.pull_request.draft }}
           PUSH_REF: ${{ github.ref }}
@@ -88,39 +56,25 @@ jobs:
         run: |
           set -euo pipefail
           note=; selftests=false
-          product=checkout   # only a dispatch or a ci-lane-run/** push can ask for the pinned product; pull requests and the nightly never do
           if [ "$EVENT" = pull_request ]; then
-            lane=pr; inject=none
-          elif [ "$EVENT" = workflow_dispatch ]; then lane=$IN_LANE; inject=$IN_INJECT; product=${IN_PRODUCT:-checkout}
-          elif [ "$EVENT" = schedule ]; then lane=nightly; inject=none
+            lane=pr
+          elif [ "$EVENT" = workflow_dispatch ]; then lane=$IN_LANE
+          elif [ "$EVENT" = schedule ]; then lane=nightly
           elif [ "$EVENT" = push ] && [ "$PUSH_REF" = refs/heads/integration/enshrined-evm ]; then
-            inject=none; lane=none
+            lane=none
             if [[ -z "$PUSH_BEFORE" || "$PUSH_BEFORE" =~ ^0+$ ]] || ! git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null \
               || [ -n "$(git diff --name-only "$PUSH_BEFORE" HEAD -- scripts/ci/lane-pins.json scripts/ci/build-ureth.sh scripts/ci/test-ureth.sh scripts/ci/ureth-cache.sh)" ]; then
               lane=warm
             fi
-          else lane=$(jq -r .lane scripts/ci/run-inputs.json); inject=$(jq -r .inject_failure scripts/ci/run-inputs.json); product=$(jq -r '.product // "checkout"' scripts/ci/run-inputs.json); fi
-          case "$lane" in overbound|t6|ureth-targeted|all-live|x4-shadow|x4-rewards|x4-exit|nightly|build-only|pr|warm|none) ;; *) echo "bad lane $lane" >&2; exit 1 ;; esac
-          case "$inject" in none|after-builds|in-lane) ;; *) echo "bad inject_failure $inject" >&2; exit 1 ;; esac
-          case "$product" in checkout|pinned) ;; *) echo "bad product $product" >&2; exit 1 ;; esac
-          # each product runs with its own dependency set; both must agree with their ureth on the native precompiles, on every run (bft-core#1139)
-          scripts/ci/lane-product.sh compat all | tee -a "$GITHUB_STEP_SUMMARY"
-          lanes='[]'; t6=false; targeted=false
-          case "$lane" in
-            overbound) lanes="[\"$lane\"]" ;;
-            x4-shadow) lanes='["x4shadow"]' ;;
-            x4-rewards) lanes='["x4rewards"]' ;;
-            x4-exit) lanes='["x4exit"]' ;;
-            all-live|nightly) lanes='["overbound"]'; t6=true ;;
-            t6) t6=true ;;
-          esac
+          else lane=$(jq -r .lane scripts/ci/run-inputs.json); fi
+          case "$lane" in ureth-targeted|nightly|build-only|pr|warm|none) ;; *) echo "bad lane $lane" >&2; exit 1 ;; esac
+          scripts/ci/lane-product.sh | tee -a "$GITHUB_STEP_SUMMARY"
+          targeted=false
           case "$lane" in ureth-targeted|nightly|warm) targeted=true ;; esac
-          case "$lane" in nightly|all-live) selftests=true ;; esac
-          # T6 and the targeted ureth tests use the checkout's ureth pin.
-          if [ "$product" = pinned ] && { [ "$t6" = true ] || [ "$targeted" = true ]; }; then echo "product=pinned runs the live lanes only (not t6 or ureth-targeted): lane $lane" >&2; exit 1; fi
+          if [ "$lane" = nightly ]; then selftests=true; fi
           if [ "$lane" = pr ]; then
             if [ "$PR_DRAFT" = true ]; then
-              note="draft pull request: live lanes are not run until it is ready for review"
+              note="draft pull request: Ureth tests run when ready for review"
             else
               # The classifier and its rules are the BASE branch's copies, never the PR's own: a PR cannot narrow what it is judged by (rev3 B2 on #706). If the base has none
               # (the PR that introduces them), the plan fails closed and selects everything.
@@ -129,22 +83,21 @@ jobs:
                 c=$(python3 "$RUNNER_TEMP/base-ci/classify.py" --rules "$RUNNER_TEMP/base-ci/pr-paths.json" --base "$PR_BASE" --head HEAD)
                 src="the base branch's classifier"
               else
-                c='{"lanes":["overbound"],"t6":true,"targeted":true,"selftests":true,"reason":{"all":"the base branch has no classifier: everything is selected"}}'
+                c='{"targeted":true,"selftests":true,"reason":{"all":"the base branch has no classifier: everything is selected"}}'
                 src="no classifier on the base: fail closed"
               fi
               echo "$c ($src)"
-              # Older base classifiers can still select the retired standalone lanes.
-              lanes=$(jq -c '[.lanes[] | select(. != "combined" and . != "abort")]' <<<"$c"); t6=$(jq -r .t6 <<<"$c"); targeted=$(jq -r .targeted <<<"$c"); selftests=$(jq -r .selftests <<<"$c")
+              targeted=$(jq -r .targeted <<<"$c")
+              selftests=$(jq -r .selftests <<<"$c")
             fi
           fi
-          need_lane_builds=false; [ "$lanes" = '[]' ] && [ "$lane" != build-only ] || need_lane_builds=true
-          need_ureth=false; [ "$lanes" != '[]' ] || [ "$t6" = true ] || [ "$lane" = build-only ] || [ "$lane" = warm ] && need_ureth=true
+          need_ureth=false
+          case "$lane" in build-only|warm) need_ureth=true ;; esac
           sha=$(git rev-parse HEAD)
-          { echo "sha=$sha"; echo "inject=$inject"; echo "product=$product"; echo "lanes=$lanes"; echo "t6=$t6"; echo "targeted=$targeted"
-            echo "need_ureth=$need_ureth"; echo "need_lane_builds=$need_lane_builds"; echo "selftests=$selftests"; echo "note=$note"; } >>"$GITHUB_OUTPUT"
-          echo "lane=$lane inject_failure=$inject lanes=$lanes t6=$t6 targeted=$targeted selftests=$selftests commit under test=$sha"
-          { echo "### ci-lane plan"; echo "- event: $EVENT, lane: $lane, inject_failure: $inject, product: $product"; echo "- commit under test: \`$sha\` ($(git log -1 --format=%s | cut -c1-100))"
-            echo "- selected: lanes=$lanes t6=$t6 ureth-targeted=$targeted selftests=$selftests"; [ -z "$note" ] || echo "- $note"
+          { echo "sha=$sha"; echo "targeted=$targeted"; echo "need_ureth=$need_ureth"
+            echo "selftests=$selftests"; echo "note=$note"; } >>"$GITHUB_OUTPUT"
+          { echo "### ci-lane plan"; echo "- event: $EVENT, lane: $lane"; echo "- commit under test: \`$sha\`"
+            echo "- selected: build=$need_ureth ureth-targeted=$targeted selftests=$selftests"; [ -z "$note" ] || echo "- $note"
             case "$EVENT" in push|pull_request) ;; *) echo "- resolved once from \`integration/enshrined-evm\`; every job checks out this SHA" ;; esac
             # a draft pull request is not classified (c and src are unset; under set -u they must not be read)
             [ "$EVENT" != pull_request ] || [ -z "${c:-}" ] || { echo "- classifier ($src) over \`git diff $PR_BASE HEAD\`:"; echo '```'; jq -c .reason <<<"$c"; echo '```'; }; } >>"$GITHUB_STEP_SUMMARY"
@@ -154,8 +107,6 @@ jobs:
     if: ${{ needs.plan.outputs.need_ureth == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 240
-    env:
-      LANE_PRODUCT: ${{ needs.plan.outputs.product }}   # the dependency set every manifest reader takes (scripts/ci/lane-product.sh, bft-core#1139)
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -213,230 +164,11 @@ jobs:
           path: ${{ runner.temp }}/res/
           retention-days: 30
 
-  build-tools:
-    needs: plan
-    if: ${{ needs.plan.outputs.need_lane_builds == 'true' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    env:
-      LANE_PRODUCT: ${{ needs.plan.outputs.product }}   # the dependency set every manifest reader takes (scripts/ci/lane-product.sh, bft-core#1139)
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          fetch-depth: 0   # the product self-test compares with the pinned older product, which must be in this checkout's history
-          ref: ${{ needs.plan.outputs.sha }}
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
-        with:
-          go-version: '1.27.4'
-          cache: false
-      - name: Sample resources
-        run: |
-          mkdir -p "$RUNNER_TEMP/res"
-          nohup scripts/ci/sample-resources.sh "$RUNNER_TEMP/res/build-tools.tsv" 5 "$RUNNER_TEMP" >/dev/null 2>&1 &
-          echo $! >"$RUNNER_TEMP/res/sampler.pid"
-      - name: Check out the pinned bft-core product (product=pinned only)
-        if: ${{ needs.plan.outputs.product == 'pinned' }}
-        run: |
-          set -euo pipefail
-          repo=$(jq -er '.components["bft-core"].repository' scripts/ci/lane-pins.json); commit=$(jq -er '.components["bft-core"].commit' scripts/ci/lane-pins.json)
-          d="$RUNNER_TEMP/product"; rm -rf "$d"; mkdir -p "$d"
-          git -C "$d" init -q; git -C "$d" fetch -q "$repo" "$commit"; git -C "$d" checkout -q --detach FETCH_HEAD
-          git -C "$d" remote add origin "$repo"
-          scripts/ci/check-pins.sh git bft-core "$d"
-          echo "PRODUCT_DIR=$d" >>"$GITHUB_ENV"
-          echo "- product: pinned bft-core \`$commit\` (harness: \`${{ needs.plan.outputs.sha }}\`)" >>"$GITHUB_STEP_SUMMARY"
-      - name: Build the Go tools and run the chain-free self-tests
-        env:
-          AGRE_ROOT: ${{ runner.temp }}/agre-build
-        run: |
-          mkdir -p "$AGRE_ROOT/builds"
-          scripts/ci/build-tools.sh "$RUNNER_TEMP/tools-out"
-      - name: Resources of this job
-        if: always()
-        run: |
-          kill "$(cat "$RUNNER_TEMP/res/sampler.pid")" 2>/dev/null || true
-          scripts/ci/summarize-resources.sh "$RUNNER_TEMP/res/build-tools.tsv" | tee "$RUNNER_TEMP/res/build-tools.summary.txt"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: bft-tools
-          path: ${{ runner.temp }}/tools-out/
-          if-no-files-found: error
-          retention-days: 30
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
-        with:
-          name: resources-build-tools
-          path: ${{ runner.temp }}/res/
-          retention-days: 30
-
-  build-sources:
-    needs: plan
-    if: ${{ needs.plan.outputs.need_lane_builds == 'true' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    env:
-      LANE_PRODUCT: ${{ needs.plan.outputs.product }}   # the dependency set every manifest reader takes (scripts/ci/lane-product.sh, bft-core#1139)
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: ${{ needs.plan.outputs.sha }}
-      - name: Sample resources
-        run: |
-          mkdir -p "$RUNNER_TEMP/res"
-          nohup scripts/ci/sample-resources.sh "$RUNNER_TEMP/res/build-sources.tsv" 5 "$RUNNER_TEMP" >/dev/null 2>&1 &
-          echo $! >"$RUNNER_TEMP/res/sampler.pid"
-      - name: Install the pinned Foundry
-        uses: ./.github/actions/foundry
-      - name: Pinned sources (contracts with its forge build)
-        run: scripts/ci/prepare-sources.sh "$RUNNER_TEMP/sources-out" "$RUNNER_TEMP/sources-work"
-      - name: Resources of this job
-        if: always()
-        run: |
-          kill "$(cat "$RUNNER_TEMP/res/sampler.pid")" 2>/dev/null || true
-          scripts/ci/summarize-resources.sh "$RUNNER_TEMP/res/build-sources.tsv" | tee "$RUNNER_TEMP/res/build-sources.summary.txt"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: sources
-          path: ${{ runner.temp }}/sources-out/
-          if-no-files-found: error
-          retention-days: 30
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
-        with:
-          name: resources-build-sources
-          path: ${{ runner.temp }}/res/
-          retention-days: 30
-
-  run-lane:
-    needs: [plan, build-ureth, build-tools, build-sources]
-    if: ${{ needs.plan.outputs.lanes != '[]' }}   # a failed build job fails the run job's prerequisites (no !cancelled override)
-    strategy:
-      fail-fast: false   # each kind is its own VM and its own verdict
-      matrix:
-        kind: ${{ fromJSON(needs.plan.outputs.lanes) }}
-    name: run-lane (${{ matrix.kind }})
-    runs-on: ubuntu-24.04
-    timeout-minutes: ${{ matrix.kind == 'x4shadow' && 170 || matrix.kind == 'x4rewards' && 90 || matrix.kind == 'x4exit' && 340 || 60 }}
-    env:
-      LANE_PRODUCT: ${{ needs.plan.outputs.product }}   # the dependency set every manifest reader takes (scripts/ci/lane-product.sh, bft-core#1139)
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: ${{ needs.plan.outputs.sha }}
-          fetch-depth: 0
-      - name: Machine checks and free disk
-        run: |
-          set -eu
-          for c in docker jq python3 curl git zstd rsync lsof openssl xxd strings; do command -v "$c" >/dev/null || { echo "missing $c" >&2; sudo apt-get update -qq && sudo apt-get install -y -qq "$c" || true; }; done
-          scripts/ci/prune-runner.sh
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: ureth-linux
-          path: ${{ runner.temp }}/artifacts/ureth-linux
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: bft-tools
-          path: ${{ runner.temp }}/artifacts/tools
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: sources
-          path: ${{ runner.temp }}/artifacts/sources
-      - name: Sample resources
-        run: |
-          mkdir -p "$RUNNER_TEMP/res"
-          nohup scripts/ci/sample-resources.sh "$RUNNER_TEMP/res/run-lane.tsv" 5 "$RUNNER_TEMP" >/dev/null 2>&1 &
-          echo $! >"$RUNNER_TEMP/res/sampler.pid"
-          { uname -a; nproc; free -m; df -h; echo "image ${ImageVersion:-?}"; } >"$RUNNER_TEMP/res/runner.txt"
-      - name: Pinned Foundry (cache restore and bounded-retry install; run-lane.sh reuses the verified archive)
-        uses: ./.github/actions/foundry
-      - name: The lane
-        env:
-          CI_INJECT_FAILURE: ${{ needs.plan.outputs.inject }}
-          CI_LANE_KIND: ${{ matrix.kind }}
-          LANE_DEADLINE_MIN: ${{ matrix.kind == 'x4shadow' && '140' || matrix.kind == 'x4rewards' && '70' || matrix.kind == 'x4exit' && '310' || '45' }}
-        run: scripts/ci/run-lane.sh "$RUNNER_TEMP/artifacts" "$RUNNER_TEMP/lane" "$RUNNER_TEMP/lane-out"
-      - name: Resources of this job
-        if: always()
-        run: |
-          kill "$(cat "$RUNNER_TEMP/res/sampler.pid")" 2>/dev/null || true
-          scripts/ci/summarize-resources.sh "$RUNNER_TEMP/res/run-lane.tsv" | tee "$RUNNER_TEMP/res/run-lane.summary.txt"
-      - name: Upload set (the publishable evidence pack, its outer digest, the logs)
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: lane-evidence-${{ matrix.kind }}
-          path: ${{ runner.temp }}/lane-out/upload/
-          if-no-files-found: warn
-          retention-days: 30
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
-        with:
-          name: resources-run-lane-${{ matrix.kind }}
-          path: ${{ runner.temp }}/res/
-          retention-days: 30
-
-  run-t6:
-    needs: [plan, build-ureth]
-    if: ${{ needs.plan.outputs.t6 == 'true' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    env:
-      LANE_PRODUCT: ${{ needs.plan.outputs.product }}   # the dependency set every manifest reader takes (scripts/ci/lane-product.sh, bft-core#1139)
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: ${{ needs.plan.outputs.sha }}
-          fetch-depth: 0
-      # T6 rebuilds its own helper tools, the four allocation contracts and its own Foundry (v1.8.3) in an isolated checkout: this job needs Go
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
-        with:
-          go-version: '1.27.4'
-          cache: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: ureth-linux
-          path: ${{ runner.temp }}/artifacts/ureth-linux
-      - name: Free disk (before the sampler, so the growth it reports is T6's own)
-        run: scripts/ci/prune-runner.sh
-      - name: Sample resources
-        run: |
-          mkdir -p "$RUNNER_TEMP/res"
-          nohup scripts/ci/sample-resources.sh "$RUNNER_TEMP/res/run-t6.tsv" 5 "$RUNNER_TEMP" >/dev/null 2>&1 &
-          echo $! >"$RUNNER_TEMP/res/sampler.pid"
-          { uname -a; nproc; free -m; df -h; echo "image ${ImageVersion:-?}"; } >"$RUNNER_TEMP/res/runner.txt"
-      - name: T6 rehearsal
-        env:
-          CI_INJECT_FAILURE: ${{ needs.plan.outputs.inject }}
-          T6_CI_CHECKOUT_SHA: ${{ needs.plan.outputs.sha }}
-          T6_DEADLINE_MIN: '105'
-        run: scripts/ci/run-t6.sh "$RUNNER_TEMP/artifacts" "$RUNNER_TEMP/t6" "$RUNNER_TEMP/t6-out"
-      - name: Resources of this job
-        if: always()
-        run: |
-          kill "$(cat "$RUNNER_TEMP/res/sampler.pid")" 2>/dev/null || true
-          scripts/ci/summarize-resources.sh "$RUNNER_TEMP/res/run-t6.tsv" | tee "$RUNNER_TEMP/res/run-t6.summary.txt"
-      - name: Upload set (the publishable evidence pack, its outer digest, the logs)
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: t6-evidence
-          path: ${{ runner.temp }}/t6-out/upload/
-          if-no-files-found: warn
-          retention-days: 30
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
-        with:
-          name: resources-run-t6
-          path: ${{ runner.temp }}/res/
-          retention-days: 30
-
   ureth-targeted:
     needs: plan
     if: ${{ needs.plan.outputs.targeted == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
-    env:
-      LANE_PRODUCT: ${{ needs.plan.outputs.product }}   # the dependency set every manifest reader takes (scripts/ci/lane-product.sh, bft-core#1139)
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -506,8 +238,6 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.plan.outputs.sha }}
-          # Only the selected chain-free tests need history for lane-product.sh.
-          fetch-depth: ${{ needs.plan.outputs.selftests == 'true' && '0' || '1' }}
       - name: Validate GitHub Actions YAML
         run: /usr/bin/python3 scripts/ci/check-actions-yaml.py
       - name: Chain-free self-tests of the CI scripts and root stall watchdog
@@ -520,16 +250,12 @@ jobs:
           bash scripts/ci/test-lane-check.sh
           scripts/ci/gate.sh selftest
           bash scripts/test-ingress-loss-window.sh
-          scripts/ci/check-pins.sh selftest
-          scripts/ci/lane-product.sh selftest
           scripts/ci/install-foundry-selftest.sh
-          scripts/ci/install-foundry-selftest.sh
-          scripts/ci/publish-selftest.sh
           scripts/ci/ureth-cache.sh selftest
 
   lane-gate:
     # ALWAYS reports: the one check to require. Not-selected jobs are skipped and never block; a selected job that failed, was cancelled or never ran fails it.
-    needs: [plan, build-ureth, build-tools, build-sources, run-lane, run-t6, ureth-targeted, selftests]
+    needs: [plan, build-ureth, ureth-targeted, selftests]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -544,25 +270,18 @@ jobs:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_DRAFT: ${{ github.event.pull_request.draft }}
           PLAN_RESULT: ${{ needs.plan.result }}
-          PLAN_LANES: ${{ needs.plan.outputs.lanes }}
-          PLAN_T6: ${{ needs.plan.outputs.t6 }}
           PLAN_TARGETED: ${{ needs.plan.outputs.targeted }}
           PLAN_SELFTESTS: ${{ github.event_name == 'pull_request' || needs.plan.outputs.selftests == 'true' }}
           PLAN_NEED_URETH: ${{ needs.plan.outputs.need_ureth }}
-          PLAN_NEED_LANE_BUILDS: ${{ needs.plan.outputs.need_lane_builds }}
           PLAN_NOTE: ${{ needs.plan.outputs.note }}
           R_BUILD_URETH: ${{ needs.build-ureth.result }}
-          R_BUILD_TOOLS: ${{ needs.build-tools.result }}
-          R_BUILD_SOURCES: ${{ needs.build-sources.result }}
-          R_RUN_LANE: ${{ needs.run-lane.result }}
-          R_RUN_T6: ${{ needs.run-t6.result }}
           R_URETH_TARGETED: ${{ needs.ureth-targeted.result }}
           R_SELFTESTS: ${{ needs.selftests.result }}
         run: |
           set -o pipefail
           if [ "$EVENT" = pull_request ] && [ "$PR_DRAFT" = true ] && [ "$PLAN_RESULT" = success ]; then
-            echo '### Live lanes skipped for this draft PR' >>"$GITHUB_STEP_SUMMARY"
-            echo '::notice title=Live lanes skipped::Mark the PR ready for review to run the lanes selected for its changes.'
+            echo '### Ureth tests skipped for this draft PR' >>"$GITHUB_STEP_SUMMARY"
+            echo '::notice title=Ureth tests skipped::Mark the PR ready for review to run the selected Ureth tests.'
           fi
           # the gate logic is the BASE branch's copy on a pull request (a PR cannot weaken the check that judges it); where the base has none (the PR that introduces it) the PR's own is used
           gate=scripts/ci/gate.sh

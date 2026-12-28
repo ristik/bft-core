@@ -21,7 +21,7 @@ make build        # build/ubft; the lanes run their other tools (evmtx, the F7 p
   `H6_BASE`, an absolute, writable directory that every operator sharing the fixture ports uses (the lock is `$H6_BASE/.h6-devnet-lock`);
   it does not set any `*_LANE_LOCKED` itself, so pass it in the command:
   `H6_BASE=/abs/shared/dir bash scripts/h6/devnet-lock.sh "$USER" env H3_LANE_LOCKED=1 H3_EVIDENCE_DIR=/abs/fresh/dir bash scripts/h6/run-h3.sh`
-  (the same form works with `M2_LANE_LOCKED=1 M2_EVIDENCE_DIR=... bash scripts/m2-lane.sh` and `T6_LOCKED=1 ... bash scripts/t6-rehearsal.sh`).
+  (the same form works with `M2_LANE_LOCKED=1 M2_EVIDENCE_DIR=... bash scripts/m2-lane.sh`).
   Never set a `*_LANE_LOCKED` flag without a lock held or a host of your own.
 - Evidence goes where the lane's `*_EVIDENCE_DIR` says; choose a fresh absolute directory outside the checkout (the lane deletes `test-nodes/`).
 
@@ -76,20 +76,9 @@ and restored across both epochs from an archive replica under the D1 monitor. Re
 heavy-validator crash, the recovery/rebroadcast and the pair-refusal controls. Its pins have no defaults: run `--dry-run` first, then name every
 pin it prints. Require `all steps PASSED`. It is the evidence that a weighted epoch certifies; it is not a rehearsal of OPERATOR.md.
 
-## 4. Monetary history and fresh-build cross-check (T6)
+## 4. Treasury fixture
 
-`scripts/t6-rehearsal.sh` builds a clean isolated BFT/contracts toolchain and runs the single B1 layout (Q3 flow, layout-3 slots, operator
-endpoint, fresh-B1 genesis). It compiles the fixture allocation, exercises claims, WUCT deposit and withdrawal and treasury withdrawal,
-performs configuration-only Q3 handoffs and a cross-epoch restore of a validator, then a coupled key-replacing rotation (evm4 and its root
-retire, evm5 and its root join; the joiner, which sits behind the chain's two earlier activations, restores its shard node from a survivor's
-archive at its readiness turn) after showing an over-budget candidate (two of four replaced, D = 1 > 1/2) refused with the weight distance
-named, and finally compares the deployed registry with an independent regeneration (`b1genesis --verify`). It watches wallet finality
-throughout. Run it with `T6_LOCKED=1` and `T6_EVIDENCE_DIR=/abs/fresh/dir` (same lock rule) and the pins its header names. For Ureth,
-either the cold source build, or an ATTESTED prebuilt binary (`T6_URETH_ATTESTED`, `T6_URETH_ATTESTED_SHA256`, `T6_URETH_ATTESTED_PROVENANCE`:
-the digest, the provenance directory's commit and digest and the binary's reported commit must all agree with the pin); `T6_URETH_BIN` and
-`T6_TEST_SKIP_OVER_BOUND` are development overrides and mark the run NOT EVIDENCE. The preflight checks every tool before the devnet lock is
-taken. On failure it keeps its checkout and partial evidence; on success it removes the build checkout. Check its final summary and every
-evidence row; `run-mode.txt` says which mode ran. Evidence: `briefs/devnet-runs/t6-rehearsal-20261020T071455Z` (attested Ureth 6e59b68c, integration head a02be17ce); the earlier `t6-rehearsal-20261011T044434Z` ran Ureth 47f5146b (#534), which the current profile generator no longer starts.
+The paired devnet accepts `POST_M2A_MODE=treasury` with `M2_PROFILE2=1`, `Q3_B1=1` and a distinct disposable `TREASURY_TEST_KEY`. It compiles the example allocation, splits the collector balance and checks the treasury withdrawal against the credit and gas paid. The contract test `testTreasuryPullCannotExceedItsCredits` covers the pull separately.
 
 ## 5. Ureth execution-version activation
 

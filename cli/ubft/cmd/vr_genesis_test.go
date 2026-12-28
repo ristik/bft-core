@@ -633,9 +633,8 @@ func TestADevGenerationsPremineIsExpectedNeverAHole(t *testing.T) {
 	require.ErrorContains(t, err, "is not the network word of development generation", "a testnet network word is not a dev generation's")
 }
 
-// The CLI wiring of --funded-accounts and --dev-generation: the dev generation verifies and writes its root deployment; without
-// --dev-generation the same files are refused.
-func TestTheVerifyCommandTakesADevPremine(t *testing.T) {
+// The offline fixture lacks a governed profile and cannot produce a root deployment.
+func TestTheVerifyCommandRejectsUngovernedGenesis(t *testing.T) {
 	dir := func(n string) string { return filepath.Join("testdata", "vr-genesis-dev", n) }
 	flags, err := os.ReadFile(dir("ureth-flags.txt"))
 	require.NoError(t, err)
@@ -651,15 +650,9 @@ func TestTheVerifyCommandTakesADevPremine(t *testing.T) {
 		return out, cmd.Execute()
 	}
 	out, err := run("--dev-generation", vrDevGeneration)
-	require.NoError(t, err)
-	var got, want vrRootDeployment
-	require.NoError(t, vrStrictJSON(out, &got))
-	require.NoError(t, vrStrictJSON(dir("vr-deployment.json"), &want))
-	require.Equal(t, want, got)
-	_, err = run()
-	require.ErrorContains(t, err, "premine only")
-	_, err = run("--dev-generation", "gen-other")
-	require.ErrorContains(t, err, "is not the network word")
+	require.ErrorIs(t, err, ErrVRGenesis)
+	require.ErrorContains(t, err, "requires governed genesis")
+	require.NoFileExists(t, out)
 }
 
 func TestGovernedGenesisVotingCeiling(t *testing.T) {

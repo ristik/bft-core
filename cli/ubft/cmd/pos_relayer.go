@@ -393,7 +393,7 @@ func newPosGenesisCmd() *cobra.Command {
 		Use:   "genesis",
 		Short: "derive the proof-of-stake genesis committee's root-side identity records and the contracts genesis input from one plan",
 		Long: "The plan names the bonded genesis identities (custody numbers them 1..N and seeds one lot each). The command writes the identity\n" +
-			"records `root-node run --pos-genesis-identities` records as the incumbent K, and the file unicity-pos-contracts script/p85-genesis.sh\n" +
+			"records for the incumbent K, and the file unicity-pos-contracts script/p85-genesis.sh\n" +
 			"deploys the genesis state from, whose assignment id is the assignment hash of the genesis shard configuration over those records.\n" +
 			"The records are checked against the genesis trust base and shard configuration like any candidate's.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -432,7 +432,7 @@ func newPosGenesisCmd() *cobra.Command {
 	cmd.Flags().StringVar(&planPath, "plan", "", "the genesis plan (JSON)")
 	cmd.Flags().StringVar(&trustBasePath, "trust-base", "", "the genesis root trust base")
 	cmd.Flags().StringVar(&shardConfPath, "shard-conf", "", "the coupled EVM shard's genesis (full) shard configuration")
-	cmd.Flags().StringVar(&identitiesOut, "out-identities", "", "root-side identity records (for --pos-genesis-identities)")
+	cmd.Flags().StringVar(&identitiesOut, "out-identities", "", "root-side identity records for the genesis committee")
 	cmd.Flags().StringVar(&contractsOut, "out-contracts", "", "input of unicity-pos-contracts script/p85-genesis.sh")
 	cmd.Flags().BoolVar(&provisional, "provisional", false, "accept the base shard configuration (a first pass whose assignment id is NOT for deployment; `verify-genesis` against the full configuration decides)")
 	for _, f := range []string{"plan", "trust-base", "shard-conf", "out-identities", "out-contracts"} {
