@@ -1,5 +1,23 @@
 # Sixteen-seat PoS hook measurement
 
+## Returned removals
+
+The joint contracts revision `3719c89cd8bbffd77577fbe80d8b1750723b2372` uses the
+registry and records runtimes from contracts #155. Ureth #167
+(`f7344e86ef5e0aa69929a49a041374c697b60a57`) pins the same three
+hook fixtures and updates their test bounds. The fixture bytes match the
+joint revision. The execution code and Cargo.lock are unchanged.
+
+We ran `vr_hook_measurement` for PoA, PoS16 and PoS16 with standing
+consent. The records path now returns bound removals to Scheduled after
+recovery. The measured record batch requirements are 70,610,646,
+63,905,756 and 101,310,241 gas respectively. Both PoS builds used
+PosElectionAdapter `0xb71347140923caa2174ef394f62d4d2873f6728f9205105486c3767469176bf0`.
+The independent PoS runs reproduced the recorded files byte for byte.
+The election limits, governed budget and issuer calibrations carry over.
+The selection order changes in the PoS contracts, outside the measured
+registry hook.
+
 ## Regen13 governed execution
 
 The regen13 tag pins ureth
