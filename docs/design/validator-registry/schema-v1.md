@@ -77,6 +77,7 @@ rule) and *measured*.
 | `DELAY_ROUNDS` / `DELAY_SECONDS` | 2,000 / 3,600 | rule |
 | pending changes / bound per output | 32 / 8 root-side, 16 total, Σ payload 64 KiB; payload ≤ 16 KiB | rule |
 | pending ForceRemove | 4 | rule |
+| pending SetParameters | 2, with 2 of the 32 places kept for them | rule |
 | committee ceiling | 16 | rule |
 | `MIN_EPOCH_GAP` | 100 | rule |
 | `FORCE_DEADLINE`, stall deadline | `maxElectionInterval + 2·LIFETIME` | rule |
@@ -151,7 +152,8 @@ packing produces exactly these slots (proved by the forge fixture, §2.8).
 | V+35 | `activations` | `mapping(uint32 => Activation)`: `keccak256(abi.encode(uint256(i), V+35)) + j` |
 | V+36 | `holders` | `mapping(uint8 => Holder)`: `keccak256(abi.encode(uint256(h), V+36)) + j` |
 | V+37 | `retired` | `mapping(uint8 => mapping(uint64 => mapping(uint64 => bool)))` |
-| V+38 … V+63 | reserved | VR-internal mappings (identities, key owners, nonces, bindings, committee, watchdogs) |
+| V+38 … V+61 | reserved | VR-internal mappings (identities, key owners, nonces, bindings, committee, watchdogs) |
+| V+62 / V+63 | `timing` / `parameters` | the timing record in force (§12.1) |
 
 `retired[h][id][gen]` is at `keccak256(abi.encode(uint256(gen), keccak256(abi.encode(uint256(id), keccak256(abi.encode(uint256(h), V+37))))))`.
 
@@ -382,6 +384,7 @@ Vectors: `codec.elect`, `codec.output`, `codec.adoption`, `codec.void`, `codec.m
 | 8 UpdatePartition | `(uint32 partition, bytes shard, bytes32 expectedOldPdrHash, bytes successorPdr)` |
 | 9 ScheduleActivation | `(bytes32 ruleId, bytes32 releaseDigest, uint64 rootEpoch, uint64 notBeforeUcTime, string label)` |
 | 10 ForceRemove | `(uint64 id)` |
+| 11 SetParameters | `(uint32 version, uint64 rootRound, uint64 earlyEnd, uint64 blockInterval, uint64 t2)`, version 1, whole milliseconds |
 
 Strict decoding accepts exactly `abi.encode` output: dynamic tails in field order directly after the head (canonical offsets), zero
 padding, narrow integers zero-extended, and no trailing bytes. This is byte canonicality only: a `string` is any bytes (no UTF-8 rule)
@@ -396,12 +399,12 @@ keccak256(pdr), nodeId])` with `network` the root network id (uint), VR the 20-b
 
 ### 6.2 Queue-time checks (structural)
 
-Payload ≤ 16 KiB and the exact shape; fewer than 32 pending (`TooManyPending`). Per kind, exactly the design's checks:
+Payload ≤ 16 KiB and the exact shape; fewer than 30 pending of kinds 1 to 10, fewer than 2 of kind 11 (`TooManyPending`). Per kind, exactly the design's checks:
 SetModule/SetGovernor a nonzero address and code hash (what "code present, the hash matches" needs of the payload; code presence and
 metadata are VR's chain checks); CommitteeLimits `1 ≤ nMin ≤ nTarget ≤ nMax ≤ 16`; FeeParams the ureth `BlockProfile.validate`
 equivalent (§12) plus a nonzero collector; ScheduleActivation `rootEpoch ≥ knownRootEpoch + 3` (`ScheduleTooEarly`) and
 `notBeforeUcTime ≥ ucTime + 3,600` (`ScheduleTooSoon`); ForceRemove an id of the committee (`NotInCommittee`), no other
-ForceRemove of the same member Queued, Scheduled or Bound (`RemovalPending`) and fewer than 4 pending (`TooManyForceRemoves`). Two additions, recorded as freeze decisions: a nonzero `ruleId` (FD-24) and an AddPartition PDR
+ForceRemove of the same member Queued, Scheduled or Bound (`RemovalPending`) and fewer than 4 pending (`TooManyForceRemoves`); SetParameters version 1 and relations 1 to 5 of §12.1 (`Timing`). Two additions, recorded as freeze decisions: a nonzero `ruleId` (FD-24) and an AddPartition PDR
 whose partition id VR can read (`UnreadableScope`, FD-25). An empty ModuleAction and a label of any length are admitted. Vectors:
 `change.queue`.
 
@@ -409,14 +412,15 @@ whose partition id VR can read (`UnreadableScope`, FD-25). An empty ModuleAction
 
 Every change has a **binding scope** (`ChangeScope`, design §3.5.1 "singleton per output"): its kind for 1, 3, 4 and 5; its shard
 `(partition, shard bytes)` for kinds 6 **and** 8, which share it, so one output changes a shard at most once; its partition for kind
-7; its `ruleId` for kind 9; none for 2 and 10. VR reads the kind 7 partition from the PDR's leading bytes without a CBOR decoder:
+7; its `ruleId` for kind 9; none for 2, 10 and 11. VR reads the kind 7 partition from the PDR's leading bytes without a CBOR decoder:
 the tag head `d9 98 60` (39008), a shortest-form array head of at least three items, then three shortest-form unsigned integers
 (version, network id, partition id ≤ 2^32−1).
 
 Selection scans Scheduled changes in ascending id and binds while ≤ 8 root-side (kinds 6, 7, 8, 10), ≤ 16 total, Σ payload ≤ 64 KiB
 and the change's scope is not yet bound in this output. A change that does not fit — including a second change of a scope — is
 **deferred** and stays Scheduled for a later output; it is never bound to be rejected. A ForceRemove binds only if the chosen trial
-performs it; ModuleAction never binds. Vectors: `change.binding`, `change.scope`.
+performs it; ModuleAction never binds. SetParameters binds alone, in a registry-native result with the unchanged committee, and only the
+one with the greatest id ever scheduled. Vectors: `change.binding`, `change.scope`.
 
 ---
 
@@ -700,6 +704,11 @@ not rounded down.
 A set is judged by the range first (number 8 in the vectors) and then by the relations in this order. A change is judged by both sets and then by
 relation 7, so a change and its reverse are permitted or refused together. The implementations are `certification.Pace` (Go) and
 `src/vr/Pace.sol` (unicity-pos-contracts).
+
+**The record in force** is in two words: V+62 `rootRound u64 @0 · earlyEnd u64 @8 · blockInterval u64 @16 · t2 u64 @24` and V+63 `version u32 @0 ·
+changeId u64 @4 · firstBlock u64 @12`. Version 0 means that the genesis has no record; then kind 11 is refused. Change id 0 is the genesis record. The
+Boundary of an acknowledged result replaces it in block `B`; the state after `B` applies to `B + 1 = firstBlock`. After a recovery or a closure the
+change is Scheduled again. Vectors: `pace.*`, `storage.*`.
 
 ---
 

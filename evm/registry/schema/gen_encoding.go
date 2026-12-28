@@ -417,6 +417,7 @@ func genEncoding() ([]Vector, error) {
 		{"UpdatePartition", rootregistry.KindUpdatePartition, []any{uint64(7), shard, pdrHash(pdr), mustCBOR(fxPDR(7, 3, 3, 0, 3))}},
 		{"ScheduleActivation", rootregistry.KindScheduleActivation, []any{RuleID("vr-handoff-v2"), w("release-1.2.0"), uint64(12), uint64(1_700_100_000), "release 1.2.0"}},
 		{"ForceRemove", rootregistry.KindForceRemove, []any{uint64(3)}},
+		{"SetParameters", rootregistry.KindSetParameters, []any{uint64(1), uint64(800), uint64(500), uint64(10_000), uint64(18_000)}},
 	}
 	var sm []byte
 	for _, p := range payloads {
@@ -433,6 +434,7 @@ func genEncoding() ([]Vector, error) {
 	}
 	lim := mustChange(rootregistry.KindCommitteeLimits, uint64(4), uint64(5), uint64(7))
 	sched := mustChange(rootregistry.KindScheduleActivation, RuleID("r"), w("rel"), uint64(12), uint64(5000), "ok")
+	params := mustChange(rootregistry.KindSetParameters, uint64(1), uint64(800), uint64(500), uint64(10_000), uint64(18_000))
 	badUTF := mustChange(rootregistry.KindScheduleActivation, RuleID("r"), w("rel"), uint64(12), uint64(5000), "ab")
 	badUTF[len(badUTF)-32] = 0xff
 	for _, bad := range []struct {
@@ -448,7 +450,9 @@ func genEncoding() ([]Vector, error) {
 		{"CommitteeLimits nMin above uint32", rootregistry.KindCommitteeLimits, mutate(lim, 27, 1)},
 		{"CommitteeLimits 64 bytes", rootregistry.KindCommitteeLimits, lim[:64]},
 		{"payload 16385 bytes", rootregistry.KindSetModule, mustOversize()},
-		{"unknown kind 11", 11, lim},
+		{"SetParameters version above uint32", rootregistry.KindSetParameters, mutate(params, 27, 1)},
+		{"SetParameters with a sixth word", rootregistry.KindSetParameters, append(append([]byte{}, params...), make([]byte, 32)...)},
+		{"unknown kind 12", 12, lim},
 	} {
 		_, err := rootregistry.DecodeChangePayload(bad.kind, bad.data)
 		if err == nil {
@@ -495,6 +499,13 @@ func genEncoding() ([]Vector, error) {
 			return e
 		}},
 		{"thirty-third pending change", rootregistry.KindCommitteeLimits, []any{uint64(1), uint64(5), uint64(7)}, func(e QueueEnv) QueueEnv { e.Pending = 32; return e }},
+		{"thirtieth change of another kind", rootregistry.KindCommitteeLimits, []any{uint64(1), uint64(5), uint64(7)}, func(e QueueEnv) QueueEnv { e.Pending, e.PendingParams = 31, 2; return e }},
+		{"thirty-first change of another kind", rootregistry.KindCommitteeLimits, []any{uint64(1), uint64(5), uint64(7)}, func(e QueueEnv) QueueEnv { e.Pending = 30; return e }},
+		{"parameters in a full queue", rootregistry.KindSetParameters, []any{uint64(1), uint64(800), uint64(500), uint64(10_000), uint64(18_000)}, func(e QueueEnv) QueueEnv { e.Pending, e.PendingParams = 31, 1; return e }},
+		{"third pending parameters", rootregistry.KindSetParameters, []any{uint64(1), uint64(800), uint64(500), uint64(10_000), uint64(18_000)}, func(e QueueEnv) QueueEnv { e.PendingParams = 2; return e }},
+		{"parameters version 0", rootregistry.KindSetParameters, []any{uint64(0), uint64(800), uint64(500), uint64(10_000), uint64(18_000)}, nil},
+		{"parameters version 2", rootregistry.KindSetParameters, []any{uint64(2), uint64(800), uint64(500), uint64(10_000), uint64(18_000)}, nil},
+		{"parameters with a T2 too short", rootregistry.KindSetParameters, []any{uint64(1), uint64(800), uint64(500), uint64(10_000), uint64(15_999)}, nil},
 		{"set module zero code hash", rootregistry.KindSetModule, []any{fxModule, vrword.Word{}, []byte{}}, nil},
 	}
 	for _, q := range queue {
@@ -505,7 +516,7 @@ func genEncoding() ([]Vector, error) {
 		p := mustChange(q.kind, q.vals...)
 		err := QueueCheck(q.kind, p, e)
 		b.add("queue "+q.name, "change.queue", map[string]any{"kind": q.kind, "payload": Hexb(p), "knownRootEpoch": e.KnownRootEpoch, "ucTime": e.UCTime,
-			"pending": e.Pending, "pendingForceRemove": e.PendingForce, "removalPending": e.RemovalPending, "committee": e.Committee, "maxGas": e.MaxGas, "systemGas": e.SystemGas},
+			"pending": e.Pending, "pendingParameters": e.PendingParams, "pendingForceRemove": e.PendingForce, "removalPending": e.RemovalPending, "committee": e.Committee, "maxGas": e.MaxGas, "systemGas": e.SystemGas},
 			map[string]any{"ok": err == nil, "error": errName(err)})
 	}
 

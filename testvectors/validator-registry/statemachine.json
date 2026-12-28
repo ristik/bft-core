@@ -1251,6 +1251,36 @@
    }
   },
   {
+   "name": "SetParameters never binds with other changes",
+   "op": "change.binding",
+   "input": {
+    "scheduled": [
+     {
+      "id": 1,
+      "kind": 11,
+      "payloadSize": 160,
+      "performed": false,
+      "scope": ""
+     },
+     {
+      "id": 2,
+      "kind": 5,
+      "payloadSize": 96,
+      "performed": false,
+      "scope": "kind:5"
+     }
+    ]
+   },
+   "expect": {
+    "bound": [
+     2
+    ],
+    "deferred": [
+     1
+    ]
+   }
+  },
+  {
    "name": "bytes: 64 KiB total",
    "op": "change.binding",
    "input": {
@@ -2908,17 +2938,18 @@
    }
   },
   {
-   "name": "thirty-two pending changes",
+   "name": "thirty-two pending changes, two of them SetParameters",
    "op": "change.lifecycle",
    "input": {
-    "steps": 1
+    "steps": 2
    },
    "expect": {
     "trace": [
      {
       "actor": "vr",
       "args": {
-       "pending": 32
+       "kind": 4,
+       "pending": 30
       },
       "effects": [
        "Queued(1)",
@@ -2950,7 +2981,66 @@
        "Queued(27)",
        "Queued(28)",
        "Queued(29)",
-       "Queued(30)",
+       "Queued(30)"
+      ],
+      "error": "TooManyPending",
+      "op": "queue",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {},
+       "changes": {
+        "1": "Queued released=0",
+        "10": "Queued released=0",
+        "11": "Queued released=0",
+        "12": "Queued released=0",
+        "13": "Queued released=0",
+        "14": "Queued released=0",
+        "15": "Queued released=0",
+        "16": "Queued released=0",
+        "17": "Queued released=0",
+        "18": "Queued released=0",
+        "19": "Queued released=0",
+        "2": "Queued released=0",
+        "20": "Queued released=0",
+        "21": "Queued released=0",
+        "22": "Queued released=0",
+        "23": "Queued released=0",
+        "24": "Queued released=0",
+        "25": "Queued released=0",
+        "26": "Queued released=0",
+        "27": "Queued released=0",
+        "28": "Queued released=0",
+        "29": "Queued released=0",
+        "3": "Queued released=0",
+        "30": "Queued released=0",
+        "4": "Queued released=0",
+        "5": "Queued released=0",
+        "6": "Queued released=0",
+        "7": "Queued released=0",
+        "8": "Queued released=0",
+        "9": "Queued released=0"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 0
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "kind": 11,
+       "pending": 2
+      },
+      "effects": [
        "Queued(31)",
        "Queued(32)"
       ],

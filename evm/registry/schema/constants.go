@@ -83,6 +83,10 @@ const (
 	DelayRounds       = 2_000
 	DelaySeconds      = 3_600
 	MaxPendingChanges = 32
+	// MaxPendingParameters of the pending changes can be SetParameters, and their places are kept for them.
+	MaxPendingParameters = 2
+	// ParametersVersion is the only version of a SetParameters payload.
+	ParametersVersion = 1
 
 	MaxPendingForce = 4
 
@@ -188,6 +192,8 @@ func ConstantsTable() []Constant {
 		{"DELAY_ROUNDS", d(DelayRounds), "rule", "VR"},
 		{"DELAY_SECONDS", d(DelaySeconds), "rule", "VR"},
 		{"MAX_PENDING_CHANGES", d(MaxPendingChanges), "rule", "VR"},
+		{"MAX_PENDING_PARAMETERS", d(MaxPendingParameters), "rule", "VR"},
+		{"PARAMETERS_VERSION", d(ParametersVersion), "rule", "VR, roots"},
 		{"MAX_BOUND_ROOT_SIDE", d(rootregistry.MaxBoundRootSide), "rule", "VR, roots"},
 		{"MAX_BOUND_TOTAL", d(rootregistry.MaxBoundTotal), "rule", "VR, roots"},
 		{"MAX_BOUND_PAYLOAD", d(rootregistry.MaxBoundPayload), "rule", "VR, roots"},

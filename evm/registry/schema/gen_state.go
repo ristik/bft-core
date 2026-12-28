@@ -391,12 +391,20 @@ func genChangeLifecycle(b *vb) {
 		s.done("change.lifecycle")
 	}
 	{
-		s := newScript(b, "thirty-two pending changes")
-		for i := 0; i < MaxPendingChanges; i++ {
-			s.vr.Queue(rootregistry.KindForceRemove, 32)
+		s := newScript(b, "thirty-two pending changes, two of them SetParameters")
+		const others = MaxPendingChanges - MaxPendingParameters
+		for i := 0; i < others; i++ {
+			s.vr.Queue(rootregistry.KindCommitteeLimits, 96)
 		}
-		_, err := s.vr.Queue(rootregistry.KindForceRemove, 32)
-		s.step("vr", "queue", map[string]any{"pending": MaxPendingChanges}, err, "TooManyPending")
+		_, err := s.vr.Queue(rootregistry.KindCommitteeLimits, 96)
+		s.step("vr", "queue", map[string]any{"pending": others, "kind": rootregistry.KindCommitteeLimits}, err, "TooManyPending")
+		for i := 0; i < MaxPendingParameters; i++ {
+			if _, err := s.vr.Queue(rootregistry.KindSetParameters, 160); err != nil {
+				b.fail("a full queue keeps SetParameters out: %v", err)
+			}
+		}
+		_, err = s.vr.Queue(rootregistry.KindSetParameters, 160)
+		s.step("vr", "queue", map[string]any{"pending": MaxPendingParameters, "kind": rootregistry.KindSetParameters}, err, "TooManyPending")
 		s.done("change.lifecycle")
 	}
 	{
@@ -436,6 +444,7 @@ func genChangeLifecycle(b *vb) {
 		{"singletons: a second SetModule and FeeParams defer", []BindCandidate{{1, rootregistry.KindSetModule, 160, "kind:1", false}, {2, rootregistry.KindFeeParams, 96, "kind:5", false}, {3, rootregistry.KindSetModule, 160, "kind:1", false},
 			{4, rootregistry.KindFeeParams, 96, "kind:5", false}, {5, rootregistry.KindSetGovernor, 64, "kind:3", false}}},
 		{"ForceRemove: only performed removals bind", []BindCandidate{{1, rootregistry.KindForceRemove, 32, "", false}, {2, rootregistry.KindForceRemove, 32, "", true}, {3, rootregistry.KindModuleAction, 64, "", false}}},
+		{"SetParameters never binds with other changes", []BindCandidate{{1, rootregistry.KindSetParameters, 160, "", false}, {2, rootregistry.KindFeeParams, 96, "kind:5", false}}},
 	}
 	for _, c := range sel {
 		bound, deferred := SelectBinding(c.cands)

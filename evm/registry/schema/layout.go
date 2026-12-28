@@ -42,6 +42,8 @@ const (
 	MapStandingOffers    = 59
 	MapOutputConsent     = 60
 	MapStandingRoster    = 61
+	SlotTiming           = 62
+	SlotParameters       = 63
 
 	OutputWords = 11
 	ChangeWords = 4
@@ -58,10 +60,12 @@ var (
 	HookLimitsWord      = vrword.PackedWord{{Name: "vMax", Offset: 0, Size: 4, Kind: "uint"}, {Name: "lMax", Offset: 4, Size: 4, Kind: "uint"}, {Name: "rMax", Offset: 8, Size: 4, Kind: "uint"}, {Name: "maxBatch", Offset: 12, Size: 4, Kind: "uint"}}
 	StatusWord          = vrword.PackedWord{{Name: "health", Offset: 0, Size: 1, Kind: "uint"}, {Name: "knownRootEpoch", Offset: 1, Size: 8, Kind: "uint"}, {Name: "recordCursor", Offset: 9, Size: 8, Kind: "uint"},
 		{Name: "activationCount", Offset: 17, Size: 4, Kind: "uint"}, {Name: "holderCount", Offset: 21, Size: 1, Kind: "uint"}}
-	AddressWord   = vrword.PackedWord{{Name: "address", Offset: 0, Size: 20, Kind: "address"}}
-	CountersWord  = vrword.PackedWord{{Name: "nextChangeId", Offset: 0, Size: 8, Kind: "uint"}, {Name: "identityCount", Offset: 8, Size: 8, Kind: "uint"}, {Name: "nativeAttempt", Offset: 16, Size: 8, Kind: "uint"}}
-	FeesWord      = vrword.PackedWord{{Name: "baseFeeFloor", Offset: 0, Size: 8, Kind: "uint"}, {Name: "changeDenominator", Offset: 8, Size: 8, Kind: "uint"}}
-	EffectiveWord = vrword.PackedWord{{Name: "effectiveBlock", Offset: 0, Size: 8, Kind: "uint"}}
+	AddressWord    = vrword.PackedWord{{Name: "address", Offset: 0, Size: 20, Kind: "address"}}
+	CountersWord   = vrword.PackedWord{{Name: "nextChangeId", Offset: 0, Size: 8, Kind: "uint"}, {Name: "identityCount", Offset: 8, Size: 8, Kind: "uint"}, {Name: "nativeAttempt", Offset: 16, Size: 8, Kind: "uint"}}
+	FeesWord       = vrword.PackedWord{{Name: "baseFeeFloor", Offset: 0, Size: 8, Kind: "uint"}, {Name: "changeDenominator", Offset: 8, Size: 8, Kind: "uint"}}
+	TimingWord     = vrword.PackedWord{{Name: "rootRound", Offset: 0, Size: 8, Kind: "uint"}, {Name: "earlyEnd", Offset: 8, Size: 8, Kind: "uint"}, {Name: "blockInterval", Offset: 16, Size: 8, Kind: "uint"}, {Name: "t2", Offset: 24, Size: 8, Kind: "uint"}}
+	ParametersWord = vrword.PackedWord{{Name: "version", Offset: 0, Size: 4, Kind: "uint"}, {Name: "changeId", Offset: 4, Size: 8, Kind: "uint"}, {Name: "firstBlock", Offset: 12, Size: 8, Kind: "uint"}}
+	EffectiveWord  = vrword.PackedWord{{Name: "effectiveBlock", Offset: 0, Size: 8, Kind: "uint"}}
 
 	OutputWord0  = vrword.PackedWord{{Name: "state", Offset: 0, Size: 1, Kind: "uint"}, {Name: "attempt", Offset: 1, Size: 8, Kind: "uint"}, {Name: "reservedProgress", Offset: 9, Size: 8, Kind: "uint"}, {Name: "expiresAtProgress", Offset: 17, Size: 8, Kind: "uint"}}
 	OutputWord2  = vrword.PackedWord{{Name: "sourceModule", Offset: 0, Size: 20, Kind: "address"}, {Name: "native", Offset: 20, Size: 1, Kind: "bool"}}
@@ -134,6 +138,49 @@ func LiabilityFactsSlot(id, generation uint64, j uint64) vrword.Word {
 }
 
 // ---- decoded records ----
+
+// Parameters is the timing record in force. The record in the state after a block applies to the next one.
+type Parameters struct {
+	RootRound     uint64 `json:"rootRound"` // whole milliseconds, as the next three
+	EarlyEnd      uint64 `json:"earlyEnd"`
+	BlockInterval uint64 `json:"blockInterval"`
+	T2            uint64 `json:"t2"`
+	Version       uint32 `json:"version"`    // 0: the genesis has no record
+	ChangeID      uint64 `json:"changeId"`   // 0: the genesis record
+	FirstBlock    uint64 `json:"firstBlock"` // the first block it applies to
+}
+
+// ParametersSlots are the two slots of the record.
+func ParametersSlots() [2]vrword.Word {
+	return [2]vrword.Word{VRSlot(SlotTiming), VRSlot(SlotParameters)}
+}
+
+// Words encodes the record.
+func (p Parameters) Words() ([2]vrword.Word, error) {
+	timing, err := TimingWord.Pack(map[string]any{"rootRound": p.RootRound, "earlyEnd": p.EarlyEnd, "blockInterval": p.BlockInterval, "t2": p.T2})
+	if err != nil {
+		return [2]vrword.Word{}, err
+	}
+	source, err := ParametersWord.Pack(map[string]any{"version": uint64(p.Version), "changeId": p.ChangeID, "firstBlock": p.FirstBlock})
+	return [2]vrword.Word{timing, source}, err
+}
+
+// DecodeParameters reads the record. It refuses an unknown version and values of a registry that has no record.
+func DecodeParameters(w [2]vrword.Word) (Parameters, error) {
+	t, err := TimingWord.Unpack(w[0])
+	if err != nil {
+		return Parameters{}, err
+	}
+	s, err := ParametersWord.Unpack(w[1])
+	if err != nil {
+		return Parameters{}, err
+	}
+	if v := s["version"].(uint64); v != ParametersVersion && w != ([2]vrword.Word{}) {
+		return Parameters{}, fmt.Errorf("%w: parameters version %d", vrword.ErrRange, v)
+	}
+	return Parameters{RootRound: t["rootRound"].(uint64), EarlyEnd: t["earlyEnd"].(uint64), BlockInterval: t["blockInterval"].(uint64), T2: t["t2"].(uint64),
+		Version: uint32(s["version"].(uint64)), ChangeID: s["changeId"].(uint64), FirstBlock: s["firstBlock"].(uint64)}, nil
+}
 
 // OutputRecord is outputs[R] decoded.
 type OutputRecord struct {
@@ -269,7 +316,7 @@ func DecodeChange(w [ChangeWords]vrword.Word) (ChangeRecord, error) {
 		}
 		return c, nil
 	}
-	if c.Kind < rootregistry.KindSetModule || c.Kind > rootregistry.KindForceRemove || c.State > ChCancelled {
+	if c.Kind < rootregistry.KindSetModule || c.Kind > rootregistry.KindSetParameters || c.State > ChCancelled {
 		return c, fmt.Errorf("%w: kind %d state %d", vrword.ErrRange, c.Kind, c.State)
 	}
 	if (c.RejectReason != 0) != (c.State == ChRejected) {

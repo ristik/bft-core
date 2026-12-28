@@ -155,6 +155,9 @@ func StorageScenarios() []StorageScenario {
 		vr[ChangeSlot(3, uint64(j))] = chw[j]
 	}
 	bytesStorage(ChangePayloadSlot(3), payload, vr)
+	record, err := Parameters{RootRound: 800, EarlyEnd: 500, BlockInterval: 10_000, T2: 18_000, Version: ParametersVersion, ChangeID: 5, FirstBlock: ^uint64(0)}.Words()
+	put(vr, VRSlot(SlotTiming), record[0], err)
+	put(vr, VRSlot(SlotParameters), record[1], err)
 	fr := mustChange(rootregistry.KindForceRemove, uint64(2))
 	ch9 := ChangeRecord{Kind: rootregistry.KindForceRemove, State: ChRejected, RejectReason: rootregistry.VerdictConflict, NotBeforeProgress: ^uint64(0), NotBeforeTime: ^uint64(0),
 		ActiveRootEpoch: ^uint64(0), PayloadHash: PayloadHash(fr), BoundTo: rid, ScheduledAt: ^uint64(0), PayloadLength: uint32(len(fr))}
@@ -217,6 +220,7 @@ func StorageScenarios() []StorageScenario {
 			f, err := DecodeFees([5]vrword.Word(ws))
 			return map[string]any{"previous": feeJSON(f.Previous), "current": feeJSON(f.Current), "effectiveBlock": f.EffectiveBlock}, err
 		}},
+		{"parameters", []vrword.Word{VRSlot(SlotTiming), VRSlot(SlotParameters)}, func(ws []vrword.Word) (any, error) { return DecodeParameters([2]vrword.Word(ws)) }},
 		{"outputs[R]", outSlots(rid), outputReader},
 		{"outputs[N] (native, invalidated, max widths)", outSlots(nid), outputReader},
 		{"outputs[unknown]", outSlots(w("result/unknown")), outputReader},

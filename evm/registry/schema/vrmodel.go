@@ -104,7 +104,17 @@ func (m *VRModel) pending() int {
 
 // Queue queues a change at the model's current progress and UC time.
 func (m *VRModel) Queue(kind uint8, payloadSize int) (uint64, error) {
-	if m.pending() >= MaxPendingChanges {
+	params := 0
+	for _, c := range m.Changes {
+		if c.Kind == rootregistry.KindSetParameters && c.State != ChActive && c.State != ChCancelled && c.State != ChRejected {
+			params++
+		}
+	}
+	taken, places := m.pending()-params, MaxPendingChanges-MaxPendingParameters
+	if kind == rootregistry.KindSetParameters {
+		taken, places = params, MaxPendingParameters
+	}
+	if taken >= places {
 		return 0, ErrTooManyPending
 	}
 	id := m.NextChange
@@ -417,14 +427,14 @@ type BindCandidate struct {
 // SelectBinding scans Scheduled changes ascending by id and binds while at most 8 root-side and 16 total changes and at most 64 KiB of
 // payload are bound and the change's scope (ChangeScope) is not yet bound in this output: one per singleton kind, one per shard across
 // kinds 6 and 8, one per partition for kind 7, one per rule for kind 9. A change that does not fit is deferred and stays Scheduled; it
-// is never bound to be rejected later. A ForceRemove is bound only if the chosen trial performs it. ModuleAction never binds.
+// is never bound to be rejected later. A ForceRemove is bound only if the chosen trial performs it. ModuleAction and SetParameters never bind here.
 func SelectBinding(cands []BindCandidate) (bound, deferred []uint64) {
 	cs := append([]BindCandidate(nil), cands...)
 	sort.Slice(cs, func(i, j int) bool { return cs[i].ID < cs[j].ID })
 	root, total, bytes := 0, 0, 0
 	seen := map[string]bool{}
 	for _, c := range cs {
-		fits := c.Kind != rootregistry.KindModuleAction && total < rootregistry.MaxBoundTotal && bytes+c.PayloadSize <= rootregistry.MaxBoundPayload &&
+		fits := c.Kind != rootregistry.KindModuleAction && c.Kind != rootregistry.KindSetParameters && total < rootregistry.MaxBoundTotal && bytes+c.PayloadSize <= rootregistry.MaxBoundPayload &&
 			(!rootregistry.RootSide(c.Kind) || root < rootregistry.MaxBoundRootSide) && (c.Scope == "" || !seen[c.Scope]) &&
 			(c.Kind != rootregistry.KindForceRemove || c.Performed)
 		if !fits {
