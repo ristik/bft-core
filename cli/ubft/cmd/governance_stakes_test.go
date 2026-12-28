@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/client/vrfake"
 )
 
@@ -18,7 +19,7 @@ func TestGovernanceStakeValues(t *testing.T) {
 		c.MinBond = new(big.Int).Mul(big.NewInt(100), big.NewInt(1e18))
 		c.Pos = &vrfake.Pos{Quality: map[uint64]*vrfake.Quality{}}
 	})
-	for _, args := range [][]string{{"--min-bond", uct(125)}, {"--min-bond", uct(90)}, {"--voting-limit", uct(210)}, {"--min-bond", uct(160), "--voting-limit", uct(150)}} {
+	for _, args := range [][]string{{"--min-bond", uct(125)}, {"--min-bond", uct(90)}, {"--voting-limit", uct(10 * (assignment.MaxSeatVotes + 1))}, {"--min-bond", uct(160), "--voting-limit", uct(150)}} {
 		_, err = runGov(t, g.args(append([]string{"propose", "stake-values", "--dry-run"}, args...)...)...)
 		require.ErrorContains(t, err, "StakeValues", args)
 	}

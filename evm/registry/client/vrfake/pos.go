@@ -9,7 +9,6 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
-	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/client"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
@@ -105,10 +104,10 @@ func (c *Chain) quality(data []byte) ([]byte, bool) {
 	return nil, false
 }
 
-// bondUnit and votingLimit follow the minimum bond as in the genesis: ten votes behind the minimum, and at most twenty for a member.
+// bondUnit and votingLimit follow the minimum bond as in a genesis that gives no values: 10 and 200 UCT at 100 UCT.
 func (c *Chain) bondUnit() *big.Int { return new(big.Int).Quo(c.MinBond, big.NewInt(10)) }
 func (c *Chain) votingLimit() *big.Int {
-	return new(big.Int).Mul(c.bondUnit(), big.NewInt(assignment.MaxSeatVotes))
+	return new(big.Int).Lsh(c.MinBond, 1)
 }
 
 // Position is custody's position of one identity; the owner is the VR identity's unless Owner is set.

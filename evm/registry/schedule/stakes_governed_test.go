@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
+	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
 )
@@ -34,7 +35,8 @@ func TestStakeValuesThroughTheirAcknowledgement(t *testing.T) {
 	}{
 		{"every member has the new minimum", 13, 18, 0},
 		{"no member has the new minimum", 14, 18, 1},
-		{"too many votes for a member", 13, 21, 1},
+		{"the most votes for a member", 13, assignment.MaxSeatVotes, 0},
+		{"too many votes for a member", 13, assignment.MaxSeatVotes + 1, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, leaders := governedNative(t, stakesResult(t, tc.minimum, tc.limit))
