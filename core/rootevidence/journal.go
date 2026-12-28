@@ -18,8 +18,8 @@ import (
 const (
 	MaxPageRecords = 64
 	MaxPageBytes   = 256 << 10
-	// DefaultBudget covers a four-week epoch of 21 authors at the sampled rate
-	// in the validator handbook. It bounds encoded bytes rather than disk allocation.
+	// DefaultBudget covers about 19 days of 21 authors at the rate in the
+	// validator handbook. It bounds encoded bytes rather than disk allocation.
 	DefaultBudget uint64 = 32 << 30
 )
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -119,7 +120,7 @@ var keyCommittedPrepare = []byte("handoff/committed-prepare-companion")
 // pruning. The root commit and this cache update are atomic.
 func retainCommittedPrepare(tx *bbolt.Tx, meta metadataBucket, head *ExecutedBlock) error {
 	c := head.ShardState.Control
-	if c == nil || c.Phase != "prepared" || PrepareLapsed(c, head.GetRound()) {
+	if c == nil || c.Phase != "prepared" || PrepareLapsed(c, backoff.StateMoment(head.GetRound())) {
 		return meta.Delete(keyCommittedPrepare)
 	}
 	id := sha256.Sum256(c.RecordBytes)

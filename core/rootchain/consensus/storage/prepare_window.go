@@ -3,23 +3,66 @@ package storage
 import (
 	"bytes"
 	"fmt"
-	"math/bits"
+	"maps"
+	"slices"
 	"time"
 
+	"github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
+	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 const (
 	// MaxPrepareFreezeRounds bounds both the revision 4 freeze window and its cooldown.
 	MaxPrepareFreezeRounds = 120
-	// NominalRootRoundDurationParam optionally sets the nominal root-round duration
-	// in the installed EVM shard configuration. The revision 4 default is one second.
-	NominalRootRoundDurationParam = "nominal_root_round_duration"
+	// NominalRootRoundDurationParam is the network's root round length. A revision 4
+	// configuration without it counts the Prepare window in rounds of one second.
+	NominalRootRoundDurationParam = certification.RootRoundLengthParam
 )
 
-// PrepareFreezeWindow uses the EVM configuration installed at the Prepare's parent.
-// Proposers and voters read the same configuration, even across a skipped round or a shard switch.
+// PaceAt is the pace in force for a block whose parent has the control state given, nil on a chain without one and for the first block. Today
+// these are the values of the genesis shard configurations for every block; a handoff keeps them, because the configuration of a successor must
+// have the same ConfigHash. A governed change of these values is to live in the control state, and this function is to return them from there.
+func PaceAt(orchestration Orchestration, _ *handoffstate.ControlState) (certification.Pace, error) {
+	configs, err := orchestration.ShardConfigs(rctypes.GenesisRootRound + 1)
+	if err != nil {
+		return certification.Pace{}, fmt.Errorf("loading the genesis shard configurations: %w", err)
+	}
+	return networkPace(slices.Collect(maps.Values(configs)))
+}
+
+// networkPace is the pace of a network with these genesis shard configurations. A network has one root round length. Any shard may set it, and a
+// shard without a value of its own follows it.
+func networkPace(configs []*types.PartitionDescriptionRecord) (certification.Pace, error) {
+	var network, evm certification.Pace
+	for _, conf := range configs {
+		if conf == nil {
+			continue
+		}
+		pace, err := certification.PaceOf(conf)
+		if err != nil {
+			return certification.Pace{}, fmt.Errorf("shard %s_%s: %w", conf.PartitionID, conf.ShardID, err)
+		}
+		if conf.PartitionTypeID == EVMPartitionTypeID &&
+			(pace.PrepareWindow > evm.PrepareWindow || pace.PrepareWindow == evm.PrepareWindow && pace.T2 > evm.T2) {
+			evm = pace
+		}
+		if pace.RootRound == 0 {
+			continue
+		}
+		if network.RootRound != 0 && pace.RootRound != network.RootRound {
+			return certification.Pace{}, fmt.Errorf("%w: the genesis shard configurations set root round lengths %s and %s", ErrNetworkProfile, network.RootRound, pace.RootRound)
+		}
+		network = pace
+	}
+	evm.RootRound, evm.EarlyEnd = network.RootRound, network.EarlyEnd
+	return evm, nil
+}
+
+// PrepareFreezeWindow is the window in rounds of a Prepare that extends parent. Proposers and voters take the pace from the same parent, even
+// across a skipped round or a shard switch.
 func (s *BlockStore) PrepareFreezeWindow(parent *ExecutedBlock) (uint64, error) {
 	return parent.prepareFreezeWindow(s.orchestration)
 }
@@ -44,71 +87,93 @@ func (parent *ExecutedBlock) prepareFreezeWindow(orchestration Orchestration) (u
 	if !bytes.Equal(hash, parent.ShardState.States[key].ShardConfHash) {
 		return 0, ErrShardConfMismatch
 	}
-	return ConfiguredPrepareFreezeWindow(conf)
-}
-
-// ValidatePrepareFreezeCadence checks the EVM cadence when admitting configurations for revision 4.
-func ValidatePrepareFreezeCadence(conf *types.PartitionDescriptionRecord) error {
-	if conf == nil || conf.PartitionTypeID != EVMPartitionTypeID {
-		return nil
-	}
-	if _, err := ConfiguredPrepareFreezeWindow(conf); err != nil {
-		return fmt.Errorf("EVM shard %s_%s cadence: %w", conf.PartitionID, conf.ShardID, err)
-	}
-	return nil
-}
-
-// ValidateInstalledPrepareFreezeCadence checks the active EVM configuration on startup or state import.
-func (s *BlockStore) ValidateInstalledPrepareFreezeCadence() error {
-	root := s.tree().Root()
-	round := root.GetRound()
-	if isEpochAnchorRoot(root) {
-		// The anchor is one slot before the successor's configurations take effect.
-		round++
-	}
-	configs, err := s.orchestration.ShardConfigs(round)
-	if err != nil {
-		return fmt.Errorf("loading installed shard configurations for Prepare: %w", err)
-	}
-	for _, conf := range configs {
-		if err := ValidatePrepareFreezeCadence(conf); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// ConfiguredPrepareFreezeWindow computes the revision 4 window from an EVM configuration.
-func ConfiguredPrepareFreezeWindow(conf *types.PartitionDescriptionRecord) (uint64, error) {
-	interval, err := certification.ConfiguredBlockInterval(conf)
+	pace, err := PaceAt(orchestration, parent.ShardState.Control)
 	if err != nil {
 		return 0, err
 	}
-	nominal := time.Second
-	if value, ok := conf.PartitionParams[NominalRootRoundDurationParam]; ok {
-		nominal, err = time.ParseDuration(value)
-		if err != nil {
-			return 0, fmt.Errorf("%s: %w", NominalRootRoundDurationParam, err)
-		}
-	}
-	return prepareFreezeRounds(interval, nominal)
+	return PrepareFreezeRounds(pace)
 }
 
-func prepareFreezeRounds(interval, nominal time.Duration) (uint64, error) {
-	if nominal <= 0 {
+// PrepareWindowSeconds is the certified time of the Prepare window, in whole seconds rounded up.
+func PrepareWindowSeconds(pace certification.Pace) uint64 {
+	seconds := uint64(pace.PrepareWindow / time.Second) // #nosec G115 -- never negative (certification.PaceOf)
+	if pace.PrepareWindow%time.Second != 0 {
+		seconds++
+	}
+	return seconds
+}
+
+// prepareMoment is what a Prepare in control is judged by in a block of round whose parent has parentTime. Without a live or lapsed Prepare
+// there is no window, and the configuration is not read.
+func prepareMoment(orchestration Orchestration, control *handoffstate.ControlState, round, parentTime uint64) (backoff.Moment, error) {
+	m := backoff.Moment{Round: round, ParentTime: parentTime}
+	if control == nil || control.Phase != "prepared" {
+		return m, nil
+	}
+	pace, err := PaceAt(orchestration, control)
+	if err != nil {
+		return m, err
+	}
+	m.WindowSeconds = PrepareWindowSeconds(pace)
+	return m, nil
+}
+
+// PrepareMoment is what a Prepare in control is judged by in a block of round whose parent has parentTime. Execution refuses a block whose
+// window cannot be determined; here such a Prepare counts as live, so that this root neither certifies the EVM nor plans over it.
+func (s *BlockStore) PrepareMoment(control *handoffstate.ControlState, round, parentTime uint64) backoff.Moment {
+	undecided := backoff.Moment{Round: round, ParentTime: parentTime, WindowSeconds: backoff.Undecided}
+	if control == nil || control.Phase != "prepared" {
+		return undecided
+	}
+	m, err := prepareMoment(s.orchestration, control, round, parentTime)
+	if err == nil {
+		return m
+	}
+	if s.log != nil {
+		s.log.Warn("handoff: the Prepare window cannot be determined", "round", round, "error", err)
+	}
+	return undecided
+}
+
+// ValidatePrepareFreezeCadence checks that a network with these genesis shard configurations has a usable revision 4 Prepare window.
+func ValidatePrepareFreezeCadence(genesis ...*types.PartitionDescriptionRecord) error {
+	return validPrepareWindow(networkPace(genesis))
+}
+
+// ValidateInstalledPrepareFreezeCadence checks the same on startup or state import, with the pace that execution uses.
+func (s *BlockStore) ValidateInstalledPrepareFreezeCadence() error {
+	return validPrepareWindow(PaceAt(s.orchestration, s.tree().Root().ShardState.Control))
+}
+
+func validPrepareWindow(pace certification.Pace, err error) error {
+	if err == nil {
+		_, err = PrepareFreezeRounds(pace)
+	}
+	if err != nil {
+		return fmt.Errorf("network pace: %w", err)
+	}
+	return nil
+}
+
+// PrepareFreezeRounds is the revision 4 window in rounds: as many as fit into its time at the network's round length.
+func PrepareFreezeRounds(pace certification.Pace) (uint64, error) {
+	round := pace.RootRound
+	if round == 0 {
+		round = time.Second
+	}
+	return prepareFreezeRounds(pace.PrepareWindow, round)
+}
+
+func prepareFreezeRounds(window, round time.Duration) (uint64, error) {
+	if round <= 0 {
 		return 0, fmt.Errorf("%s must be positive", NominalRootRoundDurationParam)
 	}
-	// Multiply in 128 bits so valid duration inputs cannot overflow before rounding.
-	hi, lo := bits.Mul64(3, uint64(interval))
-	denominator := uint64(nominal)
-	if hi < denominator {
-		rounds, remainder := bits.Div64(hi, lo, denominator)
-		if rounds < MaxPrepareFreezeRounds || (rounds == MaxPrepareFreezeRounds && remainder == 0) {
-			if remainder != 0 {
-				rounds++
-			}
-			return max(PrepareFreezeLapseRounds, rounds), nil
-		}
+	rounds := uint64(window / round) // #nosec G115 -- neither is negative (certification.PaceOf)
+	if window%round != 0 {
+		rounds++
 	}
-	return 0, fmt.Errorf("Prepare freeze window exceeds %d rounds", MaxPrepareFreezeRounds)
+	if rounds > MaxPrepareFreezeRounds {
+		return 0, fmt.Errorf("Prepare freeze window exceeds %d rounds", MaxPrepareFreezeRounds)
+	}
+	return max(PrepareFreezeLapseRounds, rounds), nil
 }

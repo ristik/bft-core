@@ -5,7 +5,10 @@ import (
 	"context"
 	"crypto"
 	"fmt"
+	"math"
 
+	"github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/leader"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
@@ -13,7 +16,7 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
-func (r *validatorProgressReport) readRoot(ctx context.Context, path string, entries []*types.RootTrustBaseV2) error {
+func (r *validatorProgressReport) readRoot(ctx context.Context, path string, entries []*types.RootTrustBaseV2, partition types.PartitionID, windows map[[32]byte]uint64) error {
 	db, err := storage.OpenBoltStorageReadOnlyContext(ctx, path)
 	if err != nil {
 		return err
@@ -30,9 +33,15 @@ func (r *validatorProgressReport) readRoot(ctx context.Context, path string, ent
 	for i := range r.Epochs {
 		e := &r.Epochs[i]
 		entry := trust[e.Epoch]
-		head, err := progressRootLeaderHead(ctx, db, root, entry)
+		head, shards, err := progressRootLeaderHead(ctx, db, root, entry)
 		if err != nil {
 			return err
+		}
+		// every handoff ends its epoch, so the configurations at the epoch's head are those of the whole epoch
+		if evm := shards[types.PartitionShardID{PartitionID: partition, ShardID: types.ShardID{}.Key()}]; evm != nil && len(evm.ShardConfHash) == 32 {
+			if seconds, ok := windows[[32]byte(evm.ShardConfHash)]; ok {
+				e.prepareSeconds = &seconds
+			}
 		}
 		var selector *leader.EpochReputation
 		if head.State != nil {
@@ -53,46 +62,46 @@ func (r *validatorProgressReport) readRoot(ctx context.Context, path string, ent
 	return nil
 }
 
-func progressRootLeaderHead(ctx context.Context, db storage.BoltDB, root *storage.ExecutedBlock, e *types.RootTrustBaseV2) (leader.LeaderHead, error) {
+func progressRootLeaderHead(ctx context.Context, db storage.BoltDB, root *storage.ExecutedBlock, e *types.RootTrustBaseV2) (leader.LeaderHead, map[types.PartitionShardID]*storage.ShardInfo, error) {
 	var head leader.LeaderHead
 	if err := ctx.Err(); err != nil {
-		return head, err
+		return head, nil, err
 	}
 	if root != nil && root.BlockData != nil && root.BlockData.Epoch == e.Epoch && root.CommitQc != nil && root.ShardState.Control != nil {
 		if err := verifyProgressRootState(root.GetRound(), root.CommitQc, root.ShardState, e); err != nil {
-			return head, err
+			return head, nil, err
 		}
-		return leader.LeaderHead{Round: root.GetRound(), State: root.ShardState.Leader, Sealed: root.ShardState.Control.Phase == "committed"}, ctx.Err()
+		return leader.LeaderHead{Round: root.GetRound(), State: root.ShardState.Leader, Sealed: root.ShardState.Control.Phase == "committed"}, root.ShardState.States, ctx.Err()
 	}
 	raw, err := db.HandoffCheckpoint(e.Epoch + 1)
 	if err != nil {
-		return head, err
+		return head, nil, err
 	}
 	if len(raw) == 0 {
-		return head, ctx.Err()
+		return head, nil, ctx.Err()
 	}
 	b, err := storage.DecodeHandoffCheckpoint(raw)
 	if err != nil {
-		return head, err
+		return head, nil, err
 	}
 	if err := ctx.Err(); err != nil || b == nil {
-		return head, err
+		return head, nil, err
 	}
 	if b.Control == nil || b.Control.Phase != "committed" || b.Control.Epoch != e.Epoch {
-		return head, fmt.Errorf("invalid terminal checkpoint for epoch %d", e.Epoch)
+		return head, nil, fmt.Errorf("invalid terminal checkpoint for epoch %d", e.Epoch)
 	}
 	state := storage.ShardStates{Control: b.Control, Leader: b.Leader, States: make(map[types.PartitionShardID]*storage.ShardInfo, len(b.ShardInfo))}
 	for _, s := range b.ShardInfo {
 		key := types.PartitionShardID{PartitionID: s.Partition, ShardID: s.Shard.Key()}
 		if _, ok := state.States[key]; ok || s.IR == nil || s.TR == nil || s.Reference == nil {
-			return head, fmt.Errorf("invalid shard in checkpoint for epoch %d", e.Epoch)
+			return head, nil, fmt.Errorf("invalid shard in checkpoint for epoch %d", e.Epoch)
 		}
 		state.States[key] = &storage.ShardInfo{PartitionID: s.Partition, ShardID: s.Shard, IR: s.IR, TR: *s.TR, ShardConfHash: s.ShardConfHash, Reference: *s.Reference}
 	}
 	if err := verifyProgressRootState(b.GetRound(), b.CommitQc, state, e); err != nil {
-		return head, err
+		return head, nil, err
 	}
-	return leader.LeaderHead{Round: b.GetRound(), State: b.Leader, Sealed: true}, ctx.Err()
+	return leader.LeaderHead{Round: b.GetRound(), State: b.Leader, Sealed: true}, state.States, ctx.Err()
 }
 
 func verifyProgressRootState(round uint64, qc *rctypes.QuorumCert, state storage.ShardStates, e *types.RootTrustBaseV2) error {
@@ -183,19 +192,27 @@ func (e *progressEpoch) countRootCuts(ctx context.Context, db storage.BoltDB, tr
 			parent, round := cut.Cut.Qc.GetParentRound(), cut.Key.Round
 			switch {
 			case prev != nil && parent == prev.Key.Round && round-parent <= 1<<20:
-				if err := e.countRootEdge(ctx, prev, cut, selector, uint64(len(trust.RootNodes))); err != nil {
+				known, err := e.countRootEdge(ctx, prev, cut, selector, uint64(len(trust.RootNodes)))
+				if err != nil {
 					return 0, err
 				}
+				complete = complete && known
 			case prev == nil && parent == e.Start-1 && round >= e.Start && round-parent <= 1<<20 && selector != nil:
-				if err := e.countRootEdge(ctx, nil, cut, selector, uint64(len(trust.RootNodes))); err != nil {
+				known, err := e.countRootEdge(ctx, nil, cut, selector, uint64(len(trust.RootNodes)))
+				if err != nil {
 					return 0, err
 				}
+				complete = complete && known
 			default:
 				complete = false
 			}
 			// The cut's own QC binds its block timestamp. The commit seal's
 			// timestamp can belong to a later certifying block.
-			if selector != nil && e.rootClass(cut, round, uint64(len(trust.RootNodes))) == "ordinary" {
+			before := prev
+			if before != nil && before.Key.Round != parent {
+				before = nil
+			}
+			if selector != nil && e.rootClass(cut, before, round, uint64(len(trust.RootNodes))) == "ordinary" {
 				stamp = max(stamp, cut.Cut.Qc.VoteInfo.Timestamp)
 			}
 			prev = cut
@@ -216,23 +233,26 @@ func reachesProgressHead(cut *storage.CutEntry, head leader.LeaderHead) bool {
 		(head.Sealed && cut.Key.Round >= head.Round && cut.Cut.Control.Phase == "committed")
 }
 
-func (e *progressEpoch) countRootEdge(ctx context.Context, prev, child *storage.CutEntry, selector *leader.EpochReputation, seats uint64) error {
+// countRootEdge counts the rounds from the block of prev, the parent, to that of child. It reports whether all of them could be classified.
+func (e *progressEpoch) countRootEdge(ctx context.Context, prev, child *storage.CutEntry, selector *leader.EpochReputation, seats uint64) (bool, error) {
+	known := true
 	first := child.Cut.Qc.GetParentRound() + 1
 	for round := first; ; round++ {
 		if (round-first)%256 == 0 {
 			if err := ctx.Err(); err != nil {
-				return err
+				return false, err
 			}
 		}
 		at := prev
 		if round == child.Key.Round {
 			at = child
 		}
-		class := e.rootClass(at, round, seats)
+		class := e.rootClass(at, prev, round, seats)
 		if selector == nil && class != "handoff" {
 			// UTB members alone do not describe the active selector.
 			class = "unknown"
 		}
+		known = known && class != "unknown"
 		var c **progressCount
 		switch class {
 		case "ordinary":
@@ -261,17 +281,25 @@ func (e *progressEpoch) countRootEdge(ctx context.Context, prev, child *storage.
 			}
 		}
 		if round == child.Key.Round {
-			return ctx.Err()
+			return known, ctx.Err()
 		}
 	}
 }
 
-func (e *progressEpoch) rootClass(at *storage.CutEntry, round, seats uint64) string {
+// rootClass names the kind of a round by the control state at, which its block left or, if it has no block, its parent.
+func (e *progressEpoch) rootClass(at, parent *storage.CutEntry, round, seats uint64) string {
 	if at != nil && at.Cut.Control != nil {
 		c := at.Cut.Control
-		if c.Phase == "committed" || c.Phase == "endorsed" || (c.Phase == "prepared" && !storage.PrepareLapsed(c, round)) ||
-			(c.Phase == "aborted" && c.OrderedRound == round) {
+		if c.Phase == "committed" || c.Phase == "endorsed" || (c.Phase == "aborted" && c.OrderedRound == round) {
 			return "handoff"
+		}
+		if c.Phase == "prepared" {
+			switch over, known := e.prepareOver(c, parent, round); {
+			case !known:
+				return "unknown"
+			case !over:
+				return "handoff"
+			}
 		}
 	}
 	lag, err := rctypes.LeaderLag(seats)
@@ -284,4 +312,19 @@ func (e *progressEpoch) rootClass(at *storage.CutEntry, round, seats uint64) str
 		return "recovery"
 	}
 	return "ordinary"
+}
+
+// prepareOver reports whether the window of the Prepare in c has ended in round, judged as the chain judges it: by the rounds and by the
+// certified time of the parent block. known is false where only the time decides and the parent or the installed configuration is missing.
+func (e *progressEpoch) prepareOver(c *handoffstate.ControlState, parent *storage.CutEntry, round uint64) (over, known bool) {
+	if !storage.PrepareLapsed(c, backoff.Moment{Round: round, ParentTime: math.MaxUint64}) {
+		return false, true // the rounds alone keep it open
+	}
+	if storage.PrepareLapsed(c, backoff.StateMoment(round)) {
+		return true, true // no time is recorded, or the next attempt has opened
+	}
+	if parent == nil || parent.Cut.Qc == nil || parent.Cut.Qc.VoteInfo == nil || e.prepareSeconds == nil {
+		return false, false
+	}
+	return storage.PrepareLapsed(c, backoff.Moment{Round: round, ParentTime: parent.Cut.Qc.VoteInfo.Timestamp, WindowSeconds: *e.prepareSeconds}), true
 }

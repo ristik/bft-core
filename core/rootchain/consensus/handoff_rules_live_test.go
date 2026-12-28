@@ -19,6 +19,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
@@ -87,6 +88,8 @@ type rulesCluster struct {
 	shardT2, localTimeout time.Duration
 	// certificate, when set before the roots run, gets every certificate a root hands out for its shards
 	certificate func(*rulesRoot, *certification.CertificationResponse)
+	// moreShards are genesis shards without a state besides the EVM shard, set before the roots open
+	moreShards []*types.PartitionDescriptionRecord
 	// gated, when set, is a root whose voting gate is closed: handoff requires it to refuse its endorsement, and the others to be the quorum
 	gated *rulesRoot
 }
@@ -213,7 +216,7 @@ func newRulesClusterWith(t *testing.T, tuple func(uint64, [32]byte) q3format.Pro
 		conf := &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 8, PartitionTypeID: 8,
 			TypeIDLen: 8, UnitIDLen: 256, EpochStart: 1, T2Timeout: c.shardT2, Validators: shardNodes, PartitionParams: maps.Clone(shardParams)}
 		require.NoError(t, storage.AssignIndependentEVMIDs(conf))
-		require.NoError(t, r.orch.InitGenesisShardConfigs(conf))
+		require.NoError(t, r.orch.InitGenesisShardConfigs(append([]*types.PartitionDescriptionRecord{conf}, c.moreShards...)...))
 	}
 	if c.fromGenesis {
 		// the chain's base is the genesis state plus the EVM shard's first certified block, a fixture because the harness runs no shard
@@ -511,7 +514,7 @@ func (c *rulesCluster) handoff(plan func() abdrc.HandoffApprovalMsg) error {
 		c.t.Logf("handoff: the Prepare of attempt %d lapsed before it was endorsed (%v); re-planning after its cooldown", p.Attempt, err)
 		c.all(60*time.Second, "the lapsed attempt's cooldown passes", func(r *rulesRoot) bool {
 			_, round, control := r.head()
-			return storage.PrepareMayFollowLapse(&control, round)
+			return storage.PrepareMayFollowLapse(&control, backoff.Moment{Round: round})
 		})
 	}
 }
@@ -614,7 +617,7 @@ func TestHandoffReplansALapsedPrepare(t *testing.T) {
 		return func(plan abdrc.HandoffApprovalMsg) {
 			c.all(60*time.Second, "the attempt's Prepare lapses", func(r *rulesRoot) bool {
 				_, round, control := r.head()
-				return control.Attempt == plan.Attempt && storage.PrepareLapsed(&control, round)
+				return control.Attempt == plan.Attempt && storage.PrepareLapsed(&control, backoff.Moment{Round: round})
 			})
 		}
 	}
@@ -829,7 +832,7 @@ func TestLiveRevision4RecoveryFromACheckpointPastPrepare(t *testing.T) {
 			return false
 		}
 		head, control := candidate.CommittedHead, candidate.CommittedHead.Control
-		if control.Phase != "prepared" || head.Block.Round <= control.OrderedRound || storage.PrepareLapsed(control, head.Block.Round) {
+		if control.Phase != "prepared" || head.Block.Round <= control.OrderedRound || storage.PrepareLapsed(control, backoff.Moment{Round: head.Block.Round}) {
 			return false
 		}
 		state = candidate
@@ -861,20 +864,34 @@ func TestLiveRevision4RecoveryFromACheckpointPastPrepare(t *testing.T) {
 
 func TestRevision4StartupRejectsUnusablePrepareCadence(t *testing.T) {
 	for _, tc := range []struct {
-		interval, nominal, refusal string
+		name, interval, nominal, other, refusal string
 	}{
-		{"45s", "1s", "Prepare freeze window exceeds 120 rounds"},
-		{"10s", "invalid", storage.NominalRootRoundDurationParam},
+		{"too long", "45s", "1s", "", "Prepare freeze window exceeds 120 rounds"},
+		{"not a duration", "10s", "invalid", "", storage.NominalRootRoundDurationParam},
+		{"too long in the rounds another shard sets", "40s", "", "800ms", "Prepare freeze window exceeds 120 rounds"},
+		{"usable in the rounds another shard sets", "45s", "", "1400ms", ""},
 	} {
-		t.Run(tc.interval, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			// Simulate an existing database, written before startup checked the cadence.
-			c := newRulesClusterWithCadence(t, q3format.Q3Config, map[string]string{
-				certification.MinCertifiedBlockIntervalParam: tc.interval,
-				storage.NominalRootRoundDurationParam:        tc.nominal,
+			params := map[string]string{certification.MinCertifiedBlockIntervalParam: tc.interval}
+			if tc.nominal != "" {
+				params[storage.NominalRootRoundDurationParam] = tc.nominal
+			}
+			c := newRulesClusterWith(t, q3format.Q3Config, params, false, func(c *rulesCluster) {
+				if tc.other != "" {
+					_, validators := testutils.CreateTestNodes(t, 1)
+					c.moreShards = []*types.PartitionDescriptionRecord{{Version: 1, NetworkID: 5, PartitionID: 9, PartitionTypeID: 9, TypeIDLen: 8, UnitIDLen: 256,
+						EpochStart: 1, T2Timeout: time.Hour, Validators: validators, PartitionParams: map[string]string{storage.NominalRootRoundDurationParam: tc.other}}}
+				}
 			})
 			cfg := q3format.Q3ConfigDerived(c.tuple.Network, c.tuple.Genesis)
 			q := startupQ3{cfg: cfg, freeze: q3active.FreezeRules{Config: cfg}}
 			err := configureHandoffAuthorities(c.roots[0].cm.blockStore(), c.old, nil, q, nil)
+			if tc.refusal == "" {
+				require.NoError(t, err)
+				require.True(t, c.roots[0].cm.blockStore().DerivedRules())
+				return
+			}
 			require.ErrorContains(t, err, tc.refusal)
 			require.False(t, c.roots[0].cm.blockStore().DerivedRules())
 		})

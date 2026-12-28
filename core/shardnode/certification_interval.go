@@ -16,14 +16,14 @@ const MinCertifiedBlockIntervalParam = certification.MinCertifiedBlockIntervalPa
 
 // MinCertifiedBlockInterval reads the shard's signing policy. An absent parameter or zero is off.
 func MinCertifiedBlockInterval(conf *types.PartitionDescriptionRecord) (time.Duration, error) {
-	d, err := certification.ConfiguredBlockInterval(conf)
-	if err != nil || d == 0 {
-		return d, err
-	}
-	if _, err := certificationWait(d, conf.T2Timeout); err != nil {
+	pace, err := certification.PaceOf(conf)
+	if err != nil || pace.BlockInterval == 0 {
 		return 0, err
 	}
-	return d, nil
+	if _, err := certificationWait(pace.BlockInterval, pace.T2); err != nil {
+		return 0, err
+	}
+	return pace.BlockInterval, nil
 }
 
 func certificationWait(interval, t2 time.Duration) (time.Duration, error) {

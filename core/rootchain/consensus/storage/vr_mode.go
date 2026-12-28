@@ -352,11 +352,15 @@ func vrCommitteeSize(authority handoffAuthority, stored uint32) uint32 {
 }
 
 // endBlock is the Open step, once at the end of every executed block, after all records and controls.
-func (v *vrStep) endBlock(epoch, round, ucTime uint64, after *handoffstate.ControlState, authority handoffAuthority) error {
+func (v *vrStep) endBlock(epoch uint64, now backoff.Moment, ucTime uint64, after *handoffstate.ControlState, authority handoffAuthority) error {
 	if !v.on {
 		return nil
 	}
-	next, err := v.state.EndBlockAt(epoch, round, ucTime, rootregistry.ControlOf(after), vrCommitteeSize(authority, v.state.Backoff.N))
+	control := rootregistry.ControlOf(after)
+	if control.Kind == backoff.CtlPrepared {
+		control.OrderedTime = v.state.PrepareUCTime // after does not hold a Prepare of this block yet
+	}
+	next, err := v.state.EndBlockAt(epoch, now, ucTime, control, vrCommitteeSize(authority, v.state.Backoff.N))
 	if err != nil {
 		return errors.Join(ErrVRMode, err)
 	}

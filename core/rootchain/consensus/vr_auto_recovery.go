@@ -116,8 +116,7 @@ func (x *ConsensusManager) autoRecoveryPoll(ctx context.Context, now time.Time) 
 			return nil
 		}
 		due, _ := x.recoveryDue(control, round)
-		prepared := control.Phase == "prepared" && !storage.PrepareLapsed(control, round)
-		if !due && !prepared {
+		if !due && control.Phase != "prepared" {
 			return nil
 		}
 		state, err := x.blockStore().GetState()
@@ -138,7 +137,7 @@ func (x *ConsensusManager) autoRecoveryStep(ctx context.Context, state *abdrc.St
 	}
 	control, round := state.CommittedHead.Control, state.CommittedHead.Block.Round
 	due, age := x.recoveryDue(control, round)
-	if control.Phase == "prepared" && !storage.PrepareLapsed(control, round) {
+	if control.Phase == "prepared" && !storage.PrepareLapsed(control, x.momentAtHead(state)) {
 		x.autoEndorse(ctx, state, due, age, now)
 		return
 	}
@@ -166,8 +165,8 @@ func (x *ConsensusManager) isIncumbent() bool {
 // never replaced). The intent is spent by the Prepare whichever root orders it; a lapse, an Abort or a restart leaves nothing behind, and the
 // next poll plans the next attempt once one opens.
 func (x *ConsensusManager) autoPlan(state *abdrc.StateMsg, age uint64) {
-	control, round := state.CommittedHead.Control, state.CommittedHead.Block.Round
-	attempt, err := plannedAttempt(control, round)
+	control := state.CommittedHead.Control
+	attempt, err := plannedAttempt(control, x.momentAtHead(state))
 	if err != nil {
 		return // a handoff in progress, or the cooldown after a lapse
 	}

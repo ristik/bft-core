@@ -14,6 +14,7 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -51,34 +52,40 @@ func (s *executionProgress) point(ctx context.Context, height uint64) (progressP
 	return p, err
 }
 
-func progressShardConfigs(paths []string, partition types.PartitionID) (map[[32]byte][]string, error) {
-	out := make(map[[32]byte][]string, len(paths))
+// progressShardConfigs reads the validators of each configuration and the certified seconds of its Prepare window, by configuration hash.
+func progressShardConfigs(paths []string, partition types.PartitionID) (map[[32]byte][]string, map[[32]byte]uint64, error) {
+	out, windows := make(map[[32]byte][]string, len(paths)), make(map[[32]byte]uint64, len(paths))
 	for _, path := range paths {
 		p, err := readShardConf(path)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if p.PartitionID != partition || p.ShardID.Key() != (types.ShardID{}).Key() || len(p.Validators) == 0 {
-			return nil, fmt.Errorf("%s is not a configuration for the selected EVM shard", path)
+			return nil, nil, fmt.Errorf("%s is not a configuration for the selected EVM shard", path)
 		}
 		hash, err := p.Hash(crypto.SHA256)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		ids := make([]string, len(p.Validators))
 		for i, v := range p.Validators {
 			if v == nil || v.NodeID == "" {
-				return nil, fmt.Errorf("missing EVM validator ID in %s", path)
+				return nil, nil, fmt.Errorf("missing EVM validator ID in %s", path)
 			}
 			ids[i] = v.NodeID
 		}
 		slices.Sort(ids)
 		if len(slices.Compact(slices.Clone(ids))) != len(ids) {
-			return nil, fmt.Errorf("duplicate validator in %s", path)
+			return nil, nil, fmt.Errorf("duplicate validator in %s", path)
 		}
 		out[[32]byte(hash)] = ids
+		pace, err := certification.PaceOf(p)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s: %w", path, err)
+		}
+		windows[[32]byte(hash)] = storage.PrepareWindowSeconds(pace)
 	}
-	return out, nil
+	return out, windows, nil
 }
 
 func readProgressPoint(ctx context.Context, rpc ethExecution, n uint64, entry map[uint64]*types.RootTrustBaseV2, partition types.PartitionID) (progressPoint, error) {

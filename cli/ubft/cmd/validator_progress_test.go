@@ -18,6 +18,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/stretchr/testify/require"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
@@ -82,15 +83,71 @@ func TestValidatorProgressExcludesTheHandoffRecertification(t *testing.T) {
 
 func TestValidatorProgressClassifiesRootHandoffsAndRecovery(t *testing.T) {
 	e := progressEpoch{Epoch: 2, Start: 100}
-	require.Equal(t, "bootstrap", e.rootClass(nil, 119, 4))
-	require.Equal(t, "ordinary", e.rootClass(nil, 120, 4))
-	require.Equal(t, "recovery", e.rootClass(nil, 372, 4))
+	require.Equal(t, "bootstrap", e.rootClass(nil, nil, 119, 4))
+	require.Equal(t, "ordinary", e.rootClass(nil, nil, 120, 4))
+	require.Equal(t, "recovery", e.rootClass(nil, nil, 372, 4))
 	prev := &storage.CutEntry{Key: storage.CutKey{Round: 371}, Cut: storage.DurableCut{Control: &handoffstate.ControlState{Phase: "endorsed"}}}
 	child := &storage.CutEntry{Key: storage.CutKey{Round: 374}, Cut: storage.DurableCut{Control: &handoffstate.ControlState{Phase: "committed"},
 		Qc: &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{ParentRoundNumber: 371}}}}
-	require.NoError(t, e.countRootEdge(t.Context(), prev, child, nil, 4))
+	known, err := e.countRootEdge(t.Context(), prev, child, nil, 4)
+	require.NoError(t, err)
+	require.True(t, known)
 	require.Equal(t, &progressCount{Rounds: 3, Lost: 2, Unassigned: 2}, e.RootHandoff)
 	require.Nil(t, e.Root)
+}
+
+// The window of a Prepare ends as the chain ends it: its rounds have passed, and so has its certified time at the parent block.
+func TestValidatorProgressEndsThePrepareWindowInCertifiedTime(t *testing.T) {
+	const p, start = uint64(130), uint64(1_000) // the round of the Prepare and its time; round 372 is the first recovery round
+	control := func(recorded uint64) *handoffstate.ControlState {
+		s := rootregistry.GenesisRootState(1, 4)
+		s.PrepareUCTime = recorded
+		raw, err := s.Encode()
+		require.NoError(t, err)
+		return &handoffstate.ControlState{Phase: "prepared", OrderedRound: p, VR: raw}
+	}
+	cut := func(round, parent, blockTime uint64, c *handoffstate.ControlState) *storage.CutEntry {
+		return &storage.CutEntry{Key: storage.CutKey{Round: round}, Cut: storage.DurableCut{Control: c,
+			Qc: &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: round, ParentRoundNumber: parent, Timestamp: blockTime}}}}
+	}
+	window := uint64(24)
+	e := progressEpoch{Epoch: 1, Start: 100, prepareSeconds: &window}
+	live := control(start)
+	for _, tc := range []struct {
+		name              string
+		round, parentTime uint64
+		want              string
+	}{
+		{"the rounds are not over", p + 24, start + 1_000, "handoff"},
+		{"the rounds are over, the time is not", p + 25, start + 23, "handoff"},
+		{"last round of the window at 500 ms a round", p + 48, start + 23, "handoff"},
+		{"first round after it", p + 49, start + 24, "ordinary"},
+		{"before the next attempt opens", p + 96, start + 47, "ordinary"},
+	} {
+		parent := cut(tc.round-1, tc.round-2, tc.parentTime, live)
+		// the time of the block itself has no say
+		require.Equal(t, tc.want, e.rootClass(cut(tc.round, tc.round-1, start+500, live), parent, tc.round, 4), tc.name)
+	}
+	require.Equal(t, "ordinary", e.rootClass(cut(p+97, p+96, start+48, control(0)), cut(p+96, p+95, start+48, live), p+97, 4), "the next attempt has opened")
+	require.Equal(t, "handoff", e.rootClass(cut(p, p-1, start, live), nil, p, 4), "the block of the Prepare")
+
+	// skipped rounds are judged by the same parent
+	known, err := e.countRootEdge(t.Context(), cut(p+48, p+47, start+23, live), cut(p+52, p+48, start+26, live), nil, 4)
+	require.NoError(t, err)
+	require.True(t, known)
+	require.Equal(t, &progressCount{Rounds: 4, Lost: 3, Unassigned: 3}, e.RootHandoff)
+
+	first := cut(p+49, p+48, start+25, live)
+	// without the configuration or the parent, only what the rounds decide is known
+	parent := cut(p+48, p+47, start+24, live)
+	require.Equal(t, "unknown", e.rootClass(first, nil, p+49, 4))
+	e.prepareSeconds = nil
+	require.Equal(t, "unknown", e.rootClass(first, parent, p+49, 4))
+	require.Equal(t, "handoff", e.rootClass(first, parent, p+24, 4))
+	require.Equal(t, "ordinary", e.rootClass(cut(p+49, p+48, 0, control(0)), parent, p+49, 4), "a chain that records no time counts rounds")
+	known, err = e.countRootEdge(t.Context(), parent, first, nil, 4)
+	require.NoError(t, err)
+	require.False(t, known, "the coverage is incomplete")
 }
 
 func TestValidatorProgressOutputPreservesUnknownAndIncludesCaveat(t *testing.T) {
@@ -185,7 +242,7 @@ func TestValidatorProgressReadsRootCutAfterTimeout(t *testing.T) {
 			require.NoError(t, db.Close())
 			require.NoError(t, writeErr)
 			report := validatorProgressReport{Epochs: []progressEpoch{{Epoch: epoch, Start: trust.EpochStart}}}
-			require.NoError(t, report.readRoot(t.Context(), snapshot, []*types.RootTrustBaseV2{trust}))
+			require.NoError(t, report.readRoot(t.Context(), snapshot, []*types.RootTrustBaseV2{trust}, 8, nil))
 		})
 	}
 	cut.Cut.CommitQc.LedgerCommitInfo.NetworkID = 0
@@ -232,7 +289,8 @@ func TestValidatorProgressRootReadsHonorCancellation(t *testing.T) {
 	e := progressEpoch{}
 	child := &storage.CutEntry{Key: storage.CutKey{Round: 1 << 20}, Cut: storage.DurableCut{
 		Qc: &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{}}}}
-	require.ErrorIs(t, e.countRootEdge(ctx, nil, child, nil, 4), context.Canceled)
+	_, err = e.countRootEdge(ctx, nil, child, nil, 4)
+	require.ErrorIs(t, err, context.Canceled)
 	require.Nil(t, e.Root)
 }
 

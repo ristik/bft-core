@@ -154,22 +154,22 @@ func TestPlannedAttemptAlignment(t *testing.T) {
 		round uint64
 		ok    bool
 	}{{p + 24, false}, {p + 25, false}, {p + 48, false}, {p + 49, true}} {
-		k, ok, err := rootregistry.PlannedAttempt(prepared, c.round)
+		k, ok, err := rootregistry.PlannedAttempt(prepared, backoff.Moment{Round: c.round})
 		require.NoError(t, err)
 		require.Equal(t, c.ok, ok, "round p+%d", c.round-p)
 		if ok {
 			require.EqualValues(t, 4, k)
 		}
 	}
-	k, ok, err := rootregistry.PlannedAttempt(&handoffstate.ControlState{Phase: "idle"}, 1)
+	k, ok, err := rootregistry.PlannedAttempt(&handoffstate.ControlState{Phase: "idle"}, backoff.Moment{Round: 1})
 	require.True(t, ok && err == nil && k == 0)
-	k, ok, _ = rootregistry.PlannedAttempt(&handoffstate.ControlState{Phase: "aborted", Attempt: 7}, 1)
+	k, ok, _ = rootregistry.PlannedAttempt(&handoffstate.ControlState{Phase: "aborted", Attempt: 7}, backoff.Moment{Round: 1})
 	require.True(t, ok && k == 8)
-	_, ok, err = rootregistry.PlannedAttempt(&handoffstate.ControlState{Phase: "aborted", Attempt: ^uint64(0)}, 1)
+	_, ok, err = rootregistry.PlannedAttempt(&handoffstate.ControlState{Phase: "aborted", Attempt: ^uint64(0)}, backoff.Moment{Round: 1})
 	require.False(t, ok)
 	require.ErrorIs(t, err, backoff.ErrHandoffApproval, "attempt exhaustion is checked, never a wrap")
-	_, ok, _ = rootregistry.PlannedAttempt(&handoffstate.ControlState{Phase: "committed", Attempt: 1}, 1)
+	_, ok, _ = rootregistry.PlannedAttempt(&handoffstate.ControlState{Phase: "committed", Attempt: 1}, backoff.Moment{Round: 1})
 	require.False(t, ok, "a running handoff plans nothing")
-	_, ok, _ = rootregistry.PlannedAttempt(&handoffstate.ControlState{Phase: "prepared", OrderedRound: ^uint64(0) - 10}, ^uint64(0))
+	_, ok, _ = rootregistry.PlannedAttempt(&handoffstate.ControlState{Phase: "prepared", OrderedRound: ^uint64(0) - 10}, backoff.Moment{Round: ^uint64(0)})
 	require.False(t, ok, "the cooldown comparison never overflows")
 }
