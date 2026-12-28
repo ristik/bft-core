@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ainvaltin/httpsrv"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
@@ -552,39 +553,88 @@ func fencedStatusHandler(gate *signingGate, status ...int) http.HandlerFunc {
 	}
 }
 
-// serveFencedStatus serves the restricted status from the moment the record is open until the start hands the address to the full RPC server: every
-// hold of the start -- an uncleared conflict, an installation that waits for a peer, a comparison that waits -- is visible to the operator. The
-// listener is bound before it returns, so a failure to bind is reported here and not lost. stop returns once the address is free again.
-func serveFencedStatus(log *slog.Logger, addr string, gate *signingGate) (stop func()) {
+// rootRPC keeps one listener through startup. Each request, including one on
+// an existing connection, picks up the handler published when it starts.
+type rootRPC struct {
+	mu      sync.RWMutex
+	handler http.Handler
+	server  *http.Server
+	closing sync.Once
+	done    chan struct{}
+	err     error
+}
+
+func (rpc *rootRPC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	rpc.mu.RLock()
+	handler := rpc.handler
+	rpc.mu.RUnlock()
+	handler.ServeHTTP(w, r)
+}
+
+func serveFencedStatus(log *slog.Logger, addr string, gate *signingGate) *rootRPC {
 	if addr == "" || gate == nil || gate.faults == nil {
-		return func() {}
+		return nil
 	}
 	warnIfRPCExposed(log, "root", addr)
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		log.Error("the restricted status of the starting root cannot be served", "address", addr, "error", err)
-		return func() {}
+		return nil
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/signing-fault", fencedStatusHandler(gate))
 	mux.HandleFunc("GET /api/v1/roundInfo", fencedStatusHandler(gate, http.StatusServiceUnavailable))
-	srv := &http.Server{Handler: mux, ReadTimeout: 3 * time.Second, ReadHeaderTimeout: time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}
-	done := make(chan struct{})
+	rpc := &rootRPC{handler: mux, done: make(chan struct{})}
+	rpc.server = rootHTTPServer(addr, rpc)
 	go func() {
-		defer close(done)
-		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		defer close(rpc.done)
+		if err := rpc.server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			rpc.err = err
 			log.Error("the restricted status of the starting root stopped", "address", addr, "error", err)
 		}
 	}()
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			if err := srv.Shutdown(ctx); err != nil {
-				_ = srv.Close()
-			}
-			<-done
-		})
+	return rpc
+}
+
+func rootHTTPServer(addr string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadTimeout:       3 * time.Second,
+		ReadHeaderTimeout: time.Second,
+		WriteTimeout:      5 * time.Second,
+		IdleTimeout:       30 * time.Second,
 	}
+}
+
+func (rpc *rootRPC) run(ctx context.Context, addr string, full http.Handler) error {
+	if rpc == nil {
+		// Startup status was disabled or failed to bind. Report any bind
+		// failure at full startup through the usual server path.
+		return httpsrv.Run(ctx, rootHTTPServer(addr, full))
+	}
+	rpc.mu.Lock()
+	rpc.handler = full
+	rpc.mu.Unlock()
+	select {
+	case <-rpc.done:
+		return rpc.err
+	case <-ctx.Done():
+		rpc.stop()
+		return ctx.Err()
+	}
+}
+
+func (rpc *rootRPC) stop() {
+	if rpc == nil {
+		return
+	}
+	rpc.closing.Do(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := rpc.server.Shutdown(ctx); err != nil {
+			_ = rpc.server.Close()
+		}
+		<-rpc.done
+	})
 }

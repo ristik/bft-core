@@ -9,6 +9,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"os"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -337,7 +339,9 @@ func TestTheRestrictedStatusReportsEveryHold(t *testing.T) {
 	require.NoError(t, err)
 	addr := ln.Addr().String()
 	require.NoError(t, ln.Close())
-	stop := serveFencedStatus(discard(), addr, gate)
+	rpc := serveFencedStatus(discard(), addr, gate)
+	require.NotNil(t, rpc)
+	defer rpc.stop()
 	res, err := http.Get("http://" + addr + "/api/v1/signing-fault")
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, res.StatusCode)
@@ -348,12 +352,89 @@ func TestTheRestrictedStatusReportsEveryHold(t *testing.T) {
 	require.NoError(t, res.Body.Close())
 
 	var logged bytes.Buffer
-	stopSecond := serveFencedStatus(slog.New(slog.NewTextHandler(&logged, nil)), addr, gate)
-	stopSecond()
+	second := serveFencedStatus(slog.New(slog.NewTextHandler(&logged, nil)), addr, gate)
+	require.Nil(t, second)
 	require.Contains(t, logged.String(), "cannot be served", "a listener failure is reported")
-	stop()
+	require.ErrorIs(t, second.run(t.Context(), addr, http.NewServeMux()), syscall.EADDRINUSE)
+	require.Nil(t, serveFencedStatus(discard(), "", gate))
+	require.Nil(t, serveFencedStatus(discard(), addr, nil))
+	rpc.stop()
 	ln, err = net.Listen("tcp", addr)
-	require.NoError(t, err, "the full RPC server can take the address")
+	require.NoError(t, err, "shutdown frees the address")
+	require.NoError(t, ln.Close())
+}
+
+func TestRootRPCSwitchUnderLoad(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	addr := ln.Addr().String()
+	require.NoError(t, ln.Close())
+	rpc := serveFencedStatus(discard(), addr, newSigningGate(newFaultHome(t).open(t)))
+	require.NotNil(t, rpc)
+	defer rpc.stop()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	const workers = 8
+	ready := make(chan struct{}, workers)
+	results := make(chan error, workers)
+	for worker := range workers {
+		go func() {
+			client := &http.Client{Transport: &http.Transport{DisableKeepAlives: worker%2 == 0}}
+			defer client.CloseIdleConnections()
+			for request := 0; ; request++ {
+				req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/api/v1/roundInfo", nil)
+				if err != nil {
+					results <- err
+					return
+				}
+				res, err := client.Do(req)
+				if err != nil {
+					results <- err
+					return
+				}
+				body, err := io.ReadAll(res.Body)
+				res.Body.Close()
+				if err != nil {
+					results <- err
+					return
+				}
+				if request > 0 && res.StatusCode == http.StatusOK && string(body) == "full" {
+					results <- nil
+					return
+				}
+				if res.StatusCode != http.StatusServiceUnavailable || !bytes.Contains(body, []byte(`"starting":true`)) {
+					results <- fmt.Errorf("unexpected response %d: %s", res.StatusCode, body)
+					return
+				}
+				if request == 0 {
+					ready <- struct{}{}
+				}
+			}
+		}()
+	}
+	for range workers {
+		select {
+		case <-ready:
+		case err := <-results:
+			t.Fatalf("before switch: %v", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- rpc.run(ctx, addr, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, "full")
+		}))
+	}()
+	for range workers {
+		require.NoError(t, <-results)
+	}
+	cancel()
+	require.ErrorIs(t, <-done, context.Canceled)
+	ln, err = net.Listen("tcp", addr)
+	require.NoError(t, err)
 	require.NoError(t, ln.Close())
 }
 

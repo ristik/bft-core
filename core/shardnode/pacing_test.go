@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/core/shardnode/executortest"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
@@ -206,6 +207,26 @@ func TestPacing_MinT2ForBlockInterval(t *testing.T) {
 			need := shardnode.MinT2ForBlockInterval(tc.interval, rbr)
 			require.GreaterOrEqual(t, need, tc.interval+shardnode.AwaitTimeoutForT2(need)+rbr)
 			require.NoError(t, shardnode.CheckBlockInterval(tc.interval, need, rbr))
+		}
+	}
+}
+
+// A set of timing values that passes the relations lets a shard node start, and one that breaks a rule for T2 doesn't.
+func TestPaceRulesAreTheStartChecks(t *testing.T) {
+	starts := func(interval, t2, rate time.Duration) bool {
+		return shardnode.CheckCertifiedBlockInterval(interval, interval, t2, rate) == nil && shardnode.CheckBlockInterval(interval, t2, rate) == nil
+	}
+	for _, earlyEnd := range []uint64{100, 281, 500, 1499} {
+		for _, interval := range []uint64{1000, 2000, 4000, 10_000, 30_000} {
+			for _, base := range []uint64{interval + 4*earlyEnd + 1000, 2*interval + 4*earlyEnd, interval + 5000 + 2*earlyEnd} {
+				for t2 := base - 2; t2 <= base+4; t2++ {
+					pace, err := certification.PaceOfMillis(1499, earlyEnd, interval, t2)
+					require.NoError(t, err)
+					want := starts(pace.BlockInterval, pace.T2, 2*pace.EarlyEnd)
+					require.Equal(t, want, pace.Check() == nil, "%d %d %d", earlyEnd, interval, t2)
+					require.Equal(t, want, pace.CheckShard(pace.BlockInterval, pace.T2) == nil, "%d %d %d", earlyEnd, interval, t2)
+				}
+			}
 		}
 	}
 }

@@ -1,5 +1,8 @@
 """Six governed elections on one disposable six-validator generation.
 
+If validator 5 completed a turn before it stopped, the first election
+records the outage and the next one must establish silence.
+
 Votes are in directory order here. Certified data uses staking ID order.
 
 1. With (16,10,10,10,10,10), validator 5 goes offline. Removing it
@@ -92,7 +95,7 @@ def trial(old, stakes, departed=None, *, waited=False):
     return new, groups(old, new, lost), groups(old, new, legacy=True)
 
 
-def check_measurement(before, after, data, stakes, *, silent=None, leaving=None, departed=None):
+def check_measurement(before, after, data, stakes, *, silent=None, outage=None, leaving=None, departed=None):
     """Require the actual ordered election, including the exact refusal code."""
     exists, a, evidence, seats, queue = data
     last = after['lastAssessment']
@@ -102,7 +105,9 @@ def check_measurement(before, after, data, stakes, *, silent=None, leaving=None,
     installed = {s['id']: s['weight'] for s in after['seats']}
     prior = before['lastAssessment']
     epoch = int(installed != old)
-    mask = 1 << ids.index(silent) if silent is not None else 0
+    absent = outage if outage is not None else silent
+    mask = 1 << ids.index(absent) if absent is not None else 0
+    silent_mask = mask if silent is not None else 0
     why = [0 if i != departed else 5 if i == leaving else 4 for i in ids]
     if (not exists or not last or last['attempt'] != (prior['attempt'] if prior else 0) + 1
             or int(a[0]) != last['attempt'] or not int(a[1], 16) or a[1] != last['resultId']
@@ -145,8 +150,14 @@ def check_measurement(before, after, data, stakes, *, silent=None, leaving=None,
             or 2 * int(evidence[11]) <= sum(old.values()) or int(evidence[12])
             or any(int(row[8]) < before['turns'] // 2 for row in rows)
             or classes[0] | first_round != ((1 << len(ids)) - 1) ^ mask or classes[0] & first_round
-            or classes[1:4] != [mask, 0, mask]):
+            or classes[1:4] != [mask, 0, silent_mask]):
         raise ValueError(f'incomplete or unexpected service measurement: {classes}')
+    if outage is not None:
+        row = rows[ids.index(outage)]
+        if (silent is not None or last['attempt'] != 1 or leaving is not None or departed is not None
+                or classes[4:] != [mask, 0, mask] or any(int(row[j]) for j in (0, 6))
+                or not 0 < int(row[9]) <= int(row[8])):
+            raise ValueError('unexpected service during the initial outage')
     if silent is not None:
         row = rows[ids.index(silent)]
         if any(int(row[j]) for j in (0, 6, 9)) or (sum(old.values()) - 1) // 3 - old[silent] < min(old.values()):
@@ -268,7 +279,8 @@ class Rehearsal:
         self.record(f'{attempt}-assessment.json', decoded)
         return decoded
 
-    def election(self, label, before, *, silence=None, leaving=None, departed=None, watch=None):
+    def election(self, label, before, *, silence=None, leaving=None, departed=None, watch=None,
+                 initial_outage=False):
         r = self.r
         previous = before['lastAssessment']
         attempt = (previous['attempt'] if previous else 0) + 1
@@ -290,17 +302,31 @@ class Rehearsal:
 
         report = self.wait(label, ready)
         after = report['quality']
-        path = f'{attempt}-{label}.json'
         evidence = dict(before=before, after=after, block=report['block'])
-        self.record(path, evidence)
-        decoded = self.assessment(report)
+        try:
+            decoded = self.assessment(report)
+        except Exception:
+            self.record(f'{attempt}-{label}.json', evidence)
+            raise
+        outage = None
+        if initial_outage:
+            ids = [s['id'] for s in before['seats']]
+            if int(decoded[2][-1][ids.index(silence)][9]):
+                outage, silence = silence, None
+                label = 'returning-outage'
+        path = f'{attempt}-{label}.json'
         evidence.update(assessment=decoded)
         self.record(path, evidence)
         if watch:
             watch.stopped()
         r.expect(report.get('openOutput') is None, 'no unresolved candidate remains after the election')
-        installed = check_measurement(before, after, decoded, self.stakes, silent=silence,
+        installed = check_measurement(before, after, decoded, self.stakes, silent=silence, outage=outage,
                                       leaving=leaving, departed=departed)
+        if outage is not None:
+            # No removal was proposed. Keep the same outage through the
+            # next assessment, whose interval starts after the stop.
+            self.mark(RETURNING, label)
+            return self.election('returning-marked', after, silence=outage, watch=watch)
         candidate = departed if changed else silence or leaving
         proposed, blocked, legacy = trial(old, self.stakes, candidate, waited=departed is not None)
         r.expect(legacy and (blocked is None if changed else blocked is not None),
@@ -339,7 +365,11 @@ class Rehearsal:
         self.wait('the temporary departure signed at genesis',
                   lambda: self.rec.verified_uc(1, before['rootEpoch'], signer=self.seats[RETURNING]['root']), 90)
         watch = self.stop(RETURNING)
-        refused = self.election('returning-marked', before, silence=returning, watch=watch)
+        stopped = self.status()['quality']
+        self.record('returning-stopped.json', stopped)
+        r.expect(not stopped['lastAssessment'] and stopped['lastAttempt'] == before['lastAttempt'],
+                 'the returning validator stopped before the first assessment')
+        refused = self.election('returning-marked', before, silence=returning, watch=watch, initial_outage=True)
         self.mark(RETURNING, 'returning-marked', silent=True)
         self.transition(RETURNING, 'start', watch)
 

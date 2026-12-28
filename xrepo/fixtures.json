@@ -2,7 +2,7 @@
   "format": "UNICITY_XREPO_FIXTURES/v1",
   "contracts": {
     "repo": "https://github.com/ristik/unicity-pos-contracts",
-    "commit": "7862523abf38d52620935f8aac2d6a678b6d896e"
+    "commit": "8bc0276f14f59a2e0270350ca35f73539a552827"
   },
   "fixtures": [
     {"producer": "contracts", "contracts": "test/p85/fixtures/publication.json", "bftCore": ["evm/assignment/testdata/publication.json", "evm/pos/state/testdata/publication.json"],
@@ -47,6 +47,8 @@
      "pair": "validator registry schema v1 encodings (domains, digests, registration PoPs, change payloads, record words) -> VRSchemaVectors.t.sol"},
     {"producer": "bft-core", "contracts": "test/vr/fixtures/MANIFEST.sha256", "bftCore": ["testvectors/validator-registry/MANIFEST.sha256"],
      "pair": "the schema v1 vector manifest -> VRSchemaVectors.t.sol test_manifestPinsTheFixtures"},
+    {"producer": "bft-core", "contracts": "test/vr/fixtures/pace.json", "bftCore": ["testvectors/validator-registry/pace.json"],
+     "pair": "relations between the timing values (certification.Pace) -> src/vr/Pace.sol (Pace.t.sol)"},
     {"producer": "bft-core", "contracts": "test/vr/fixtures/storage-flat.json", "bftCore": ["testvectors/validator-registry/storage-flat.json"],
      "pair": "schema v1 VR and liability-holder slots and words (vrschema) -> VRSchemaStorage.t.sol typed ERC-7201 structs"},
     {"producer": "contracts", "contracts": "test/vr/fixtures/storage-forge.json", "bftCore": ["testvectors/validator-registry/storage-forge.json"],

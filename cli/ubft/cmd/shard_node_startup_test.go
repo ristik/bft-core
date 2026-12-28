@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-go-base/types"
+	"github.com/unicitynetwork/bft-go-base/util"
 )
 
 /*
@@ -725,4 +727,22 @@ func TestCertifiedBlockIntervalLaunchFlag(t *testing.T) {
 			require.Equal(t, tc.want, strings.TrimSpace(string(out)))
 		})
 	}
+}
+
+// The relations of the shard configuration hold for the EVM shard at start, whatever the node's own build interval is.
+func TestShardNodeChecksTimingRelations(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs the CLI binary")
+	}
+	bin := buildUbft(t)
+	home, shardConf, trustBase := shardHome(t, bin)
+	conf, err := util.ReadJsonFile(shardConf, &types.PartitionDescriptionRecord{})
+	require.NoError(t, err)
+	conf.PartitionTypeID = 8
+	conf.T2Timeout = 9 * time.Second
+	conf.PartitionParams = map[string]string{"nominal_root_round_duration": "800ms", "min_certified_block_interval": "1500ms"}
+	require.NoError(t, util.WriteJsonFile(shardConf, conf))
+	out, err := exec.CommandContext(t.Context(), bin, "shard-node", "run", "--home", home, "--shard-conf", shardConf, "--trust-base", trustBase).CombinedOutput()
+	require.Error(t, err, "%s", out)
+	require.Contains(t, string(out), "not a positive number of whole seconds")
 }

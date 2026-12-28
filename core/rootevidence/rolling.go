@@ -54,7 +54,12 @@ type rollingJournal struct {
 // CheckJournalFile runs in an isolated process. bbolt.Check starts its own
 // goroutine, so recovery in its caller cannot contain a panic in that goroutine.
 func CheckJournalFile(path string) (bool, error) {
-	db, err := bolt.Open(path, 0600, &bolt.Options{ReadOnly: true, Timeout: 3 * time.Second})
+	// The writer always loads the freelist, even after a clean shutdown.
+	// Load it here too, before the clean shortcut and before tx.Check can
+	// panic in a goroutine whose deferred close looks like success.
+	db, err := bolt.Open(path, 0600, &bolt.Options{
+		ReadOnly: true, PreLoadFreelist: true, Timeout: 3 * time.Second,
+	})
 	if err != nil {
 		return errors.Is(err, bolt.ErrInvalid) || errors.Is(err, bolt.ErrChecksum), err
 	}

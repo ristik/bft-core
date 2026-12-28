@@ -130,6 +130,7 @@ func Generate() (map[string][]byte, error) {
 		{"encoding.json", []string{"encodings: exact bytes, round trips and one rejection per malformed case"}, genEncoding},
 		{"statemachine.json", []string{"state machines: VR output and change model, S2a, fold, backoff, view protocol judgments, record replay"}, genStateMachines},
 		{"arithmetic.json", []string{"checked arithmetic: levels, timeouts, deadlines, F_r, fee bounds"}, genArithmetic},
+		{"pace.json", []string{"timing values in milliseconds: broken is the number of the first relation that does not hold, 0 if all hold, 8 if a value is out of range", "pace.shard is a check of the roots only"}, genPace},
 		{"storage.json", []string{"storage: slots under the VR and liability namespaces, the expected words, the Go reader's output, and a storage-trie proof per slot; storage-forge.json is the same scenarios written by the Solidity fixture"}, genStorage},
 	}
 	for _, g := range gens {

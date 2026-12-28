@@ -193,3 +193,34 @@ func TestGovernedGenesisSetsTheRootRoundLength(t *testing.T) {
 		})
 	}
 }
+
+// The EVM shard's timing values can be replaced later, so they keep all relations from the start. Other shards have only the T2 checks.
+func TestShardConfGenerateTimingRelations(t *testing.T) {
+	logF := testobserve.NewFactory(t)
+	nodeHome := t.TempDir()
+	cmd := New(logF)
+	cmd.baseCmd.SetArgs([]string{"shard-node", "init", "--home", nodeHome, "--generate"})
+	require.NoError(t, cmd.Execute(t.Context()))
+	for _, tc := range []struct {
+		partitionType, interval, refusal string
+	}{
+		{"8", "1s", ""},
+		{"8", "1500ms", "not a positive number of whole seconds"},
+		{"7", "1500ms", ""},
+		{"7", "8s", "cannot cover"},
+	} {
+		t.Run(tc.partitionType+" "+tc.interval, func(t *testing.T) {
+			home := t.TempDir()
+			cmd := New(logF)
+			cmd.baseCmd.SetArgs([]string{"shard-conf", "generate", "--home", home, "--node-info", filepath.Join(nodeHome, nodeInfoFileName), "--network-id", "5",
+				"--partition-id", "9", "--partition-type-id", tc.partitionType, "--epoch-start", "1", "--t2-timeout", "9000", "--min-certified-block-interval", tc.interval,
+				"--partition-params", certification.RootRoundLengthParam + "=800ms"})
+			err := cmd.Execute(t.Context())
+			if tc.refusal != "" {
+				require.ErrorContains(t, err, tc.refusal)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
