@@ -30,7 +30,9 @@ type lapsedFeedNet struct {
 }
 
 func (n *lapsedFeedNet) Send(ctx context.Context, msg any, _ ...peer.ID) error {
-	network.WatchSend(ctx)(false)
+	if done := network.WatchSend(ctx); done != nil {
+		done(false)
+	}
 	switch msg.(type) {
 	case *handshake.Handshake, handshake.Handshake:
 	default:
@@ -151,7 +153,7 @@ func TestSubscriptionWatchdogMeasuresFromTheFirstSuccessfulSend(t *testing.T) {
 	first := w.c.outstanding.submittedAt
 	require.False(t, first.IsZero())
 	w.c.resendStale(ctx, first.Add(t2-time.Millisecond))
-	require.EqualValues(t, 1, w.c.outstanding.resent.Load())
+	require.EqualValues(t, 1, w.c.outstanding.resent)
 	w.accept(t, w.f.ucMine)
 	w.accept(t, w.uc(t, 3, 40))
 

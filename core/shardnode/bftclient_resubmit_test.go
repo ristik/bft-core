@@ -24,7 +24,9 @@ type swallowingNet struct {
 }
 
 func (n *swallowingNet) Send(ctx context.Context, msg any, _ ...peer.ID) error {
-	network.WatchSend(ctx)(false)
+	if done := network.WatchSend(ctx); done != nil {
+		done(false)
+	}
 	if req, ok := msg.(*certification.BlockCertificationRequest); ok {
 		raw, err := types.Cbor.Marshal(req)
 		if err != nil {

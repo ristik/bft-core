@@ -228,6 +228,44 @@ func TestForwardedRequestIsReadAtThePaceOfAProposal(t *testing.T) {
 	expectNone(t, received, 100*time.Millisecond, "the other root's request was delivered")
 }
 
+// A message of a lower order does not end a newer one, and is not sent after it either.
+func TestALateOlderMessageIsNotSent(t *testing.T) {
+	n, err := NewShardNetwork(createPeer(t), observability.NOPObservability(), DefaultShardNetworkOptions)
+	require.NoError(t, err)
+	type send struct {
+		ctx context.Context
+		to  peer.ID
+		end chan struct{}
+	}
+	sends := make(chan send, 10)
+	n.sendData = func(ctx context.Context, _ *Peer, _ string, _ []byte, to peer.ID) error {
+		s := send{ctx, to, make(chan struct{})}
+		sends <- s
+		<-s.end
+		return nil
+	}
+	older, newer := WithSendOrder(t.Context(), 1), WithSendOrder(t.Context(), 2)
+	require.NoError(t, n.Send(newer, requestWithProof(2000), "a"))
+	a := <-sends
+	require.NoError(t, n.Send(older, requestWithProof(1000), "a", "b"))
+	b := <-sends
+	require.Equal(t, peer.ID("b"), b.to, "it is the newest for the other root")
+	time.Sleep(50 * time.Millisecond)
+	require.Empty(t, sends)
+	require.NoError(t, a.ctx.Err())
+	close(a.end)
+	close(b.end)
+	latest := n.sendProtocols[reflect.TypeOf(&certification.BlockCertificationRequest{})].latest
+	require.Eventually(t, func() bool {
+		latest.mu.Lock()
+		defer latest.mu.Unlock()
+		return len(latest.now) == 0
+	}, 5*time.Second, time.Millisecond)
+	require.NoError(t, n.Send(older, requestWithProof(1000), "a"))
+	time.Sleep(50 * time.Millisecond)
+	require.Empty(t, sends, "nothing is under way, but the newer one was sent")
+}
+
 // A repeat of a request is not sent beside the first copy while that is under way, and a new request ends the old one. If the first copy
 // fails, the repeat goes out at once.
 func TestOneRequestAtATimeToEachRoot(t *testing.T) {

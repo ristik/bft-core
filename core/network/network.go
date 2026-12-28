@@ -408,7 +408,7 @@ func (n *LibP2PNetwork) sendEncoded(ctx context.Context, protocol *sendProtocolD
 			defer done.end()
 			err := n.sendInBackground(ctx, protocol, data, receiver, watched)
 			for pending != nil {
-				repeat, ok := protocol.latest.end(receiver, pending, err != nil)
+				repeat, ok := protocol.latest.end(receiver, pending, err != nil && !n.closed())
 				if !ok {
 					return
 				}
@@ -419,7 +419,23 @@ func (n *LibP2PNetwork) sendEncoded(ctx context.Context, protocol *sendProtocolD
 	return nil
 }
 
+// errSendRefused is a send its SendWatch refused.
+var errSendRefused = errors.New("the message is not to be sent any more")
+
+func (n *LibP2PNetwork) closed() bool {
+	select {
+	case <-n.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// sendInBackground sends data to the receiver unless watched, the answer of the SendWatch, is nil.
 func (n *LibP2PNetwork) sendInBackground(ctx context.Context, protocol *sendProtocolData, data []byte, receiverID peer.ID, watched func(cancelled bool)) error {
+	if watched == nil {
+		return errSendRefused
+	}
 	ctx, span := n.tracer.Start(ctx, "LibP2PNetwork.sendAsync.func", trace.WithNewRoot(), trace.WithLinks(trace.LinkFromContext(ctx)), trace.WithAttributes(attribute.String("protocol", protocol.protocolID)))
 	defer span.End()
 	// network nodes
