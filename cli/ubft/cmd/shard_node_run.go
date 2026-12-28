@@ -3277,13 +3277,9 @@ func attachShardRecordsFeed(cfg *b1paired.Config, host recordsfeed.Libp2p, roots
 		return err
 	}
 	monitorGenesisClock(cfg, log, time.Now)
-	if err := attachRecordsFeed(cfg, host, roots, role, cuts, func(err error) {
+	return attachRecordsFeed(cfg, host, roots, role, cuts, func(err error) {
 		log.Error("root-record retention failed: this node no longer mirrors its full record history", "error", err)
-	}); err != nil {
-		return err
-	}
-	cfg.Records.(*recordsfeed.Source).WithLogger(log)
-	return nil
+	}, log)
 }
 
 // committedAnchor is the shard's verified committed block: the executor's finalized block. An error or an identity that is not a block

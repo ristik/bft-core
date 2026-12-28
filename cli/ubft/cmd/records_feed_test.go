@@ -8,6 +8,7 @@ import (
 	libp2ppeer "github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
 	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
+	q3active "github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
@@ -24,7 +25,7 @@ func (noHost) CreateStream(context.Context, libp2ppeer.ID, string) (network.Stre
 
 func TestThePairIsGivenAnAuthenticatedRecordsRouteThroughEveryRootItKnows(t *testing.T) {
 	cfg := &b1paired.Config{}
-	require.NoError(t, attachRecordsFeed(cfg, noHost{}, []libp2ppeer.AddrInfo{{ID: "root-a"}, {ID: "root-b"}}, newRootFreeRole(false, nil), nil, nil))
+	require.NoError(t, attachRecordsFeed(cfg, noHost{}, []libp2ppeer.AddrInfo{{ID: "root-a"}, {ID: "root-b"}}, newRootFreeRole(false, nil), nil, nil, nil))
 	require.NotNil(t, cfg.Records)
 	// no root reachable: unavailable, never an empty feed
 	_, err := cfg.Records.Cursor(context.Background(), observation.RootOriginV2{RootRound: 3})
@@ -47,7 +48,7 @@ func TestARootFreeFollowerAsksMirrorsNotRootsForRecords(t *testing.T) {
 	role.setMirrors(func() []libp2ppeer.ID { return []libp2ppeer.ID{"mirror-1", "mirror-2"} })
 	member := false
 	role.setRole(func() bool { return member })
-	require.NoError(t, attachRecordsFeed(cfg, host, roots, role, nil, nil))
+	require.NoError(t, attachRecordsFeed(cfg, host, roots, role, nil, nil, nil))
 	_, err := cfg.Records.Cursor(context.Background(), observation.RootOriginV2{RootRound: 3, UnicityTreeRoot: make([]byte, 32)})
 	require.Error(t, err)
 	require.Equal(t, []libp2ppeer.ID{"mirror-1", "mirror-2"}, host.dialled, "a non-active follower dials no root")
@@ -61,11 +62,11 @@ func TestARootFreeFollowerAsksMirrorsNotRootsForRecords(t *testing.T) {
 // NewSource+SetCutStore path with real records): a retained log that does not verify refuses the attach, an empty store attaches, and a
 // store that cannot be opened is an error, not a silent volatile fallback.
 func TestTheRecordsFeedRefusesAnUnverifiableOrUnopenableStore(t *testing.T) {
-	require.NoError(t, attachRecordsFeed(&b1paired.Config{}, noHost{}, nil, newRootFreeRole(false, nil), recordsfeed.KVCutStore{DB: memorydb.New()}, nil))
+	require.NoError(t, attachRecordsFeed(&b1paired.Config{}, noHost{}, nil, newRootFreeRole(false, nil), recordsfeed.KVCutStore{DB: memorydb.New()}, nil, nil))
 
 	tampered := recordsfeed.KVCutStore{DB: memorydb.New()}
 	require.NoError(t, tampered.AppendRecords([]rootrecords.Record{{Index: 0, Kind: rootrecords.KindClosure}}))
-	require.Error(t, attachRecordsFeed(&b1paired.Config{}, noHost{}, nil, newRootFreeRole(false, nil), tampered, nil))
+	require.Error(t, attachRecordsFeed(&b1paired.Config{}, noHost{}, nil, newRootFreeRole(false, nil), tampered, nil, nil))
 
 	_, err := openRecordCuts(t.TempDir() + "/missing-dir/journal.db")
 	require.Error(t, err)
@@ -84,13 +85,24 @@ func TestRecordsFeedSpreadsFirstRequestsByIdentity(t *testing.T) {
 	for _, id := range []libp2ppeer.ID{"shard-a", "shard-b", "shard-c", "shard-d"} {
 		d := &identifiedDialer{self: id}
 		cfg := &b1paired.Config{}
-		require.NoError(t, attachRecordsFeed(cfg, d, roots, newRootFreeRole(false, nil), nil, nil))
+		require.NoError(t, attachRecordsFeed(cfg, d, roots, newRootFreeRole(false, nil), nil, nil, nil))
 		_, err := cfg.Records.Cursor(t.Context(), observation.RootOriginV2{RootRound: 3, UnicityTreeRoot: make([]byte, 32)})
 		require.Error(t, err)
 		require.ElementsMatch(t, []libp2ppeer.ID{"a", "b", "c", "d"}, d.dialled)
 		first[d.dialled[0]] = true
 	}
 	require.Greater(t, len(first), 1)
+}
+
+func TestPairedRootUsesGenesisBeforeTheFirstActivation(t *testing.T) {
+	self, root := randPeer(t), randPeer(t)
+	h := &shardQualityHistory{
+		runtime:    &q3active.Runtime{},
+		genesisIDs: []assignment.Identity{{EVMNodeID: self.String(), RootNodeID: root.String()}},
+	}
+	require.Zero(t, h.runtime.ActiveEpoch())
+	require.Equal(t, root, h.pairedRoot(self)())
+	require.Empty(t, h.pairedRoot(randPeer(t))())
 }
 
 func TestPairedRootIsOnlyAPreference(t *testing.T) {
@@ -118,7 +130,7 @@ func TestPairedRootIsOnlyAPreference(t *testing.T) {
 	role := newRootFreeRole(true, nil)
 	role.setRole(func() bool { return active })
 	role.setMirrors(func() []libp2ppeer.ID { return []libp2ppeer.ID{"mirror"} })
-	require.NoError(t, attachRecordsFeed(cfg, host, []libp2ppeer.AddrInfo{{ID: other}, {ID: paired}}, role, nil, nil))
+	require.NoError(t, attachRecordsFeed(cfg, host, []libp2ppeer.AddrInfo{{ID: other}, {ID: paired}}, role, nil, nil, nil))
 	current := f.Candidate
 	cfg.Records.(*recordsfeed.Source).PreferRoot(func() libp2ppeer.ID { return pairedRootFor(self, genesis, current) })
 	_, err = cfg.Records.Cursor(t.Context(), observation.RootOriginV2{RootRound: 3, UnicityTreeRoot: make([]byte, 32)})

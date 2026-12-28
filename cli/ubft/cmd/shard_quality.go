@@ -44,7 +44,9 @@ type shardQualityHistory struct {
 func (h *shardQualityHistory) pairedRoot(self peer.ID) func() peer.ID {
 	var mu sync.Mutex
 	var last uint64
-	var root peer.ID
+	// ActiveEpoch is zero until the first activation. The checked genesis
+	// assignment is already active throughout that interval.
+	root := pairedRootFor(self, h.genesisIDs, nil)
 	return func() peer.ID {
 		mu.Lock()
 		defer mu.Unlock()
