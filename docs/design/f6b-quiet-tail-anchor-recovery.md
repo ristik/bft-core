@@ -808,7 +808,7 @@ each calls for a different response, so none may be reported as another:
 
 Retaining the target through the first two is the load-bearing part: the authority to retry is exactly
 what dropping it would remove, and this is the same stance the live path already takes ("retaining the
-anchor and retrying on the next certificate"). Reading the head after a `VALID` commit can fail too,
+anchor and trying again"). Reading the head after a `VALID` commit can fail too,
 and that is *unreachable* rather than success — whether this node recovered is then unknown, and
 unknown is retryable.
 
@@ -827,7 +827,7 @@ tail the state never changes, so the budget never renews, and a node whose execu
 spent its attempts and could never get another however available the payload had since become. That is
 exactly the permanent failure the cap was meant to avoid, reached by the cap itself — and it strands
 precisely the node this design exists for. Renewal is per certificate, which is the rhythm the live
-path already has ("retaining the anchor and retrying on the next certificate") and is still bounded,
+path already has ("retaining the anchor and trying again") and is still bounded,
 because certificates arrive at the shard's cadence rather than a retry loop's. Within one certificate,
 attempts are spaced by a backoff and capped by `MaxAttempts`.
 

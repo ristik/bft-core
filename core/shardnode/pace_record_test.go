@@ -286,7 +286,7 @@ func TestRecordIsReadAgainWithoutAnotherDelivery(t *testing.T) {
 		require.Equal(t, 6*time.Second, n.round.pacer.interval)
 		back := time.Now()
 		chain.set(map[uint64]certification.Pace{0: good}, nil)
-		require.LessOrEqual(t, n.vote(t).at.Sub(back), recordRetryPause, "the interval had passed meanwhile")
+		require.LessOrEqual(t, n.vote(t).at.Sub(back), heldRetryPause, "the interval had passed meanwhile")
 		synctest.Wait()
 		require.Equal(t, good, n.round.pace)
 		require.True(t, n.round.health.Snapshot().Voting)
@@ -322,6 +322,103 @@ func TestRecordIsReadAgainWithoutAnotherDelivery(t *testing.T) {
 		reads := len(chain.reads)
 		time.Sleep(time.Minute)
 		require.LessOrEqual(t, len(chain.reads), reads)
+	})
+}
+
+// flakyExecutor fails its next calls of Head.
+type flakyExecutor struct {
+	*seqExecutor
+	mu    sync.Mutex
+	heads []error
+	calls int
+	at    *BlockRef // answered instead of the real head
+}
+
+func (e *flakyExecutor) set(at *BlockRef, heads ...error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.at, e.heads = at, heads
+}
+
+func (e *flakyExecutor) headCalls() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.calls
+}
+
+func (e *flakyExecutor) Head(ctx context.Context) (BlockRef, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.calls++
+	if len(e.heads) > 0 {
+		err := e.heads[0]
+		e.heads = e.heads[1:]
+		return BlockRef{}, err
+	}
+	if e.at != nil {
+		return *e.at, nil
+	}
+	return e.seqExecutor.Head(ctx)
+}
+
+// flakyTrustBase fails its next loads.
+type flakyTrustBase struct {
+	TrustBaseStore
+	failures atomic.Int32
+}
+
+func (s *flakyTrustBase) GetByEpoch(ctx context.Context, epoch uint64) (*types.RootTrustBaseV1, error) {
+	if s.failures.Add(-1) >= 0 {
+		return nil, errors.New("no trust base")
+	}
+	return s.TrustBaseStore.GetByEpoch(ctx, epoch)
+}
+
+// The certificate is repeated through every transient failure, also one that comes before the read of the record. A lasting refusal ends it.
+func TestHeldCertificateIsRepeatedUntilItIsDecided(t *testing.T) {
+	good := paceOf(t, 800, 500, 10_000, 18_000)
+	run := func(name string, test func(t *testing.T, n *recordClient, chain *recordChain, exec *flakyExecutor, roots *flakyTrustBase)) {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				chain := &recordChain{fail: errors.New("no answer")}
+				n := runRecordClient(t, ctx, 4, chain.read)
+				synctest.Wait()
+				exec, roots := &flakyExecutor{seqExecutor: n.exec}, &flakyTrustBase{TrustBaseStore: n.client.trustBaseStore}
+				n.round.executor, n.client.trustBaseStore = exec, roots
+				n.client.opts.InactivityTimeout = 24 * time.Hour // no other message
+				n.send(t, 5, 1)
+				time.Sleep(time.Minute)
+				test(t, n, chain, exec, roots)
+				cancel()
+				require.ErrorIs(t, <-n.ended, context.Canceled)
+			})
+		})
+	}
+	run("the head fails once after the read", func(t *testing.T, n *recordClient, chain *recordChain, exec *flakyExecutor, _ *flakyTrustBase) {
+		exec.set(nil, errors.New("no head"))
+		chain.set(map[uint64]certification.Pace{0: good}, nil)
+		n.vote(t)
+		require.Equal(t, good, n.round.pace)
+		calls := exec.headCalls()
+		time.Sleep(time.Minute)
+		require.Equal(t, calls, exec.headCalls(), "applied")
+		require.Empty(t, n.votes)
+	})
+	run("the trust base fails for one repeat after the read", func(t *testing.T, n *recordClient, chain *recordChain, _ *flakyExecutor, roots *flakyTrustBase) {
+		roots.failures.Store(2) // in the queue and in the delivery
+		chain.set(map[uint64]certification.Pace{0: good}, nil)
+		n.vote(t)
+		require.Negative(t, roots.failures.Load())
+	})
+	run("a lasting refusal", func(t *testing.T, n *recordClient, _ *recordChain, exec *flakyExecutor, _ *flakyTrustBase) {
+		exec.set(&BlockRef{Number: 7, Hash: Hash{7}})
+		time.Sleep(time.Second)
+		calls := exec.headCalls()
+		time.Sleep(time.Minute)
+		require.Equal(t, calls, exec.headCalls(), "the execution client is at another genesis: no repeat")
+		require.Empty(t, n.votes)
 	})
 }
 

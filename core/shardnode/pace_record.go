@@ -15,15 +15,10 @@ import (
 // record. Such a chain never gets one, so the round does not ask again.
 type PaceSource func(ctx context.Context, parent BlockRef) (pace certification.Pace, ok bool, err error)
 
-const (
-	// paceReadLimit ends a read of the record that gets no answer. The round holds its lock meanwhile.
-	paceReadLimit = 5 * time.Second
-	// recordRetryPause is the pause before the client hands over a certificate again whose record could not be read.
-	recordRetryPause = 500 * time.Millisecond
-)
+// paceReadLimit ends a read of the record that gets no answer. The round holds its lock meanwhile.
+const paceReadLimit = 5 * time.Second
 
-// errRecordUnread ends the handling of a certificate before the node builds, votes or signs. The certificate counts as not applied, so it is
-// handed over again: by the client's loop (recordRetry), or by the admission journal, which repeats every failed delivery itself.
+// errRecordUnread ends the handling of a certificate before the node builds, votes or signs. It is transient: the certificate is handled again.
 var errRecordUnread = errors.New("the timing record could not be read")
 
 // SetPaceSource makes the round take its waits from the record. use, if set, is told each new value. Call before the first certificate.
@@ -52,7 +47,7 @@ func (r *Round) followPace(ctx context.Context, parent BlockRef) error {
 			r.log.WarnContext(ctx, "no block or vote until the timing record can be read; trying again", slog.Uint64("block", parent.Number), slog.String("err", err.Error()))
 		}
 		r.paceUnread = append(Hash{}, parent.Hash...)
-		return fmt.Errorf("%w: %w", errRecordUnread, err)
+		return transientError{fmt.Errorf("%w: %w", errRecordUnread, err)}
 	}
 	r.paceUnread = nil
 	if !ok {
@@ -100,16 +95,6 @@ func (r *Round) signingBound(ctx context.Context) (context.Context, context.Canc
 		return ctx, func() {}
 	}
 	return context.WithTimeout(ctx, r.pace.T2)
-}
-
-// recordRetry is the certificate that the client's loop hands to the round again, because the timing record could not be read. Only Run uses it.
-type recordRetry struct {
-	due      <-chan time.Time
-	response *certification.CertificationResponse
-}
-
-func (c *BFTClient) retryRecordLater(cr *certification.CertificationResponse) {
-	c.recordRetry = recordRetry{due: time.After(recordRetryPause), response: cr}
 }
 
 // rootBlockRateOf is the time between two root blocks that the checks of T2 reserve: two rounds in which a shard request waits.

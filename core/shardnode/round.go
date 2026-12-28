@@ -700,7 +700,7 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 		err := r.commitPrevious(ctx, uc, tr)
 		endCommit()
 		if err != nil {
-			return fmt.Errorf("committing previously certified round: %w", err)
+			return transientError{fmt.Errorf("committing previously certified round: %w", err)}
 		}
 	}
 
@@ -714,7 +714,7 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 	endHead()
 	if err != nil {
 		r.health.updateExecutorStatus(false, err.Error())
-		return fmt.Errorf("reading executor head: %w", err)
+		return transientError{fmt.Errorf("reading executor head: %w", err)}
 	}
 	r.health.updateExecutorStatus(true, "")
 	if r.journalRecovery != nil && !sameBlockRef(head, recoveredHead) {
@@ -755,7 +755,7 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 		g, gerr := r.executor.GenesisBlock(ctx)
 		endGenesis()
 		if gerr != nil {
-			return fmt.Errorf("reading executor genesis block: %w", gerr)
+			return transientError{fmt.Errorf("reading executor genesis block: %w", gerr)}
 		}
 		r.executorGenesis = &g
 	}
@@ -1799,7 +1799,7 @@ func (r *Round) reconcile(ctx context.Context, uc *types.UnicityCertificate, exp
 	// a retry after a failed apply is safe and does not double-execute anything.
 	status, err := r.commitFinal(ctx, "reconcile", blockHash)
 	if err != nil {
-		return head, fmt.Errorf("shardnode: recovery commit failed: %w", err)
+		return head, transientError{fmt.Errorf("shardnode: recovery commit failed: %w", err)}
 	}
 	switch status {
 	case StatusValid:
@@ -1810,8 +1810,8 @@ func (r *Round) reconcile(ctx context.Context, uc *types.UnicityCertificate, exp
 		// the authority to retry is exactly what would be lost by dropping it, and the next
 		// certificate (likely a repeat) is the next attempt.
 		r.metrics.recordIRDivergence(ctx, "recovery_unavailable")
-		return head, fmt.Errorf("shardnode: certified block %x is unavailable in the executor (status %s) — cannot build round %d yet; retaining the anchor and retrying on the next certificate",
-			blockHash, status, exp.Round)
+		return head, transientError{fmt.Errorf("shardnode: certified block %x is unavailable in the executor (status %s) — cannot build round %d yet; retaining the anchor and trying again",
+			blockHash, status, exp.Round)}
 	default:
 		// StatusInvalid: the executor rejected the payload. A fault, not a wait.
 		r.metrics.recordIRDivergence(ctx, "recovery_invalid_payload")
@@ -1821,7 +1821,7 @@ func (r *Round) reconcile(ctx context.Context, uc *types.UnicityCertificate, exp
 
 	newHead, err := r.executor.Head(ctx)
 	if err != nil {
-		return head, fmt.Errorf("reading executor head after recovery commit: %w", err)
+		return head, transientError{fmt.Errorf("reading executor head after recovery commit: %w", err)}
 	}
 	// BOTH post-conditions, per P-id (§4). State-root equality alone is not sufficient: two
 	// different blocks can share a post-state, so a node that checked only the state root could
