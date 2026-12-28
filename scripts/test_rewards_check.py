@@ -83,6 +83,12 @@ class Model(unittest.TestCase):
         credits, _, avail, _ = self.run_model([("G", 0, None)], 5_000, rate=7, available=10)
         self.assertEqual(avail, 10 - sum(credits.values()))
 
+    def test_exclusion_follows_identity_across_a_return(self):
+        members = [rc.Member(1, "a", 1, 1001), rc.Member(1, "b", 2)]
+        segments = [("G", 0, 1000), ("J", 1000, 1001), ("K", 1001, None)]
+        got = rc.model(segments, 2000, None, 0, 2000, 4000, lambda a: members)
+        self.assertEqual(got, ({"a": 1000, "b": 2000}, 2000, 1000, 3))
+
     def test_a_gap_is_refused(self):
         with self.assertRaises(AssertionError):
             self.run_model([("G", 100, None)], 1_000)
@@ -98,6 +104,10 @@ class FakeChain:
     def raw(self, to, sig, *args):
         st = self.state
         k = sig.split("(")[0]
+        if k == "evidence":
+            return [42]
+        if k == "excludedFrom":
+            return st.get("excludedFrom", [])
         if k == "segmentCount":
             return [2]
         if k == "segmentAt":
@@ -208,6 +218,13 @@ class Replay(unittest.TestCase):
         # rate 10 per 1,000 units: nominal 10; budget min(10, 10) = 10 over three equal weights: 3 each, dust 1 back to available
         self.assertEqual((s["available"], s["totalCredits"], s["stats"]["dust"]), (1, 9, 1))
 
+    def test_unpaid_shares_are_separate_from_dust(self):
+        members = [rc.Member(1, p, i, 1 if i < 2 else 0) for i, p in enumerate("abc")]
+        event = dict(self.close(0, 0, 1000, 10, 3), rate=10)
+        state = rc.replay([event], [("G", 0, None)], lambda a: members, 0, [(0, 0), (0, 10)], 10)
+        self.assertEqual(state["credits"], {"a": 0, "b": 0, "c": 3})
+        self.assertEqual((state["stats"]["unpaid"], state["stats"]["dust"], state["available"]), (6, 1, 7))
+
     def test_claims_cannot_exceed_credit_and_reduce_the_total(self):
         ev = self.scenario()[:2] + [{"kind": "claim", "payee": G[0], "amount": UCT // 8}]
         s = self.go(ev)
@@ -248,14 +265,19 @@ elif a[0] == "call":
     i = 0
     while args[i].startswith("--"): i += 2   # the --rpc-url and --block option pairs
     to, sig, params = args[i], args[i + 1], args[i + 2:]
-    if sig.startswith("segmentCount"): out([len(W["segments"])])
+    if sig == "evidence()": out([42])
+    elif sig.startswith("excludedFrom"):
+        if W.get("rpc_failure"): sys.exit("connection refused")
+        if "excluded" not in W: sys.exit("Error: execution reverted, data: 0x")
+        out([W["excluded"].get(params[0], 0)])
+    elif sig.startswith("segmentCount"): out([len(W["segments"])])
     elif sig.startswith("segmentAt"): s = W["segments"][int(params[0])]; out([int(s[0], 16), s[1], s[2] or 0, 1 if s[2] is not None else 0])
     elif sig.startswith("assignmentSeatCount"): out([len(W["members"])])
     elif sig.startswith("assignmentSeat"):
         m = W["members"][int(params[1])]
-        out([0] * 6 + [int(m[1], 16), m[0]] + [0] * 5)
+        out([int(params[1]) + 1] + [0] * 5 + [int(m[1], 16), m[0]] + [0] * 5)
     elif sig.startswith("assignmentExposures"): out([32, len(W["members"])] + [100 + k for k in range(len(W["members"]))])
-    elif sig.startswith("exposures"): k = int(params[0], 16) - 100; m = W["members"][k]; out([0, 0, 0, m[0], 0, 0, 0, int(m[1], 16)])
+    elif sig.startswith("exposures"): k = int(params[0], 16) - 100; m = W["members"][k]; out([0, k + 1, 0, m[0], 0, 0, 0, int(m[1], 16)])
     elif sig.startswith("currentPolicyID"): out([len(W["snapshots"]) - 1])
     elif sig.startswith("snapshotAt"): s = W["snapshots"][int(params[0])]; out([0] * 10 + [10**18, s[1], 0, s[0], 0])
     elif sig.startswith("START"): out([W["start"]])
@@ -322,6 +344,26 @@ class ReplayAgainstTheChain(unittest.TestCase):
         result = self.run_cli(self.world(), "--compact", "--require-exhaustion", "--require-refill")
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         self.assertIn("REWARDS-REPLAY ok", result.stdout)
+
+    def test_both_layouts_read_the_identity_and_keep_earlier_credits(self):
+        world = self.world()
+        world["excluded"] = {"2": 4001}
+        last = world["logs"][-1]
+        share = UCT // 8
+        last["data"] = last["data"][:-64] + format(3 * share, "064x")
+        world["final"]["credits"][self.PAYEES[1]] -= share
+        world["final"]["available"] += share
+        world["final"]["totalCredits"] -= share
+        for flags in ((), ("--compact",)):
+            result = self.run_cli(world, *flags)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f'"unpaid": {share}', result.stdout)
+            self.assertIn('"dust": 0', result.stdout)
+
+    def test_a_failed_rpc_is_not_an_old_contract(self):
+        result = self.run_cli(dict(self.world(), rpc_failure=True))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("connection refused", result.stderr)
 
     def test_a_chain_state_that_differs_from_the_logs_is_refused(self):
         for name, tamper in (("available", lambda w: w["final"].update(available=w["final"]["available"] + 1)),
