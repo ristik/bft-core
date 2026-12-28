@@ -1352,7 +1352,8 @@ def main():
             network_files.extend(out/'network'/name for name in ('ureth-flags.txt', 'fee-collector.txt', 'vr-participant.py'))
         if governed:
             net = out / 'network'
-            inputs = (net, a.pos_contracts.resolve(), records['sources'], '0x'+block, network_files + [net/'utb-genesis.cbor'])
+            inputs = (net, a.pos_contracts.resolve(), home/'vr-contracts/artifacts', records['sources'],
+                      '0x'+block, network_files + [net/'utb-genesis.cbor'])
             evidence = artifacts.manifest(*inputs)
             if a.offline_validation and evidence != artifacts.manifest(*inputs):
                 raise ValueError('non-reproducible governed manifest')

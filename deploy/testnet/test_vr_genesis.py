@@ -22,6 +22,33 @@ import vr_genesis  # noqa: E402
 
 
 class GovernedInputs(unittest.TestCase):
+    def test_layout_uses_the_genesis_artifact(self):
+        import governed_artifacts as evidence
+
+        with tempfile.TemporaryDirectory() as tmp:
+            artifacts = Path(tmp) / 'vr-contracts' / 'artifacts'
+            artifact = artifacts / 'Evidence.sol' / 'Evidence.json'
+            artifact.parent.mkdir(parents=True)
+            schema = {'storage': [{'label': 'value', 'slot': '0', 'offset': 0, 'type': 't_uint64'}],
+                      'types': {'t_uint64': {'label': 'uint64', 'numberOfBytes': '8', 'encoding': 'inplace'}}}
+            artifact.write_text(json.dumps({'storageLayout': schema}))
+            expected = [['value', '0', 0, schema['types']['t_uint64']]]
+            self.assertEqual(evidence.layout(artifacts, 'Evidence'), evidence.digest(evidence.canonical(expected)))
+
+    def test_layout_names_the_missing_or_ambiguous_contract(self):
+        import governed_artifacts as evidence
+
+        with tempfile.TemporaryDirectory() as tmp:
+            artifacts = Path(tmp) / 'artifacts'
+            with self.assertRaisesRegex(ValueError, 'Evidence.*found 0'):
+                evidence.layout(artifacts, 'Evidence')
+            for source in ('Evidence.sol', 'Other.sol'):
+                artifact = artifacts / source / 'Evidence.json'
+                artifact.parent.mkdir(parents=True)
+                artifact.write_text('{}')
+            with self.assertRaisesRegex(ValueError, 'Evidence.*found 2'):
+                evidence.layout(artifacts, 'Evidence')
+
     def test_the_node_fixtures_and_the_package_name_the_same_contracts(self):
         fixtures = json.loads((REPO / 'xrepo/fixtures.json').read_text())['contracts']['commit']
         self.assertEqual(fixtures, json.loads((HERE / 'pins.json').read_text())['vr-contracts'])
