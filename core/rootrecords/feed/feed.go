@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/libp2p/go-libp2p/core/peer"
 	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
@@ -128,7 +129,9 @@ func VerifyCut(cut Cut, origin observation.RootOriginV2) (rootrecords.State, roo
 
 // Source is the verified view of the root's record log of one pair: a rootinput.RecordsSource.
 type Source struct {
-	remotes []Remote
+	remotes   []Remote
+	preferred func() peer.ID // routing hint only, among the peers allowed by the current role
+	refusals  refusalLog
 
 	mu      sync.Mutex
 	history sourcebudget.History[string]
@@ -298,8 +301,9 @@ func (s *Source) Cursor(ctx context.Context, origin observation.RootOriginV2) (r
 			break
 		}
 		attempt, cancel := sourcebudget.Attempt(ctx, len(sources)-i, alternateDeadline)
+		var promptMiss bool
 		if !known {
-			cut, err = src.remote.Cut(attempt, key)
+			cut, err, promptMiss = s.fetchCut(attempt, src, key)
 			if err != nil {
 				err = errors.Join(ErrUnavailable, err)
 			} else {
@@ -308,6 +312,9 @@ func (s *Source) Cursor(ctx context.Context, origin observation.RootOriginV2) (r
 				// A failed extension needs another suffix, not another cut.
 				known = err == nil
 			}
+			if err != nil {
+				s.refusals.log("cut request refused", src.peer, key, err)
+			}
 		} else {
 			err = nil
 		}
@@ -315,7 +322,7 @@ func (s *Source) Cursor(ctx context.Context, origin observation.RootOriginV2) (r
 			err = s.extend(attempt, src.remote, state)
 		}
 		cancel()
-		if ctx.Err() != context.Canceled {
+		if ctx.Err() != context.Canceled && !promptMiss {
 			s.history.Record(src.id, err)
 		}
 		if err == nil {

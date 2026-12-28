@@ -18,6 +18,7 @@ import (
 	libp2ppeer "github.com/libp2p/go-libp2p/core/peer"
 	"github.com/unicitynetwork/bft-core/evm/engineapi"
 	"github.com/unicitynetwork/bft-core/evm/registry/projection/authority"
+	"log/slog"
 	"os"
 	"sort"
 	"strings"
@@ -509,7 +510,7 @@ func newB1PairConfig(p b1state.Profile, rt *q3active.Runtime, ethURL string, tim
 // then the mirrors (shard nodes serving the cuts and records they verified). A root-free follower that is not active asks the mirrors only.
 // What any source serves is believed only after it verified against the unicity tree root of the certificate the pair holds, so no source
 // is trusted and any of them will do.
-func attachRecordsFeed(cfg *b1paired.Config, host recordsfeed.Libp2p, roots []libp2ppeer.AddrInfo, role *rootFreeRole, cuts recordsfeed.CutStore, onPersistErr func(error)) error {
+func attachRecordsFeed(cfg *b1paired.Config, host recordsfeed.Libp2p, roots []libp2ppeer.AddrInfo, role *rootFreeRole, cuts recordsfeed.CutStore, onPersistErr func(error), log *slog.Logger) error {
 	opener := recordsfeed.FromLibp2p(host)
 	remotes := make([]recordsfeed.Remote, 0, len(roots)+recordsMirrorSlots)
 	// Spread the first requests across the configured roots, preserving the
@@ -531,7 +532,7 @@ func attachRecordsFeed(cfg *b1paired.Config, host recordsfeed.Libp2p, roots []li
 			return nil
 		}})
 	}
-	source := recordsfeed.NewSource(remotes...)
+	source := recordsfeed.NewSource(remotes...).WithLogger(log)
 	if cuts != nil {
 		// every verified cut and record is kept durably, for followers' historical recovery; a retained log that does not verify refuses
 		// startup, and a later retention failure is reported (the node then no longer promises historical availability)
@@ -545,7 +546,8 @@ func attachRecordsFeed(cfg *b1paired.Config, host recordsfeed.Libp2p, roots []li
 		RegisterProtocolHandler(string, libp2pnetwork.StreamHandler)
 	}); ok {
 		// this node mirrors what it verified to followers; the server bounds streams in total and per peer
-		host.RegisterProtocolHandler(recordsfeed.ProtocolID, recordsfeed.NewServer(source, func(libp2ppeer.ID) bool { return true }).Handler)
+		server := recordsfeed.NewServer(source, func(libp2ppeer.ID) bool { return true }).WithLogger(log)
+		host.RegisterProtocolHandler(recordsfeed.ProtocolID, server.Handler)
 	}
 	return nil
 }

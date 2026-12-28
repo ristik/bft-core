@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/unicitynetwork/bft-core/core/continuity"
 	"github.com/unicitynetwork/bft-core/core/continuity/quality"
 	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
@@ -36,6 +37,48 @@ type shardQualityHistory struct {
 	mu                sync.Mutex
 	assignments       map[uint64]quality.RecordContext
 	issuance          map[uint64]qualityIssuance
+}
+
+// Read the active epoch, not the history tip: a verified successor may still
+// be installing. AssignmentPreimage also covers intervening root-only epochs.
+func (h *shardQualityHistory) pairedRoot(self peer.ID) func() peer.ID {
+	var mu sync.Mutex
+	var last uint64
+	// ActiveEpoch is zero until the first activation. The checked genesis
+	// assignment is already active throughout that interval.
+	root := pairedRootFor(self, h.genesisIDs, nil)
+	return func() peer.ID {
+		mu.Lock()
+		defer mu.Unlock()
+		epoch := h.runtime.ActiveEpoch()
+		if epoch != last {
+			last, root = epoch, ""
+			if entry, ok := h.runtime.Activated(epoch); ok {
+				root = pairedRootFor(self, h.genesisIDs, entry.AssignmentPreimage())
+			}
+		}
+		return root
+	}
+}
+
+func pairedRootFor(self peer.ID, genesis []assignment.Identity, raw []byte) peer.ID {
+	ids := genesis
+	if len(raw) != 0 {
+		candidate, err := assignment.DecodeCommittedCandidate(raw)
+		if err != nil {
+			return ""
+		}
+		ids = candidate.Identities
+	}
+	for _, id := range ids {
+		if id.EVMNodeID == self.String() {
+			root, err := peer.Decode(id.RootNodeID)
+			if err == nil {
+				return root
+			}
+		}
+	}
+	return ""
 }
 
 func qualityAssignment(ids []assignment.Identity) (*quality.Assignment, error) {

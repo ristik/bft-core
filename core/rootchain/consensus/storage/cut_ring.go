@@ -8,8 +8,9 @@ import (
 	basetypes "github.com/unicitynetwork/bft-go-base/types"
 )
 
-// MaxRetainedCuts is how many control cuts a root keeps hot in memory. It bounds memory only: every cut of a source-state-bearing commit
-// is retained durably (CutStore) and read through, so availability does not depend on it.
+// MaxRetainedCuts bounds the hot cache. The store retains the cut of each
+// source-state-bearing head this root commits. A commit that advances over
+// several blocks need not retain the cuts of the intermediate rounds.
 const MaxRetainedCuts = 512
 
 // ErrCutUnavailable reports a committed block whose control cut this root does not hold: unavailable, not empty.

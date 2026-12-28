@@ -30,6 +30,20 @@ type closurePreparation struct {
 	data   []byte
 }
 
+// The first committed block after the anchor carries the closure. A restart
+// or recovery may already be past it. Keep the speculative copy only while
+// the anchor is the committed head.
+func (x *ConsensusManager) syncClosurePreparation(ctx context.Context) {
+	epoch, _, atAnchor := x.blockStore().CommittedAnchorPosition()
+	if !atAnchor {
+		x.closure.clear()
+		return
+	}
+	if x.closure.active.Load() == nil {
+		x.closure.prepare(ctx, epoch, x.ClosureWitness)
+	}
+}
+
 func (c *closureCache) clear() {
 	if old := c.active.Swap(nil); old != nil {
 		old.cancel()
@@ -71,10 +85,13 @@ func (c *closureCache) lookup(ctx context.Context, epoch uint64, hash [32]byte) 
 		if ctx.Err() != nil {
 			return nil, "unfinished"
 		}
-		if p.ctx.Err() == nil && p.data != nil && p.hash == hash {
-			return p.data, ""
+		if p.ctx.Err() != nil || p.data == nil {
+			return nil, "not local"
 		}
-		return nil, "not local"
+		if p.hash != hash {
+			return nil, "other hash"
+		}
+		return p.data, ""
 	case <-p.ctx.Done():
 		return nil, "not local"
 	case <-ctx.Done():

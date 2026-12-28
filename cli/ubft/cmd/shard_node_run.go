@@ -1321,6 +1321,11 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		qualityVerifier = qualityHistory.verify
 		journalCtx.Observation.QualityVerifier = qualityVerifier
 		verifierContext.QualityVerifier = qualityVerifier
+		if verifierContext.B1 != nil {
+			if records, ok := verifierContext.B1.Records.(*recordsfeed.Source); ok {
+				records.PreferRoot(qualityHistory.pairedRoot(peer.ID()))
+			}
+		}
 	}
 	node, err := shardnode.New(
 		peer,
@@ -3274,7 +3279,7 @@ func attachShardRecordsFeed(cfg *b1paired.Config, host recordsfeed.Libp2p, roots
 	monitorGenesisClock(cfg, log, time.Now)
 	return attachRecordsFeed(cfg, host, roots, role, cuts, func(err error) {
 		log.Error("root-record retention failed: this node no longer mirrors its full record history", "error", err)
-	})
+	}, log)
 }
 
 // committedAnchor is the shard's verified committed block: the executor's finalized block. An error or an identity that is not a block
