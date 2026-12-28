@@ -810,6 +810,8 @@ func TestInProcessSwitchAccountsForEveryManagerField(t *testing.T) {
 		"switchPublished", "rules", "step", "waited", "handover", "sends", "upgrades", "log", "tracer", "deferredReady", "admitted", "vr", "vrRecordsForRound",
 		// the clock measurements of other roots are per-process, keyed by author and dropped by age: a clock is not an epoch's
 		"clockOffsets",
+		// set only while a state transfer replays; a switch starts after the transfer has returned
+		"replayStore",
 		"mon", "votesMissed", "proposals", "roundTimeout", "unheard", "handoffRefusedCnt", "handoffStallCnt", "stallNotes", "handoffTrial", "handoffSource", "memberOverride", "leaderCnt", "execMsgCnt", "execMsgDur", "voteCnt", "proposedCR", "qcSize", "qcVoters", "susVotes", "recoveryReq", "frontierFault", "addBlockDur", "withheldCerts",
 		"autoRecoveryAfter", "autoRecoveryEvery", "autoRecoveryBeforeInstall"} // T_ack is the process's configuration; the other two are test seams
 	// activity is reset too, and then takes over what this root heard from the members who stay (carryLeaderActivity)

@@ -3142,6 +3142,7 @@ func (x *ConsensusManager) acceptAnswer(ctx context.Context, a *recoveryAnswer) 
 	}
 	// all ok
 	x.storeRef.Store(blockStore)
+	x.replayStore = nil
 	if x.epochAnchor != nil {
 		x.syncClosurePreparation(ctx)
 	}
