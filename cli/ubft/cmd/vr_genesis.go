@@ -1581,7 +1581,7 @@ func newVRGenesisPlanCmd() *cobra.Command {
 	f.StringVar(&posIn.RootGenesis, "pos-root-genesis", "", "PoS: the root consensus genesis identity G (0x + 64 hex; trust-base utb-manifest)")
 	f.StringVar(&posIn.AssignmentID, "pos-assignment-id", "", "PoS: the genesis assignment id of the FULL shard configuration (vr-genesis assignment)")
 	f.StringVar(&posIn.RewardFunding, "pos-reward-funding", "10000000000000000000000", "PoS: the reward pool's genesis funding in base units")
-	f.StringVar(&posIn.RewardRate, "pos-reward-rate", "1000000000000000000", "PoS: the genesis operator reward rate per 1,000 progress units")
+	f.StringVar(&posIn.RewardRate, "pos-reward-rate", "2000000000000000000", "PoS: the genesis operator reward rate in base units per 1,000 certified seconds")
 	f.Uint64Var(&posIn.CadenceRounds, "pos-cadence-rounds", 600, "PoS: ordinary progress rounds between elections")
 	f.Uint64Var(&posIn.CadenceSeconds, "pos-cadence-seconds", 1200, "PoS: UC seconds between elections")
 	f.Uint64Var(&posIn.EmergencyRounds, "pos-emergency-rounds", 0, "governed genesis emergency minimum rounds (defaults to regular)")

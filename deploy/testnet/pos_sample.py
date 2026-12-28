@@ -5,7 +5,7 @@ and `liveCount()`, and the reward pool's balance, `available()`, `totalCredits()
 
 It only reads (eth_call and eth_getBalance; no key, credential or signing method) and reuses observe.collect and observe.Watch unchanged. The alerts it adds, on top of
 observe's: the registry progress stopped for --stall seconds; the custody behind the registry's record count for more than --lag seconds; an election result open for more than
---open-limit seconds (a reserved candidate nobody acknowledged: while it is open the reward pool closes the tail only up to the reservation progress, contracts#72); the pool
+--open-limit seconds (a reserved candidate nobody acknowledged); the pool
 holding less than it has accounted for; the pool's funded balance at zero (exhausted); a view that cannot be read. Wei amounts are decimal strings in the JSONL (JSON numbers lose
 precision in some readers).
 

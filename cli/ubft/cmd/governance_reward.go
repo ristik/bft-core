@@ -97,7 +97,7 @@ func parseRewardRate(text string) (*big.Int, error) {
 			return rate.Mul(rate, big.NewRat(1e18, 1)).Num(), nil
 		}
 	}
-	return nil, fmt.Errorf("rate must be 0 to 10 UCT per 1,000 progress with at most 18 decimal places")
+	return nil, fmt.Errorf("rate must be 0 to 10 UCT per 1,000 seconds with at most 18 decimal places")
 }
 
 func govRewardCmd(cancel bool) *cobra.Command {
@@ -146,7 +146,7 @@ func govRewardCmd(cancel bool) *cobra.Command {
 		cmd.Flags().Uint64Var(&nonce, "nonce", 0, "pending policy nonce")
 		_ = cmd.MarkFlagRequired("nonce")
 	} else {
-		cmd.Flags().StringVar(&rate, "rate", "", "UCT per 1,000 progress (0 to 10)")
+		cmd.Flags().StringVar(&rate, "rate", "", "UCT per 1,000 certified seconds (0 to 10)")
 		_ = cmd.MarkFlagRequired("rate")
 	}
 	return cmd
@@ -178,7 +178,7 @@ func (c *checkedProposal) rewardPreview() (string, error) {
 		return fmt.Sprintf("GovernanceParams.cancel: policy nonce %d", args[0]), nil
 	}
 	uct := func(rate *big.Int) string { return new(big.Rat).SetFrac(rate, big.NewInt(1e18)).FloatString(18) }
-	return fmt.Sprintf("GovernanceParams.queue: policy nonce %d, predecessor %x, reward %s -> %s UCT per 1,000 progress; all other fields unchanged",
+	return fmt.Sprintf("GovernanceParams.queue: policy nonce %d, predecessor %x, reward %s -> %s UCT per 1,000 seconds; all other fields unchanged",
 		args[3], args[2], uct(c.p.Reward.Rate), uct(args[1].(*big.Int))), nil
 }
 
