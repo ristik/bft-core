@@ -25,7 +25,7 @@
     "deploy/testnet/bridge/nb2/rsmt-member-v1-tip.json": "f00025519904603cb671c28efa0c2ffa64541029e1816c06c41bd3be7dd5ba1f",
     "deploy/testnet/bridge/nb2/semantic-profile-sources-tip.json": "9e13a43f2168f9d2c33ddc9d6ec5b5674a1178f376e8e38aaffbcc64362f1585",
     "deploy/testnet/bridge/nb2/semantic-profile-tip.json": "f6429a83c08cf153557cd90d89e425ead2c5565ce933eb644ddeee5eaf63ca6d",
-    "deploy/testnet/bridge/pins.json": "025c3457cf1c3682d03b87b7b93b6d17a96c42e556f288cf7fcb738553dd6fa3",
+    "deploy/testnet/bridge/pins.json": "7c51f8749f7af61c5f1007b837b2cb04cc5958e08b8fb03ad134dd9dffb9aa82",
     "deploy/testnet/measurements/vr-hook-pos16-independent.json": "f6c0bb7ec4dea504952c9907390ec45d259a4a64e34665401de5f1eb755b5f86",
     "deploy/testnet/measurements/vr-hook-pos16-standing-independent.json": "67229a637ccf96068a87fcc200cb59c6589ae6b12c9b1532cca5a31f5018446a",
     "deploy/testnet/measurements/vr-hook-pos16-standing.json": "67229a637ccf96068a87fcc200cb59c6589ae6b12c9b1532cca5a31f5018446a",
