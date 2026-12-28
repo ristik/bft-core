@@ -99,6 +99,7 @@ func genStateMachines() ([]Vector, error) {
 	genOutputTable(b)
 	genS2a(b)
 	genChangeLifecycle(b)
+	genParameters(b)
 	genFold(b)
 	genBackoff(b)
 	genViews(b)
@@ -305,6 +306,114 @@ func genS2a(b *vb) {
 		_, err = s.vr.Publish(r)
 		s.step("vr", "publish", map[string]any{"result": "R"}, err, "Inconsistent")
 		s.done("s2a.inconsistent")
+	}
+}
+
+// ---- SetParameters: order, the registry's own result, its ends ----
+
+// genParameters runs change.parameters. Beside the state, each step that can move the clock of the ordinary election says whether it did
+// (clockMoved): time passes between the steps, so a clock that moves where it should not shows.
+func genParameters(b *vb) {
+	moved := func(s *script, f func()) bool {
+		before := s.vr.Anchor
+		f()
+		return s.vr.Anchor != before
+	}
+	// own makes the registry's result; it returns the zero word after a refusal.
+	own := func(s *script, name string, since uint64, want string) vrword.Word {
+		r := s.id(name)
+		var err error
+		args := map[string]any{"result": name, "sinceEpochStart": since, "health": s.vr.Health}
+		args["clockMoved"] = moved(s, func() { err = s.vr.ReserveParameters(r, uint64(len(s.vr.Log)), since) })
+		s.step("vr", "reserveParameters", args, err, want)
+		return r
+	}
+	record := func(s *script, kind uint8, r vrword.Word, recovered bool, bitmap uint16) {
+		rec := LogRecord{Kind: kind, ResultID: r, Recovered: recovered, RejectedBitmap: bitmap, Clock: CertifiedClock{s.vr.Progress, s.vr.UCTime}}
+		args := map[string]any{"imported": []int{int(kind)}, "result": s.names[r], "recovered": recovered, "rejectedBitmap": bitmap, "apply": 1}
+		args["clockMoved"] = moved(s, func() {
+			s.vr.Import(rec)
+			s.vr.Apply(1)
+		})
+		s.step("vr", "applyRootRecords", args, nil, "")
+	}
+	const kind = rootregistry.KindSetParameters
+	{
+		s := newScript(b, "the latest SetParameters wins in either order, also after its cancel")
+		s.vr.Progress, s.vr.UCTime = 0, 0
+		queue := func(at uint64) uint64 {
+			s.vr.Progress, s.vr.UCTime = at*DelayRounds, at*DelaySeconds
+			id, err := s.vr.Queue(kind, 160)
+			s.step("vr", "queue", map[string]any{"kind": kind, "progress": s.vr.Progress, "ucTime": s.vr.UCTime, "id": id}, err, "")
+			return id
+		}
+		execute := func(at, id uint64) {
+			s.vr.Progress, s.vr.UCTime = at*DelayRounds, at*DelaySeconds
+			s.step("vr", "execute", map[string]any{"id": id, "progress": s.vr.Progress, "ucTime": s.vr.UCTime}, s.vr.Execute(id, fxModule, StepOK), "")
+		}
+		one, two := queue(0), queue(0)
+		execute(1, one)
+		execute(1, two)
+		three := queue(1)
+		execute(2, three)
+		s.step("vr", "cancel", map[string]any{"id": three}, s.vr.Cancel(three), "")
+		four, five := queue(2), queue(2)
+		execute(3, five)
+		execute(3, four)
+		s.step("vr", "cancel", map[string]any{"id": five}, s.vr.Cancel(five), "")
+		own(s, "N", MinEpochGap, "NoScheduledWork")
+		s.done("change.parameters")
+	}
+	for _, health := range []uint8{HealthHealthy, HealthFaulted} {
+		for _, bitmap := range []uint16{0, 1} {
+			s := newScript(b, fmt.Sprintf("SetParameters: returns, a later one, both verdicts (health %d, bit %d)", health, bitmap))
+			one := s.schedule(kind)
+			s.vr.Health = health
+			own(s, "N0", MinEpochGap-1, "EpochGap")
+			n1 := own(s, "N1", MinEpochGap, "")
+			s.step("vr", "cancel", map[string]any{"id": one}, s.vr.Cancel(one), "NotCancellable")
+			record(s, recordcodec.RecRecoveryAck, n1, true, 0)
+			record(s, recordcodec.RecBoundary, n1, true, bitmap)
+			if s.vr.Changes[one].State != ChScheduled {
+				b.fail("a returned SetParameters is not Scheduled")
+			}
+			n2 := own(s, "N2", MinEpochGap, "")
+			record(s, recordcodec.RecRecoveryAck, n2, true, 0)
+			two := s.schedule(kind) // between the acknowledgement and its Boundary; the first stays Bound
+			record(s, recordcodec.RecBoundary, n2, true, bitmap)
+			if s.vr.Changes[one].RejectReason != RejectSuperseded {
+				b.fail("a returned SetParameters below a later one is not superseded")
+			}
+			n3 := own(s, "N3", MinEpochGap, "")
+			record(s, recordcodec.RecOutputRejected, n3, false, 0)
+			record(s, recordcodec.RecSessionClosed, n3, false, 0)
+			n4 := own(s, "N4", MinEpochGap, "")
+			three := s.schedule(kind)
+			record(s, recordcodec.RecAck, n4, false, 0)
+			record(s, recordcodec.RecBoundary, n4, false, bitmap)
+			if want := []uint8{ChActive, ChRejected}[bitmap]; s.vr.Changes[two].State != want || s.vr.Changes[three].State != ChScheduled {
+				b.fail("a bound SetParameters does not end by its own verdict")
+			}
+			s.done("change.parameters")
+		}
+	}
+	{
+		s := newScript(b, "an ordinary result beside SetParameters moves the clock")
+		s.schedule(kind)
+		limits := s.schedule(rootregistry.KindCommitteeLimits)
+		r := s.id("R")
+		var err error
+		args := map[string]any{"result": "R", "bind": []uint64{limits}}
+		args["clockMoved"] = moved(s, func() { err = s.vr.Reserve(r, fxModule, false, []uint64{limits}, 0, MinEpochGap) })
+		s.step("vr", "reserve", args, err, "")
+		s.publish(r)
+		own(s, "N", MinEpochGap, "OutputOpen")
+		s.schedule(rootregistry.KindFeeParams)
+		record(s, recordcodec.RecAck, r, false, 0)
+		own(s, "N", MinEpochGap, "OutputOpen")
+		record(s, recordcodec.RecBoundary, r, false, 0)
+		own(s, "N", MinEpochGap, "")
+		s.done("change.parameters")
 	}
 }
 

@@ -36,6 +36,7 @@ type QueueEnv struct {
 	UCTime         uint64
 	Pending        int      // changes not Active, Cancelled or Rejected
 	PendingParams  int      // SetParameters among them
+	ParamsVersion  uint32   // version of the timing record in force, 0 when the genesis has none
 	PendingForce   int      // ForceRemove changes Queued, Scheduled or Bound
 	RemovalPending bool     // one of them has this payload, so it names the same member
 	Committee      []uint64 // ids of the committee in force
@@ -116,6 +117,9 @@ func QueueCheck(kind uint8, payload []byte, env QueueEnv) error {
 		}
 		if v[0].(uint64) != ParametersVersion || err != nil {
 			return fmt.Errorf("Timing")
+		}
+		if env.ParamsVersion == 0 {
+			return fmt.Errorf("NoParameters")
 		}
 	}
 	return nil

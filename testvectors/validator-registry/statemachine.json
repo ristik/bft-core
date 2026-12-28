@@ -3101,6 +3101,3467 @@
    }
   },
   {
+   "name": "SetParameters: returns, a later one, both verdicts (health 0, bit 0)",
+   "op": "change.parameters",
+   "input": {
+    "steps": 17
+   },
+   "expect": {
+    "trace": [
+     {
+      "actor": "vr",
+      "args": {
+       "id": 1,
+       "kind": 11
+      },
+      "effects": [
+       "Queued(1)",
+       "Scheduled(1)"
+      ],
+      "error": "",
+      "op": "queue+execute",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {},
+       "changes": {
+        "1": "Scheduled released=0"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 0
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "clockMoved": false,
+       "health": 0,
+       "result": "N0",
+       "sinceEpochStart": 99
+      },
+      "effects": null,
+      "error": "EpochGap",
+      "op": "reserveParameters",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {},
+       "changes": {
+        "1": "Scheduled released=0"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 0
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "clockMoved": false,
+       "health": 0,
+       "result": "N1",
+       "sinceEpochStart": 100
+      },
+      "effects": [
+       "Reserved(1048c1b1)"
+      ],
+      "error": "",
+      "op": "reserveParameters",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Published"
+       },
+       "changes": {
+        "1": "Bound released=0"
+       },
+       "openOutput": "N1",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 0
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "id": 1
+      },
+      "effects": null,
+      "error": "NotCancellable",
+      "op": "cancel",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Published"
+       },
+       "changes": {
+        "1": "Bound released=0"
+       },
+       "openOutput": "N1",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 0
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "apply": 1,
+       "clockMoved": false,
+       "imported": [
+        3
+       ],
+       "recovered": true,
+       "rejectedBitmap": 0,
+       "result": "N1"
+      },
+      "effects": [
+       "PairStaged(1048c1b1)"
+      ],
+      "error": "",
+      "op": "applyRootRecords",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Published"
+       },
+       "changes": {
+        "1": "Bound released=0"
+       },
+       "openOutput": "N1",
+       "pendingPair": "N1",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 1
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "apply": 1,
+       "clockMoved": false,
+       "imported": [
+        6
+       ],
+       "recovered": true,
+       "rejectedBitmap": 0,
+       "result": "N1"
+      },
+      "effects": [
+       "Recovered(1048c1b1)"
+      ],
+      "error": "",
+      "op": "applyRootRecords",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered"
+       },
+       "changes": {
+        "1": "Scheduled released=1"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "N1",
+       "health": 0,
+       "cursor": 2
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "clockMoved": false,
+       "health": 0,
+       "result": "N2",
+       "sinceEpochStart": 100
+      },
+      "effects": [
+       "Reserved(88592fc7)"
+      ],
+      "error": "",
+      "op": "reserveParameters",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Published"
+       },
+       "changes": {
+        "1": "Bound released=1"
+       },
+       "openOutput": "N2",
+       "pendingPair": "",
+       "lastAcked": "N1",
+       "health": 0,
+       "cursor": 2
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "apply": 1,
+       "clockMoved": false,
+       "imported": [
+        3
+       ],
+       "recovered": true,
+       "rejectedBitmap": 0,
+       "result": "N2"
+      },
+      "effects": [
+       "PairStaged(88592fc7)"
+      ],
+      "error": "",
+      "op": "applyRootRecords",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Published"
+       },
+       "changes": {
+        "1": "Bound released=1"
+       },
+       "openOutput": "N2",
+       "pendingPair": "N2",
+       "lastAcked": "N1",
+       "health": 0,
+       "cursor": 3
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "id": 2,
+       "kind": 11
+      },
+      "effects": [
+       "Queued(2)",
+       "Scheduled(2)"
+      ],
+      "error": "",
+      "op": "queue+execute",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Published"
+       },
+       "changes": {
+        "1": "Bound released=1",
+        "2": "Scheduled released=0"
+       },
+       "openOutput": "N2",
+       "pendingPair": "N2",
+       "lastAcked": "N1",
+       "health": 0,
+       "cursor": 3
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "apply": 1,
+       "clockMoved": false,
+       "imported": [
+        6
+       ],
+       "recovered": true,
+       "rejectedBitmap": 0,
+       "result": "N2"
+      },
+      "effects": [
+       "Recovered(88592fc7)"
+      ],
+      "error": "",
+      "op": "applyRootRecords",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Recovered"
+       },
+       "changes": {
+        "1": "Rejected(Superseded) released=2",
+        "2": "Scheduled released=0"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "N2",
+       "health": 0,
+       "cursor": 4
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "clockMoved": false,
+       "health": 0,
+       "result": "N3",
+       "sinceEpochStart": 100
+      },
+      "effects": [
+       "Reserved(d7ab5bfd)"
+      ],
+      "error": "",
+      "op": "reserveParameters",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Recovered",
+        "N3": "Published"
+       },
+       "changes": {
+        "1": "Rejected(Superseded) released=2",
+        "2": "Bound released=0"
+       },
+       "openOutput": "N3",
+       "pendingPair": "",
+       "lastAcked": "N2",
+       "health": 0,
+       "cursor": 4
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "apply": 1,
+       "clockMoved": false,
+       "imported": [
+        7
+       ],
+       "recovered": false,
+       "rejectedBitmap": 0,
+       "result": "N3"
+      },
+      "effects": [
+       "Rejected(d7ab5bfd)"
+      ],
+      "error": "",
+      "op": "applyRootRecords",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Recovered",
+        "N3": "Rejected"
+       },
+       "changes": {
+        "1": "Rejected(Superseded) released=2",
+        "2": "Bound released=0"
+       },
+       "openOutput": "N3",
+       "pendingPair": "",
+       "lastAcked": "N2",
+       "health": 0,
+       "cursor": 5
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "apply": 1,
+       "clockMoved": false,
+       "imported": [
+        1
+       ],
+       "recovered": false,
+       "rejectedBitmap": 0,
+       "result": "N3"
+      },
+      "effects": [
+       "Closed(d7ab5bfd)"
+      ],
+      "error": "",
+      "op": "applyRootRecords",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Recovered",
+        "N3": "Closed"
+       },
+       "changes": {
+        "1": "Rejected(Superseded) released=2",
+        "2": "Scheduled released=1"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "N2",
+       "health": 0,
+       "cursor": 6
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "clockMoved": false,
+       "health": 0,
+       "result": "N4",
+       "sinceEpochStart": 100
+      },
+      "effects": [
+       "Reserved(bf2d5514)"
+      ],
+      "error": "",
+      "op": "reserveParameters",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Recovered",
+        "N3": "Closed",
+        "N4": "Published"
+       },
+       "changes": {
+        "1": "Rejected(Superseded) released=2",
+        "2": "Bound released=1"
+       },
+       "openOutput": "N4",
+       "pendingPair": "",
+       "lastAcked": "N2",
+       "health": 0,
+       "cursor": 6
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "id": 3,
+       "kind": 11
+      },
+      "effects": [
+       "Queued(3)",
+       "Scheduled(3)"
+      ],
+      "error": "",
+      "op": "queue+execute",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Recovered",
+        "N3": "Closed",
+        "N4": "Published"
+       },
+       "changes": {
+        "1": "Rejected(Superseded) released=2",
+        "2": "Bound released=1",
+        "3": "Scheduled released=0"
+       },
+       "openOutput": "N4",
+       "pendingPair": "",
+       "lastAcked": "N2",
+       "health": 0,
+       "cursor": 6
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "apply": 1,
+       "clockMoved": false,
+       "imported": [
+        2
+       ],
+       "recovered": false,
+       "rejectedBitmap": 0,
+       "result": "N4"
+      },
+      "effects": [
+       "PairStaged(bf2d5514)"
+      ],
+      "error": "",
+      "op": "applyRootRecords",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Recovered",
+        "N3": "Closed",
+        "N4": "Published"
+       },
+       "changes": {
+        "1": "Rejected(Superseded) released=2",
+        "2": "Bound released=1",
+        "3": "Scheduled released=0"
+       },
+       "openOutput": "N4",
+       "pendingPair": "N4",
+       "lastAcked": "N2",
+       "health": 0,
+       "cursor": 7
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "apply": 1,
+       "clockMoved": false,
+       "imported": [
+        6
+       ],
+       "recovered": false,
+       "rejectedBitmap": 0,
+       "result": "N4"
+      },
+      "effects": [
+       "Acknowledged(bf2d5514)"
+      ],
+      "error": "",
+      "op": "applyRootRecords",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Recovered",
+        "N3": "Closed",
+        "N4": "Acknowledged"
+       },
+       "changes": {
+        "1": "Rejected(Superseded) released=2",
+        "2": "Active released=2",
+        "3": "Scheduled released=0"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "N4",
+       "health": 0,
+       "cursor": 8
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "SetParameters: returns, a later one, both verdicts (health 0, bit 1)",
+   "op": "change.parameters",
+   "input": {
+    "steps": 17
+   },
+   "expect": {
+    "trace": [
+     {
+      "actor": "vr",
+      "args": {
+       "id": 1,
+       "kind": 11
+      },
+      "effects": [
+       "Queued(1)",
+       "Scheduled(1)"
+      ],
+      "error": "",
+      "op": "queue+execute",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {},
+       "changes": {
+        "1": "Scheduled released=0"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 0
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "clockMoved": false,
+       "health": 0,
+       "result": "N0",
+       "sinceEpochStart": 99
+      },
+      "effects": null,
+      "error": "EpochGap",
+      "op": "reserveParameters",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {},
+       "changes": {
+        "1": "Scheduled released=0"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 0
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "clockMoved": false,
+       "health": 0,
+       "result": "N1",
+       "sinceEpochStart": 100
+      },
+      "effects": [
+       "Reserved(1048c1b1)"
+      ],
+      "error": "",
+      "op": "reserveParameters",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Published"
+       },
+       "changes": {
+        "1": "Bound released=0"
+       },
+       "openOutput": "N1",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 0
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "id": 1
+      },
+      "effects": null,
+      "error": "NotCancellable",
+      "op": "cancel",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Published"
+       },
+       "changes": {
+        "1": "Bound released=0"
+       },
+       "openOutput": "N1",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 0
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "apply": 1,
+       "clockMoved": false,
+       "imported": [
+        3
+       ],
+       "recovered": true,
+       "rejectedBitmap": 0,
+       "result": "N1"
+      },
+      "effects": [
+       "PairStaged(1048c1b1)"
+      ],
+      "error": "",
+      "op": "applyRootRecords",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Published"
+       },
+       "changes": {
+        "1": "Bound released=0"
+       },
+       "openOutput": "N1",
+       "pendingPair": "N1",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 1
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "apply": 1,
+       "clockMoved": false,
+       "imported": [
+        6
+       ],
+       "recovered": true,
+       "rejectedBitmap": 1,
+       "result": "N1"
+      },
+      "effects": [
+       "Recovered(1048c1b1)"
+      ],
+      "error": "",
+      "op": "applyRootRecords",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered"
+       },
+       "changes": {
+        "1": "Scheduled released=1"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "N1",
+       "health": 0,
+       "cursor": 2
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "clockMoved": false,
+       "health": 0,
+       "result": "N2",
+       "sinceEpochStart": 100
+      },
+      "effects": [
+       "Reserved(88592fc7)"
+      ],
+      "error": "",
+      "op": "reserveParameters",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Published"
+       },
+       "changes": {
+        "1": "Bound released=1"
+       },
+       "openOutput": "N2",
+       "pendingPair": "",
+       "lastAcked": "N1",
+       "health": 0,
+       "cursor": 2
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "apply": 1,
+       "clockMoved": false,
+       "imported": [
+        3
+       ],
+       "recovered": true,
+       "rejectedBitmap": 0,
+       "result": "N2"
+      },
+      "effects": [
+       "PairStaged(88592fc7)"
+      ],
+      "error": "",
+      "op": "applyRootRecords",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Published"
+       },
+       "changes": {
+        "1": "Bound released=1"
+       },
+       "openOutput": "N2",
+       "pendingPair": "N2",
+       "lastAcked": "N1",
+       "health": 0,
+       "cursor": 3
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "id": 2,
+       "kind": 11
+      },
+      "effects": [
+       "Queued(2)",
+       "Scheduled(2)"
+      ],
+      "error": "",
+      "op": "queue+execute",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Published"
+       },
+       "changes": {
+        "1": "Bound released=1",
+        "2": "Scheduled released=0"
+       },
+       "openOutput": "N2",
+       "pendingPair": "N2",
+       "lastAcked": "N1",
+       "health": 0,
+       "cursor": 3
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "apply": 1,
+       "clockMoved": false,
+       "imported": [
+        6
+       ],
+       "recovered": true,
+       "rejectedBitmap": 1,
+       "result": "N2"
+      },
+      "effects": [
+       "Recovered(88592fc7)"
+      ],
+      "error": "",
+      "op": "applyRootRecords",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Recovered"
+       },
+       "changes": {
+        "1": "Rejected(Superseded) released=2",
+        "2": "Scheduled released=0"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "N2",
+       "health": 0,
+       "cursor": 4
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "clockMoved": false,
+       "health": 0,
+       "result": "N3",
+       "sinceEpochStart": 100
+      },
+      "effects": [
+       "Reserved(d7ab5bfd)"
+      ],
+      "error": "",
+      "op": "reserveParameters",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Recovered",
+        "N3": "Published"
+       },
+       "changes": {
+        "1": "Rejected(Superseded) released=2",
+        "2": "Bound released=0"
+       },
+       "openOutput": "N3",
+       "pendingPair": "",
+       "lastAcked": "N2",
+       "health": 0,
+       "cursor": 4
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "apply": 1,
+       "clockMoved": false,
+       "imported": [
+        7
+       ],
+       "recovered": false,
+       "rejectedBitmap": 0,
+       "result": "N3"
+      },
+      "effects": [
+       "Rejected(d7ab5bfd)"
+      ],
+      "error": "",
+      "op": "applyRootRecords",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Recovered",
+        "N3": "Rejected"
+       },
+       "changes": {
+        "1": "Rejected(Superseded) released=2",
+        "2": "Bound released=0"
+       },
+       "openOutput": "N3",
+       "pendingPair": "",
+       "lastAcked": "N2",
+       "health": 0,
+       "cursor": 5
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "apply": 1,
+       "clockMoved": false,
+       "imported": [
+        1
+       ],
+       "recovered": false,
+       "rejectedBitmap": 0,
+       "result": "N3"
+      },
+      "effects": [
+       "Closed(d7ab5bfd)"
+      ],
+      "error": "",
+      "op": "applyRootRecords",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Recovered",
+        "N3": "Closed"
+       },
+       "changes": {
+        "1": "Rejected(Superseded) released=2",
+        "2": "Scheduled released=1"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "N2",
+       "health": 0,
+       "cursor": 6
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "clockMoved": false,
+       "health": 0,
+       "result": "N4",
+       "sinceEpochStart": 100
+      },
+      "effects": [
+       "Reserved(bf2d5514)"
+      ],
+      "error": "",
+      "op": "reserveParameters",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Recovered",
+        "N3": "Closed",
+        "N4": "Published"
+       },
+       "changes": {
+        "1": "Rejected(Superseded) released=2",
+        "2": "Bound released=1"
+       },
+       "openOutput": "N4",
+       "pendingPair": "",
+       "lastAcked": "N2",
+       "health": 0,
+       "cursor": 6
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "id": 3,
+       "kind": 11
+      },
+      "effects": [
+       "Queued(3)",
+       "Scheduled(3)"
+      ],
+      "error": "",
+      "op": "queue+execute",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Recovered",
+        "N3": "Closed",
+        "N4": "Published"
+       },
+       "changes": {
+        "1": "Rejected(Superseded) released=2",
+        "2": "Bound released=1",
+        "3": "Scheduled released=0"
+       },
+       "openOutput": "N4",
+       "pendingPair": "",
+       "lastAcked": "N2",
+       "health": 0,
+       "cursor": 6
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "apply": 1,
+       "clockMoved": false,
+       "imported": [
+        2
+       ],
+       "recovered": false,
+       "rejectedBitmap": 0,
+       "result": "N4"
+      },
+      "effects": [
+       "PairStaged(bf2d5514)"
+      ],
+      "error": "",
+      "op": "applyRootRecords",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Recovered",
+        "N3": "Closed",
+        "N4": "Published"
+       },
+       "changes": {
+        "1": "Rejected(Superseded) released=2",
+        "2": "Bound released=1",
+        "3": "Scheduled released=0"
+       },
+       "openOutput": "N4",
+       "pendingPair": "N4",
+       "lastAcked": "N2",
+       "health": 0,
+       "cursor": 7
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "apply": 1,
+       "clockMoved": false,
+       "imported": [
+        6
+       ],
+       "recovered": false,
+       "rejectedBitmap": 1,
+       "result": "N4"
+      },
+      "effects": [
+       "Acknowledged(bf2d5514)"
+      ],
+      "error": "",
+      "op": "applyRootRecords",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Recovered",
+        "N3": "Closed",
+        "N4": "Acknowledged"
+       },
+       "changes": {
+        "1": "Rejected(Superseded) released=2",
+        "2": "Rejected(Conflict) released=2",
+        "3": "Scheduled released=0"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "N4",
+       "health": 0,
+       "cursor": 8
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "SetParameters: returns, a later one, both verdicts (health 1, bit 0)",
+   "op": "change.parameters",
+   "input": {
+    "steps": 17
+   },
+   "expect": {
+    "trace": [
+     {
+      "actor": "vr",
+      "args": {
+       "id": 1,
+       "kind": 11
+      },
+      "effects": [
+       "Queued(1)",
+       "Scheduled(1)"
+      ],
+      "error": "",
+      "op": "queue+execute",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {},
+       "changes": {
+        "1": "Scheduled released=0"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 0
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "clockMoved": false,
+       "health": 1,
+       "result": "N0",
+       "sinceEpochStart": 99
+      },
+      "effects": null,
+      "error": "EpochGap",
+      "op": "reserveParameters",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {},
+       "changes": {
+        "1": "Scheduled released=0"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 1,
+       "cursor": 0
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "clockMoved": false,
+       "health": 1,
+       "result": "N1",
+       "sinceEpochStart": 100
+      },
+      "effects": [
+       "Reserved(1048c1b1)"
+      ],
+      "error": "",
+      "op": "reserveParameters",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Published"
+       },
+       "changes": {
+        "1": "Bound released=0"
+       },
+       "openOutput": "N1",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 1,
+       "cursor": 0
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "id": 1
+      },
+      "effects": null,
+      "error": "NotCancellable",
+      "op": "cancel",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Published"
+       },
+       "changes": {
+        "1": "Bound released=0"
+       },
+       "openOutput": "N1",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 1,
+       "cursor": 0
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "apply": 1,
+       "clockMoved": false,
+       "imported": [
+        3
+       ],
+       "recovered": true,
+       "rejectedBitmap": 0,
+       "result": "N1"
+      },
+      "effects": [
+       "PairStaged(1048c1b1)"
+      ],
+      "error": "",
+      "op": "applyRootRecords",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Published"
+       },
+       "changes": {
+        "1": "Bound released=0"
+       },
+       "openOutput": "N1",
+       "pendingPair": "N1",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 1,
+       "cursor": 1
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "apply": 1,
+       "clockMoved": false,
+       "imported": [
+        6
+       ],
+       "recovered": true,
+       "rejectedBitmap": 0,
+       "result": "N1"
+      },
+      "effects": [
+       "Recovered(1048c1b1)"
+      ],
+      "error": "",
+      "op": "applyRootRecords",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered"
+       },
+       "changes": {
+        "1": "Scheduled released=1"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "N1",
+       "health": 1,
+       "cursor": 2
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "clockMoved": false,
+       "health": 1,
+       "result": "N2",
+       "sinceEpochStart": 100
+      },
+      "effects": [
+       "Reserved(88592fc7)"
+      ],
+      "error": "",
+      "op": "reserveParameters",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Published"
+       },
+       "changes": {
+        "1": "Bound released=1"
+       },
+       "openOutput": "N2",
+       "pendingPair": "",
+       "lastAcked": "N1",
+       "health": 1,
+       "cursor": 2
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "apply": 1,
+       "clockMoved": false,
+       "imported": [
+        3
+       ],
+       "recovered": true,
+       "rejectedBitmap": 0,
+       "result": "N2"
+      },
+      "effects": [
+       "PairStaged(88592fc7)"
+      ],
+      "error": "",
+      "op": "applyRootRecords",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Published"
+       },
+       "changes": {
+        "1": "Bound released=1"
+       },
+       "openOutput": "N2",
+       "pendingPair": "N2",
+       "lastAcked": "N1",
+       "health": 1,
+       "cursor": 3
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "id": 2,
+       "kind": 11
+      },
+      "effects": [
+       "Queued(2)",
+       "Scheduled(2)"
+      ],
+      "error": "",
+      "op": "queue+execute",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Published"
+       },
+       "changes": {
+        "1": "Bound released=1",
+        "2": "Scheduled released=0"
+       },
+       "openOutput": "N2",
+       "pendingPair": "N2",
+       "lastAcked": "N1",
+       "health": 1,
+       "cursor": 3
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "apply": 1,
+       "clockMoved": false,
+       "imported": [
+        6
+       ],
+       "recovered": true,
+       "rejectedBitmap": 0,
+       "result": "N2"
+      },
+      "effects": [
+       "Recovered(88592fc7)"
+      ],
+      "error": "",
+      "op": "applyRootRecords",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Recovered"
+       },
+       "changes": {
+        "1": "Rejected(Superseded) released=2",
+        "2": "Scheduled released=0"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "N2",
+       "health": 1,
+       "cursor": 4
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "clockMoved": false,
+       "health": 1,
+       "result": "N3",
+       "sinceEpochStart": 100
+      },
+      "effects": [
+       "Reserved(d7ab5bfd)"
+      ],
+      "error": "",
+      "op": "reserveParameters",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Recovered",
+        "N3": "Published"
+       },
+       "changes": {
+        "1": "Rejected(Superseded) released=2",
+        "2": "Bound released=0"
+       },
+       "openOutput": "N3",
+       "pendingPair": "",
+       "lastAcked": "N2",
+       "health": 1,
+       "cursor": 4
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "apply": 1,
+       "clockMoved": false,
+       "imported": [
+        7
+       ],
+       "recovered": false,
+       "rejectedBitmap": 0,
+       "result": "N3"
+      },
+      "effects": [
+       "Rejected(d7ab5bfd)"
+      ],
+      "error": "",
+      "op": "applyRootRecords",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Recovered",
+        "N3": "Rejected"
+       },
+       "changes": {
+        "1": "Rejected(Superseded) released=2",
+        "2": "Bound released=0"
+       },
+       "openOutput": "N3",
+       "pendingPair": "",
+       "lastAcked": "N2",
+       "health": 1,
+       "cursor": 5
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "apply": 1,
+       "clockMoved": false,
+       "imported": [
+        1
+       ],
+       "recovered": false,
+       "rejectedBitmap": 0,
+       "result": "N3"
+      },
+      "effects": [
+       "Closed(d7ab5bfd)"
+      ],
+      "error": "",
+      "op": "applyRootRecords",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Recovered",
+        "N3": "Closed"
+       },
+       "changes": {
+        "1": "Rejected(Superseded) released=2",
+        "2": "Scheduled released=1"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "N2",
+       "health": 1,
+       "cursor": 6
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "clockMoved": false,
+       "health": 1,
+       "result": "N4",
+       "sinceEpochStart": 100
+      },
+      "effects": [
+       "Reserved(bf2d5514)"
+      ],
+      "error": "",
+      "op": "reserveParameters",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Recovered",
+        "N3": "Closed",
+        "N4": "Published"
+       },
+       "changes": {
+        "1": "Rejected(Superseded) released=2",
+        "2": "Bound released=1"
+       },
+       "openOutput": "N4",
+       "pendingPair": "",
+       "lastAcked": "N2",
+       "health": 1,
+       "cursor": 6
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "id": 3,
+       "kind": 11
+      },
+      "effects": [
+       "Queued(3)",
+       "Scheduled(3)"
+      ],
+      "error": "",
+      "op": "queue+execute",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Recovered",
+        "N3": "Closed",
+        "N4": "Published"
+       },
+       "changes": {
+        "1": "Rejected(Superseded) released=2",
+        "2": "Bound released=1",
+        "3": "Scheduled released=0"
+       },
+       "openOutput": "N4",
+       "pendingPair": "",
+       "lastAcked": "N2",
+       "health": 1,
+       "cursor": 6
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "apply": 1,
+       "clockMoved": false,
+       "imported": [
+        2
+       ],
+       "recovered": false,
+       "rejectedBitmap": 0,
+       "result": "N4"
+      },
+      "effects": [
+       "PairStaged(bf2d5514)"
+      ],
+      "error": "",
+      "op": "applyRootRecords",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Recovered",
+        "N3": "Closed",
+        "N4": "Published"
+       },
+       "changes": {
+        "1": "Rejected(Superseded) released=2",
+        "2": "Bound released=1",
+        "3": "Scheduled released=0"
+       },
+       "openOutput": "N4",
+       "pendingPair": "N4",
+       "lastAcked": "N2",
+       "health": 1,
+       "cursor": 7
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "apply": 1,
+       "clockMoved": false,
+       "imported": [
+        6
+       ],
+       "recovered": false,
+       "rejectedBitmap": 0,
+       "result": "N4"
+      },
+      "effects": [
+       "Acknowledged(bf2d5514)"
+      ],
+      "error": "",
+      "op": "applyRootRecords",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Recovered",
+        "N3": "Closed",
+        "N4": "Acknowledged"
+       },
+       "changes": {
+        "1": "Rejected(Superseded) released=2",
+        "2": "Active released=2",
+        "3": "Scheduled released=0"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "N4",
+       "health": 1,
+       "cursor": 8
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "SetParameters: returns, a later one, both verdicts (health 1, bit 1)",
+   "op": "change.parameters",
+   "input": {
+    "steps": 17
+   },
+   "expect": {
+    "trace": [
+     {
+      "actor": "vr",
+      "args": {
+       "id": 1,
+       "kind": 11
+      },
+      "effects": [
+       "Queued(1)",
+       "Scheduled(1)"
+      ],
+      "error": "",
+      "op": "queue+execute",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {},
+       "changes": {
+        "1": "Scheduled released=0"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 0
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "clockMoved": false,
+       "health": 1,
+       "result": "N0",
+       "sinceEpochStart": 99
+      },
+      "effects": null,
+      "error": "EpochGap",
+      "op": "reserveParameters",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {},
+       "changes": {
+        "1": "Scheduled released=0"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 1,
+       "cursor": 0
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "clockMoved": false,
+       "health": 1,
+       "result": "N1",
+       "sinceEpochStart": 100
+      },
+      "effects": [
+       "Reserved(1048c1b1)"
+      ],
+      "error": "",
+      "op": "reserveParameters",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Published"
+       },
+       "changes": {
+        "1": "Bound released=0"
+       },
+       "openOutput": "N1",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 1,
+       "cursor": 0
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "id": 1
+      },
+      "effects": null,
+      "error": "NotCancellable",
+      "op": "cancel",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Published"
+       },
+       "changes": {
+        "1": "Bound released=0"
+       },
+       "openOutput": "N1",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 1,
+       "cursor": 0
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "apply": 1,
+       "clockMoved": false,
+       "imported": [
+        3
+       ],
+       "recovered": true,
+       "rejectedBitmap": 0,
+       "result": "N1"
+      },
+      "effects": [
+       "PairStaged(1048c1b1)"
+      ],
+      "error": "",
+      "op": "applyRootRecords",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Published"
+       },
+       "changes": {
+        "1": "Bound released=0"
+       },
+       "openOutput": "N1",
+       "pendingPair": "N1",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 1,
+       "cursor": 1
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "apply": 1,
+       "clockMoved": false,
+       "imported": [
+        6
+       ],
+       "recovered": true,
+       "rejectedBitmap": 1,
+       "result": "N1"
+      },
+      "effects": [
+       "Recovered(1048c1b1)"
+      ],
+      "error": "",
+      "op": "applyRootRecords",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered"
+       },
+       "changes": {
+        "1": "Scheduled released=1"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "N1",
+       "health": 1,
+       "cursor": 2
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "clockMoved": false,
+       "health": 1,
+       "result": "N2",
+       "sinceEpochStart": 100
+      },
+      "effects": [
+       "Reserved(88592fc7)"
+      ],
+      "error": "",
+      "op": "reserveParameters",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Published"
+       },
+       "changes": {
+        "1": "Bound released=1"
+       },
+       "openOutput": "N2",
+       "pendingPair": "",
+       "lastAcked": "N1",
+       "health": 1,
+       "cursor": 2
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "apply": 1,
+       "clockMoved": false,
+       "imported": [
+        3
+       ],
+       "recovered": true,
+       "rejectedBitmap": 0,
+       "result": "N2"
+      },
+      "effects": [
+       "PairStaged(88592fc7)"
+      ],
+      "error": "",
+      "op": "applyRootRecords",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Published"
+       },
+       "changes": {
+        "1": "Bound released=1"
+       },
+       "openOutput": "N2",
+       "pendingPair": "N2",
+       "lastAcked": "N1",
+       "health": 1,
+       "cursor": 3
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "id": 2,
+       "kind": 11
+      },
+      "effects": [
+       "Queued(2)",
+       "Scheduled(2)"
+      ],
+      "error": "",
+      "op": "queue+execute",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Published"
+       },
+       "changes": {
+        "1": "Bound released=1",
+        "2": "Scheduled released=0"
+       },
+       "openOutput": "N2",
+       "pendingPair": "N2",
+       "lastAcked": "N1",
+       "health": 1,
+       "cursor": 3
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "apply": 1,
+       "clockMoved": false,
+       "imported": [
+        6
+       ],
+       "recovered": true,
+       "rejectedBitmap": 1,
+       "result": "N2"
+      },
+      "effects": [
+       "Recovered(88592fc7)"
+      ],
+      "error": "",
+      "op": "applyRootRecords",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Recovered"
+       },
+       "changes": {
+        "1": "Rejected(Superseded) released=2",
+        "2": "Scheduled released=0"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "N2",
+       "health": 1,
+       "cursor": 4
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "clockMoved": false,
+       "health": 1,
+       "result": "N3",
+       "sinceEpochStart": 100
+      },
+      "effects": [
+       "Reserved(d7ab5bfd)"
+      ],
+      "error": "",
+      "op": "reserveParameters",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Recovered",
+        "N3": "Published"
+       },
+       "changes": {
+        "1": "Rejected(Superseded) released=2",
+        "2": "Bound released=0"
+       },
+       "openOutput": "N3",
+       "pendingPair": "",
+       "lastAcked": "N2",
+       "health": 1,
+       "cursor": 4
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "apply": 1,
+       "clockMoved": false,
+       "imported": [
+        7
+       ],
+       "recovered": false,
+       "rejectedBitmap": 0,
+       "result": "N3"
+      },
+      "effects": [
+       "Rejected(d7ab5bfd)"
+      ],
+      "error": "",
+      "op": "applyRootRecords",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Recovered",
+        "N3": "Rejected"
+       },
+       "changes": {
+        "1": "Rejected(Superseded) released=2",
+        "2": "Bound released=0"
+       },
+       "openOutput": "N3",
+       "pendingPair": "",
+       "lastAcked": "N2",
+       "health": 1,
+       "cursor": 5
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "apply": 1,
+       "clockMoved": false,
+       "imported": [
+        1
+       ],
+       "recovered": false,
+       "rejectedBitmap": 0,
+       "result": "N3"
+      },
+      "effects": [
+       "Closed(d7ab5bfd)"
+      ],
+      "error": "",
+      "op": "applyRootRecords",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Recovered",
+        "N3": "Closed"
+       },
+       "changes": {
+        "1": "Rejected(Superseded) released=2",
+        "2": "Scheduled released=1"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "N2",
+       "health": 1,
+       "cursor": 6
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "clockMoved": false,
+       "health": 1,
+       "result": "N4",
+       "sinceEpochStart": 100
+      },
+      "effects": [
+       "Reserved(bf2d5514)"
+      ],
+      "error": "",
+      "op": "reserveParameters",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Recovered",
+        "N3": "Closed",
+        "N4": "Published"
+       },
+       "changes": {
+        "1": "Rejected(Superseded) released=2",
+        "2": "Bound released=1"
+       },
+       "openOutput": "N4",
+       "pendingPair": "",
+       "lastAcked": "N2",
+       "health": 1,
+       "cursor": 6
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "id": 3,
+       "kind": 11
+      },
+      "effects": [
+       "Queued(3)",
+       "Scheduled(3)"
+      ],
+      "error": "",
+      "op": "queue+execute",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Recovered",
+        "N3": "Closed",
+        "N4": "Published"
+       },
+       "changes": {
+        "1": "Rejected(Superseded) released=2",
+        "2": "Bound released=1",
+        "3": "Scheduled released=0"
+       },
+       "openOutput": "N4",
+       "pendingPair": "",
+       "lastAcked": "N2",
+       "health": 1,
+       "cursor": 6
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "apply": 1,
+       "clockMoved": false,
+       "imported": [
+        2
+       ],
+       "recovered": false,
+       "rejectedBitmap": 0,
+       "result": "N4"
+      },
+      "effects": [
+       "PairStaged(bf2d5514)"
+      ],
+      "error": "",
+      "op": "applyRootRecords",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Recovered",
+        "N3": "Closed",
+        "N4": "Published"
+       },
+       "changes": {
+        "1": "Rejected(Superseded) released=2",
+        "2": "Bound released=1",
+        "3": "Scheduled released=0"
+       },
+       "openOutput": "N4",
+       "pendingPair": "N4",
+       "lastAcked": "N2",
+       "health": 1,
+       "cursor": 7
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "apply": 1,
+       "clockMoved": false,
+       "imported": [
+        6
+       ],
+       "recovered": false,
+       "rejectedBitmap": 1,
+       "result": "N4"
+      },
+      "effects": [
+       "Acknowledged(bf2d5514)"
+      ],
+      "error": "",
+      "op": "applyRootRecords",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N1": "Recovered",
+        "N2": "Recovered",
+        "N3": "Closed",
+        "N4": "Acknowledged"
+       },
+       "changes": {
+        "1": "Rejected(Superseded) released=2",
+        "2": "Rejected(Conflict) released=2",
+        "3": "Scheduled released=0"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "N4",
+       "health": 1,
+       "cursor": 8
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "an ordinary result beside SetParameters moves the clock",
+   "op": "change.parameters",
+   "input": {
+    "steps": 10
+   },
+   "expect": {
+    "trace": [
+     {
+      "actor": "vr",
+      "args": {
+       "id": 1,
+       "kind": 11
+      },
+      "effects": [
+       "Queued(1)",
+       "Scheduled(1)"
+      ],
+      "error": "",
+      "op": "queue+execute",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {},
+       "changes": {
+        "1": "Scheduled released=0"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 0
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "id": 2,
+       "kind": 4
+      },
+      "effects": [
+       "Queued(2)",
+       "Scheduled(2)"
+      ],
+      "error": "",
+      "op": "queue+execute",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {},
+       "changes": {
+        "1": "Scheduled released=0",
+        "2": "Scheduled released=0"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 0
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "bind": [
+        2
+       ],
+       "clockMoved": true,
+       "result": "R"
+      },
+      "effects": [
+       "Reserved(750a13c5)"
+      ],
+      "error": "",
+      "op": "reserve",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "R": "Reserved"
+       },
+       "changes": {
+        "1": "Scheduled released=0",
+        "2": "Bound released=0"
+       },
+       "openOutput": "R",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 0
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "result": "R"
+      },
+      "effects": [
+       "Published(750a13c5)"
+      ],
+      "error": "",
+      "op": "publish",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "R": "Published"
+       },
+       "changes": {
+        "1": "Scheduled released=0",
+        "2": "Bound released=0"
+       },
+       "openOutput": "R",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 0
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "clockMoved": false,
+       "health": 0,
+       "result": "N",
+       "sinceEpochStart": 100
+      },
+      "effects": null,
+      "error": "OutputOpen",
+      "op": "reserveParameters",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "R": "Published"
+       },
+       "changes": {
+        "1": "Scheduled released=0",
+        "2": "Bound released=0"
+       },
+       "openOutput": "R",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 0
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "id": 3,
+       "kind": 5
+      },
+      "effects": [
+       "Queued(3)",
+       "Scheduled(3)"
+      ],
+      "error": "",
+      "op": "queue+execute",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "R": "Published"
+       },
+       "changes": {
+        "1": "Scheduled released=0",
+        "2": "Bound released=0",
+        "3": "Scheduled released=0"
+       },
+       "openOutput": "R",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 0
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "apply": 1,
+       "clockMoved": true,
+       "imported": [
+        2
+       ],
+       "recovered": false,
+       "rejectedBitmap": 0,
+       "result": "R"
+      },
+      "effects": [
+       "PairStaged(750a13c5)"
+      ],
+      "error": "",
+      "op": "applyRootRecords",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "R": "Published"
+       },
+       "changes": {
+        "1": "Scheduled released=0",
+        "2": "Bound released=0",
+        "3": "Scheduled released=0"
+       },
+       "openOutput": "R",
+       "pendingPair": "R",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 1
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "clockMoved": false,
+       "health": 0,
+       "result": "N",
+       "sinceEpochStart": 100
+      },
+      "effects": null,
+      "error": "OutputOpen",
+      "op": "reserveParameters",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "R": "Published"
+       },
+       "changes": {
+        "1": "Scheduled released=0",
+        "2": "Bound released=0",
+        "3": "Scheduled released=0"
+       },
+       "openOutput": "R",
+       "pendingPair": "R",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 1
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "apply": 1,
+       "clockMoved": false,
+       "imported": [
+        6
+       ],
+       "recovered": false,
+       "rejectedBitmap": 0,
+       "result": "R"
+      },
+      "effects": [
+       "Acknowledged(750a13c5)",
+       "onResolved(750a13c5,1)"
+      ],
+      "error": "",
+      "op": "applyRootRecords",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "R": "Acknowledged"
+       },
+       "changes": {
+        "1": "Scheduled released=0",
+        "2": "Active released=1",
+        "3": "Scheduled released=0"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "R",
+       "health": 0,
+       "cursor": 2
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "clockMoved": false,
+       "health": 0,
+       "result": "N",
+       "sinceEpochStart": 100
+      },
+      "effects": [
+       "Reserved(c5cbf22a)"
+      ],
+      "error": "",
+      "op": "reserveParameters",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "N": "Published",
+        "R": "Acknowledged"
+       },
+       "changes": {
+        "1": "Bound released=0",
+        "2": "Active released=1",
+        "3": "Scheduled released=0"
+       },
+       "openOutput": "N",
+       "pendingPair": "",
+       "lastAcked": "R",
+       "health": 0,
+       "cursor": 2
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "the latest SetParameters wins in either order, also after its cancel",
+   "op": "change.parameters",
+   "input": {
+    "steps": 13
+   },
+   "expect": {
+    "trace": [
+     {
+      "actor": "vr",
+      "args": {
+       "id": 1,
+       "kind": 11,
+       "progress": 0,
+       "ucTime": 0
+      },
+      "effects": [
+       "Queued(1)"
+      ],
+      "error": "",
+      "op": "queue",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {},
+       "changes": {
+        "1": "Queued released=0"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 0
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "id": 2,
+       "kind": 11,
+       "progress": 0,
+       "ucTime": 0
+      },
+      "effects": [
+       "Queued(2)"
+      ],
+      "error": "",
+      "op": "queue",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {},
+       "changes": {
+        "1": "Queued released=0",
+        "2": "Queued released=0"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 0
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "id": 1,
+       "progress": 2000,
+       "ucTime": 3600
+      },
+      "effects": [
+       "Scheduled(1)"
+      ],
+      "error": "",
+      "op": "execute",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {},
+       "changes": {
+        "1": "Scheduled released=0",
+        "2": "Queued released=0"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 0
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "id": 2,
+       "progress": 2000,
+       "ucTime": 3600
+      },
+      "effects": [
+       "Scheduled(2)"
+      ],
+      "error": "",
+      "op": "execute",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {},
+       "changes": {
+        "1": "Rejected(Superseded) released=1",
+        "2": "Scheduled released=0"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 0
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "id": 3,
+       "kind": 11,
+       "progress": 2000,
+       "ucTime": 3600
+      },
+      "effects": [
+       "Queued(3)"
+      ],
+      "error": "",
+      "op": "queue",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {},
+       "changes": {
+        "1": "Rejected(Superseded) released=1",
+        "2": "Scheduled released=0",
+        "3": "Queued released=0"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 0
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "id": 3,
+       "progress": 4000,
+       "ucTime": 7200
+      },
+      "effects": [
+       "Scheduled(3)"
+      ],
+      "error": "",
+      "op": "execute",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {},
+       "changes": {
+        "1": "Rejected(Superseded) released=1",
+        "2": "Rejected(Superseded) released=1",
+        "3": "Scheduled released=0"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 0
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "id": 3
+      },
+      "effects": [
+       "Cancelled(3)"
+      ],
+      "error": "",
+      "op": "cancel",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {},
+       "changes": {
+        "1": "Rejected(Superseded) released=1",
+        "2": "Rejected(Superseded) released=1",
+        "3": "Cancelled released=0"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 0
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "id": 4,
+       "kind": 11,
+       "progress": 4000,
+       "ucTime": 7200
+      },
+      "effects": [
+       "Queued(4)"
+      ],
+      "error": "",
+      "op": "queue",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {},
+       "changes": {
+        "1": "Rejected(Superseded) released=1",
+        "2": "Rejected(Superseded) released=1",
+        "3": "Cancelled released=0",
+        "4": "Queued released=0"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 0
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "id": 5,
+       "kind": 11,
+       "progress": 4000,
+       "ucTime": 7200
+      },
+      "effects": [
+       "Queued(5)"
+      ],
+      "error": "",
+      "op": "queue",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {},
+       "changes": {
+        "1": "Rejected(Superseded) released=1",
+        "2": "Rejected(Superseded) released=1",
+        "3": "Cancelled released=0",
+        "4": "Queued released=0",
+        "5": "Queued released=0"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 0
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "id": 5,
+       "progress": 6000,
+       "ucTime": 10800
+      },
+      "effects": [
+       "Scheduled(5)"
+      ],
+      "error": "",
+      "op": "execute",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {},
+       "changes": {
+        "1": "Rejected(Superseded) released=1",
+        "2": "Rejected(Superseded) released=1",
+        "3": "Cancelled released=0",
+        "4": "Queued released=0",
+        "5": "Scheduled released=0"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 0
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "id": 4,
+       "progress": 6000,
+       "ucTime": 10800
+      },
+      "effects": null,
+      "error": "",
+      "op": "execute",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {},
+       "changes": {
+        "1": "Rejected(Superseded) released=1",
+        "2": "Rejected(Superseded) released=1",
+        "3": "Cancelled released=0",
+        "4": "Rejected(Superseded) released=1",
+        "5": "Scheduled released=0"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 0
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "id": 5
+      },
+      "effects": [
+       "Cancelled(5)"
+      ],
+      "error": "",
+      "op": "cancel",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {},
+       "changes": {
+        "1": "Rejected(Superseded) released=1",
+        "2": "Rejected(Superseded) released=1",
+        "3": "Cancelled released=0",
+        "4": "Rejected(Superseded) released=1",
+        "5": "Cancelled released=0"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 0
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "clockMoved": false,
+       "health": 0,
+       "result": "N",
+       "sinceEpochStart": 100
+      },
+      "effects": null,
+      "error": "NoScheduledWork",
+      "op": "reserveParameters",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {},
+       "changes": {
+        "1": "Rejected(Superseded) released=1",
+        "2": "Rejected(Superseded) released=1",
+        "3": "Cancelled released=0",
+        "4": "Rejected(Superseded) released=1",
+        "5": "Cancelled released=0"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 0
+      }
+     }
+    ]
+   }
+  },
+  {
    "name": "canonical PDR of partition 70000",
    "op": "change.scope",
    "input": {

@@ -466,7 +466,7 @@ func genEncoding() ([]Vector, error) {
 	}
 	b.add("ScheduleActivation label of non-UTF-8 bytes is canonical", "change.canonicality", map[string]any{"kind": rootregistry.KindScheduleActivation, "payload": Hexb(badUTF)},
 		map[string]any{"ok": true, "note": "byte canonicality only; no UTF-8 or length rule beyond the 16 KiB payload bound"})
-	env := QueueEnv{KnownRootEpoch: 4, UCTime: 10_000, Pending: 3, PendingForce: 1, Committee: []uint64{1, 2, 3, 4, 5}, MaxGas: 30_000_000, SystemGas: 2_000_000}
+	env := QueueEnv{KnownRootEpoch: 4, UCTime: 10_000, Pending: 3, ParamsVersion: ParametersVersion, PendingForce: 1, Committee: []uint64{1, 2, 3, 4, 5}, MaxGas: 30_000_000, SystemGas: 2_000_000}
 	queue := []struct {
 		name string
 		kind uint8
@@ -506,6 +506,7 @@ func genEncoding() ([]Vector, error) {
 		{"parameters version 0", rootregistry.KindSetParameters, []any{uint64(0), uint64(800), uint64(500), uint64(10_000), uint64(18_000)}, nil},
 		{"parameters version 2", rootregistry.KindSetParameters, []any{uint64(2), uint64(800), uint64(500), uint64(10_000), uint64(18_000)}, nil},
 		{"parameters with a T2 too short", rootregistry.KindSetParameters, []any{uint64(1), uint64(800), uint64(500), uint64(10_000), uint64(15_999)}, nil},
+		{"parameters without a genesis record", rootregistry.KindSetParameters, []any{uint64(1), uint64(800), uint64(500), uint64(10_000), uint64(18_000)}, func(e QueueEnv) QueueEnv { e.ParamsVersion = 0; return e }},
 		{"set module zero code hash", rootregistry.KindSetModule, []any{fxModule, vrword.Word{}, []byte{}}, nil},
 	}
 	for _, q := range queue {
@@ -516,7 +517,7 @@ func genEncoding() ([]Vector, error) {
 		p := mustChange(q.kind, q.vals...)
 		err := QueueCheck(q.kind, p, e)
 		b.add("queue "+q.name, "change.queue", map[string]any{"kind": q.kind, "payload": Hexb(p), "knownRootEpoch": e.KnownRootEpoch, "ucTime": e.UCTime,
-			"pending": e.Pending, "pendingParameters": e.PendingParams, "pendingForceRemove": e.PendingForce, "removalPending": e.RemovalPending, "committee": e.Committee, "maxGas": e.MaxGas, "systemGas": e.SystemGas},
+			"pending": e.Pending, "pendingParameters": e.PendingParams, "parametersVersion": e.ParamsVersion, "pendingForceRemove": e.PendingForce, "removalPending": e.RemovalPending, "committee": e.Committee, "maxGas": e.MaxGas, "systemGas": e.SystemGas},
 			map[string]any{"ok": err == nil, "error": errName(err)})
 	}
 
