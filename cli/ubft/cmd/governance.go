@@ -415,6 +415,7 @@ func localQueueCheck(ctx context.Context, gc *govChain, data []byte) error {
 	if err != nil {
 		return err
 	}
+	kind, payload := call.Args[0].Value.(uint8), call.Args[1].Value.([]byte)
 	env := vrschema.QueueEnv{KnownRootEpoch: gc.cfg.KnownRootEpoch, Pending: len(pending), MaxGas: gc.cfg.MaxGas, SystemGas: gc.cfg.SystemGas}
 	for _, id := range pending {
 		ch, err := gc.vr.Change(ctx, id)
@@ -423,6 +424,7 @@ func localQueueCheck(ctx context.Context, gc *govChain, data []byte) error {
 		}
 		if ch.Kind == vrclient.KindForceRemove {
 			env.PendingForce++
+			env.RemovalPending = env.RemovalPending || kind == vrclient.KindForceRemove && bytes.Equal(ch.Payload, payload)
 		}
 	}
 	members, err := gc.vr.Committee(ctx)
@@ -437,7 +439,7 @@ func localQueueCheck(ctx context.Context, gc *govChain, data []byte) error {
 		return err
 	}
 	env.UCTime = clk.UcTime
-	if err := vrschema.QueueCheck(call.Args[0].Value.(uint8), call.Args[1].Value.([]byte), env); err != nil {
+	if err := vrschema.QueueCheck(kind, payload, env); err != nil {
 		return fmt.Errorf("%w: the frozen queue check refuses the change: %w", ErrGovernance, err)
 	}
 	return nil

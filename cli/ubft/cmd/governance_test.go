@@ -219,6 +219,12 @@ func TestGovernanceLiveConfigAndForceRemoveAndCancel(t *testing.T) {
 	require.Contains(t, out, "FeeParams(baseFeeFloor=2000000")
 	require.Contains(t, out, "ForceRemove(id=3)")
 	require.Contains(t, out, "pending changes: 3")
+	// one removal per member can be pending
+	_, err = runGov(t, g.args("propose", "force-remove", "--id", "3", "--dry-run")...)
+	require.ErrorContains(t, err, "frozen queue check refuses")
+	require.ErrorContains(t, err, "RemovalPending")
+	out, err = runGov(t, g.args("propose", "force-remove", "--id", "4", "--dry-run")...)
+	require.NoError(t, err, out)
 
 	g.pass()
 	out, err = g.execChange(1)

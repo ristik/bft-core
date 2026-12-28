@@ -400,8 +400,8 @@ Payload ≤ 16 KiB and the exact shape; fewer than 32 pending (`TooManyPending`)
 SetModule/SetGovernor a nonzero address and code hash (what "code present, the hash matches" needs of the payload; code presence and
 metadata are VR's chain checks); CommitteeLimits `1 ≤ nMin ≤ nTarget ≤ nMax ≤ 16`; FeeParams the ureth `BlockProfile.validate`
 equivalent (§12) plus a nonzero collector; ScheduleActivation `rootEpoch ≥ knownRootEpoch + 3` (`ScheduleTooEarly`) and
-`notBeforeUcTime ≥ ucTime + 3,600` (`ScheduleTooSoon`); ForceRemove an id of the committee (`NotInCommittee`) and fewer than 4
-pending (`TooManyForceRemoves`). Two additions, recorded as freeze decisions: a nonzero `ruleId` (FD-24) and an AddPartition PDR
+`notBeforeUcTime ≥ ucTime + 3,600` (`ScheduleTooSoon`); ForceRemove an id of the committee (`NotInCommittee`), no other
+ForceRemove of the same member Queued, Scheduled or Bound (`RemovalPending`) and fewer than 4 pending (`TooManyForceRemoves`). Two additions, recorded as freeze decisions: a nonzero `ruleId` (FD-24) and an AddPartition PDR
 whose partition id VR can read (`UnreadableScope`, FD-25). An empty ModuleAction and a label of any length are admitted. Vectors:
 `change.queue`.
 

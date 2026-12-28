@@ -34,6 +34,7 @@ type QueueEnv struct {
 	UCTime         uint64
 	Pending        int      // changes not Active, Cancelled or Rejected
 	PendingForce   int      // ForceRemove changes Queued, Scheduled or Bound
+	RemovalPending bool     // one of them has this payload, so it names the same member
 	Committee      []uint64 // ids of the committee in force
 	MaxGas         uint64   // the generation's fixed fee-profile fields
 	SystemGas      uint64
@@ -92,6 +93,10 @@ func QueueCheck(kind uint8, payload []byte, env QueueEnv) error {
 		}
 		if !in {
 			return fmt.Errorf("NotInCommittee")
+		}
+		// An election binds every scheduled removal of a member it leaves out, and CheckRegistryChanges refuses a second one in a list.
+		if env.RemovalPending {
+			return fmt.Errorf("RemovalPending")
 		}
 		if env.PendingForce >= MaxPendingForce {
 			return fmt.Errorf("TooManyForceRemoves")

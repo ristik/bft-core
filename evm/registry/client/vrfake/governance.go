@@ -248,6 +248,7 @@ func (c *Chain) governance(from ethcommon.Address, method string, in []any, writ
 		for _, id := range c.Pending {
 			if c.Changes[id].Kind == vrclient.KindForceRemove {
 				env.PendingForce++
+				env.RemovalPending = env.RemovalPending || kind == vrclient.KindForceRemove && bytes.Equal(c.Changes[id].Payload, payload)
 			}
 		}
 		if err := vrschema.QueueCheck(kind, payload, env); err != nil {
@@ -259,6 +260,8 @@ func (c *Chain) governance(from ethcommon.Address, method string, in []any, writ
 				code = 16
 			case "TooManyForceRemoves":
 				code = 17
+			case "RemovalPending":
+				code = 19
 			}
 			return nil, revert(a, "QueueRefused", code)
 		}
