@@ -72,6 +72,14 @@ func TestGovernanceParametersStepBack(t *testing.T) {
 	out, err = runGov(t, g.args("propose", "parameters", "--t2", "100s", "--dry-run")...)
 	require.NoError(t, err, out)
 	require.Contains(t, out, "the values before those in force are not known")
+	// the roots permit this return, which the node cannot tell
+	out, err = runGov(t, g.args("propose", "parameters", "--t2", "150s", "--dry-run")...)
+	require.ErrorContains(t, err, "not known whether the roots would accept the change")
+	require.ErrorContains(t, err, "Try a node with older states")
+	require.NotContains(t, out, "steps")
+	// no earlier record permits this one
+	_, err = runGov(t, g.args("propose", "parameters", "--t2", "150s", "--block-interval", "1s", "--dry-run")...)
+	require.ErrorContains(t, err, "the roots would refuse")
 }
 
 func TestGovernanceParametersPrintsTheSteps(t *testing.T) {
