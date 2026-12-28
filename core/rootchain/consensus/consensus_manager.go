@@ -308,18 +308,22 @@ type (
 // the root committee.
 var ErrScheduledTrustBase = errors.New("a root committee change needs the handoff profile")
 
-// networkParameters replaces the round length of params by the one the genesis configuration sets, if any. T2 is counted in rounds of this
-// length, so it must not come from a node's own settings. On such a network a round with a shard request to serve may end early (shortRootRound).
+// networkParameters replaces the round length of params by the one of the network's pace, if it has one. T2 is counted in rounds of this length,
+// so it must not come from a node's own settings. The second value is the least duration of a round in which a shard request waits. It holds for
+// the ordinary rounds of a root that keeps the network's pace. There are two exceptions: --target-block-interval replaces the pace of one root
+// for tests, and a certificate that follows from a timeout starts the next round at once, as DiemBFT requires.
+//
+// The manager takes both once, when it starts. That is enough while PaceAt returns the same values for every block.
 func networkParameters(params Parameters, orchestration Orchestration) (*Parameters, time.Duration, error) {
-	length, err := storage.NetworkRootRoundLength(orchestration)
-	if err != nil || length == 0 {
+	pace, err := storage.PaceAt(orchestration, nil)
+	if err != nil || pace.RootRound == 0 {
 		return &params, 0, err
 	}
-	if err := ValidateRootRoundLength(length, params.LocalTimeout); err != nil {
+	if err := ValidateRootRoundLength(pace.RootRound, params.LocalTimeout); err != nil {
 		return nil, 0, err
 	}
-	params.BlockRate = 2 * length
-	return &params, shortRootRound(length), nil
+	params.BlockRate = 2 * pace.RootRound
+	return &params, pace.EarlyEnd, nil
 }
 
 // NewConsensusManager creates new "Atomic Broadcast" protocol based distributed consensus manager

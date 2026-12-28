@@ -12,6 +12,7 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 
 	"github.com/unicitynetwork/bft-core/core/network"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/zkverifier"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
@@ -198,16 +199,17 @@ func frameworkChecks(flags *shardNodeDoctorFlags) []doctorCheck {
 				if err != nil {
 					return false, err.Error(), ""
 				}
-				rootBlockRate, err := consensus.ShardRootBlockRate(shardConf)
+				pace, err := certification.PaceOf(shardConf)
 				if err != nil {
 					return false, err.Error(), ""
 				}
-				margin := shardConf.T2Timeout - rootBlockRate
+				rootBlockRate := consensus.ShardRootBlockRate(pace)
+				margin := pace.T2 - rootBlockRate
 				if margin <= 0 {
-					return false, fmt.Sprintf("T2 (%s) does not exceed the root block rate (%s)", shardConf.T2Timeout, rootBlockRate),
+					return false, fmt.Sprintf("T2 (%s) does not exceed the root block rate (%s)", pace.T2, rootBlockRate),
 						"regenerate the shard conf with a larger --t2-timeout"
 				}
-				return true, fmt.Sprintf("T2=%s, root block rate=%s, margin=%s", shardConf.T2Timeout, rootBlockRate, margin), ""
+				return true, fmt.Sprintf("T2=%s, root block rate=%s, margin=%s", pace.T2, rootBlockRate, margin), ""
 			},
 		},
 		{
@@ -217,11 +219,12 @@ func frameworkChecks(flags *shardNodeDoctorFlags) []doctorCheck {
 				if err != nil {
 					return false, err.Error(), ""
 				}
-				rootBlockRate, err := consensus.ShardRootBlockRate(shardConf)
+				pace, err := certification.PaceOf(shardConf)
 				if err != nil {
 					return false, err.Error(), ""
 				}
-				return blockIntervalCheck(flags.BlockInterval, shardConf.T2Timeout, rootBlockRate, flags.InactivityTimeout)
+				rootBlockRate := consensus.ShardRootBlockRate(pace)
+				return blockIntervalCheck(flags.BlockInterval, pace.T2, rootBlockRate, flags.InactivityTimeout)
 			},
 		},
 	}

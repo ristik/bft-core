@@ -356,7 +356,7 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 		return nil, err
 	}
 	// one judgment of a Prepare's window for the whole block, by the time of the block it extends
-	now, err := prepareMoment(nextShardState.Control, shardConfs, newBlock.Round, x.BlockData.Timestamp)
+	now, err := prepareMoment(orchestration, nextShardState.Control, newBlock.Round, x.BlockData.Timestamp)
 	if err != nil {
 		return nil, fmt.Errorf("determining the Prepare window: %w", err)
 	}

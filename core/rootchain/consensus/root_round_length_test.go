@@ -91,17 +91,8 @@ func TestLocalPaceDoesNotChangeT2(t *testing.T) {
 }
 
 func TestShardRootBlockRate(t *testing.T) {
-	conf := &types.PartitionDescriptionRecord{}
-	rate, err := ShardRootBlockRate(conf)
-	require.NoError(t, err)
-	require.Equal(t, 900*time.Millisecond, rate)
-	conf.PartitionParams = map[string]string{certification.RootRoundLengthParam: "800ms"}
-	rate, err = ShardRootBlockRate(conf)
-	require.NoError(t, err)
-	require.Equal(t, time.Second, rate)
-	conf.PartitionParams[certification.RootRoundLengthParam] = "0"
-	_, err = ShardRootBlockRate(conf)
-	require.Error(t, err)
+	require.Equal(t, 900*time.Millisecond, ShardRootBlockRate(certification.Pace{}))
+	require.Equal(t, time.Second, ShardRootBlockRate(certification.Pace{RootRound: 800 * time.Millisecond, EarlyEnd: 500 * time.Millisecond}))
 }
 
 func TestPacemakerShortenRound(t *testing.T) {

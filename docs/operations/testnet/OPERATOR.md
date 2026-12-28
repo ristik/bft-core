@@ -97,12 +97,13 @@ Live evidence fetches have half the current deadline, from 1.5 s to 5 s. Recover
 prefetch have a 5 s budget throughout.
 
 The length of a root round is a property of the network: `nominal_root_round_duration` in the genesis EVM shard configuration, 800 ms
-in a new governed genesis. All roots read it from there, for their pace and for the number of rounds that make up a shard's T2. A round
-may end after 5/8 of this length, 500 ms, while a shard request waits to be proposed or committed. At 800 ms a T2 of 5 s or 18 s is at least 7 or
-23 rounds, and never less than 5 s or 18 s of certified time. The exact return to the previous committee has three block
-intervals, 24 s at 8 s blocks, to collect its signatures, also when rounds are short. A network whose genesis does not set the length keeps rounds of 450 ms
-(12 and 41 rounds). `--target-block-interval` overrides the pace of one root for a test. It must be at least 100 ms and strictly below
-1.5 s, and does not change T2.
+in a new governed genesis. It cannot be changed on a running network yet; a governed change is planned. All roots read it from there,
+for their pace and for the number of rounds that make up a shard's T2. A round may end after 5/8 of this length, 500 ms, while a shard
+request waits to be proposed or committed. At 800 ms a T2 of 5 s or 18 s is at least 7 or 23 rounds, and never less than 5 s or 18 s
+of certified time. The exact return to the previous committee has three block intervals, 24 s at 8 s blocks, to collect its
+signatures, also when rounds are short. A network whose genesis does not set the length keeps rounds of 450 ms (12 and 41 rounds).
+`--target-block-interval` overrides the pace of one root for a test. It must be at least 100 ms and strictly below 1.5 s, and does not
+change T2.
 
 One missed leader can cost two timers, for collection and proposal. Several misses or a restart can pause commits for longer.
 

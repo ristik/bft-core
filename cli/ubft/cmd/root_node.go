@@ -260,7 +260,7 @@ func rootNodeRunCmd(baseFlags *baseFlags) *cobra.Command {
 	cmd.Flags().DurationVar(&flags.TargetBlockInterval, "target-block-interval", 0,
 		"override the network's root round length on this node only, for tests (not a consensus parameter): a round that would be faster waits "+
 			"for it, a slower round gets nothing added; at least 100ms and below half the local timeout. Nodes may run different values; blocks, "+
-			"votes, proofs and shard timeouts are judged identically. Without it the node keeps the length the genesis configuration sets "+
+			"votes, proofs and shard timeouts are judged identically. Without it the node keeps the length its network sets "+
 			"("+certification.RootRoundLengthParam+"), or 450ms if it sets none")
 	cmd.Flags().Uint64Var(&flags.VRRecoveryAfter, "vr-recovery-after", consensus.DefaultVRRecoveryAfter,
 		"VR mode: the generation's T_ack, in canonical root progress units (about root rounds). When the pending successor committee has not "+

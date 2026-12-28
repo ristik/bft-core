@@ -36,8 +36,7 @@ type (
 	// Parameters configure a root manager. The pacemaker deadline is local to the build.
 	// Neither the signed genesis nor block validation carries a wall-clock timeout.
 	Parameters struct {
-		// BlockRate is two root rounds. The manager takes it from the genesis configuration when that sets the round length
-		// (storage.NetworkRootRoundLength).
+		// BlockRate is two root rounds. The manager takes it from the pace of the network (storage.PaceAt) when that sets the round length.
 		BlockRate             time.Duration
 		LocalTimeout          time.Duration
 		ConsensusThreshold    uint32
@@ -87,12 +86,6 @@ type (
 	Option func(c *Optional)
 )
 
-// shortRootRound is the least duration of a root round in which a shard request waits: 500 ms of 800. Two seconds to a certificate need it
-// this short, and the votes of distant members need it this long. It holds for the ordinary rounds of a root that keeps the network's pace.
-// There are two exceptions: --target-block-interval replaces the pace of one root for tests, and a certificate that follows from a timeout
-// starts the next round at once, as DiemBFT requires.
-func shortRootRound(length time.Duration) time.Duration { return length * 5 / 8 }
-
 // ValidateRootRoundLength checks a root round length that a configuration sets, as a root does when it starts: a network can't run with another.
 func ValidateRootRoundLength(length, localTimeout time.Duration) error {
 	if err := ValidateTargetBlockInterval(length, localTimeout); err != nil {
@@ -102,15 +95,11 @@ func ValidateRootRoundLength(length, localTimeout time.Duration) error {
 }
 
 // ShardRootBlockRate is the root cadence the shard-side checks of T2 reserve time with: two rounds in which a shard request waits.
-func ShardRootBlockRate(conf *basetypes.PartitionDescriptionRecord) (time.Duration, error) {
-	length, err := certification.ConfiguredRootRoundLength(conf)
-	if err != nil {
-		return 0, err
+func ShardRootBlockRate(pace certification.Pace) time.Duration {
+	if pace.EarlyEnd != 0 {
+		return 2 * pace.EarlyEnd
 	}
-	if length != 0 {
-		return 2 * shortRootRound(length), nil
-	}
-	return BlockRate * time.Millisecond, nil
+	return BlockRate * time.Millisecond
 }
 
 func NewConsensusParams() *Parameters {

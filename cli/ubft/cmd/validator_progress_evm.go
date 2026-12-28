@@ -79,9 +79,11 @@ func progressShardConfigs(paths []string, partition types.PartitionID) (map[[32]
 			return nil, nil, fmt.Errorf("duplicate validator in %s", path)
 		}
 		out[[32]byte(hash)] = ids
-		if windows[[32]byte(hash)], err = storage.PrepareWindowSeconds(p); err != nil {
+		pace, err := certification.PaceOf(p)
+		if err != nil {
 			return nil, nil, fmt.Errorf("%s: %w", path, err)
 		}
+		windows[[32]byte(hash)] = storage.PrepareWindowSeconds(pace)
 	}
 	return out, windows, nil
 }

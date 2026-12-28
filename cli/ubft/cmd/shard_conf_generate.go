@@ -122,12 +122,12 @@ func shardConfGenerate(flags *ShardConfGenerateFlags) error {
 		}
 		shardConf.PartitionParams[certification.RootRoundLengthParam] = consensus.NewNetworkRootRound.String()
 	}
-	length, err := certification.ConfiguredRootRoundLength(shardConf)
+	pace, err := certification.PaceOf(shardConf)
 	if err != nil {
 		return fmt.Errorf("invalid shard configuration: %w", err)
 	}
-	if length != 0 {
-		if err := consensus.ValidateRootRoundLength(length, consensus.NewConsensusParams().LocalTimeout); err != nil {
+	if pace.RootRound != 0 {
+		if err := consensus.ValidateRootRoundLength(pace.RootRound, consensus.NewConsensusParams().LocalTimeout); err != nil {
 			return fmt.Errorf("invalid shard configuration: %w", err)
 		}
 	}
@@ -140,11 +140,7 @@ func shardConfGenerate(flags *ShardConfGenerateFlags) error {
 	if err != nil {
 		return fmt.Errorf("invalid shard configuration: %w", err)
 	}
-	rootBlockRate, err := consensus.ShardRootBlockRate(shardConf)
-	if err != nil {
-		return fmt.Errorf("invalid shard configuration: %w", err)
-	}
-	if err := shardnode.CheckCertifiedBlockInterval(interval, 0, shardConf.T2Timeout, rootBlockRate); err != nil {
+	if err := shardnode.CheckCertifiedBlockInterval(interval, 0, pace.T2, consensus.ShardRootBlockRate(pace)); err != nil {
 		return fmt.Errorf("invalid shard configuration: %w", err)
 	}
 	profile, err := assignment.QualityProfile(shardConf)

@@ -29,12 +29,12 @@ func TestPrepareFreezeWindowArithmetic(t *testing.T) {
 		{"faster nominal rounds", 10 * time.Second, 500 * time.Millisecond, 60},
 		{"at maximum", 40 * time.Second, time.Second, MaxPrepareFreezeRounds},
 		{"past maximum by a fraction", 40*time.Second + 1, time.Second, 0},
-		{"wide product and small quotient", math.MaxInt64, math.MaxInt64, 24},
-		{"quotient exceeds uint64", math.MaxInt64, time.Nanosecond, 0},
+		{"longest interval", math.MaxInt64 / 3, math.MaxInt64, 24},
+		{"most rounds", math.MaxInt64 / 3, time.Nanosecond, 0},
 		{"zero nominal", time.Second, 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := prepareFreezeRounds(tc.interval, tc.nominal)
+			got, err := prepareFreezeRounds(3*tc.interval, tc.nominal)
 			if tc.want == 0 {
 				require.Error(t, err)
 				return
@@ -60,7 +60,7 @@ func TestPrepareFreezeWindowUsesInstalledCadence(t *testing.T) {
 	parent := &ExecutedBlock{BlockData: &rctypes.BlockData{Round: round}, HashAlgo: crypto.SHA256,
 		ShardState: ShardStates{States: map[types.PartitionShardID]*ShardInfo{key: {}}}}
 	orch := mockOrchestration{shardConfigs: func(at uint64) (map[types.PartitionShardID]*types.PartitionDescriptionRecord, error) {
-		require.EqualValues(t, round, at)
+		require.Contains(t, []uint64{round, rctypes.GenesisRootRound + 1}, at)
 		return map[types.PartitionShardID]*types.PartitionDescriptionRecord{key: conf}, nil
 	}}
 	for _, tc := range []struct {
@@ -90,6 +90,48 @@ func TestPrepareFreezeWindowUsesInstalledCadence(t *testing.T) {
 	conf.PartitionParams = map[string]string{certification.MinCertifiedBlockIntervalParam: "10s"}
 	_, err := parent.prepareFreezeWindow(orch)
 	require.ErrorIs(t, err, ErrShardConfMismatch, "a different cadence under an unauthenticated configuration is refused")
+}
+
+// The pace of a network is that of its EVM shard. Every parent gets the values of the genesis: a later configuration has no say.
+func TestPaceAt(t *testing.T) {
+	conf := func(partition types.PartitionID, kind types.PartitionTypeID, t2 time.Duration, params map[string]string) *types.PartitionDescriptionRecord {
+		return &types.PartitionDescriptionRecord{PartitionID: partition, PartitionTypeID: kind, T2Timeout: t2, PartitionParams: params}
+	}
+	pace := func(genesis ...*types.PartitionDescriptionRecord) (certification.Pace, error) {
+		var got []certification.Pace
+		for _, state := range []*handoffstate.ControlState{nil, initialControl(5)} {
+			p, err := PaceAt(mockOrchestration{shardConfigs: func(at uint64) (map[types.PartitionShardID]*types.PartitionDescriptionRecord, error) {
+				require.EqualValues(t, rctypes.GenesisRootRound+1, at)
+				configs := map[types.PartitionShardID]*types.PartitionDescriptionRecord{}
+				for _, c := range genesis {
+					configs[types.PartitionShardID{PartitionID: c.PartitionID, ShardID: c.ShardID.Key()}] = c
+				}
+				return configs, nil
+			}}, state)
+			if err != nil {
+				return p, err
+			}
+			got = append(got, p)
+		}
+		require.Equal(t, got[0], got[1])
+		return got[0], nil
+	}
+	evm := map[string]string{certification.RootRoundLengthParam: "800ms", certification.MinCertifiedBlockIntervalParam: "8s"}
+	got, err := pace(conf(1, EVMPartitionTypeID+1, 5*time.Second, nil), conf(8, EVMPartitionTypeID, 18*time.Second, evm))
+	require.NoError(t, err)
+	require.Equal(t, certification.Pace{RootRound: 800 * time.Millisecond, EarlyEnd: 500 * time.Millisecond, T2: 18 * time.Second,
+		BlockInterval: 8 * time.Second, PrepareWindow: 24 * time.Second}, got)
+	got, err = pace(conf(8, EVMPartitionTypeID, 5*time.Second, nil))
+	require.NoError(t, err)
+	require.Equal(t, certification.Pace{T2: 5 * time.Second}, got)
+	_, err = pace(conf(1, EVMPartitionTypeID+1, 5*time.Second, map[string]string{certification.RootRoundLengthParam: "1s"}), conf(8, EVMPartitionTypeID, 18*time.Second, evm))
+	require.ErrorIs(t, err, ErrNetworkProfile)
+}
+
+func TestPrepareWindowSeconds(t *testing.T) {
+	for window, want := range map[time.Duration]uint64{0: 0, 1: 1, time.Second: 1, time.Second + 1: 2, 24 * time.Second: 24} {
+		require.Equal(t, want, PrepareWindowSeconds(certification.Pace{PrepareWindow: window}), "%s", window)
+	}
 }
 
 func TestPrepareFreezeWindowSurvivesPersistenceThroughCooldown(t *testing.T) {

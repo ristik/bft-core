@@ -1218,7 +1218,7 @@ func (x *BlockStore) FrozenShardForBlock(parentRound, blockRound uint64) (types.
 	if err != nil {
 		return zero, false, err
 	}
-	now, err := prepareMoment(control, configs, blockRound, parent.BlockData.Timestamp)
+	now, err := prepareMoment(x.orchestration, control, blockRound, parent.BlockData.Timestamp)
 	if err != nil {
 		return zero, false, err
 	}
