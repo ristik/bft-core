@@ -5,11 +5,13 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/internal/testutils/registryvectors"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 type timingValues struct {
@@ -36,7 +38,7 @@ func setParametersChange(t *testing.T, version uint64, v [4]uint64) rootregistry
 	return rootregistry.RegistryChange{ID: 5, Kind: uint64(rootregistry.KindSetParameters), Payload: payload}
 }
 
-// The fold accepts exactly the steps of the shared vectors that also are in the range of the roots.
+// The fold accepts exactly the steps of the shared vectors with a T2 within the limit of the roots.
 func TestFoldOfSetParametersFollowsTheSharedSteps(t *testing.T) {
 	var accepted, refused, outside int
 	for _, v := range registryvectors.Read(t, filepath.Join(vectorDir, "pace.json"), "pace.step") {
@@ -55,7 +57,7 @@ func TestFoldOfSetParametersFollowsTheSharedSteps(t *testing.T) {
 			continue // such a record is never in force
 		}
 		fold := rootregistry.FoldInput{Timing: rootregistry.Timing{Current: from, Preceding: from}}
-		inRange := to[1] >= 500 && to[2] <= 32_000 && to[3] <= 60_000 || to == f
+		inRange := to[3] <= 120_000 || to == f
 		verdict := rootregistry.VerdictInvalid
 		switch {
 		case want.Broken != certification.PaceHolds:
@@ -107,4 +109,40 @@ func TestFoldOfSetParametersRefusesWhatTheRegistryCannotBind(t *testing.T) {
 	got, err = FoldVerdicts(rootregistry.FoldInput{}, []rootregistry.RegistryChange{c})
 	require.NoError(t, err)
 	require.Equal(t, []uint8{rootregistry.VerdictInvalid}, got, "without the values in force nothing is accepted")
+}
+
+// A new shard and a changed one fit the values in force and those before them. A network without a round length accepts them as before.
+func TestFoldOfShardChangesFollowsTheTiming(t *testing.T) {
+	short, err := certification.PaceOfMillis(800, 500, 10_000, 18_000)
+	require.NoError(t, err)
+	long, err := certification.PaceOfMillis(800, 600, 10_000, 18_000)
+	require.NoError(t, err)
+
+	agg := fxPDR(7, 3, 2, 0, 3)
+	changed := fxPDR(7, 3, 3, 0, 3)
+	changed.Validators = agg.Validators
+	added := fxPDR(9, 3, 0, 20, 2)
+	for _, pdr := range []*types.PartitionDescriptionRecord{changed, added} { // with an interval of 1 s: 4,001 ms at 500 ms and 4,401 ms at 600 ms
+		pdr.PartitionParams = map[string]string{certification.MinCertifiedBlockIntervalParam: "1s"}
+		pdr.T2Timeout = 4_300 * time.Millisecond
+	}
+	changes := []rootregistry.RegistryChange{
+		{ID: 2, Kind: uint64(rootregistry.KindUpdatePartition), Payload: mustChange(rootregistry.KindUpdatePartition, uint64(7), agg.ShardID.Bytes(), pdrHash(agg), mustCBOR(changed))},
+		{ID: 3, Kind: uint64(rootregistry.KindAddPartition), Payload: mustChange(rootregistry.KindAddPartition, mustCBOR(added), fxChangePoPs(3, added, 20))},
+	}
+	for name, tc := range map[string]struct {
+		timing  rootregistry.Timing
+		verdict uint8
+	}{
+		"both fit":                 {rootregistry.Timing{Current: short, Preceding: short}, rootregistry.VerdictAccepted},
+		"too tight for the record": {rootregistry.Timing{Current: long, Preceding: short}, rootregistry.VerdictInvalid},
+		"too tight for a way back": {rootregistry.Timing{Current: short, Preceding: long}, rootregistry.VerdictInvalid},
+		"no values":                {rootregistry.Timing{}, rootregistry.VerdictAccepted},
+	} {
+		in := rootregistry.FoldInput{Network: fxRootNetwork, SuccessorRootEpoch: 6, PartitionCeiling: rootregistry.PartitionCeiling, Timing: tc.timing,
+			Installed: map[rootregistry.ShardKey]*types.PartitionDescriptionRecord{{Partition: 7, Shard: string(agg.ShardID.Bytes())}: agg}}
+		got, err := FoldVerdicts(in, changes)
+		require.NoError(t, err, name)
+		require.Equal(t, []uint8{tc.verdict, tc.verdict}, got, name)
+	}
 }
