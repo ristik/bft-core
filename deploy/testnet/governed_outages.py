@@ -119,16 +119,25 @@ def check_finalized(previous, heads, hashes):
     previous.update(heads)
 
 
-def archive_ready(rows, minimum):
-    """Use each writer's own certified head, including any progress made during the restart."""
-    for row in rows:
-        tip, health, replicas = row['certifiedTip'], row['archive'], row['replicas']
-        if (not tip or tip['height'] < minimum or health['uncoveredBlocks'] or health['frozen']
-                or not replicas or len(replicas) != health['replicasConfigured']
-                or any(replica.get('error') or replica['lastAcknowledgedHeight'] < tip['height']
-                       for replica in replicas)):
-            return False
-    return bool(rows)
+class ArchiveCoverage:
+    """The chain keeps growing, so every writer gets a fixed target: its certified head when first seen. Each writer
+    is done once its frontier and all its replicas have reached that height. They need not catch up at the same instant."""
+    def __init__(self, minimum):
+        self.minimum = minimum
+        self.targets, self.done = {}, {}
+
+    def observe(self, rows):
+        for i, row in enumerate(rows):
+            tip = row and row['certifiedTip']
+            if not tip or i in self.done or tip['height'] < self.minimum:
+                continue
+            target = self.targets.setdefault(i, tip['height'])
+            health, replicas = row['archive'], row['replicas']
+            if (tip['height'] - health['uncoveredBlocks'] >= target and not health['frozen']
+                    and replicas and len(replicas) == health['replicasConfigured']
+                    and all(not r.get('error') and r['lastAcknowledgedHeight'] >= target for r in replicas)):
+                self.done[i] = dict(row, target=target)
+        return [self.done[i] for i in sorted(self.done)] if rows and len(self.done) == len(rows) else None
 
 
 class Finality:
@@ -466,11 +475,13 @@ def run(r):
         for key in ('funding', 'balance'):
             r.expect(before['state'][key] == after['state'][key], f'{key} conserved through {name}')
 
-        def covered():
-            rows = probe(r, 'archive', shard)
-            return rows if archive_ready(rows, after['height']) else None
-
-        evidence['archive'] = r.wait('all replicas cover the certified heads', covered, 120, every=1)
+        coverage = ArchiveCoverage(after['height'])
+        try:
+            evidence['archive'] = r.wait('all replicas cover the certified heads',
+                                         lambda: coverage.observe(probe(r, 'archive', shard)), 120, every=1)
+        finally:
+            evidence['archiveTargets'] = coverage.targets
+            path.write_text(json.dumps(evidence, indent=2))
         evidence.update(after=after, transaction=receipt['transactionHash'])
         path.write_text(json.dumps(evidence, indent=2))
         previous = after

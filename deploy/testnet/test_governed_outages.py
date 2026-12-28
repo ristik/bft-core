@@ -63,16 +63,22 @@ class OutageEvidence(unittest.TestCase):
                 monitor.sample()
             self.assertEqual(len(monitor.samples), 1)
 
-    def test_each_replica_must_acknowledge_the_writers_current_head(self):
-        health = dict(uncoveredBlocks=0, frozen=False, replicasConfigured=2)
-        replicas = [dict(lastAcknowledgedHeight=9), dict(lastAcknowledgedHeight=10)]
-        row = dict(certifiedTip={'height': 9}, archive=health, replicas=replicas)
-        self.assertTrue(stage.archive_ready([row], 8))
-        for bad in ({**row, 'replicas': replicas[:1]}, {**row, 'certifiedTip': {'height': 10}},
-                    {**row, 'archive': {**health, 'uncoveredBlocks': 1}},
-                    {**row, 'replicas': [replicas[0], {**replicas[1], 'error': 'down'}]}):
-            self.assertFalse(stage.archive_ready([row, bad], 8))
-        self.assertFalse(stage.archive_ready([row], 10))
+    def test_each_replica_must_reach_the_head_the_writer_had_first(self):
+        def row(tip, *acks, uncovered=0, configured=2, frozen=False, error=None):
+            return dict(certifiedTip={'height': tip},
+                        archive=dict(uncoveredBlocks=uncovered, frozen=frozen, replicasConfigured=configured),
+                        replicas=[dict(lastAcknowledgedHeight=a, error=error) for a in acks])
+
+        # A growing chain: no sample has every replica at the newest block, and the writers finish one after the other.
+        coverage = stage.ArchiveCoverage(8)
+        self.assertIsNone(coverage.observe([row(9, 8, 9), None]))
+        self.assertIsNone(coverage.observe([row(11, 9, 10, uncovered=2), row(10, 9, 9)]))
+        self.assertIsNone(coverage.observe([row(12, 1, 1), row(11, 10, 9)]))
+        self.assertEqual([9, 10], [r['target'] for r in coverage.observe([row(13, 1, 1), row(12, 10, 11, uncovered=1)])])
+        for bad in (row(9, 9), row(9, 9, 8), row(9, 9, 9, uncovered=1), row(9, 9, 9, frozen=True),
+                    row(9, 9, 9, error='down'), row(7, 9, 9), dict(row(9, 9, 9), certifiedTip=None)):
+            self.assertIsNone(stage.ArchiveCoverage(8).observe([row(9, 9, 9), bad]))
+        self.assertIsNone(stage.ArchiveCoverage(8).observe([]))
 
     def test_records_are_linked_and_the_old_prefix_survives(self):
         self.assertEqual(stage.replay(self.records, self.records[:1]), word_hex(9))
