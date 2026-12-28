@@ -1346,6 +1346,9 @@ func loadShardConfs(orchestration *partitions.Orchestration, handoffProfile bool
 		}
 	}
 	if handoffProfile {
+		if err := storage.CheckGenesisShards(shardConfs); err != nil {
+			return err
+		}
 		orchestration.EnableHandoffProfile()
 		// Atomically: into an empty orchestration the genesis set; afterwards only an identical reload.
 		if err := orchestration.InitGenesisShardConfigs(shardConfs...); err != nil {

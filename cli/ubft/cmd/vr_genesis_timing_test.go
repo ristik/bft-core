@@ -1,0 +1,113 @@
+package cmd
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
+	"github.com/unicitynetwork/bft-core/evm/registry/schema"
+	"github.com/unicitynetwork/bft-go-base/types"
+)
+
+func timedConf(params map[string]string) *types.PartitionDescriptionRecord {
+	return &types.PartitionDescriptionRecord{PartitionID: 8, PartitionTypeID: epochtrust.EVMPartitionTypeID, T2Timeout: 18 * time.Second, EpochStart: 1, PartitionParams: params}
+}
+
+var completeTiming = map[string]string{certification.RootRoundLengthParam: "800ms", certification.MinCertifiedBlockIntervalParam: "10s"}
+
+func TestVRGenesisTimingIsTheShardConfigurations(t *testing.T) {
+	record := vrschema.Parameters{RootRound: 800, EarlyEnd: 500, BlockInterval: 10_000, T2: 18_000, Version: vrschema.ParametersVersion}
+	read := func(conf *types.PartitionDescriptionRecord, p vrschema.Parameters) (*vrTiming, vrStorage, error) {
+		words, err := p.Words()
+		require.NoError(t, err)
+		registry, want := vrStorage{}, vrStorage{}
+		for i, slot := range vrschema.ParametersSlots() {
+			registry.set(slot, words[i])
+		}
+		timing, err := vrGenesisTiming(conf, registry, want)
+		return timing, want, err
+	}
+	timing, want, err := read(timedConf(completeTiming), record)
+	require.NoError(t, err)
+	require.Equal(t, &vrTiming{RootRound: 800, EarlyEnd: 500, BlockInterval: 10_000, T2: 18_000}, timing)
+	require.Len(t, want, 2, "the slots are part of the storage expected")
+
+	none, want, err := read(timedConf(nil), vrschema.Parameters{})
+	require.NoError(t, err, "a registry without a record")
+	require.Nil(t, none)
+	require.Empty(t, want)
+
+	for name, change := range map[string]func(*vrschema.Parameters){
+		"root round":     func(p *vrschema.Parameters) { p.RootRound++ },
+		"early end":      func(p *vrschema.Parameters) { p.EarlyEnd-- },
+		"block interval": func(p *vrschema.Parameters) { p.BlockInterval = 9_000 },
+		"T2":             func(p *vrschema.Parameters) { p.T2++ },
+		"a change":       func(p *vrschema.Parameters) { p.ChangeID = 1 },
+		"version":        func(p *vrschema.Parameters) { p.Version = 2 },
+	} {
+		p := record
+		change(&p)
+		_, _, err := read(timedConf(completeTiming), p)
+		require.ErrorIs(t, err, ErrVRGenesis, name)
+	}
+	_, _, err = read(timedConf(map[string]string{certification.MinCertifiedBlockIntervalParam: "10s"}), record)
+	require.ErrorIs(t, err, ErrVRGenesis, "a configuration without a round length")
+}
+
+func TestVRVerifyRefusesAnotherTimingRecord(t *testing.T) {
+	v := vrFixtureInput(t)
+	var genesis map[string]any
+	require.NoError(t, json.Unmarshal(v.genesis, &genesis))
+	words, err := vrschema.Parameters{RootRound: 800, EarlyEnd: 500, BlockInterval: 10_000, T2: 18_000, Version: vrschema.ParametersVersion}.Words()
+	require.NoError(t, err)
+	slots := genesis["alloc"].(map[string]any)[lowerHex(vrschema.ValidatorRegistry[:])].(map[string]any)["storage"].(map[string]any)
+	for i, slot := range vrschema.ParametersSlots() {
+		slots[lowerHex(slot[:])] = lowerHex(words[i][:])
+	}
+	v.genesis, err = json.Marshal(genesis)
+	require.NoError(t, err)
+	_, err = vrVerify(v)
+	require.ErrorIs(t, err, ErrVRGenesis)
+	require.ErrorContains(t, err, "timing record", "the configuration sets no timing values")
+}
+
+func TestRootStartRefusesAnotherTimingRecord(t *testing.T) {
+	conf, err := readShardConf(vrTestdata(t, "full-shard-conf.json"))
+	require.NoError(t, err)
+	conf.T2Timeout = 18 * time.Second
+	for k, v := range completeTiming {
+		conf.PartitionParams[k] = v
+	}
+	var deployment vrRootDeployment
+	require.NoError(t, vrStrictJSON(vrTestdata(t, "vr-deployment.json"), &deployment))
+	load := func(timing *vrTiming) error {
+		deployment.Timing = timing
+		raw, err := json.Marshal(deployment)
+		require.NoError(t, err)
+		path := filepath.Join(t.TempDir(), "vr-deployment.json")
+		require.NoError(t, os.WriteFile(path, raw, 0600))
+		_, _, err = loadVRRootDeployment(path, deployment.RootNetwork, []*types.PartitionDescriptionRecord{conf})
+		return err
+	}
+	require.NoError(t, load(nil))
+	require.NoError(t, load(&vrTiming{RootRound: 800, EarlyEnd: 500, BlockInterval: 10_000, T2: 18_000}))
+	require.ErrorContains(t, load(&vrTiming{RootRound: 800, EarlyEnd: 500, BlockInterval: 10_000, T2: 17_000}), "differs from the EVM shard configuration")
+}
+
+func TestGenesisShardsStartWithTheNetwork(t *testing.T) {
+	evm := timedConf(completeTiming)
+	other := func(start uint64) *types.PartitionDescriptionRecord {
+		return &types.PartitionDescriptionRecord{PartitionID: 9, PartitionTypeID: 9, T2Timeout: 5 * time.Second, EpochStart: start}
+	}
+	check := func(confs ...*types.PartitionDescriptionRecord) error { return storage.CheckGenesisShards(confs) }
+	require.NoError(t, check(evm, other(2)))
+	require.ErrorIs(t, check(evm, other(3)), storage.ErrNetworkProfile)
+	require.ErrorIs(t, loadShardConfs(nil, true, []*types.PartitionDescriptionRecord{evm, other(3)}), storage.ErrNetworkProfile, "a root does not start")
+	require.NoError(t, check(timedConf(nil), other(3)), "a network without a round length starts shards as before")
+}
