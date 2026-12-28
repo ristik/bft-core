@@ -28,7 +28,7 @@ func TestTheReviewedComposerIsTheContractsFixture(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join(dir, "test/vr/fixtures/vr-hook.json"))
 	require.NoError(t, err)
 	sum := sha256.Sum256(raw)
-	require.Equal(t, "39daa784160c102ebdc0406023e8379dac8ee85d7e0eb45e157a45cb12def183", hex.EncodeToString(sum[:]), "vr-hook.json is not the reviewed fixture")
+	require.Equal(t, "126b2089f5a6d3e90935874bf6e5b3ebeb1f6d9d636e97b6e04907b43e4b3825", hex.EncodeToString(sum[:]), "vr-hook.json is not the reviewed fixture")
 	var fixture struct {
 		Accounts map[string]struct {
 			Address string `json:"address"`

@@ -1,5 +1,20 @@
 # Sixteen-seat PoS hook measurement
 
+## One pending removal per member
+
+Contracts #158 (`caac919c131605ee985bb60b2caea84fb63dee25`) changes
+the governance facet's queue check. Ureth #167
+(`0051cf6c2acaebda27e3e806ffa01eae99211c94`) refreshes the three fixtures
+and their test pins. In each registry runtime the only change is the
+embedded governance facet hash. The other accounts, storage and scenarios
+are identical. Neither records delivery nor election calls queue.
+
+The measurement files name the new registry hashes and fixture digests.
+The gas figures, including the independent PoS measurements, carry over
+from the returned-removal runs below. The pinned envelope tests replay
+each scenario on the new fixtures. The execution code, Cargo.lock and
+issuer calibrations are unchanged.
+
 ## Returned removals
 
 The joint contracts revision `3719c89cd8bbffd77577fbe80d8b1750723b2372` uses the

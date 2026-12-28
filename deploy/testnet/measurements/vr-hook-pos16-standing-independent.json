@@ -66,6 +66,6 @@
   "moduleCodeHash": "0xb71347140923caa2174ef394f62d4d2873f6728f9205105486c3767469176bf0",
   "records": 43367340,
   "registry": "0xff00000000000000000000000000000000000003",
-  "registryCodeHash": "0x5ad6be45fecf10193bc401ca70200a62ebe71efb270b6edb1aa03de46dac3e14",
-  "source": "ureth tests/vr_hook.rs over testdata/vr-hook-pos-standing.json sha256 0x746cd62f4750f3a6696c263cc8d5d6f6515e65f75bd2d0de05f2145230a2ac5e (unicity-pos-contracts 545bafb21dcf5e7ec28a4224a2b5a6b6bd555598 (returned removals, PoS standing, H = 16)); module code hash 0xb71347140923caa2174ef394f62d4d2873f6728f9205105486c3767469176bf0 supplied by VR_HOOK_MODULE_CODE_HASH (cap-bounded module paths)"
+  "registryCodeHash": "0xf502416dce9372f8db447344dd950d8dfd9edef3d6ad4c7a1a02b76c15567a95",
+  "source": "ureth tests/vr_hook.rs over testdata/vr-hook-pos-standing.json sha256 0x16c47f0f1fc40f11f582cf324f75d3d3746f85b9ab238706d82e880a51fc8384 (unicity-pos-contracts caac919c131605ee985bb60b2caea84fb63dee25 (one pending removal per member, PoS standing, H = 16)); module code hash 0xb71347140923caa2174ef394f62d4d2873f6728f9205105486c3767469176bf0 supplied by VR_HOOK_MODULE_CODE_HASH (cap-bounded module paths)"
 }

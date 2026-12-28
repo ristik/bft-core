@@ -41,6 +41,6 @@
   "moduleCodeHash": "0xec8631d377d52e70914439a8d47b50faa4d000bcd4ac18baea5785e4d16c865c",
   "records": 52295039,
   "registry": "0xff00000000000000000000000000000000000003",
-  "registryCodeHash": "0x8b899ff1b904580a7b9789c12aa66eb0b900d79a7f5af117f3b4ed1fd1a2f98a",
-  "source": "ureth tests/vr_hook.rs over testdata/vr-hook.json sha256 0x39daa784160c102ebdc0406023e8379dac8ee85d7e0eb45e157a45cb12def183 (unicity-pos-contracts 545bafb21dcf5e7ec28a4224a2b5a6b6bd555598 (returned removals, PoA))"
+  "registryCodeHash": "0xbbf2b011457c4cef4bb635bde20358bb0f957e66c8267a1b4a5eb1ea7aad41f6",
+  "source": "ureth tests/vr_hook.rs over testdata/vr-hook.json sha256 0x126b2089f5a6d3e90935874bf6e5b3ebeb1f6d9d636e97b6e04907b43e4b3825 (unicity-pos-contracts caac919c131605ee985bb60b2caea84fb63dee25 (one pending removal per member, PoA))"
 }
