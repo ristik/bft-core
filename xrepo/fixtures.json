@@ -41,6 +41,8 @@
      "pair": "old fault allowance after qualified departures and stake raises -> governed continuity of proposed committees"},
     {"producer": "contracts", "contracts": "test/p85/fixtures/registry-feasibility.json", "bftCore": ["core/continuity/testdata/registry-feasibility.json"],
      "pair": "overdue removal and deferred voluntary exit -> governed continuity of proposed committees"},
+    {"producer": "contracts", "contracts": "test/p85/fixtures/stake-values.json", "bftCore": ["core/handoff/assignment/testdata/stake-values.json"],
+     "pair": "committees after a change of the minimum bond or the voting limit -> the root's seat, weight and limit checks"},
     {"producer": "bft-core", "contracts": "test/p85/fixtures/selection-vectors.json", "bftCore": ["core/continuity/testdata/selection-vectors.json"],
      "pair": "committee selection -> Selection.sol port"},
     {"producer": "bft-core", "contracts": "test/vr/fixtures/encoding.json", "bftCore": ["testvectors/validator-registry/encoding.json"],

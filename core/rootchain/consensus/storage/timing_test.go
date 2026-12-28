@@ -3,6 +3,7 @@ package storage_test
 import (
 	"bytes"
 	"errors"
+	"math/big"
 	"testing"
 	"time"
 
@@ -261,8 +262,16 @@ func TestReturnKeepsOldRecord(t *testing.T) {
 		"a later record returns":       {changed, returned, 101, &first, &genesis},
 		"a later record takes force":   {changed, st, 61, &second, &first},
 	} {
-		_, _, after, err := storage.AckVRForTest(tc.pending, tc.vr, f.candidates, tc.round, 3_000, 5)
+		old := rootregistry.Stakes{MinBond: big.NewInt(100), VotingLimit: big.NewInt(200)}
+		next := rootregistry.Stakes{MinBond: big.NewInt(150), VotingLimit: big.NewInt(200)}
+		tc.vr.Stakes = &old
+		_, _, after, err := storage.AckVRForTest(tc.pending, tc.vr.StageStakes(&next), f.candidates, tc.round, 3_000, 5)
 		require.NoError(t, err, name)
+		require.Equal(t, &next, after.Stakes, "%s: stake values come into force in both cases", name)
+		require.Nil(t, after.StagedStakes, name)
+		_, _, after, err = storage.AckVRForTest(tc.pending, tc.vr, f.candidates, tc.round, 3_000, 5)
+		require.NoError(t, err, name)
+		require.Equal(t, &old, after.Stakes, name)
 		require.Equal(t, tc.current, after.Timing, name)
 		require.Equal(t, tc.previous, after.PrecedingTiming, name)
 		require.Nil(t, after.StagedTiming, name)

@@ -558,6 +558,8 @@ func New(t *testing.T, o Options) *Fixture {
 		require.True(t, o.Assignment, "governed fixture requires the committed assignment")
 		shardConf.PartitionParams[assignment.QualityProfileParam] = "1"
 		shardConf.PartitionParams[assignment.QualityGenesisBondUnitParam] = "1"
+		shardConf.PartitionParams[assignment.QualityGenesisMinBondParam] = "1"
+		shardConf.PartitionParams[assignment.QualityGenesisVotingLimitParam] = "2"
 		shardConf.PartitionParams[epochtrust.CouplingParam] = "true"
 		for _, v := range validators {
 			v.Stake = governedGenesisWeight

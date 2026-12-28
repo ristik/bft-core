@@ -739,6 +739,18 @@ after a recovery. The result that carries the change is still made with the valu
 sitting committee and its votes stay as they are until then. After a closure the change is Scheduled again. Vectors: `change.stakeValues`, `change.minimum`, `change.queue`,
 `change.lifecycle`.
 
+**At the roots:** the genesis values are parameters of the EVM configuration, in base units: `validator_quality_bond_unit`,
+`validator_quality_min_bond` and `validator_quality_voting_limit`. The last two are given together or not at all, and without them they are 100 and
+200 UCT. Changed values are in the registry root state, version 5 of its encoding: `["UNICITY_VR_ROOT_STATE", 5, state bstr, inForce, accepted]`.
+`state` is the version 2, 3 or 4 encoding, and a pair of values is `minimumBond ‖ votingLimit` in 32 bytes, or the empty string. Version 5 is used only
+after an accepted change. Both the Ack and the RecoveryAck move `accepted` to `inForce`, for the next block. A new result is admitted only if the bond
+unit, minimum and limit of its policy are those in force.
+
+**Seats after a change:** in the new committee a seat with a principal below `m`, or with more votes than its principal gives under `l`, is allowed only
+for a member that sits already, keeps its keys and gains no votes. A member above a lowered limit keeps its votes or goes down to the limit; only the
+quarter cap may give a value between them. The committee to return to is the sitting one and is not measured. Vectors:
+`core/handoff/assignment/testdata/stake-values.json`, made in the contracts repository.
+
 ---
 
 ## 13. HolderRetirement witness

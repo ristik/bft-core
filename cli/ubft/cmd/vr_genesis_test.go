@@ -671,9 +671,10 @@ func TestGovernedGenesisVotingCeiling(t *testing.T) {
 func TestGovernedGenesisPlanRetainsFullPrincipalAndCappedVotes(t *testing.T) {
 	t.Run("legacy", func(t *testing.T) { checkGovernedGenesisPlan(t, 100, []uint64{2, 2, 2, 1, 1}) })
 	t.Run("fine", func(t *testing.T) { checkGovernedGenesisPlan(t, 10, []uint64{20, 20, 20, 10, 10}) })
+	t.Run("a lower limit", func(t *testing.T) { checkGovernedGenesisPlan(t, 10, []uint64{16, 16, 16, 10, 10}, 160) })
 }
 
-func checkGovernedGenesisPlan(t *testing.T, voteUCT int64, votes []uint64) {
+func checkGovernedGenesisPlan(t *testing.T, voteUCT int64, votes []uint64, limitUCT ...int64) {
 	t.Helper()
 	v := vrFixtureInput(t)
 	nodes, _ := testutils.CreateTestNodes(t, 5)
@@ -701,6 +702,12 @@ func checkGovernedGenesisPlan(t *testing.T, voteUCT int64, votes []uint64) {
 	v.full.Validators = shardInfo
 	v.full.PartitionParams[qualityProfileParam] = "1"
 	v.full.PartitionParams[assignment.QualityGenesisBondUnitParam] = unit.String()
+	limit := assignment.QualityMaxVotingStake()
+	if len(limitUCT) != 0 {
+		limit = new(big.Int).Mul(big.NewInt(limitUCT[0]), big.NewInt(1e18))
+		v.full.PartitionParams[assignment.QualityGenesisMinBondParam] = minimum.String()
+		v.full.PartitionParams[assignment.QualityGenesisVotingLimitParam] = limit.String()
+	}
 	tb, err := quorumweight.NewTrustBase(v.full.NetworkID, rootInfo, types.WithEpochStart(1))
 	require.NoError(t, err)
 	for _, n := range nodes {
@@ -723,6 +730,7 @@ func checkGovernedGenesisPlan(t *testing.T, voteUCT int64, votes []uint64) {
 	require.NoError(t, err)
 	require.EqualValues(t, 1, input.QualityProfile)
 	require.Equal(t, minimum.String(), input.Pos.MinBond)
+	require.Equal(t, limit.String(), input.Pos.MaxVotingStake)
 	require.Equal(t, "1000000000000000000", input.Pos.MinTopUp)
 	require.EqualValues(t, 600, input.Pos.EmergencyRounds)
 	require.EqualValues(t, 1200, input.Pos.EmergencySeconds)
@@ -744,9 +752,15 @@ func checkGovernedGenesisPlan(t *testing.T, voteUCT int64, votes []uint64) {
 	require.NoError(t, checkGenesisIdentities(ids, tb, v.full))
 	plan.authorQualityPin = false
 	plan.pos.BondUnit = new(big.Int).Mul(big.NewInt(20), big.NewInt(1e18)).String() // one vote behind the minimum, ten at the limit
+	v.full.PartitionParams[assignment.QualityGenesisBondUnitParam] = plan.pos.BondUnit
 	_, _, err = vrPlan(plan)
-	require.ErrorContains(t, err, "do not fit a bond unit")
+	if len(limitUCT) == 0 {
+		require.ErrorContains(t, err, "do not fit a bond unit")
+	} else {
+		require.ErrorContains(t, err, "genesis minimum bond and voting limit")
+	}
 	plan.pos.BondUnit = unit.String()
+	v.full.PartitionParams[assignment.QualityGenesisBondUnitParam] = plan.pos.BondUnit
 	plan.pos.MinBond, plan.pos.MinTopUp = "1", "1" // rederive both from the profile
 	again, _, err := vrPlan(plan)
 	require.NoError(t, err)

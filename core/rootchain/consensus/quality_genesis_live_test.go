@@ -48,7 +48,7 @@ func TestGovernedGenesisFirstCertification(t *testing.T) {
 	for _, units := range []int64{20000, 20000, 20000, 1, 1} {
 		principals = append(principals, new(big.Int).Mul(big.NewInt(units), unit))
 	}
-	raw, votes, err := assignment.QualityGenesisVotes(principals, unit)
+	raw, votes, err := assignment.QualityGenesisVotes(principals, assignment.StakeValues{BondUnit: unit, MinBond: unit, VotingLimit: assignment.QualityMaxVotingStake()})
 	require.NoError(t, err)
 	require.Equal(t, []uint64{2, 2, 2, 1, 1}, votes)
 	var roots, evms []*types.NodeInfo
