@@ -31,6 +31,7 @@ type Metrics struct {
 	pauseDuration     metric.Float64Histogram
 	outstandingAge    metric.Float64Gauge
 	consecRepeats     metric.Int64Gauge
+	requestBytes      metric.Int64Gauge
 	noProgressAge     metric.Float64Gauge
 	certMu            sync.Mutex
 	previousCertAt    time.Time
@@ -111,6 +112,10 @@ func NewMetrics(meter metric.Meter) (*Metrics, error) {
 		metric.WithDescription("Repeat certificates accepted since the last non-repeat one; reset by a restart (#976)")); err != nil {
 		return nil, fmt.Errorf("creating uc.consecutive_repeats gauge: %w", err)
 	}
+	if m.requestBytes, err = meter.Int64Gauge("shardnode.request.size",
+		metric.WithDescription("Size of the pending certification request, or of the latest one while the shard rebuilds after a repeat; zero otherwise"), metric.WithUnit("By")); err != nil {
+		return nil, fmt.Errorf("creating request.size gauge: %w", err)
+	}
 	if m.noProgressAge, err = meter.Float64Gauge("shardnode.certification.no_progress_age",
 		metric.WithDescription("Seconds since the last non-repeat certificate while work remains (a pending request or a repeat being rebuilt after); zero otherwise. Rebuilt attempts do not reset it; a restart does (#976)"), metric.WithUnit("s")); err != nil {
 		return nil, fmt.Errorf("creating certification.no_progress_age gauge: %w", err)
@@ -124,6 +129,7 @@ func (m *Metrics) recordPending(ctx context.Context, d PendingDiagnostics) {
 	}
 	m.outstandingAge.Record(ctx, d.OutstandingAge.Seconds())
 	m.consecRepeats.Record(ctx, int64(d.ConsecutiveRepeats))
+	m.requestBytes.Record(ctx, int64(d.RequestBytes))
 	m.noProgressAge.Record(ctx, d.NoProgressAge.Seconds())
 }
 

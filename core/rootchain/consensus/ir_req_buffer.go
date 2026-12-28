@@ -134,6 +134,15 @@ func (x *IrReqBuffer) IsChangeInBuffer(partitionID types.PartitionID, shardID ty
 	return found
 }
 
+// Waiting returns the buffered requests: after a payload was generated, the ones left out of it.
+func (x *IrReqBuffer) Waiting() []*drctypes.IRChangeReq {
+	reqs := make([]*drctypes.IRChangeReq, 0, len(x.irChgReqBuffer))
+	for _, entry := range x.irChgReqBuffer {
+		reqs = append(reqs, entry.Req)
+	}
+	return reqs
+}
+
 // GeneratePayload generates new proposal payload from buffered IR change requests. eligible judges a request on the exact parent of the
 // proposal, as every root executing it will: the state it was buffered against can have changed since. A request that is not eligible is
 // dropped and does not hold back a timeout of its shard.

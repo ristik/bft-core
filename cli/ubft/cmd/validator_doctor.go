@@ -54,11 +54,13 @@ type hostFacts struct {
 	NVMe      []uint64
 	FreeBytes func(path string) (uint64, error)
 	// DiskSpeed measures the median time of a flushed 4 KiB write and the sequential write rate in dir; nil skips the check.
-	DiskSpeed   func(ctx context.Context, dir string) (time.Duration, float64, error)
-	NTPSynced   func() (bool, string)
-	CanListen   func(port int) error
-	Now         func() time.Time
-	HTTPTimeout time.Duration
+	DiskSpeed func(ctx context.Context, dir string) (time.Duration, float64, error)
+	NTPSynced func() (bool, string)
+	CanListen func(port int) error
+	// CongestionControl is the TCP congestion control of new connections in this network namespace; "" is unknown.
+	CongestionControl string
+	Now               func() time.Time
+	HTTPTimeout       time.Duration
 }
 
 func realHost() hostFacts {
@@ -67,6 +69,7 @@ func realHost() hostFacts {
 		h.Cores = linuxPhysicalCores("/proc/cpuinfo")
 		h.MemBytes = linuxMemTotal("/proc/meminfo")
 		h.NVMe = linuxNVMe("/sys/block")
+		h.CongestionControl = readTrimmed("/proc/sys/net/ipv4/tcp_congestion_control")
 	}
 	h.FreeBytes = func(path string) (uint64, error) {
 		var st unix.Statfs_t
@@ -134,6 +137,15 @@ func measureDisk(ctx context.Context, dir string) (_ time.Duration, _ float64, r
 		return 0, 0, err
 	}
 	return syncs[len(syncs)/2], float64(written) / time.Since(start).Seconds(), ctx.Err()
+}
+
+// readTrimmed is the content of a small system file, "" if it cannot be read.
+func readTrimmed(path string) string {
+	raw, err := os.ReadFile(path) // #nosec G304 -- fixed path
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(raw))
 }
 
 func linuxPhysicalCores(path string) int {
@@ -388,6 +400,15 @@ func hardwareChecks(v *loadedValidator, h hostFacts) []doctorCheck {
 			}
 			return true, d, ""
 		}},
+	}
+	if cc := h.CongestionControl; cc != "" {
+		cs = append(cs, doctorCheck{"tcp", func(context.Context) (bool, string, string) {
+			d := "congestion control " + cc
+			if cc != "bbr" {
+				d += "\n       hint: bbr keeps large messages fast on links with packet loss (validator handbook, \"TCP congestion control\")"
+			}
+			return true, d, ""
+		}})
 	}
 	if h.DiskSpeed != nil {
 		cs = append(cs, doctorCheck{"disk speed", func(ctx context.Context) (bool, string, string) {

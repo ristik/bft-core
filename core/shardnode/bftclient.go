@@ -236,7 +236,9 @@ type BFTClient struct {
 	// the progress clock's Advanced. Both are updated by noteAdoptedLocked on BOTH adoption paths and are in memory: a restart resets them,
 	// and the diagnostics built on them say so.
 	consecutiveRepeats int
-	lastPendingWarn    time.Time
+	// requestBytes is the size of the latest certification request.
+	requestBytes    int
+	lastPendingWarn time.Time
 	// resubmitWanted is set by the configured-mode feed observer, which performs no network I/O, to ask Run to re-send.
 	resubmitWanted bool
 
@@ -1819,6 +1821,8 @@ type PendingDiagnostics struct {
 	OutstandingAge time.Duration
 	// ConsecutiveRepeats counts the repeat certificates accepted since the last non-repeat one.
 	ConsecutiveRepeats int
+	// RequestBytes is the size of the pending request, or of the latest one while the shard rebuilds after a repeat; zero when no work remains.
+	RequestBytes int
 	// NoProgressAge is the time since the last non-repeat certificate was accepted, while work remains (a request is pending, or the last certificate
 	// was a repeat the shard is still rebuilding after); zero when no work remains. Rebuilt attempts do not reset it.
 	NoProgressAge time.Duration
@@ -1834,6 +1838,7 @@ func (c *BFTClient) pendingDiagnostics(now time.Time) PendingDiagnostics {
 	}
 	if d.Pending || c.consecutiveRepeats > 0 {
 		d.NoProgressAge = now.Sub(c.clock().Advanced())
+		d.RequestBytes = c.requestBytes
 	}
 	return d
 }
@@ -1874,7 +1879,7 @@ func (c *BFTClient) reportPending(ctx context.Context) {
 	if due {
 		c.log.WarnContext(ctx, "certification work has not progressed: the roots have not certified what this shard submitted (in-memory figures, reset by a restart)",
 			slog.Bool("pending", d.Pending), slog.Duration("outstandingAge", d.OutstandingAge.Round(time.Second)),
-			slog.Int("consecutiveRepeats", d.ConsecutiveRepeats), slog.Duration("noProgressAge", d.NoProgressAge.Round(time.Second)), monitoring.Event(monitoring.EvShardNoProgress))
+			slog.Int("consecutiveRepeats", d.ConsecutiveRepeats), slog.Int("requestBytes", d.RequestBytes), slog.Duration("noProgressAge", d.NoProgressAge.Round(time.Second)), monitoring.Event(monitoring.EvShardNoProgress))
 	}
 }
 
