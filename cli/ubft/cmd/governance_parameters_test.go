@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -152,4 +153,32 @@ func TestGovernanceParametersRefusals(t *testing.T) {
 	g.chain.With(func(c *vrfake.Chain) { c.Timing = vrclient.ParametersView{} })
 	_, err = runGov(t, g.args("propose", "parameters", "--t2", "20s", "--dry-run")...)
 	require.ErrorContains(t, err, "its genesis has none")
+}
+
+// The next step or the way back can wait beside the first change.
+func TestGovernanceParametersAfterAWaitingChange(t *testing.T) {
+	g := timingNet(t)
+	b := g.pipeline("first", []int{0, 1, 2}, "parameters", "--block-interval", "8s")
+	out, err := g.execBundle(b)
+	require.NoError(t, err, out)
+	_, err = runGov(t, g.args("propose", "parameters", "--block-interval", "10s", "--dry-run")...)
+	require.ErrorContains(t, err, "values in force")
+	out, err = runGov(t, g.args("propose", "parameters", "--after", "1", "--block-interval", "10s", "--dry-run")...)
+	require.NoError(t, err, out)
+	require.Contains(t, out, "judged as if change 1 were in force")
+	require.Regexp(t, `EVM block interval +8000 +10000 \*`, out)
+	_, err = runGov(t, g.args("propose", "parameters", "--block-interval", "3s", "--dry-run")...)
+	require.ErrorContains(t, err, "the roots would refuse")
+	out, err = runGov(t, g.args("propose", "parameters", "--after", "1", "--block-interval", "3s", "--dry-run")...)
+	require.NoError(t, err, "the step from the waiting values counts: %s", out)
+	for _, id := range []string{"0", "2"} {
+		_, err = runGov(t, g.args("propose", "parameters", "--after", id, "--block-interval", "10s", "--dry-run")...)
+		require.Error(t, err, id)
+	}
+
+	out, err = runGov(t, g.args("list", "--json")...)
+	require.NoError(t, err, out)
+	var state struct{ Timing vrclient.ParametersView }
+	require.NoError(t, json.Unmarshal([]byte(out[strings.Index(out, "{"):]), &state))
+	require.Equal(t, vrclient.TimingView{RootRound: 800, EarlyEnd: 500, BlockInterval: 10_000, T2: 18_000}, state.Timing.Timing)
 }

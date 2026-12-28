@@ -172,6 +172,36 @@ class Foundation(unittest.TestCase):
             self.assertEqual(call.call_count, 3)
             self.assertNotIn('private diagnostic', str(call.call_args_list))
 
+    def test_parameters(self):
+        def record(values, change=0, first=0):
+            return dict(Version=1, ChangeId=change, FirstBlock=first,
+                        Timing=dict(zip(('RootRound', 'EarlyEnd', 'BlockInterval', 'T2'), values)))
+        base = [800, 500, 2000, 8000]
+        fields = dict(kind='parameters', root_round=None, early_end=None, block_interval=1000, t2=None, after=None, shard_conf=None)
+        state = dict(timing=record(base))
+        with contextlib.redirect_stdout(io.StringIO()):
+            command, plan = foundation.change(SimpleNamespace(**fields), state)
+            self.assertEqual(plan['values'], [800, 500, 1000, 8000])
+            self.assertEqual(command, ['propose', 'parameters', '--root-round', '800ms', '--early-end', '500ms',
+                                       '--block-interval', '1000ms', '--t2', '8000ms'], 'all four values are explicit')
+            text = 'SetParameters(version=1, rootRound=600, earlyEnd=400, blockInterval=1000, t2=7000)'
+            with patch.object(foundation, 'live', return_value=dict(changes=[dict(Description=text)])):
+                command, plan = foundation.change(SimpleNamespace(**dict(fields, after=1, t2=8000, block_interval=2000)), state)
+                self.assertEqual((plan['values'], command[2:4]), ([600, 400, 2000, 8000], ['--after', 1]))
+            with self.assertRaisesRegex(ValueError, 'same'):
+                foundation.change(SimpleNamespace(**dict(fields, block_interval=2000)), state)
+            with self.assertRaisesRegex(ValueError, 'no timing record'):
+                foundation.change(SimpleNamespace(**fields), dict(timing=dict(record([0] * 4), Version=0)))
+        plan = dict(kind='parameters', values=[800, 500, 1000, 8000])
+        def effect(change, values, first, block):
+            return foundation.verify_effect(dict(config={}, block=hex(block), timing=record(values, change, first)), plan, dict(ID=4))
+        self.assertTrue(effect(4, plan['values'], 90, 90))
+        self.assertFalse(effect(4, plan['values'], 90, 89), 'the values apply from the first block of the record')
+        self.assertTrue(effect(5, base, 95, 99), 'a later change replaced it')
+        for change, values in ((3, plan['values']), (4, base)):
+            with self.assertRaises(ValueError):
+                effect(change, values, 90, 99)
+
     def test_approval_restarts(self):
         args = type('Args', (), dict(chain_id=3, registry=self.addresses[0], directory=self.home,
                     multisig=self.addresses[1], pins=[]))()

@@ -1382,6 +1382,29 @@ class GovernedRaise(unittest.TestCase):
         self.assertIn(('governed-join', 'governed_join'), rehearse.VR_STAGES)
 
 
+class GovernedParameters(unittest.TestCase):
+    def test_the_stage_reads_the_record_and_judges_the_pace(self):
+        import governed_parameters as stage
+        import rehearse
+        self.assertTrue(callable(rehearse.Rehearsal.governed_parameters))
+        want = dict(values=stage.START, version=1, change=0, first=0)
+        for decoded in ({'data': ['(800,500,2000,8000)', '1', '0', '0']}, [[800, 500, 2000, 8000], 1, 0, 0]):
+            self.assertEqual(stage.parse_record(decoded), want)
+        fast, slow = stage.CHANGED[2], stage.START[2]
+        self.assertTrue(stage.check_pace(1000, fast, slow) and stage.check_pace(1500, fast, slow))
+        self.assertFalse(stage.check_pace(2000, fast, slow), 'the old interval still sets the pace')
+        self.assertTrue(stage.check_pace(2000, slow, fast) and stage.check_pace(2600, slow, slow))
+        self.assertFalse(stage.check_pace(1900, slow, fast), 'faster than the interval in force')
+        text = '1 Queued SetParameters(version=1) remaining progress and seconds 7 19\n2 Queued x remaining progress and seconds 9 40'
+        self.assertEqual((stage.left(text, 1), stage.left(text, 2)), (19, 40))
+        with self.assertRaises(ValueError):
+            stage.left(text, 3)
+
+    def test_the_start_values_are_what_the_generator_derives(self):
+        import governed_parameters as stage
+        self.assertEqual(generate.t2_for_block_interval(stage.START[2]), stage.START[3])
+
+
 class GovernedRaiseBoundary(unittest.TestCase):
     def test_a_weight_that_changes_before_the_boundary_fails_the_stage(self):
         import governed_rehearsal as stage

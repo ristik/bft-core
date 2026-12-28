@@ -96,7 +96,7 @@ def snapshot_services(manifest, release, state, genesis, protocol, budget, inter
              '--execution-journal', '/state/execution-journal.db', '--archive-store', '/archive', '--archive-prune',
              '--q3-lane', '--trust-history-profile-2', '--snapshot-source', '--rpc-server-address', '127.0.0.1:29352',
              '--utb-genesis', '/release/utb-genesis.cbor', *common]
-    if manifest['evm_block']['interval_ms']:
+    if manifest['evm_block']['interval_ms'] and not manifest.get('timing'):  # a registry with a timing record sets the interval
         shard += ['--target-block-interval', f"{manifest['evm_block']['interval_ms']}ms"]
     params = json.loads((release / 'full-shard-conf.json').read_text()).get('partitionParams') or {}
     if params.get('validator_quality_profile'):

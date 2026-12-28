@@ -31,11 +31,13 @@ func govParametersCmd() *cobra.Command {
 	f := &proposeFlags{}
 	values := make([]time.Duration, len(timingFields))
 	var shardConfs []string
+	var after uint64
 	cmd := &cobra.Command{Use: "parameters", Short: "Change the timing values: root round, early end, EVM block interval, T2 of the EVM",
 		Long: `Builds SetParameters (kind 11) with all four values. A value without a flag stays as it is. The command shows the values in force, the
 proposed ones and what each of them could become alone, and makes the checks of the roots: the relations between the values, the step
 from the values in force, and with --shard-conf also the configurations of the other shards. For a change that is too large for one
-step it prints the steps. The values apply after the delays of governance and the next epoch boundary of their own.`,
+step it prints the steps. With --after the values are judged as they will be when a change that still waits is in force, so that the
+next step or the way back can wait at the same time; execute it only when the first one is active. The values apply after the delays of governance and the next epoch boundary of their own.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			gc, err := f.dial(cmd.Context())
 			if err != nil {
@@ -46,6 +48,17 @@ step it prints the steps. The values apply after the delays of governance and th
 			in, err := timingInput(cmd.Context(), w, gc, shardConfs)
 			if err != nil {
 				return err
+			}
+			if cmd.Flags().Changed("after") {
+				first, err := waitingTiming(cmd.Context(), gc, after)
+				if err != nil {
+					return err
+				}
+				if err := in.CheckTiming(first); err != nil {
+					return fmt.Errorf("%w: the roots would refuse change %d itself: %w", ErrGovernance, after, err)
+				}
+				in.Timing = rootregistry.Timing{Current: first, Preceding: in.Timing.Current}
+				fmt.Fprintf(w, "judged as if change %d were in force\n", after)
 			}
 			current := in.Timing.Current
 			next := current.Millis()
@@ -91,8 +104,21 @@ step it prints the steps. The values apply after the delays of governance and th
 	for i, field := range timingFields {
 		cmd.Flags().DurationVar(&values[i], field.flag, 0, field.usage+" (default: as it is)")
 	}
+	cmd.Flags().Uint64Var(&after, "after", 0, "judge the values as they will be after this timing change, which still waits")
 	cmd.Flags().StringArrayVar(&shardConfs, "shard-conf", nil, "configuration of another installed shard to check (repeat for each)")
 	return cmd
+}
+
+// waitingTiming is the pace of a timing change that has not taken effect.
+func waitingTiming(ctx context.Context, gc *govChain, id uint64) (certification.Pace, error) {
+	ch, err := gc.vr.Change(ctx, id)
+	if err != nil {
+		return certification.Pace{}, err
+	}
+	if ch.Kind != vrclient.KindSetParameters || (ch.State != vrclient.ChangeQueued && ch.State != vrclient.ChangeScheduled && ch.State != vrclient.ChangeBound) {
+		return certification.Pace{}, fmt.Errorf("%w: change %d is not a timing change that waits", ErrGovernance, id)
+	}
+	return vrclient.PaceOfPayload(ch.Payload)
 }
 
 // timingInput is what the roots judge a timing record by: the record in force, the one before it, and the other installed shards.

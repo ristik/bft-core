@@ -60,3 +60,16 @@ func SetParametersPayload(p certification.Pace) ([]byte, error) {
 	v := p.Millis()
 	return rootregistry.EncodeChange(KindSetParameters, uint64(rootregistry.ParametersVersion), v[0], v[1], v[2], v[3])
 }
+
+// PaceOfPayload reads the timing values of a kind 11 payload.
+func PaceOfPayload(payload []byte) (certification.Pace, error) {
+	vals, err := rootregistry.DecodeChangePayload(KindSetParameters, payload)
+	if err != nil {
+		return certification.Pace{}, err
+	}
+	var ms [4]uint64
+	for i := range ms {
+		ms[i] = vals[i+1].(uint64)
+	}
+	return certification.PaceOfMillis(ms[0], ms[1], ms[2], ms[3])
+}

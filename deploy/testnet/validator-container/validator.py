@@ -1055,7 +1055,7 @@ def shard_command(n, pins, k, *, checkpoint_voter=False):
             '--journal-candidates', 4096, '--journal-observations', 8192, '--journal-bytes', 134217728,
             *([] if certified and not checkpoint_voter else
               ['--signing-authority-socket', d/'client.sock', '--signing-authority-credential', d/'client.cred']),
-            '--target-block-interval', f'{interval}ms', *UTB, '--utb-genesis-id', pins['utb_genesis_id'],
+            *([] if manifest.get('timing') else ['--target-block-interval', f'{interval}ms']), *UTB, '--utb-genesis-id', pins['utb_genesis_id'],
             *utb_protocol.flag(pins.get('utb_protocol_config_id'))]
     if params.get('validator_quality_profile'):
         args += ['--quality-genesis-identities', RELEASE/'genesis-identities.json']
