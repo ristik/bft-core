@@ -1,0 +1,2130 @@
+{
+  "issuer": [
+    {
+      "executionBound": 724668,
+      "gasUsed": 1159457,
+      "quote": 1321112,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 26916,
+        "entry": "advanceGaps",
+        "gaps": 1,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 27102
+    },
+    {
+      "executionBound": 726791,
+      "gasUsed": 1165676,
+      "quote": 1327755,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 27172,
+        "entry": "advanceGaps",
+        "gaps": 2,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 27358
+    },
+    {
+      "executionBound": 728914,
+      "gasUsed": 1171892,
+      "quote": 1334381,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 27428,
+        "entry": "advanceGaps",
+        "gaps": 3,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 27614
+    },
+    {
+      "executionBound": 731037,
+      "gasUsed": 1178084,
+      "quote": 1341006,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 27684,
+        "entry": "advanceGaps",
+        "gaps": 4,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 27870
+    },
+    {
+      "executionBound": 733160,
+      "gasUsed": 1184303,
+      "quote": 1347650,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 27940,
+        "entry": "advanceGaps",
+        "gaps": 5,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 28126
+    },
+    {
+      "executionBound": 735283,
+      "gasUsed": 1190537,
+      "quote": 1354312,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 28196,
+        "entry": "advanceGaps",
+        "gaps": 6,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 28382
+    },
+    {
+      "executionBound": 737406,
+      "gasUsed": 1196756,
+      "quote": 1360955,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 28452,
+        "entry": "advanceGaps",
+        "gaps": 7,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 28638
+    },
+    {
+      "executionBound": 739529,
+      "gasUsed": 1202972,
+      "quote": 1367581,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 28708,
+        "entry": "advanceGaps",
+        "gaps": 8,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 28894
+    },
+    {
+      "executionBound": 741622,
+      "gasUsed": 1209191,
+      "quote": 1374224,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 28964,
+        "entry": "advanceGaps",
+        "gaps": 9,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 29150
+    },
+    {
+      "executionBound": 743745,
+      "gasUsed": 1215371,
+      "quote": 1380850,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 29220,
+        "entry": "advanceGaps",
+        "gaps": 10,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 29406
+    },
+    {
+      "executionBound": 745868,
+      "gasUsed": 1221590,
+      "quote": 1387494,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 29476,
+        "entry": "advanceGaps",
+        "gaps": 11,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 29662
+    },
+    {
+      "executionBound": 747976,
+      "gasUsed": 1227794,
+      "quote": 1394119,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 29732,
+        "entry": "advanceGaps",
+        "gaps": 12,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 29918
+    },
+    {
+      "executionBound": 750084,
+      "gasUsed": 1234025,
+      "quote": 1400763,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 29988,
+        "entry": "advanceGaps",
+        "gaps": 13,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 30174
+    },
+    {
+      "executionBound": 752192,
+      "gasUsed": 1240244,
+      "quote": 1407406,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 30244,
+        "entry": "advanceGaps",
+        "gaps": 14,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 30430
+    },
+    {
+      "executionBound": 754315,
+      "gasUsed": 1246475,
+      "quote": 1414050,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 30500,
+        "entry": "advanceGaps",
+        "gaps": 15,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 30686
+    },
+    {
+      "executionBound": 756438,
+      "gasUsed": 1252706,
+      "quote": 1420694,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 30756,
+        "entry": "advanceGaps",
+        "gaps": 16,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 30942
+    },
+    {
+      "executionBound": 758561,
+      "gasUsed": 1258937,
+      "quote": 1427337,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 31012,
+        "entry": "advanceGaps",
+        "gaps": 17,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 31198
+    },
+    {
+      "executionBound": 760684,
+      "gasUsed": 1265057,
+      "quote": 1433891,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 31268,
+        "entry": "advanceGaps",
+        "gaps": 18,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 31454
+    },
+    {
+      "executionBound": 762807,
+      "gasUsed": 1271273,
+      "quote": 1440516,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 31524,
+        "entry": "advanceGaps",
+        "gaps": 19,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 31710
+    },
+    {
+      "executionBound": 764915,
+      "gasUsed": 1277492,
+      "quote": 1447160,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 31780,
+        "entry": "advanceGaps",
+        "gaps": 20,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 31966
+    },
+    {
+      "executionBound": 767038,
+      "gasUsed": 1283723,
+      "quote": 1453804,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 32036,
+        "entry": "advanceGaps",
+        "gaps": 21,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 32222
+    },
+    {
+      "executionBound": 769035,
+      "gasUsed": 1289804,
+      "quote": 1460296,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 32292,
+        "entry": "advanceGaps",
+        "gaps": 22,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 32478
+    },
+    {
+      "executionBound": 771254,
+      "gasUsed": 1296262,
+      "quote": 1467585,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 32580,
+        "entry": "advanceGaps",
+        "gaps": 23,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 32766
+    },
+    {
+      "executionBound": 773362,
+      "gasUsed": 1302454,
+      "quote": 1474210,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 32836,
+        "entry": "advanceGaps",
+        "gaps": 24,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 33022
+    },
+    {
+      "executionBound": 775470,
+      "gasUsed": 1308685,
+      "quote": 1480854,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 33092,
+        "entry": "advanceGaps",
+        "gaps": 25,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 33278
+    },
+    {
+      "executionBound": 777518,
+      "gasUsed": 1314901,
+      "quote": 1487480,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 33348,
+        "entry": "advanceGaps",
+        "gaps": 26,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 33534
+    },
+    {
+      "executionBound": 779641,
+      "gasUsed": 1321105,
+      "quote": 1494105,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 33604,
+        "entry": "advanceGaps",
+        "gaps": 27,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 33790
+    },
+    {
+      "executionBound": 781764,
+      "gasUsed": 1327324,
+      "quote": 1500749,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 33860,
+        "entry": "advanceGaps",
+        "gaps": 28,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 34046
+    },
+    {
+      "executionBound": 783887,
+      "gasUsed": 1333531,
+      "quote": 1507392,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 34116,
+        "entry": "advanceGaps",
+        "gaps": 29,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 34302
+    },
+    {
+      "executionBound": 786010,
+      "gasUsed": 1339735,
+      "quote": 1514018,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 34372,
+        "entry": "advanceGaps",
+        "gaps": 30,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 34558
+    },
+    {
+      "executionBound": 788118,
+      "gasUsed": 1345942,
+      "quote": 1520662,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 34628,
+        "entry": "advanceGaps",
+        "gaps": 31,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 34814
+    },
+    {
+      "executionBound": 790226,
+      "gasUsed": 1352125,
+      "quote": 1527305,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 34884,
+        "entry": "advanceGaps",
+        "gaps": 32,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 35070
+    },
+    {
+      "executionBound": 792349,
+      "gasUsed": 1358317,
+      "quote": 1533931,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 35140,
+        "entry": "advanceGaps",
+        "gaps": 33,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 35326
+    },
+    {
+      "executionBound": 794457,
+      "gasUsed": 1364473,
+      "quote": 1540484,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 35396,
+        "entry": "advanceGaps",
+        "gaps": 34,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 35582
+    },
+    {
+      "executionBound": 796580,
+      "gasUsed": 1370689,
+      "quote": 1547110,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 35652,
+        "entry": "advanceGaps",
+        "gaps": 35,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 35838
+    },
+    {
+      "executionBound": 798703,
+      "gasUsed": 1376908,
+      "quote": 1553754,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 35908,
+        "entry": "advanceGaps",
+        "gaps": 36,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 36094
+    },
+    {
+      "executionBound": 800826,
+      "gasUsed": 1383127,
+      "quote": 1560397,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 36164,
+        "entry": "advanceGaps",
+        "gaps": 37,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 36350
+    },
+    {
+      "executionBound": 802949,
+      "gasUsed": 1389316,
+      "quote": 1567005,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 36420,
+        "entry": "advanceGaps",
+        "gaps": 38,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 36606
+    },
+    {
+      "executionBound": 805072,
+      "gasUsed": 1395508,
+      "quote": 1573630,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 36676,
+        "entry": "advanceGaps",
+        "gaps": 39,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 36862
+    },
+    {
+      "executionBound": 807180,
+      "gasUsed": 1401724,
+      "quote": 1580256,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 36932,
+        "entry": "advanceGaps",
+        "gaps": 40,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 37118
+    },
+    {
+      "executionBound": 809288,
+      "gasUsed": 1407943,
+      "quote": 1586900,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 37188,
+        "entry": "advanceGaps",
+        "gaps": 41,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 37374
+    },
+    {
+      "executionBound": 811336,
+      "gasUsed": 1414162,
+      "quote": 1593543,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 37444,
+        "entry": "advanceGaps",
+        "gaps": 42,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 37630
+    },
+    {
+      "executionBound": 813459,
+      "gasUsed": 1420369,
+      "quote": 1600187,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 37700,
+        "entry": "advanceGaps",
+        "gaps": 43,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 37886
+    },
+    {
+      "executionBound": 815582,
+      "gasUsed": 1426576,
+      "quote": 1606830,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 37956,
+        "entry": "advanceGaps",
+        "gaps": 44,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 38142
+    },
+    {
+      "executionBound": 817690,
+      "gasUsed": 1432741,
+      "quote": 1613438,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 38212,
+        "entry": "advanceGaps",
+        "gaps": 45,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 38398
+    },
+    {
+      "executionBound": 819798,
+      "gasUsed": 1438957,
+      "quote": 1620064,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 38468,
+        "entry": "advanceGaps",
+        "gaps": 46,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 38654
+    },
+    {
+      "executionBound": 821891,
+      "gasUsed": 1445149,
+      "quote": 1626689,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 38724,
+        "entry": "advanceGaps",
+        "gaps": 47,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 38910
+    },
+    {
+      "executionBound": 824014,
+      "gasUsed": 1451353,
+      "quote": 1633315,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 38980,
+        "entry": "advanceGaps",
+        "gaps": 48,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 39166
+    },
+    {
+      "executionBound": 826137,
+      "gasUsed": 1457584,
+      "quote": 1639958,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 39236,
+        "entry": "advanceGaps",
+        "gaps": 49,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 39422
+    },
+    {
+      "executionBound": 828245,
+      "gasUsed": 1463791,
+      "quote": 1646602,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 39492,
+        "entry": "advanceGaps",
+        "gaps": 50,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 39678
+    },
+    {
+      "executionBound": 830368,
+      "gasUsed": 1470010,
+      "quote": 1653246,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 39748,
+        "entry": "advanceGaps",
+        "gaps": 51,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 39934
+    },
+    {
+      "executionBound": 832491,
+      "gasUsed": 1476214,
+      "quote": 1659871,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 40004,
+        "entry": "advanceGaps",
+        "gaps": 52,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 40190
+    },
+    {
+      "executionBound": 834599,
+      "gasUsed": 1482433,
+      "quote": 1666515,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 40260,
+        "entry": "advanceGaps",
+        "gaps": 53,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 40446
+    },
+    {
+      "executionBound": 836596,
+      "gasUsed": 1488529,
+      "quote": 1673025,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 40516,
+        "entry": "advanceGaps",
+        "gaps": 54,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 40702
+    },
+    {
+      "executionBound": 838830,
+      "gasUsed": 1494996,
+      "quote": 1680296,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 40804,
+        "entry": "advanceGaps",
+        "gaps": 55,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 40990
+    },
+    {
+      "executionBound": 840938,
+      "gasUsed": 1501230,
+      "quote": 1686958,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 41060,
+        "entry": "advanceGaps",
+        "gaps": 56,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 41246
+    },
+    {
+      "executionBound": 842986,
+      "gasUsed": 1507374,
+      "quote": 1693511,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 41316,
+        "entry": "advanceGaps",
+        "gaps": 57,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 41502
+    },
+    {
+      "executionBound": 845034,
+      "gasUsed": 1513530,
+      "quote": 1700137,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 41572,
+        "entry": "advanceGaps",
+        "gaps": 58,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 41758
+    },
+    {
+      "executionBound": 847095,
+      "gasUsed": 1519734,
+      "quote": 1706762,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 41828,
+        "entry": "advanceGaps",
+        "gaps": 59,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 42014
+    },
+    {
+      "executionBound": 849218,
+      "gasUsed": 1525965,
+      "quote": 1713406,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 42084,
+        "entry": "advanceGaps",
+        "gaps": 60,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 42270
+    },
+    {
+      "executionBound": 851328,
+      "gasUsed": 1532157,
+      "quote": 1720032,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 42340,
+        "entry": "advanceGaps",
+        "gaps": 61,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 42526
+    },
+    {
+      "executionBound": 853451,
+      "gasUsed": 1538376,
+      "quote": 1726675,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 42596,
+        "entry": "advanceGaps",
+        "gaps": 62,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 42782
+    },
+    {
+      "executionBound": 855574,
+      "gasUsed": 1544595,
+      "quote": 1733319,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 42852,
+        "entry": "advanceGaps",
+        "gaps": 63,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 43038
+    },
+    {
+      "executionBound": 857695,
+      "gasUsed": 1550826,
+      "quote": 1739962,
+      "samples": 8,
+      "shape": {
+        "calldataBytes": 43108,
+        "entry": "advanceGaps",
+        "gaps": 64,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 43294
+    },
+    {
+      "executionBound": 1212368,
+      "gasUsed": 1641683,
+      "quote": 2401890,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 26628,
+        "entry": "redeemRecovered",
+        "gaps": 0,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 26814
+    },
+    {
+      "executionBound": 1214252,
+      "gasUsed": 1647550,
+      "quote": 2408247,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 26916,
+        "entry": "redeemRecovered",
+        "gaps": 1,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 27102
+    },
+    {
+      "executionBound": 1217376,
+      "gasUsed": 1654895,
+      "quote": 2416092,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 27172,
+        "entry": "redeemRecovered",
+        "gaps": 2,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 27358
+    },
+    {
+      "executionBound": 1220227,
+      "gasUsed": 1661830,
+      "quote": 2423609,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 27428,
+        "entry": "redeemRecovered",
+        "gaps": 3,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 27614
+    },
+    {
+      "executionBound": 1220415,
+      "gasUsed": 1666126,
+      "quote": 2427930,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 27684,
+        "entry": "redeemRecovered",
+        "gaps": 4,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 27870
+    },
+    {
+      "executionBound": 1221436,
+      "gasUsed": 1671243,
+      "quote": 2433252,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 27940,
+        "entry": "redeemRecovered",
+        "gaps": 5,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 28126
+    },
+    {
+      "executionBound": 1223952,
+      "gasUsed": 1677855,
+      "quote": 2440367,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 28196,
+        "entry": "redeemRecovered",
+        "gaps": 6,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 28382
+    },
+    {
+      "executionBound": 1225702,
+      "gasUsed": 1683701,
+      "quote": 2446563,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 28452,
+        "entry": "redeemRecovered",
+        "gaps": 7,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 28638
+    },
+    {
+      "executionBound": 1228432,
+      "gasUsed": 1690539,
+      "quote": 2453935,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 28708,
+        "entry": "redeemRecovered",
+        "gaps": 8,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 28894
+    },
+    {
+      "executionBound": 1230744,
+      "gasUsed": 1696959,
+      "quote": 2460805,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 28964,
+        "entry": "redeemRecovered",
+        "gaps": 9,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 29150
+    },
+    {
+      "executionBound": 1232479,
+      "gasUsed": 1702802,
+      "quote": 2466983,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 29220,
+        "entry": "redeemRecovered",
+        "gaps": 10,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 29406
+    },
+    {
+      "executionBound": 1233483,
+      "gasUsed": 1707902,
+      "quote": 2472284,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 29476,
+        "entry": "redeemRecovered",
+        "gaps": 11,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 29662
+    },
+    {
+      "executionBound": 1235373,
+      "gasUsed": 1713900,
+      "quote": 2478648,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 29732,
+        "entry": "redeemRecovered",
+        "gaps": 12,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 29918
+    },
+    {
+      "executionBound": 1238207,
+      "gasUsed": 1720830,
+      "quote": 2486145,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 29988,
+        "entry": "redeemRecovered",
+        "gaps": 13,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 30174
+    },
+    {
+      "executionBound": 1239737,
+      "gasUsed": 1726468,
+      "quote": 2492077,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 30244,
+        "entry": "redeemRecovered",
+        "gaps": 14,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 30430
+    },
+    {
+      "executionBound": 1240430,
+      "gasUsed": 1731257,
+      "quote": 2497004,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 30500,
+        "entry": "redeemRecovered",
+        "gaps": 15,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 30686
+    },
+    {
+      "executionBound": 1243049,
+      "gasUsed": 1737972,
+      "quote": 2504243,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 30756,
+        "entry": "redeemRecovered",
+        "gaps": 16,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 30942
+    },
+    {
+      "executionBound": 1245361,
+      "gasUsed": 1744392,
+      "quote": 2511114,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 31012,
+        "entry": "redeemRecovered",
+        "gaps": 17,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 31198
+    },
+    {
+      "executionBound": 1248539,
+      "gasUsed": 1751666,
+      "quote": 2519023,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 31268,
+        "entry": "redeemRecovered",
+        "gaps": 18,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 31454
+    },
+    {
+      "executionBound": 1247746,
+      "gasUsed": 1754981,
+      "quote": 2522168,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 31524,
+        "entry": "redeemRecovered",
+        "gaps": 19,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 31710
+    },
+    {
+      "executionBound": 1249866,
+      "gasUsed": 1761185,
+      "quote": 2528808,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 31780,
+        "entry": "redeemRecovered",
+        "gaps": 20,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 31966
+    },
+    {
+      "executionBound": 1254336,
+      "gasUsed": 1769727,
+      "quote": 2538268,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 32036,
+        "entry": "redeemRecovered",
+        "gaps": 21,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 32222
+    },
+    {
+      "executionBound": 1254880,
+      "gasUsed": 1774331,
+      "quote": 2543016,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 32292,
+        "entry": "redeemRecovered",
+        "gaps": 22,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 32478
+    },
+    {
+      "executionBound": 1256466,
+      "gasUsed": 1780153,
+      "quote": 2549528,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 32580,
+        "entry": "redeemRecovered",
+        "gaps": 23,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 32766
+    },
+    {
+      "executionBound": 1258901,
+      "gasUsed": 1786696,
+      "quote": 2556546,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 32836,
+        "entry": "redeemRecovered",
+        "gaps": 24,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 33022
+    },
+    {
+      "executionBound": 1258947,
+      "gasUsed": 1790838,
+      "quote": 2560697,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 33092,
+        "entry": "redeemRecovered",
+        "gaps": 25,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 33278
+    },
+    {
+      "executionBound": 1260708,
+      "gasUsed": 1796707,
+      "quote": 2566906,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 33348,
+        "entry": "redeemRecovered",
+        "gaps": 26,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 33534
+    },
+    {
+      "executionBound": 1263733,
+      "gasUsed": 1803840,
+      "quote": 2574632,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 33604,
+        "entry": "redeemRecovered",
+        "gaps": 27,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 33790
+    },
+    {
+      "executionBound": 1267997,
+      "gasUsed": 1812212,
+      "quote": 2583845,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 33860,
+        "entry": "redeemRecovered",
+        "gaps": 28,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 34046
+    },
+    {
+      "executionBound": 1269137,
+      "gasUsed": 1817448,
+      "quote": 2589309,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 34116,
+        "entry": "redeemRecovered",
+        "gaps": 29,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 34302
+    },
+    {
+      "executionBound": 1268536,
+      "gasUsed": 1820955,
+      "quote": 2592684,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 34372,
+        "entry": "redeemRecovered",
+        "gaps": 30,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 34558
+    },
+    {
+      "executionBound": 1271838,
+      "gasUsed": 1828353,
+      "quote": 2600742,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 34628,
+        "entry": "redeemRecovered",
+        "gaps": 31,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 34814
+    },
+    {
+      "executionBound": 1274147,
+      "gasUsed": 1834758,
+      "quote": 2607609,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 34884,
+        "entry": "redeemRecovered",
+        "gaps": 32,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 35070
+    },
+    {
+      "executionBound": 1275047,
+      "gasUsed": 1839742,
+      "quote": 2612785,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 35140,
+        "entry": "redeemRecovered",
+        "gaps": 33,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 35326
+    },
+    {
+      "executionBound": 1277008,
+      "gasUsed": 1845811,
+      "quote": 2619234,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 35396,
+        "entry": "redeemRecovered",
+        "gaps": 34,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 35582
+    },
+    {
+      "executionBound": 1279982,
+      "gasUsed": 1852893,
+      "quote": 2626899,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 35652,
+        "entry": "redeemRecovered",
+        "gaps": 35,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 35838
+    },
+    {
+      "executionBound": 1282068,
+      "gasUsed": 1859087,
+      "quote": 2633498,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 35908,
+        "entry": "redeemRecovered",
+        "gaps": 36,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 36094
+    },
+    {
+      "executionBound": 1283155,
+      "gasUsed": 1864282,
+      "quote": 2638898,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 36164,
+        "entry": "redeemRecovered",
+        "gaps": 37,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 36350
+    },
+    {
+      "executionBound": 1284750,
+      "gasUsed": 1869985,
+      "quote": 2644908,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 36420,
+        "entry": "redeemRecovered",
+        "gaps": 38,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 36606
+    },
+    {
+      "executionBound": 1288679,
+      "gasUsed": 1878022,
+      "quote": 2653719,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 36676,
+        "entry": "redeemRecovered",
+        "gaps": 39,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 36862
+    },
+    {
+      "executionBound": 1288940,
+      "gasUsed": 1882343,
+      "quote": 2658128,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 36932,
+        "entry": "redeemRecovered",
+        "gaps": 40,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 37118
+    },
+    {
+      "executionBound": 1290990,
+      "gasUsed": 1888489,
+      "quote": 2664684,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 37188,
+        "entry": "redeemRecovered",
+        "gaps": 41,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 37374
+    },
+    {
+      "executionBound": 1295605,
+      "gasUsed": 1897200,
+      "quote": 2674318,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 37444,
+        "entry": "redeemRecovered",
+        "gaps": 42,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 37630
+    },
+    {
+      "executionBound": 1295231,
+      "gasUsed": 1900922,
+      "quote": 2677966,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 37700,
+        "entry": "redeemRecovered",
+        "gaps": 43,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 37886
+    },
+    {
+      "executionBound": 1296767,
+      "gasUsed": 1906518,
+      "quote": 2683905,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 37956,
+        "entry": "redeemRecovered",
+        "gaps": 44,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 38142
+    },
+    {
+      "executionBound": 1298386,
+      "gasUsed": 1912245,
+      "quote": 2689944,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 38212,
+        "entry": "redeemRecovered",
+        "gaps": 45,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 38398
+    },
+    {
+      "executionBound": 1301258,
+      "gasUsed": 1919189,
+      "quote": 2697486,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 38468,
+        "entry": "redeemRecovered",
+        "gaps": 46,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 38654
+    },
+    {
+      "executionBound": 1302590,
+      "gasUsed": 1924593,
+      "quote": 2703180,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 38724,
+        "entry": "redeemRecovered",
+        "gaps": 47,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 38910
+    },
+    {
+      "executionBound": 1304731,
+      "gasUsed": 1930842,
+      "quote": 2709846,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 38980,
+        "entry": "redeemRecovered",
+        "gaps": 48,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 39166
+    },
+    {
+      "executionBound": 1304984,
+      "gasUsed": 1935203,
+      "quote": 2714245,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 39236,
+        "entry": "redeemRecovered",
+        "gaps": 49,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 39422
+    },
+    {
+      "executionBound": 1307464,
+      "gasUsed": 1941767,
+      "quote": 2721317,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 39492,
+        "entry": "redeemRecovered",
+        "gaps": 50,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 39678
+    },
+    {
+      "executionBound": 1309145,
+      "gasUsed": 1947532,
+      "quote": 2727430,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 39748,
+        "entry": "redeemRecovered",
+        "gaps": 51,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 39934
+    },
+    {
+      "executionBound": 1311295,
+      "gasUsed": 1953790,
+      "quote": 2734106,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 40004,
+        "entry": "redeemRecovered",
+        "gaps": 52,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 40190
+    },
+    {
+      "executionBound": 1315219,
+      "gasUsed": 1961798,
+      "quote": 2742911,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 40260,
+        "entry": "redeemRecovered",
+        "gaps": 53,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 40446
+    },
+    {
+      "executionBound": 1315555,
+      "gasUsed": 1966242,
+      "quote": 2747410,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 40516,
+        "entry": "redeemRecovered",
+        "gaps": 54,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 40702
+    },
+    {
+      "executionBound": 1318341,
+      "gasUsed": 1973228,
+      "quote": 2755362,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 40804,
+        "entry": "redeemRecovered",
+        "gaps": 55,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 40990
+    },
+    {
+      "executionBound": 1317728,
+      "gasUsed": 1976675,
+      "quote": 2758722,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 41060,
+        "entry": "redeemRecovered",
+        "gaps": 56,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 41246
+    },
+    {
+      "executionBound": 1324468,
+      "gasUsed": 1987523,
+      "quote": 2770906,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 41316,
+        "entry": "redeemRecovered",
+        "gaps": 57,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 41502
+    },
+    {
+      "executionBound": 1323997,
+      "gasUsed": 1991160,
+      "quote": 2774437,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 41572,
+        "entry": "redeemRecovered",
+        "gaps": 58,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 41758
+    },
+    {
+      "executionBound": 1324020,
+      "gasUsed": 1995291,
+      "quote": 2778560,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 41828,
+        "entry": "redeemRecovered",
+        "gaps": 59,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 42014
+    },
+    {
+      "executionBound": 1328588,
+      "gasUsed": 2003967,
+      "quote": 2788138,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 42084,
+        "entry": "redeemRecovered",
+        "gaps": 60,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 42270
+    },
+    {
+      "executionBound": 1327987,
+      "gasUsed": 2007474,
+      "quote": 2791513,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 42340,
+        "entry": "redeemRecovered",
+        "gaps": 61,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 42526
+    },
+    {
+      "executionBound": 1331113,
+      "gasUsed": 2014708,
+      "quote": 2799360,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 42596,
+        "entry": "redeemRecovered",
+        "gaps": 62,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 42782
+    },
+    {
+      "executionBound": 1333721,
+      "gasUsed": 2021424,
+      "quote": 2806586,
+      "samples": 32,
+      "shape": {
+        "calldataBytes": 42852,
+        "entry": "redeemRecovered",
+        "gaps": 63,
+        "openingBytes": 0,
+        "operations": 0,
+        "pages": 0,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 43038
+    },
+    {
+      "executionBound": 8703566,
+      "gasUsed": 12319738,
+      "quote": 14089395,
+      "samples": 4,
+      "shape": {
+        "calldataBytes": 232260,
+        "entry": "run",
+        "gaps": 0,
+        "openingBytes": 131856,
+        "operations": 8,
+        "pages": 17,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 232448
+    },
+    {
+      "executionBound": 9426727,
+      "gasUsed": 13364828,
+      "quote": 15283054,
+      "samples": 4,
+      "shape": {
+        "calldataBytes": 252868,
+        "entry": "run",
+        "gaps": 0,
+        "openingBytes": 148338,
+        "operations": 9,
+        "pages": 18,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 253056
+    }
+  ],
+  "native": [
+    {
+      "executionBound": 8694837,
+      "gasUsed": 12305988,
+      "quote": 14074551,
+      "samples": 1,
+      "shape": {
+        "calldataBytes": 231972,
+        "entry": "run",
+        "gaps": 0,
+        "openingBytes": 131856,
+        "operations": 8,
+        "pages": 17,
+        "receiptBytes": 26489
+      },
+      "worstSignedBytes": 232160
+    },
+    {
+      "executionBound": 12719899,
+      "gasUsed": 18831309,
+      "quote": 21433016,
+      "samples": 3,
+      "shape": {
+        "calldataBytes": 390660,
+        "entry": "run",
+        "gaps": 0,
+        "openingBytes": 263712,
+        "operations": 16,
+        "pages": 16,
+        "receiptBytes": 58000
+      },
+      "worstSignedBytes": 390848
+    }
+  ],
+  "replays": {
+    "dense8": "9f8abe0c47aff3d8ea9ccaeef566800c5a2b98b24d83e2cd1d3eecc843206b99",
+    "dense8-child": "de5090b5d6401965e4ec673a0808d149cef3812b897dfa507f60e007406b6498",
+    "dense9": "c1e46a470edc6cc2d40bae39364420842667e862a49d0b30c698d4b69f9f290a",
+    "dense9-child": "64b3bb4a4fbe04eaec184f9d9a91d9c278fe0b4f6b8830137c7127402b1dfecc",
+    "gaps64": "32181482fc2a27c630f8c0adf6b607fda65e8f6647e4042bd3b47dc14a2d2e75",
+    "gaps64-path": "72f34e54f7095d51cef33be88048f7bcecca94b7c2e2a4119ec0dfa8f330d90a",
+    "native16": "e03464ff0e01911add77d080bf324acb9109294b389449172e17c34c9a54901f",
+    "native16-split": "cd763799505b35b417a9125a78681b2668f19588e75134058763e4a2e9cf196e",
+    "native16-wide-receipt": "7c0105a0d0a3d5dd4248c279c8ac6febb4363e77dcee82f25a13f947e4482733",
+    "native8-child": "21f6d4db8262197fa991ee2854bcecefb8f5f15afbae6bb4e67b981c5c056e4b"
+  }
+}

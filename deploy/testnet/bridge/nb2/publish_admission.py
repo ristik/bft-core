@@ -24,6 +24,7 @@ ISSUER_SCHEMA = 'unicity-nb2-issuer-network-v1'
 CALIBRATION_SCHEMA = 'unicity-nb2-issuer-calibration-v1'
 ISSUER_PLANNER = '3444c89fc0039115bbc335ff4dfc07c439dbba2d'
 ISSUER_BATCH_PLANNER = '80bcb180cfe310050246f84a076b44f38b52769b'
+ISSUER_WIDE_PLANNER = '46c9f924cf0b133ae230dbcccfd5380e7152ddb4'
 ISSUER_CONTRACTS = 'edc51f19be6b8ccd86b2e3d69e67e90f559447af'
 
 
@@ -35,7 +36,7 @@ def verify_issuer_measurements(calibration, scope, ingress):
             set(calibration['measurements']) != set(ISSUER_TEMPLATES)):
         raise SystemExit('issuer calibration must cover both templates and match the pinned rule, build and seal spacing')
     planner = scope.get('planner')
-    if planner not in (ISSUER_PLANNER, ISSUER_BATCH_PLANNER):
+    if planner not in (ISSUER_PLANNER, ISSUER_BATCH_PLANNER, ISSUER_WIDE_PLANNER):
         raise SystemExit('unsupported issuer recovery planner')
     measurements = {}
     for template in ISSUER_TEMPLATES:
@@ -45,21 +46,23 @@ def verify_issuer_measurements(calibration, scope, ingress):
             raise SystemExit(f'invalid issuer calibration entry for {template}')
         bounds, ranges = measured['bounds'], measured['ranges']
         ordinary = measured.get('ordinaryRanges', [])
-        if (not valid_bounds(bounds, True) or not checked_ranges(ranges, ingress) or
+        if (not valid_bounds(bounds, True) or
+                (planner != ISSUER_WIDE_PLANNER and bounds['advanceBatch'] != 3) or
+                not checked_ranges(ranges, ingress) or
                 not covers_required_shapes(ranges, bounds['advanceBatch']) or
                 not checked_ordinary(ordinary, ingress) or
                 not checked_execution(ordinary, measured.get('ordinaryWork', [])) or
                 bool(bounds['ordinaryAttempts']) != bool(ordinary) or
-                (ordinary and planner != ISSUER_BATCH_PLANNER) or
+                (ordinary and planner == ISSUER_PLANNER) or
                 not checked_execution(ranges, measured['runAndGapWork']) or
                 bounds['maxRunCalls'] < 3 or
-                bounds['maxCalls'] < bounds['maxRunCalls'] + (bounds['reserveSegments'] + 2) // bounds['advanceBatch']
+                bounds['maxCalls'] < bounds['maxRunCalls'] + (bounds['reserveSegments'] + bounds['advanceBatch'] - 1) // bounds['advanceBatch']
                 + 1 + bounds['settlementRetries'] + bounds['ordinaryAttempts'] or
                 measured['payoutLogs'] != [{'topics': 3, 'dataLength': 32}]):
             raise SystemExit(f'incomplete issuer calibration or payout policy for {template}')
         batch_rows = [row for row in ranges if row['max']['entry'] == 'run' and row['max']['operations'] > 1]
         if (planner == ISSUER_PLANNER and batch_rows or
-                planner == ISSUER_BATCH_PLANNER and not any(
+                planner != ISSUER_PLANNER and not any(
                     row['minReceiptBytes'] == 1 and row['max']['receiptBytes'] == 26489 for row in batch_rows)):
             raise SystemExit(f'issuer calibration packet widths do not match the planner for {template}')
         for row in ranges:

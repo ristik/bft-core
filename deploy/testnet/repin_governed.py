@@ -10,7 +10,8 @@ REPO = HERE.parents[1]
 PIN_FILE = HERE / 'pins.json'
 CORPUS = ('cases.json', 'manifest.json', 'vectors.json')
 VR_FIXTURES = ('vr-hook.json', 'vr-hook-pos.json', 'vr-hook-pos-standing.json')
-CALIBRATIONS = ('bridge/nb2/issuer-calibration-v1.json', 'bridge/nb2/issuer-calibration-batches-v1.json')
+CALIBRATIONS = ('bridge/nb2/issuer-calibration-v1.json', 'bridge/nb2/issuer-calibration-batches-v1.json',
+                'bridge/nb2/issuer-calibration-wide-v1.json')
 
 
 def sha(path):
@@ -81,7 +82,7 @@ def check_calibrations(data, changes):
 
 
 def repin_issuer_contracts(contracts, selected, changes):
-    """Carry both measurements forward only for the same bridge build."""
+    """Carry the measurements forward only for the same bridge build."""
     bridge = json.loads((HERE / 'bridge/pins.json').read_text())['contracts']
     for name in CALIBRATIONS:
         path = HERE / name
