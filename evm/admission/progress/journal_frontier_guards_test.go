@@ -208,7 +208,12 @@ func TestAnchorUCAuthorizesRetainedLocalCandidate(t *testing.T) {
 }
 
 func TestPruneSuccessfulCoveredCandidateDeletesAndAdvancesFloor(t *testing.T) {
-	s, c, _, item, limits := frontierTestSetup(t, t.TempDir()+"/journal.db")
+	// Keep adjacent entries on one leaf even on hosts with small default pages.
+	path := t.TempDir() + "/journal.db"
+	db, err := bolt.Open(path, 0o600, &bolt.Options{PageSize: 64 << 10})
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+	s, c, _, item, limits := frontierTestSetup(t, path)
 	defer s.Close()
 	image, err := s.LoadJournal(context.Background(), c, limits)
 	require.NoError(t, err)
@@ -222,6 +227,7 @@ func TestPruneSuccessfulCoveredCandidateDeletesAndAdvancesFloor(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, image.Candidates, 1)
 	require.Equal(t, item.Anchor.Subject.BlockHash[:], image.Candidates[0].Candidate.Hash)
+	require.Empty(t, image.Observations)
 	require.Equal(t, item.Anchor.Height, image.Frontier.Floor)
 }
 
