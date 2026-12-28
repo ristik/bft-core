@@ -16,7 +16,12 @@ const maxSupersessionInputs = 16
 
 type supersessionMark struct{ epoch, round uint64 }
 
+func (m supersessionMark) before(o supersessionMark) bool {
+	return m.epoch < o.epoch || m.epoch == o.epoch && m.round < o.round
+}
+
 type supersessionWaiter struct {
+	any          bool // any newer certificate ends the wait, not only a repeat of input
 	input        string
 	epoch, round uint64
 	cancel       func()
@@ -30,6 +35,7 @@ type supersessionWaiter struct {
 // Marker and waiters share one lock, so a repeat that arrived just before the wait registered still cancels it.
 type supersession struct {
 	mu      sync.Mutex
+	newest  supersessionMark            // of all authenticated certificates
 	latest  map[string]supersessionMark // newest authenticated (epoch, root round) per certified input record
 	order   []string                    // insertion order of latest, for the bound
 	waiters map[*supersessionWaiter]struct{}
@@ -39,8 +45,12 @@ type supersession struct {
 // responses never reach it, and neither a duplicate nor an equal-round conflict is "greater".
 func (s *supersession) observe(a *certificationAuthorization) {
 	s.mu.Lock()
+	mark := supersessionMark{epoch: a.rootEpoch, round: a.rootRound}
+	if s.newest.before(mark) {
+		s.newest = mark
+	}
 	cur, seen := s.latest[a.inputRecord]
-	if seen && (a.rootEpoch < cur.epoch || a.rootEpoch == cur.epoch && a.rootRound <= cur.round) {
+	if seen && !cur.before(mark) {
 		s.mu.Unlock()
 		return
 	}
@@ -54,10 +64,10 @@ func (s *supersession) observe(a *certificationAuthorization) {
 			s.order = s.order[1:]
 		}
 	}
-	s.latest[a.inputRecord] = supersessionMark{epoch: a.rootEpoch, round: a.rootRound}
+	s.latest[a.inputRecord] = mark
 	var cancels []func()
 	for w := range s.waiters {
-		if w.input == a.inputRecord && w.epoch == a.rootEpoch && a.rootRound > w.round {
+		if w.any && (supersessionMark{w.epoch, w.round}).before(mark) || !w.any && w.input == a.inputRecord && w.epoch == a.rootEpoch && a.rootRound > w.round {
 			cancels = append(cancels, w.cancel)
 			delete(s.waiters, w)
 		}
@@ -78,11 +88,20 @@ func (s *supersession) register(held *types.UnicityCertificate, cancel func()) f
 	if err != nil {
 		return func() {}
 	}
-	w := &supersessionWaiter{input: string(input), epoch: held.GetRootEpoch(), round: held.GetRootRoundNumber(), cancel: cancel}
+	return s.add(&supersessionWaiter{input: string(input), epoch: held.GetRootEpoch(), round: held.GetRootRoundNumber(), cancel: cancel})
+}
+
+// registerNewer is register for a wait that any newer certificate ends.
+func (s *supersession) registerNewer(held *types.UnicityCertificate, cancel func()) func() {
+	return s.add(&supersessionWaiter{any: true, epoch: held.GetRootEpoch(), round: held.GetRootRoundNumber(), cancel: cancel})
+}
+
+func (s *supersession) add(w *supersessionWaiter) func() {
 	s.mu.Lock()
-	if cur, ok := s.latest[w.input]; ok && cur.epoch == w.epoch && cur.round > w.round {
+	cur, known := s.latest[w.input]
+	if w.any && (supersessionMark{w.epoch, w.round}).before(s.newest) || !w.any && known && cur.epoch == w.epoch && cur.round > w.round {
 		s.mu.Unlock()
-		cancel()
+		w.cancel()
 		return func() {}
 	}
 	if s.waiters == nil {
@@ -100,6 +119,11 @@ func (s *supersession) register(held *types.UnicityCertificate, cancel func()) f
 // WatchSupersession is what a Round is given (Round.SetSupersessionWatch).
 func (c *BFTClient) WatchSupersession(held *types.UnicityCertificate, cancel func()) func() {
 	return c.superseded.register(held, cancel)
+}
+
+// WatchNewer calls cancel once a newer certificate than held is authenticated, at once if one already is (Round.watchNewer).
+func (c *BFTClient) WatchNewer(held *types.UnicityCertificate, cancel func()) func() {
+	return c.superseded.registerNewer(held, cancel)
 }
 
 // receiveQueue is the delivery loop's input: messages the reader took from the network while a delivery was in progress (carry), then the network channel itself.

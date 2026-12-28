@@ -164,6 +164,8 @@ type Round struct {
 	// watchSupersession, when set, arms a cancel for a follower's wait on the held certificate, to fire when a repeat UC of it (same InputRecord, same root epoch, greater
 	// authenticated root round) arrives while the node is still waiting (bft-core#728). See produceBlock.
 	watchSupersession func(held *types.UnicityCertificate, cancel func()) (unregister func())
+	// watchNewer is the same for any newer certificate. It ends the repeated reads of the timing record. Set before Run.
+	watchNewer func(held *types.UnicityCertificate, cancel func()) (unregister func())
 	// restoredFrom, when non-nil, is the partition round of the certificate this process was
 	// resumed from (node.go's LoadLUC / verifyRestoredLUC / SeedLUC sequence). A Round marked this
 	// way observes, reconciles and stays diagnosable, but never signs — see abstainRestored.
@@ -921,8 +923,17 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 		return nil
 	}
 	endPace := trace.Phase("timingRecord")
-	err = r.followPace(ctx, head)
+	err = r.followPace(ctx, uc, head)
 	endPace()
+	if r.leaseLost() {
+		skipReason = nonVotingFollower
+		r.health.updateVoting(false, nonVotingFollower)
+		return nil
+	}
+	if errors.Is(err, errNewerCertificate) {
+		skipReason = err.Error() // the newer certificate is handled next
+		return nil
+	}
 	if err != nil {
 		return err
 	}

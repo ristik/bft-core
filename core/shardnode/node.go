@@ -140,6 +140,7 @@ func New(
 
 	client.SetDriver(&persistingDriver{driver: round, store: store})
 	round.SetSupersessionWatch(client.WatchSupersession)
+	round.watchNewer = client.WatchNewer
 
 	health := NewHealth()
 	client.SetHealth(health)
@@ -241,11 +242,8 @@ func (n *Node) SetBlockInterval(d time.Duration) {
 // block from the state of its certified parent. They replace SetBlockInterval, SetAwaitTimeout and the values of the options. On a chain
 // without a record nothing changes. Call before Run.
 func (n *Node) SetPaceSource(source PaceSource) {
-	if n.round.certificationInterval == nil {
-		n.round.certificationInterval = &certificationInterval{}
-		n.client.observeCertification = n.round.observeCertification
-	}
-	n.round.setPaceSource(source, n.usePace)
+	n.round.SetPaceSource(source, n.usePace)
+	n.client.observeCertification = n.round.observeCertification
 }
 
 func (n *Node) usePace(p certification.Pace) {

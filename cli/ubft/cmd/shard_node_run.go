@@ -509,9 +509,9 @@ protocol and docs/engine-api-adapter-plan.md for how this command's pieces fit t
 	cmd.Flags().DurationVar(&flags.UCRelayAfter, "uc-relay-after", time.Second,
 		"with no adopted certificate for this long, ask two active shard peers for the certificate they hold (verified like a root's response); 0 disables")
 	cmd.Flags().DurationVar(&flags.BlockInterval, "target-block-interval", 0,
-		"only for a network whose registry has no timing record; with a record this flag has no effect, because the record sets the interval. "+
+		"only for a network without a timing record in its registry; with a record this flag has no effect and does not stop the start, because the record sets the interval. "+
 			"Best-effort minimum interval between this validator's blocks: the leader delays building until it has passed since its previous block, and a follower waits that much longer for it. "+
-			"Not part of block validity; peers and replay never check it. 0 (the default) builds one block per certification round trip. The shard conf's T2 must cover it (see 'shard-node doctor')")
+			"Not part of block validity; peers and replay never check it. 0 (the default) builds one block per certification round trip. Without a record, the shard conf's T2 must cover it (see 'shard-node doctor')")
 	cmd.Flags().BoolVar(&flags.RequireCertifiedBlockIntervalV1, requireCertifiedBlockIntervalV1Flag, false,
 		"require a positive certified block interval and support for its v1 signing policy")
 	cmd.Flags().BoolVar(&flags.ArchivePublicReads, "archive-public-reads", false,
@@ -824,6 +824,12 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		return fmt.Errorf("invalid shard configuration: %w", err)
 	}
 	rootBlockRate := consensus.ShardRootBlockRate(pace)
+	if ignored, err := ignoredIntervalFlag(flags.Executor, shardConf, flags.BlockInterval); err != nil {
+		return err
+	} else if ignored != nil {
+		flags.observe.Logger().Warn("--target-block-interval has no effect: "+intervalFromRecord, "flag", flags.BlockInterval, "reason", ignored.Error())
+		flags.BlockInterval = 0
+	}
 	if err := shardnode.CheckCertifiedBlockInterval(minCertifiedBlockInterval, flags.BlockInterval, pace.T2, rootBlockRate); err != nil {
 		return fmt.Errorf("invalid shard configuration: %w", err)
 	}

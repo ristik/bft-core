@@ -722,8 +722,8 @@ new one. The fold gives Invalid to a record that breaks relations 1 to 7 or is o
 **The record at a shard node** is read for each block from the certified state root of its parent, with a proof against the pinned registry code. It
 sets the interval of builds and the least time between certified blocks (`I`), the wait for a silent leader, the bound for the signing authority and
 the time after which a node asks the roots or its peers for a certificate. A repeat certificate has the same parent and changes nothing. A node that
-cannot read the record makes no block and tries again when the certificate is delivered again. On a network without a record the shard configuration
-and `--target-block-interval` set these values, as before.
+cannot read the record makes no block. It reads again every 500 ms until the record is there or a newer certificate has arrived. Without a record the
+shard configuration and `--target-block-interval` set these values; a node on a network with a registry needs one proof that the record is absent.
 
 ---
 

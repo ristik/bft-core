@@ -24,7 +24,7 @@ between the two ends of the boundary.
 type exchange struct {
 	dial       Dialer
 	credential []byte
-	timeout    time.Duration
+	deadline   func(ctx context.Context) time.Time // ClientConfig.deadline
 
 	// sem admits one operation at a time. It is a channel rather than a mutex because waiting for it
 	// has to be interruptible: a caller whose context has ended must not be held behind an operation
@@ -34,14 +34,10 @@ type exchange struct {
 }
 
 func newExchange(cfg ClientConfig) *exchange {
-	timeout := cfg.Timeout
-	if timeout <= 0 {
-		timeout = DefaultTimeout
-	}
 	return &exchange{
 		dial:       cfg.Dial,
 		credential: append([]byte(nil), cfg.Credential...),
-		timeout:    timeout,
+		deadline:   cfg.deadline,
 		sem:        make(chan struct{}, 1),
 	}
 }
@@ -52,7 +48,7 @@ call runs one operation under a single deadline.
 The deadline covers the whole operation: reaching the authority, sending the request, reading the
 answer, and the one retry below. It is the earlier of the caller's own deadline and the configured
 timeout, so a caller that asks for less gets less and a caller that asks for nothing still gets a
-bound. The retry does not extend it. A shard node waiting here is a round that has not voted yet, and
+bound (with ClientConfig.CallerDeadline a caller can ask for more). The retry does not extend it. A shard node waiting here is a round that has not voted yet, and
 the operator who configured a timeout was not promised two of them.
 
 A context that ends stops the call wherever it is, including blocked in a read (see interrupt).
@@ -104,14 +100,6 @@ func ended(ctx context.Context) error {
 		return context.DeadlineExceeded
 	}
 	return nil
-}
-
-func (e *exchange) deadline(ctx context.Context) time.Time {
-	configured := time.Now().Add(e.timeout)
-	if caller, ok := ctx.Deadline(); ok && caller.Before(configured) {
-		return caller
-	}
-	return configured
 }
 
 func (e *exchange) attempt(ctx context.Context, operation op, payload []byte) ([]byte, error) {

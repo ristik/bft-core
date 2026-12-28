@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -29,12 +31,21 @@ func paceOf(t *testing.T, rootRound, earlyEnd, interval, t2 uint64) certificatio
 
 // recordChain is a chain whose state after a block holds the record of the last entry of pace at or below it.
 type recordChain struct {
+	mu    sync.Mutex
 	pace  map[uint64]certification.Pace
 	reads []uint64
 	fail  error
 }
 
+func (c *recordChain) set(pace map[uint64]certification.Pace, fail error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.pace, c.fail = pace, fail
+}
+
 func (c *recordChain) read(_ context.Context, parent BlockRef) (certification.Pace, bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.reads = append(c.reads, parent.Number)
 	if c.fail != nil {
 		return certification.Pace{}, false, c.fail
@@ -66,7 +77,7 @@ func newRecordNode(t *testing.T, id string, exec *seqExecutor, d Disseminator, s
 	n.round.SetAwaitTimeout(4 * time.Second)
 	n.round.SetBlockInterval(6 * time.Second)
 	if source != nil {
-		n.round.setPaceSource(source, nil)
+		n.round.SetPaceSource(source, nil)
 	}
 	return n
 }
@@ -171,30 +182,98 @@ func TestNoRecordChangesNothing(t *testing.T) {
 	})
 }
 
-// An unreadable or impossible record stops the round before it builds. The next delivery of the certificate tries again.
-func TestUnreadableRecordIsTriedAgain(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		good := paceOf(t, 800, 500, 10_000, 18_000)
-		chain := &recordChain{fail: errors.New("no answer")}
+// A node that cannot read the record, or reads an impossible one, builds nothing. It reads again by itself: one delivery is enough.
+func TestRecordIsReadAgainWithoutAnotherDelivery(t *testing.T) {
+	good, impossible := paceOf(t, 800, 500, 10_000, 18_000), paceOf(t, 800, 500, 10_000, 15_999)
+	start := func(t *testing.T, chain *recordChain) (*recordNode, *supersession, chan error) {
 		n := newRecordNode(t, "leader", newSeqExecutor(), NewLoopbackDisseminator(), chain.read)
-		_, err := n.deliver(t.Context(), genesisIR, 1, 1, "leader")
-		require.ErrorIs(t, err, chain.fail)
+		newest := &supersession{}
+		n.round.watchNewer = newest.registerNewer
+		n.round.SetHealth(NewHealth())
+		n.exec.addEntries([]byte{1})
+		done := make(chan error, 1)
+		go func() {
+			_, err := n.deliver(t.Context(), genesisIR, 5, 1, "leader")
+			done <- err
+		}()
+		return n, newest, done
+	}
+	seen := func(t *testing.T, s *supersession, ir *types.InputRecord, rootRound uint64) {
+		raw, err := ir.Bytes()
+		require.NoError(t, err)
+		s.observe(&certificationAuthorization{inputRecord: string(raw), rootRound: rootRound})
+	}
+	other := &types.InputRecord{Version: 1, RoundNumber: 1, Hash: []byte{1}}
 
-		chain.fail, chain.pace = nil, map[uint64]certification.Pace{0: paceOf(t, 800, 500, 10_000, 15_999)}
-		_, err = n.deliver(t.Context(), genesisIR, 1, 1, "leader")
-		require.Equal(t, certification.PaceFollower, certification.BrokenPaceRule(err))
-		require.Empty(t, n.votes)
-		require.Empty(t, n.exec.nextID, "nothing was built")
-		require.Equal(t, 6*time.Second, n.round.pacer.interval)
-
-		chain.pace[0] = good
-		_, _ = n.lead(t, genesisIR, 1, 1)
-		require.Equal(t, good, n.round.pace)
-
-		chain.pace = nil
-		_, err = n.deliver(t.Context(), &types.InputRecord{Version: 1, RoundNumber: 1}, 2, 2, "leader")
-		require.NoError(t, err, "the parent is the same block")
-		require.Equal(t, good, n.round.pace)
+	t.Run("the read works again", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			chain := &recordChain{fail: errors.New("no answer")}
+			n, newest, done := start(t, chain)
+			seen(t, newest, genesisIR, 5)
+			seen(t, newest, other, 4) // older
+			time.Sleep(60 * time.Second)
+			require.Empty(t, done, "still at it")
+			require.Zero(t, n.exec.nextID, "nothing was built")
+			require.False(t, n.round.health.Snapshot().Voting)
+			require.Contains(t, n.round.health.Snapshot().NonVotingReason, "no answer")
+			chain.set(map[uint64]certification.Pace{0: impossible}, nil)
+			time.Sleep(10 * time.Second)
+			require.Zero(t, n.exec.nextID, "an impossible record is no better")
+			require.Equal(t, 6*time.Second, n.round.pacer.interval)
+			back := time.Now()
+			chain.set(map[uint64]certification.Pace{0: good}, nil)
+			require.NoError(t, <-done)
+			require.Len(t, n.votes, 1)
+			require.LessOrEqual(t, (<-n.votes).at.Sub(back), paceRetryPause, "the interval had passed meanwhile")
+			require.Equal(t, good, n.round.pace)
+			require.True(t, n.round.health.Snapshot().Voting)
+		})
+	})
+	for name, ir := range map[string]*types.InputRecord{"a repeat certificate": genesisIR, "the certificate of the next block": other} {
+		t.Run(name+" ends it", func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				n, newest, done := start(t, &recordChain{fail: errors.New("no answer")})
+				time.Sleep(time.Minute)
+				newer := time.Now()
+				seen(t, newest, ir, 6)
+				require.NoError(t, <-done)
+				require.Zero(t, time.Since(newer))
+				require.Empty(t, n.votes)
+				require.Zero(t, n.exec.nextID)
+			})
+		})
+	}
+	t.Run("the end of its context or role ends it", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			n, _, done := start(t, &recordChain{fail: errors.New("no answer")})
+			time.Sleep(time.Minute)
+			n.round.SetRole(funcRole{func() bool { return true }})
+			require.NoError(t, <-done)
+			chain := &recordChain{fail: errors.New("no answer")}
+			m := newRecordNode(t, "leader", newSeqExecutor(), NewLoopbackDisseminator(), chain.read)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			took, err := m.deliver(ctx, genesisIR, 5, 1, "leader")
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			require.ErrorIs(t, err, chain.fail)
+			require.Equal(t, time.Minute, took)
+		})
+	})
+	t.Run("a read that hangs", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var hang atomic.Bool
+			hang.Store(true)
+			n := newRecordNode(t, "leader", newSeqExecutor(), NewLoopbackDisseminator(), func(ctx context.Context, _ BlockRef) (certification.Pace, bool, error) {
+				if hang.Load() {
+					<-ctx.Done()
+					return certification.Pace{}, false, ctx.Err()
+				}
+				return good, true, nil
+			})
+			time.AfterFunc(20*time.Second, func() { hang.Store(false) })
+			_, waited := n.lead(t, genesisIR, 1, 1)
+			require.Less(t, waited, 26*time.Second)
+		})
 	})
 }
 

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/zkverifier"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/evm/engineapi"
+	vrstate "github.com/unicitynetwork/bft-core/evm/registry/state"
 )
 
 // doctorCheck is one preflight check. Framework checks apply to any shard
@@ -224,6 +226,11 @@ func frameworkChecks(flags *shardNodeDoctorFlags) []doctorCheck {
 					return false, err.Error(), ""
 				}
 				rootBlockRate := consensus.ShardRootBlockRate(pace)
+				if ignored, err := ignoredIntervalFlag(flags.Executor, shardConf, flags.BlockInterval); err != nil {
+					return false, err.Error(), ""
+				} else if ignored != nil {
+					return true, "--target-block-interval has no effect: " + intervalFromRecord, "remove the flag"
+				}
 				return blockIntervalCheck(flags.BlockInterval, pace.T2, rootBlockRate, flags.InactivityTimeout)
 			},
 		},
@@ -360,6 +367,23 @@ func loadJWTSecret(flags *shardNodeDoctorFlags) (engineapi.Secret, error) {
 		return engineapi.Secret{}, fmt.Errorf("reading JWT secret %q: %w", jwtPath, err)
 	}
 	return engineapi.ParseSecret(strings.TrimSpace(string(data)))
+}
+
+// intervalFromRecord is why the node runs without the block interval of the flag.
+const intervalFromRecord = "the timing record of the registry sets the block interval"
+
+// ignoredIntervalFlag returns why the T2 of the shard configuration cannot cover a --target-block-interval, on a network whose registry sets the
+// interval. The node then runs without the flag. Without a registry the result is nil, and the checks of the flag decide.
+func ignoredIntervalFlag(executor string, conf *types.PartitionDescriptionRecord, interval time.Duration) (ignored, err error) {
+	if _, _, pinned, err := vrstate.PinsFromPDR(conf); err != nil || !pinned || executor != "engine-api" || interval == 0 {
+		return nil, err
+	}
+	pace, err := certification.PaceOf(conf)
+	if err != nil {
+		return nil, err
+	}
+	rootBlockRate := consensus.ShardRootBlockRate(pace)
+	return errors.Join(shardnode.CheckBlockInterval(interval, pace.T2, rootBlockRate), shardnode.CheckCertifiedBlockInterval(pace.BlockInterval, interval, pace.T2, rootBlockRate)), nil
 }
 
 // blockIntervalCheck is the doctor's view of shardnode.CheckBlockInterval, the same rule `shard-node run` refuses to start on.

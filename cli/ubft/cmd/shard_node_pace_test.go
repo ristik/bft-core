@@ -1,8 +1,12 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
@@ -12,8 +16,13 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
+	"github.com/unicitynetwork/bft-core/core/signingauthority"
+	"github.com/unicitynetwork/bft-core/core/signingauthority/service"
 	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
+	vrstate "github.com/unicitynetwork/bft-core/evm/registry/state"
+	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 var paceRegistryCode = vrschema.Keccak([]byte("registry code"))
@@ -120,4 +129,95 @@ func TestPaceSwitchesAfterTheAppliedBoundary(t *testing.T) {
 			})
 		}
 	}
+}
+
+// The authority does not answer. Without --signing-authority-timeout, both clients of the node wait until the deadline that the round sets from the
+// record, also when T2 has grown beyond the shard configuration. The configured T2 bounds a request without a deadline, and the flag bounds all.
+func TestSigningClientsTakeTheDeadlineOfTheRound(t *testing.T) {
+	const configured, recorded = 200 * time.Millisecond, 900 * time.Millisecond
+	home := t.TempDir()
+	keyConf, err := (&keyConfFlags{KeyConfFile: filepath.Join(home, keyConfFileName)}).loadKeyConf(&baseFlags{}, true)
+	require.NoError(t, err)
+	nodeID, err := keyConf.NodeID()
+	require.NoError(t, err)
+	authority, err := abcrypto.NewInMemorySecp256K1Signer()
+	require.NoError(t, err)
+	verifier, err := authority.Verifier()
+	require.NoError(t, err)
+	key, err := verifier.MarshalPublicKey()
+	require.NoError(t, err)
+	credential, err := service.NewCredential()
+	require.NoError(t, err)
+	flags := shardNodeSigningFlags{SigningAuthoritySocket: filepath.Join(authoritySocketDir(t), "client.sock"), SigningAuthorityCredential: filepath.Join(home, "client.cred")}
+	require.NoError(t, writeCredentialFile(flags.SigningAuthorityCredential, credential, false))
+	listener, err := service.ListenUnix(flags.SigningAuthoritySocket) // the kernel accepts connections, nobody reads them
+	require.NoError(t, err)
+	defer listener.Close()
+
+	uc := &types.UnicityCertificate{Version: 1, InputRecord: &types.InputRecord{Version: 1}, UnicitySeal: &types.UnicitySeal{Version: 1}}
+	tr := &certification.TechnicalRecord{Round: 1, Leader: nodeID.String()}
+	request := &certification.BlockCertificationRequest{NodeID: nodeID.String(), InputRecord: &types.InputRecord{Version: 1, RoundNumber: 1}}
+	for _, named := range []bool{true, false} {
+		conf := &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 7, PartitionTypeID: 1, TypeIDLen: 8, UnitIDLen: 256, T2Timeout: configured,
+			Validators: []*types.NodeInfo{{NodeID: "another", SigKey: key, Stake: 1}}}
+		if named {
+			conf.Validators[0].NodeID = nodeID.String()
+		}
+		for _, tc := range []struct{ flag, deadline, want time.Duration }{
+			{deadline: recorded, want: recorded}, {want: configured}, {deadline: configured / 2, want: configured / 2},
+			{flag: configured, deadline: recorded, want: configured},
+		} {
+			f := flags
+			f.SigningAuthorityTimeout = tc.flag
+			signing, err := buildCertificationSigning(&f, keyConf, conf, !named)
+			require.NoError(t, err)
+			if !named {
+				require.NoError(t, signing.deferred.BindKey(verifier))
+			}
+			ctx, cancel := t.Context(), context.CancelFunc(func() {})
+			if tc.deadline > 0 {
+				ctx, cancel = context.WithTimeout(ctx, tc.deadline)
+			}
+			started := time.Now()
+			_, err = signing.authority.Sign(ctx, uc, tr, request)
+			took := time.Since(started)
+			cancel()
+			signing.close()
+			require.ErrorIs(t, err, signingauthority.ErrUnavailable)
+			require.GreaterOrEqual(t, took, tc.want, "named %t, %+v", named, tc)
+			if tc.want < recorded {
+				require.Less(t, took, recorded, "named %t, %+v", named, tc)
+			}
+		}
+	}
+}
+
+// On a network with a registry, an interval that T2 cannot cover is ignored and does not stop the start. Elsewhere the start is refused.
+func TestIntervalFlagDoesNotStopANodeWithARegistry(t *testing.T) {
+	conf := func(registry bool) *types.PartitionDescriptionRecord {
+		c := &types.PartitionDescriptionRecord{T2Timeout: 18 * time.Second, PartitionParams: map[string]string{
+			certification.RootRoundLengthParam: "800ms", certification.MinCertifiedBlockIntervalParam: "10s"}}
+		if registry {
+			c.PartitionParams[vrstate.ParamValidatorRegistry] = fmt.Sprintf("0x%x", vrschema.ValidatorRegistry)
+			c.PartitionParams[vrstate.ParamValidatorRegistryCodeHash] = "0x" + strings.Repeat("11", 32)
+		}
+		return c
+	}
+	for _, tc := range []struct {
+		executor string
+		registry bool
+		interval time.Duration
+		ignored  bool
+	}{
+		{"engine-api", true, 13 * time.Second, true}, {"engine-api", true, -time.Second, true}, {"engine-api", true, 10 * time.Second, false},
+		{"engine-api", true, 0, false}, {"engine-api", false, 13 * time.Second, false}, {"other", true, 13 * time.Second, false},
+	} {
+		ignored, err := ignoredIntervalFlag(tc.executor, conf(tc.registry), tc.interval)
+		require.NoError(t, err)
+		require.Equal(t, tc.ignored, ignored != nil, "%+v", tc)
+	}
+	half := conf(true)
+	delete(half.PartitionParams, vrstate.ParamValidatorRegistry)
+	_, err := ignoredIntervalFlag("engine-api", half, time.Second)
+	require.ErrorIs(t, err, vrstate.ErrPins)
 }
