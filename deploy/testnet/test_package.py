@@ -1298,19 +1298,21 @@ class GovernedGenesisWeights(unittest.TestCase):
 
 
 class HistoryRepair(unittest.TestCase):
-    def test_a_catch_up_from_an_earlier_start_is_not_taken_for_this_one(self):
+    def test_repair_uses_the_current_restart_even_when_a_response_overtakes_a_page(self):
         import rehearse
 
         def line(msg, **extra):
             return 'aggregator-1 | ' + json.dumps(dict(msg=msg, **extra)) + '\n'
 
-        loaded, done = 'Signed trust-base history loaded', 'trust-base catch-up finished'
-        appended = line('trust-base entries appended from certification response')
-        kept = line(loaded, tipEpoch=3, start=0)
-        first = kept + line(loaded, tipEpoch=1, start=1) + appended + line(done, start=1)
-        second = first + line(loaded, tipEpoch=1, start=2)
-        # The second empty start is polled once before its own catch-up has finished.
-        logs = iter([kept, first, second, second + line(done, start=2)])
+        loaded = 'Signed trust-base history loaded'
+        done = 'trust-base catch-up finished'
+        retained = line(loaded, tipEpoch=3) + line(done, tip=3, added=0)
+        empty = retained + line(loaded, tipEpoch=1)
+        page = line('trust-base catch-up started', **{'from': 2})
+        page += line('trust-base catch-up page', **{'from': 2}, status='OK', entries=1)
+        response = line('trust-base entries appended from certification response', added=2, tip=3)
+        complete = empty + page + response + line(done, tip=3, added=1)
+        logs = iter([retained, empty, complete])
         with tempfile.TemporaryDirectory() as tmp:
             r = unittest.mock.MagicMock(gen=Path(tmp), manifest={'utb': {'aggregator_store': 'aggregator-utb', 'genesis_id': '0x01'}})
             (r.gen / 'aggregator-utb').mkdir()
@@ -1321,7 +1323,8 @@ class HistoryRepair(unittest.TestCase):
             r.evh.return_value = r.gen
             r.utb_genesis_epoch.return_value = 1
             r.utb_history.return_value = (3, '0x02', history)
-            r.utb_page.return_value = (200, b'body')
+            # The first empty-start HTTP response is ready before the log catches up.
+            r.utb_page.side_effect = [(200, b'body'), (503, b''), (200, b'body'), (200, b'body')]
             polls = []
 
             def compose(*args):
@@ -1337,18 +1340,38 @@ class HistoryRepair(unittest.TestCase):
             def expect(ok, what, detail=''):
                 self.assertTrue(ok, f'{what}: {detail}')
 
-            def check(argv, **_):
-                rows = [json.loads(row) for row in Path(argv[3]).read_text().splitlines()]
-                self.assertEqual(sum(row['msg'] == loaded for row in rows), 1)
-                self.assertEqual(rows[-1]['msg'], done)
-                Path(argv[4]).write_text('repaired\n')
-                again = rows[0]['start'] == 1
-                return Mock(returncode=int(again), stderr='no successful catch-up raised the tip' if again else '')
-
             r.compose, r.wait, r.expect = compose, wait, expect
-            with patch('governed_rehearsal.require_bridge'), patch.object(rehearse.subprocess, 'run', check):
+            with patch('governed_rehearsal.require_bridge'):
                 rehearse.Rehearsal.utb_repair(r)
-        self.assertEqual(polls, ['again'])
+            rows = [json.loads(row) for row in (r.gen / 'empty-1.jsonl').read_text().splitlines()]
+            self.assertEqual(sum(row['msg'] == loaded for row in rows), 1)
+            self.assertEqual(rows[-1]['msg'], done)
+            self.assertIn('response tip 3', (r.gen / 'empty-1.txt').read_text().splitlines()[0])
+        self.assertEqual(polls, ['again', 'again'])
+
+    def test_peer_pages_must_cover_the_missing_epochs_without_a_response(self):
+        checker = generate.REPO / 'scripts/lib/utb-repair-check.py'
+        loaded = dict(msg='Signed trust-base history loaded', tipEpoch=1)
+
+        def fetch(epoch):
+            return [{'msg': 'trust-base catch-up started', 'from': epoch},
+                    {'msg': 'trust-base catch-up page', 'from': epoch, 'status': 'OK', 'entries': 1},
+                    dict(msg='trust-base catch-up finished', tip=epoch, added=1)]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / 'log'
+
+            def check(rows):
+                log.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+                return subprocess.run([sys.executable, '-I', checker, log, log.with_suffix('.txt')],
+                                      capture_output=True, text=True, timeout=30)
+
+            valid = [loaded] + fetch(2) + fetch(3)
+            self.assertEqual(check(valid).returncode, 0)
+            self.assertNotEqual(check(valid[:-1]).returncode, 0)
+            self.assertNotEqual(check([loaded] + fetch(3)).returncode, 0)
+            self.assertNotEqual(check(valid + [dict(msg='dropping an invalid trust-base update')]).returncode, 0)
+            self.assertNotEqual(check(valid[:-1] + [dict(valid[-1], error='failed')]).returncode, 0)
 
 
 class RehearsalCalls(unittest.TestCase):

@@ -83,7 +83,6 @@ jobs:
           ref: ${{ steps.pins.outputs.ureth }}
           path: pinned-ureth
       - uses: actions/checkout@v4
-        if: ${{ steps.cache.outputs.cache-hit != 'true' }}
         with:
           repository: ristik/aggregator-go
           ref: ${{ steps.pins.outputs.aggregator_go }}
@@ -166,9 +165,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22.24.0'
+      - name: Check peer-only repair independently of the live certification responses
+        run: |
+          test=TestUnknownEpochIsDroppedThenCaughtUpByTheWorker
+          go test -C pinned-aggregator-go -count=1 -v ./internal/bft -run "^$test$" | tee "$RUNNER_TEMP/peer-repair.log"
+          grep -Fq -- "--- PASS: $test (" "$RUNNER_TEMP/peer-repair.log"
       - name: Test the bridge checks before starting the generation
         run: |
           python3 -m unittest discover -s deploy/testnet -p test_bridge_rest.py -v
+          python3 -m unittest discover -s deploy/testnet -p test_package.py -k HistoryRepair -v
           node --experimental-strip-types --test deploy/testnet/bridge/nb2/wuct-books.test.ts deploy/testnet/bridge/nb2/seal_load.test.ts
       - name: Share the verified node bundle and the bridge tools with both runners
         run: |
