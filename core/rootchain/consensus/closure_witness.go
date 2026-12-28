@@ -56,21 +56,30 @@ func (c *closureCache) prepare(parent context.Context, epoch uint64, read func(c
 	}()
 }
 
-// A miss never waits on the local reader. A semantically equivalent proof
-// can have a different encoding, so only the exact proposed hash is usable.
-func (c *closureCache) lookup(epoch uint64, hash [32]byte) []byte {
+// Wait only for this epoch's preparation and only within the block's
+// existing budget. A semantically equivalent proof can have different bytes.
+func (c *closureCache) lookup(ctx context.Context, epoch uint64, hash [32]byte) ([]byte, string) {
 	p := c.active.Load()
-	if p == nil || p.epoch != epoch {
-		return nil
+	if p == nil {
+		return nil, "not started"
+	}
+	if p.epoch != epoch {
+		return nil, "other epoch"
 	}
 	select {
 	case <-p.done:
-		if p.ctx.Err() == nil && p.hash == hash {
-			return p.data
+		if ctx.Err() != nil {
+			return nil, "unfinished"
 		}
-	default:
+		if p.ctx.Err() == nil && p.data != nil && p.hash == hash {
+			return p.data, ""
+		}
+		return nil, "not local"
+	case <-p.ctx.Done():
+		return nil, "not local"
+	case <-ctx.Done():
+		return nil, "unfinished"
 	}
-	return nil
 }
 
 // Ask two eligible sources at a time under the block's existing deadline.

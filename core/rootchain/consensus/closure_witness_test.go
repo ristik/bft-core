@@ -15,6 +15,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 func TestClosurePreparedAtRestart(t *testing.T) {
@@ -29,8 +30,40 @@ func TestClosurePreparedAtRestart(t *testing.T) {
 	m.closure.workers.Wait()
 	want, err := m.ClosureWitness(t.Context(), 2)
 	require.NoError(t, err)
-	require.Equal(t, want, m.closure.lookup(2, sha256.Sum256(want)))
-	require.Nil(t, m.closure.lookup(3, sha256.Sum256(want)))
+	got, miss := m.closure.lookup(t.Context(), 2, sha256.Sum256(want))
+	require.Empty(t, miss)
+	require.Equal(t, want, got)
+	got, miss = m.closure.lookup(t.Context(), 3, sha256.Sum256(want))
+	require.Nil(t, got)
+	require.Equal(t, "other epoch", miss)
+}
+
+func TestClosureLookupWaitsOnlyWithinTheBlockBudget(t *testing.T) {
+	var cache closureCache
+	defer cache.clear()
+	data := []byte("prepared")
+	hash := sha256.Sum256(data)
+	_, miss := cache.lookup(t.Context(), 2, hash)
+	require.Equal(t, "not started", miss)
+	release := make(chan struct{})
+	cache.prepare(t.Context(), 2, func(ctx context.Context, _ uint64) ([]byte, error) {
+		select {
+		case <-release:
+			return data, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	got, miss := cache.lookup(ctx, 2, hash)
+	require.Nil(t, got)
+	require.Equal(t, "unfinished", miss)
+	require.ErrorIs(t, ctx.Err(), context.DeadlineExceeded)
+	close(release)
+	got, miss = cache.lookup(t.Context(), 2, hash)
+	require.Equal(t, data, got)
+	require.Empty(t, miss)
 }
 
 func TestClosureMatchesExactProof(t *testing.T) {
@@ -94,22 +127,27 @@ func TestClosurePreparationCancellation(t *testing.T) {
 			return old, nil
 		})
 		<-started
-		require.Nil(t, cache.lookup(2, sha256.Sum256(old)))
+		got, miss := cache.lookup(t.Context(), 3, sha256.Sum256(old))
+		require.Nil(t, got)
+		require.Equal(t, "other epoch", miss)
 		if supersede {
 			next := []byte("next")
 			cache.prepare(t.Context(), 3, func(context.Context, uint64) ([]byte, error) { return next, nil })
 			cache.workers.Wait()
-			require.Equal(t, next, cache.lookup(3, sha256.Sum256(next)))
+			got, miss = cache.lookup(t.Context(), 3, sha256.Sum256(next))
+			require.Equal(t, next, got)
+			require.Empty(t, miss)
 		}
 		cancel()
 		cache.workers.Wait()
-		require.Nil(t, cache.lookup(2, sha256.Sum256(old)))
+		got, _ = cache.lookup(t.Context(), 2, sha256.Sum256(old))
+		require.Nil(t, got)
 		cache.clear()
 	}
 }
 
 func TestClosureMissingLocalEvidence(t *testing.T) {
-	x, _, author, other := witnessFixture(t)
+	x, _, author, _ := witnessFixture(t)
 	x.closure.prepare(t.Context(), 2, func(context.Context, uint64) ([]byte, error) { return nil, ErrNoQ3Evidence })
 	x.closure.workers.Wait()
 	defer x.closure.clear()
@@ -117,23 +155,22 @@ func TestClosureMissingLocalEvidence(t *testing.T) {
 	control := closure(1)
 	control.WitnessHash = sha256.Sum256(data)
 	store := &heldWitnesses{m: map[[32]byte][]byte{}}
-	var active, peak atomic.Int32
-	fetch := func(ctx context.Context, _ [32]byte, peers []peer.ID, _ int) ([]byte, error) {
-		n := active.Add(1)
-		defer active.Add(-1)
-		if n > peak.Load() {
-			peak.Store(n)
-		}
-		if peers[0] == author {
-			<-ctx.Done()
-			return nil, ctx.Err()
-		}
-		return []byte("different"), nil
+	b := blockWith(author)
+	b.Epoch = 2
+	control.OrderingEpoch, control.OrderingRound = b.Epoch, b.Round
+	b.Payload.PosControls = []drctypes.PosControl{control}
+	tb := x.trustBase.Load()
+	tb.RootNodes = append(tb.RootNodes, &types.NodeInfo{NodeID: testPeer(t).String()})
+	var calls atomic.Int32
+	x.witnesses = func(ctx context.Context, _ [32]byte, peers []peer.ID, _ int) ([]byte, error) {
+		calls.Add(1)
+		<-ctx.Done()
+		return nil, ctx.Err()
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-	defer cancel()
-	require.ErrorIs(t, pullClosure(ctx, fetch, store, control, []peer.ID{author, other, testPeer(t)}), storage.ErrWitnessUnavailable)
-	require.EqualValues(t, 0, active.Load())
-	require.LessOrEqual(t, peak.Load(), int32(2))
+	require.ErrorIs(t, x.fetchWitnessesWithin(t.Context(), store, b, 100*time.Millisecond), storage.ErrWitnessUnavailable)
+	require.EqualValues(t, 2, calls.Load())
 	require.Empty(t, store.m)
+	x.witnesses = func(context.Context, [32]byte, []peer.ID, int) ([]byte, error) { return data, nil }
+	require.NoError(t, x.fetchWitnessesWithin(t.Context(), store, b, time.Second))
+	require.Equal(t, data, store.m[control.WitnessHash])
 }

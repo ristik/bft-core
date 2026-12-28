@@ -483,6 +483,11 @@ func (x *ConsensusManager) switchEpoch(ctx context.Context, sw *errEpochSwitch) 
 	x.resetVolatile()
 	endReset()
 	endInstall := sw.trace.Phase("install")
+	// The captured bytes are immutable and authenticated. Prepare from them
+	// alongside installation, under Run's context rather than the old worker's.
+	if captured, ok := sw.captured.(*capturedQ3); ok {
+		x.closure.prepare(ctx, sw.to, captured.closureWitness)
+	}
 	err = sw.captured.Install(steptrace.With(ctx, sw.trace))
 	endInstall()
 	if err != nil {
@@ -577,6 +582,7 @@ func (x *ConsensusManager) faultSwitch(sw *errEpochSwitch, err error) {
 	x.ctxMu.Unlock()
 	x.pacemaker.Stop() // a successor's clock started before the failure stops; nothing signs anyway
 	x.dropFuture()
+	x.closure.clear()
 	x.stopAcquire()
 	x.log.Error("in-process epoch switch failed: signing stays fenced and the process exits to its recovery", "epoch", sw.from, "target", sw.to,
 		logger.Error(err), monitoring.Event(monitoring.EvRootEpochSwitchFail))

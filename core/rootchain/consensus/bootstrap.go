@@ -429,6 +429,10 @@ func (x *ConsensusManager) ClosureWitness(ctx context.Context, epoch uint64) ([]
 	if err != nil {
 		return nil, err
 	}
+	return encodeQ3ClosureWitness(link, head, candidate)
+}
+
+func encodeQ3ClosureWitness(link q3format.Link, head *abdrc.CommittedBlock, candidate []byte) ([]byte, error) {
 	var proof handoff.OldCommitProof
 	if err := basetypes.Cbor.Unmarshal(link.Proof, &proof); err != nil {
 		return nil, fmt.Errorf("retained commit proof: %w", err)

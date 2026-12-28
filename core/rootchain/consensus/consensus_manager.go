@@ -987,7 +987,7 @@ func (x *ConsensusManager) startContext(ctx context.Context) error {
 	}
 	x.log.InfoContext(ctx, fmt.Sprintf("CM starting, leader is %s", leader))
 	x.observeVR() // a (re)started context learns its committed opening at its start, never earlier than a restart
-	if x.epochAnchor != nil {
+	if x.epochAnchor != nil && x.closure.active.Load() == nil {
 		x.closure.prepare(ctx, x.epochAnchor.Epoch, x.ClosureWitness)
 	}
 	// a gap a jump left before a restart is reconstructed without waiting for another install
@@ -3642,11 +3642,16 @@ func (x *ConsensusManager) fetchWitnessesWithin(ctx context.Context, store witne
 			continue
 		}
 		if c.Op == drctypes.OpCloseLiability {
-			if data := x.closure.lookup(block.Epoch, c.WitnessHash); data != nil {
+			data, miss := x.closure.lookup(ctx, block.Epoch, c.WitnessHash)
+			if data != nil {
 				if err := store.StoreWitness(data); err != nil {
 					return err
 				}
 				continue
+			}
+			x.log.InfoContext(ctx, "closure witness cache miss", "epoch", block.Epoch, "round", block.Round, "reason", miss)
+			if err := ctx.Err(); err != nil {
+				return errors.Join(storage.ErrWitnessUnavailable, err)
 			}
 		}
 		if x.witnesses == nil {
