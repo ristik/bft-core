@@ -102,3 +102,12 @@ func TestPaceRulesOutOfRange(t *testing.T) {
 		require.Equal(t, PaceShard, BrokenPaceRule(good.CheckShard(interval, math.MaxInt64)), interval)
 	}
 }
+
+// Another shard can fit the early end in force and not the next one, although the step itself is permitted.
+func TestAShardThatFitsOnlyOneOfTwoRecords(t *testing.T) {
+	current, next := pace(t, 800, 500, 10_000, 18_000), pace(t, 800, 600, 10_000, 18_000)
+	require.NoError(t, next.CheckStep(current))
+	require.NoError(t, current.CheckShard(time.Second, 4001*time.Millisecond))
+	require.Equal(t, PaceShard, BrokenPaceRule(next.CheckShard(time.Second, 4001*time.Millisecond)))
+	require.NoError(t, next.CheckShard(time.Second, 4401*time.Millisecond))
+}

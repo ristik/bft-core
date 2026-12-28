@@ -145,8 +145,11 @@ func checkT2(interval, shardT2, rootT2, earlyEnd time.Duration, signing, followe
 	if need > rootT2 {
 		return broken(signing, "a block interval of %s with an early end of %s needs a T2 of at least %s to sign in time, not %s", interval, earlyEnd, need, rootT2)
 	}
-	if wait := FollowerWait(shardT2); interval > rootT2-wait-2*earlyEnd {
-		return broken(follower, "a T2 of %s is too short for a block interval of %s, a wait of %s for a silent leader and an early end of %s", rootT2, interval, wait, earlyEnd)
+	if need, err = FollowerT2(interval, shardT2, 2*earlyEnd); err != nil {
+		return broken(follower, "%s", err)
+	}
+	if need > rootT2 {
+		return broken(follower, "a block interval of %s with a wait of %s for a silent leader and an early end of %s needs a T2 of at least %s, not %s", interval, FollowerWait(shardT2), earlyEnd, need, rootT2)
 	}
 	return nil
 }
@@ -183,6 +186,16 @@ func SigningT2(interval, buildInterval, rootBlockRate time.Duration) (time.Durat
 		return 0, fmt.Errorf("%s is too large", MinCertifiedBlockIntervalParam)
 	}
 	return wait + reserved, nil
+}
+
+// FollowerT2 is the least T2 of the roots under which a validator with shardT2 gives up on a silent leader in time. No request reaches the roots
+// during the interval, and then the validator waits. One period of rootBlockRate is reserved.
+func FollowerT2(interval, shardT2, rootBlockRate time.Duration) (time.Duration, error) {
+	rest := FollowerWait(shardT2) + rootBlockRate
+	if interval < 0 || rootBlockRate < 0 || rest < 0 || interval > math.MaxInt64-rest {
+		return 0, fmt.Errorf("block interval %s or root block rate %s is out of range", interval, rootBlockRate)
+	}
+	return interval + rest, nil
 }
 
 // FollowerWait is how long a validator waits for the block of a silent leader: half of T2 within its bounds.

@@ -115,6 +115,7 @@ func genPace() ([]Vector, error) {
 		// half of an odd T2 is not rounded down: 1,000 + 2,250.5 + 1,000
 		{values{800, 500, 1000, 4501}, values{800, 500, 1000, 4251}, holds}, {values{800, 500, 1000, 4501}, values{800, 500, 1000, 4250}, step},
 		// each T2 goes with the early end of its own side
+		{values{1000, 1000, 1000, 7000}, values{1000, 100, 2000, 4701}, step}, {values{1000, 1000, 1000, 7001}, values{1000, 100, 2000, 4701}, holds}, // signing alone decides
 		{values{800, 500, 10_000, 16_000}, values{800, 600, 10_000, 16_200}, holds},
 		{values{800, 500, 1000, 4001}, values{800, 100, 1000, 3201}, holds}, {values{800, 500, 1000, 4001}, values{800, 100, 1000, 3200}, step},
 		{first, values{800, 500, 10_000, limit}, outside},

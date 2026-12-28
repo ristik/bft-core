@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"time"
 
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -109,10 +111,14 @@ func MinT2ForBlockInterval(interval, rootBlockRate time.Duration) time.Duration 
 	if interval <= 0 {
 		return 0
 	}
-	if t2 := 2 * (interval + rootBlockRate); t2/2 <= DefaultAwaitTimeout {
-		return t2
+	longest, err := certification.FollowerT2(interval, math.MaxInt64, rootBlockRate)
+	if err != nil {
+		return math.MaxInt64 // no T2 is long enough
 	}
-	return interval + DefaultAwaitTimeout + rootBlockRate
+	if interval+rootBlockRate <= DefaultAwaitTimeout {
+		return 2 * (interval + rootBlockRate) // half of this T2 is the wait
+	}
+	return longest
 }
 
 // CheckBlockInterval refuses a block interval the shard's T2 cannot accommodate. Zero always passes.
@@ -123,9 +129,11 @@ func CheckBlockInterval(interval, t2, rootBlockRate time.Duration) error {
 	if interval == 0 {
 		return nil
 	}
-	if need := MinT2ForBlockInterval(interval, rootBlockRate); t2 < need {
+	if need, err := certification.FollowerT2(interval, t2, rootBlockRate); err != nil {
+		return err
+	} else if t2 < need {
 		return fmt.Errorf("block interval %s needs a shard T2 of at least %s (the interval, the follower await budget and one root round of %s), but T2 is %s",
-			interval, need, rootBlockRate, t2)
+			interval, MinT2ForBlockInterval(interval, rootBlockRate), rootBlockRate, t2)
 	}
 	return nil
 }

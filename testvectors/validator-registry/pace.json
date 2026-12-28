@@ -969,6 +969,90 @@
    }
   },
   {
+   "name": "1000/100/2000/4701 to 1000/1000/1000/7000",
+   "op": "pace.step",
+   "input": {
+    "from": {
+     "blockInterval": "2000",
+     "earlyEnd": "100",
+     "rootRound": "1000",
+     "t2": "4701"
+    },
+    "to": {
+     "blockInterval": "1000",
+     "earlyEnd": "1000",
+     "rootRound": "1000",
+     "t2": "7000"
+    }
+   },
+   "expect": {
+    "broken": 7
+   }
+  },
+  {
+   "name": "1000/100/2000/4701 to 1000/1000/1000/7001",
+   "op": "pace.step",
+   "input": {
+    "from": {
+     "blockInterval": "2000",
+     "earlyEnd": "100",
+     "rootRound": "1000",
+     "t2": "4701"
+    },
+    "to": {
+     "blockInterval": "1000",
+     "earlyEnd": "1000",
+     "rootRound": "1000",
+     "t2": "7001"
+    }
+   },
+   "expect": {
+    "broken": 0
+   }
+  },
+  {
+   "name": "1000/1000/1000/7000 to 1000/100/2000/4701",
+   "op": "pace.step",
+   "input": {
+    "from": {
+     "blockInterval": "1000",
+     "earlyEnd": "1000",
+     "rootRound": "1000",
+     "t2": "7000"
+    },
+    "to": {
+     "blockInterval": "2000",
+     "earlyEnd": "100",
+     "rootRound": "1000",
+     "t2": "4701"
+    }
+   },
+   "expect": {
+    "broken": 7
+   }
+  },
+  {
+   "name": "1000/1000/1000/7001 to 1000/100/2000/4701",
+   "op": "pace.step",
+   "input": {
+    "from": {
+     "blockInterval": "1000",
+     "earlyEnd": "1000",
+     "rootRound": "1000",
+     "t2": "7001"
+    },
+    "to": {
+     "blockInterval": "2000",
+     "earlyEnd": "100",
+     "rootRound": "1000",
+     "t2": "4701"
+    }
+   },
+   "expect": {
+    "broken": 0
+   }
+  },
+  {
    "name": "1499/500/10000/18000 to 800/500/10000/18000",
    "op": "pace.step",
    "input": {
