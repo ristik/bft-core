@@ -430,6 +430,13 @@ func localQueueCheck(ctx context.Context, gc *govChain, data []byte) error {
 			env.PendingParams++
 		}
 	}
+	if kind == vrclient.KindSetParameters { // a registry of an earlier build has no such view
+		record, err := gc.vr.Parameters(ctx)
+		if err != nil {
+			return fmt.Errorf("%w: reading the timing record: %w", ErrGovernance, err)
+		}
+		env.ParamsVersion = record.Version
+	}
 	members, err := gc.vr.Committee(ctx)
 	if err != nil {
 		return err
