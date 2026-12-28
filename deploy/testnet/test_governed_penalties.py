@@ -62,7 +62,7 @@ class Rewards(unittest.TestCase):
                   dict(kind='close', segment=0, start=1000, end=2000, budget=100)]
         stops = {1: ('G', 1000)}
         checked = rewards.check_stops(events, segments, lambda _: members, stops)
-        self.assertEqual(checked[1], dict(progress=1000, start=1000, end=2000, unpaid=25))
+        self.assertEqual(checked[1], dict(time=1000, start=1000, end=2000, unpaid=25))
         for closes in (events[:1], [events[0], dict(events[1], budget=0)]):
             with self.assertRaises(rewards.ReplayError):
                 rewards.check_stops(closes, segments, lambda _: members, stops)

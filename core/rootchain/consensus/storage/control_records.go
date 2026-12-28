@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
@@ -177,49 +178,55 @@ func prepareBelowActivationFloor(r handoffstate.OrderedHandoffRecord, ruleSelect
 	return r.ActivationRound-r.OrderedRound < PrepareActivationFloorRounds
 }
 
-// PrepareLapsed reports whether a prepared control state's freeze has lapsed at the given block round: no Freeze followed within
-// the window fixed at Prepare.
+// PrepareLapsed reports whether a prepared control state's freeze has lapsed in the block judged at m: no Freeze followed within the
+// window, which ends once both its rounds, fixed at Prepare, and its certified seconds have passed. The rounds are the lower bound that no
+// single leader's clock can shorten; the seconds keep three EVM blocks of time where rounds are short.
 //
 // A legacy attempt with no Freeze/Commit expiry budget keeps its original wrapping
 // predicate (bft-core#1398). The fixed revision 4 activation check rules out a
 // wrapping lapse for the default window. A scaled window uses checked subtraction.
-func PrepareLapsed(c *handoffstate.ControlState, round uint64) bool {
-	if c == nil || c.Phase != "prepared" {
+func PrepareLapsed(c *handoffstate.ControlState, m backoff.Moment) bool {
+	if c == nil || c.Phase != "prepared" || !prepareRoundsPassed(c, m.Round) {
 		return false
 	}
+	return rootregistry.ControlOf(c).SecondsPassed(m, 1)
+}
+
+func prepareRoundsPassed(c *handoffstate.ControlState, round uint64) bool {
 	if c.CommitDeadlineRounds == 0 && c.PrepareFreezeRounds == 0 {
 		return round > c.OrderedRound+PrepareFreezeLapseRounds
 	}
 	return round > c.OrderedRound && round-c.OrderedRound > max(PrepareFreezeLapseRounds, c.PrepareFreezeRounds)
 }
 
-// PrepareMayFollowLapse reports whether a fresh Prepare (next attempt) may be ordered over a lapsed Prepare at this round.
-func PrepareMayFollowLapse(c *handoffstate.ControlState, round uint64) bool {
-	return PrepareDeadAfterCooldown(c, round)
+// PrepareMayFollowLapse reports whether a fresh Prepare (next attempt) may be ordered over a lapsed Prepare in this block.
+func PrepareMayFollowLapse(c *handoffstate.ControlState, m backoff.Moment) bool {
+	return PrepareDeadAfterCooldown(c, m)
 }
 
-// PrepareDeadAfterCooldown reports a prepared control state whose freeze lapsed and whose cooldown has passed at this round: the
+// PrepareDeadAfterCooldown reports a prepared control state whose freeze lapsed and whose cooldown has passed in this block: the
 // condition under which a fresh Prepare, or a RejectResult, may follow it. The distance is taken by subtraction, so it cannot wrap. It
 // does not make a prepared state quiet for anything else.
-func PrepareDeadAfterCooldown(c *handoffstate.ControlState, round uint64) bool {
-	return c != nil && c.Phase == "prepared" && backoff.PrepareDeadAfterCooldown(c.OrderedRound, round, c.PrepareFreezeRounds)
+func PrepareDeadAfterCooldown(c *handoffstate.ControlState, m backoff.Moment) bool {
+	return c != nil && c.Phase == "prepared" && rootregistry.ControlOf(c).PrepareDeadAfterCooldown(m)
 }
 
 // applyHandoffRecordWithWindow is the control transition of one ordered record. The unacknowledged root-only step (ControlState.UnackedParent) is not
 // the record's to change: it is set when a root-only handoff commits and cleared when the EVM certifies, both by the block executor, and
 // every transition carries it.
-func applyHandoffRecordWithWindow(previous *handoffstate.ControlState, data []byte, network, epoch, round uint64, authority handoffAuthority, companion []byte, prepareWindow func() (uint64, error)) (*handoffstate.ControlState, error) {
-	next, err := applyHandoffRecordStep(previous, data, network, epoch, round, authority, companion, prepareWindow)
+func applyHandoffRecordWithWindow(previous *handoffstate.ControlState, data []byte, network, epoch uint64, now backoff.Moment, authority handoffAuthority, companion []byte, prepareWindow func() (uint64, error)) (*handoffstate.ControlState, error) {
+	next, err := applyHandoffRecordStep(previous, data, network, epoch, now, authority, companion, prepareWindow)
 	if err == nil && next != nil && previous != nil && next != previous {
 		next.UnackedParent = bytes.Clone(previous.UnackedParent)
 	}
 	return next, err
 }
 
-func applyHandoffRecordStep(previous *handoffstate.ControlState, data []byte, network, epoch, round uint64, authority handoffAuthority, companion []byte, prepareWindow func() (uint64, error)) (*handoffstate.ControlState, error) {
+func applyHandoffRecordStep(previous *handoffstate.ControlState, data []byte, network, epoch uint64, now backoff.Moment, authority handoffAuthority, companion []byte, prepareWindow func() (uint64, error)) (*handoffstate.ControlState, error) {
 	if previous == nil {
 		return nil, ErrNetworkProfile
 	}
+	round := now.Round
 	r, err := decodeOrderedRecord(data)
 	if err != nil {
 		return nil, err
@@ -248,8 +255,8 @@ func applyHandoffRecordStep(previous *handoffstate.ControlState, data []byte, ne
 	}
 	// A Prepare whose freeze lapsed is dead (the EVM certifies again); a fresh Prepare may follow it, with the next attempt number,
 	// once the cooldown has passed. A Freeze for the lapsed attempt is refused below.
-	lapsed := PrepareLapsed(previous, round)
-	if lapsed && r.Kind == "prepare" && !PrepareMayFollowLapse(previous, round) {
+	lapsed := PrepareLapsed(previous, now)
+	if lapsed && r.Kind == "prepare" && !PrepareMayFollowLapse(previous, now) {
 		return nil, fmt.Errorf("%w: %s", ErrHandoffRecord, "a Prepare may not follow a lapsed one before the cooldown has passed")
 	}
 	if (previous.Phase == "idle" || previous.Phase == "aborted") && r.Kind == "freeze" {

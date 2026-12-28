@@ -199,7 +199,8 @@ func (x *ConsensusManager) vrRecoveryRoute(parent *storage.ExecutedBlock, contro
 	if control == nil {
 		return false
 	}
-	lapsed := storage.PrepareLapsed(control, round)
+	now := x.blockStore().PrepareMoment(control, round, parent.BlockData.Timestamp)
+	lapsed := storage.PrepareLapsed(control, now)
 	switch {
 	case control.Phase == "endorsed":
 		return false // handoffRecordsForRound reads the committed Freeze's retained candidate itself (vrRecoveryCommit)
@@ -212,12 +213,12 @@ func (x *ConsensusManager) vrRecoveryRoute(parent *storage.ExecutedBlock, contro
 	case control.Phase != "idle" && control.Phase != "aborted" && !lapsed:
 		return false
 	}
-	if lapsed && !storage.PrepareMayFollowLapse(control, round) {
+	if lapsed && !storage.PrepareMayFollowLapse(control, now) {
 		return false
 	}
 	// the attempt the primary proposer would use, and it must already be the stored backoff identity: a Prepare in the block whose end opens
 	// its attempt is refused (vrschedule.LeaderRecords)
-	attempt, ok, err := rootregistry.PlannedAttempt(control, round)
+	attempt, ok, err := rootregistry.PlannedAttempt(control, now)
 	if err != nil || !ok {
 		return false
 	}
@@ -380,12 +381,12 @@ func (x *ConsensusManager) pruneSpentPlans() {
 	if err != nil || state == nil || state.CommittedHead == nil || state.CommittedHead.Block == nil || state.CommittedHead.Control == nil {
 		return
 	}
-	control, round := state.CommittedHead.Control, state.CommittedHead.Block.Round
+	control, now := state.CommittedHead.Control, x.momentAtHead(state)
 	x.handoffMu.Lock()
 	defer x.handoffMu.Unlock()
 	for id, p := range x.handoffPlans {
 		spent := p.body.epoch < control.Epoch+1 || p.plan.Attempt < control.Attempt ||
-			(p.plan.Attempt == control.Attempt && (control.Phase == "aborted" || storage.PrepareLapsed(control, round)))
+			(p.plan.Attempt == control.Attempt && (control.Phase == "aborted" || storage.PrepareLapsed(control, now)))
 		if spent {
 			delete(x.handoffPlans, id)
 		}

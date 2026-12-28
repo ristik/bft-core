@@ -58,9 +58,18 @@ validators reject equal-second proposals, even though #479 changes no wire encod
   even `t_cert - t_A >= d - sigma - (Delta + eps)`. Without bounded anchor staleness, neither
   a UC-time delay nor adding the 30-second tolerance proves a positive real-time hold.
 - **T2 is a root-consensus liveness parameter, not a wall-clock guarantee.** A shard's configured T2 duration is converted to a
-  threshold of root rounds (`BlockRate/2` per round) and evaluated by the root's own progress: a repeat UC is issued when the root has
-  advanced that many rounds without a certification request from the shard. Elapsed real seconds are neither measured nor promised;
+  threshold of root rounds (one per root round length, the same for all roots) and evaluated by the root's own
+  progress: a repeat UC is issued when the root has advanced that many rounds, and its certified time by at least T2, without a
+  certification request from the shard. The rounds are the lower bound that no single leader's timestamp can shorten. Elapsed real seconds are neither measured nor promised;
   if a deployment needs T2 to mean elapsed real time, that is a separate timing-rule change, and changing one constant is not a proof.
+- **A root round is not a clock either.** The genesis configuration sets the length of a round, 800 ms in a governed genesis. A way for
+  governance to change it and the other timing values on a running network is planned and will replace this. While a shard
+  request waits to be proposed or committed, a round may end after 5/8 of it, 500 ms. These two lengths hold for the ordinary rounds of a root
+  that keeps the network's pace. `--target-block-interval` replaces the pace of one root for tests, and a certificate that follows from a
+  timeout starts the next round at once, as DiemBFT requires. No validity rule depends on the length of a round.
+- **The window from Prepare to Freeze has the same form** where the chain has a validator registry: a number of rounds and three EVM
+  intervals of certified time, both from the Prepare (ADR 0006). A leader with a fast clock can end it earlier by at most that clock
+  error, and never before its rounds. The pause before the next Prepare follows the same rule.
 - **The seal a shard is judged by comes from the chain.** T2 counts from the root round of that seal, and a shard's request must carry its
   time. Every root derives it from the parent's state and the certificate the block carries (`ShardReference.Next`) and binds it in the
   state root; the certificate a root itself holds for the shard plays no part, because its seal depends on when that root committed. A

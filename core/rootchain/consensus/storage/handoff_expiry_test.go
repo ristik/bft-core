@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
@@ -261,7 +262,7 @@ func TestLegacyPrepareArithmeticIsIntegrationsAtTheMaximumRound(t *testing.T) {
 						want = round-p > PrepareFreezeLapseRounds
 					}
 					for _, c := range []*handoffstate.ControlState{got, &replayed} {
-						require.Equal(t, want, PrepareLapsed(c, round), "before %t: P=%d round=%d", before, p, round)
+						require.Equal(t, want, PrepareLapsed(c, backoff.Moment{Round: round}), "before %t: P=%d round=%d", before, p, round)
 					}
 				}
 			}
@@ -272,7 +273,7 @@ func TestLegacyPrepareArithmeticIsIntegrationsAtTheMaximumRound(t *testing.T) {
 	legacy, err := prepareAt(1, p, p+1)
 	require.NoError(t, err, "before activation, as integration: P+32 wraps")
 	legacy.FrozenParent = frozen
-	require.True(t, PrepareLapsed(legacy, p+1), "before activation, as integration: P+24 wraps")
+	require.True(t, PrepareLapsed(legacy, backoff.Moment{Round: p + 1}), "before activation, as integration: P+24 wraps")
 	_, err = prepareAt(2, p, p+1)
 	require.ErrorIs(t, err, ErrPrepareActivationFloor, "after activation the floor is checked")
 }

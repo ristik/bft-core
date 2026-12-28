@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """T8 lane check of the operator reward pool (unicity-pos-contracts RewardPool) against the chain, at one pinned block.
 
-    rewards_check.py check --rpc URL --cast CAST --pool 0x.. --custody 0x.. --registry 0x.. --election 0x.. --policy 0x.. --genesis-assignment 0x.. \
-                           --initial-funding WEI [--extra-funding WEI] [--block N]
+    rewards_check.py check --rpc URL --cast CAST --pool 0x.. --custody 0x.. --registry 0x.. --policy 0x.. --genesis-assignment 0x.. \
+                           --initial-funding WEI [--extra-funding WEI] [--genesis-time SECONDS] [--block N]
 
-It reads the pool's timeline (its segments), cross-checks every segment boundary with custody's own record of the assignment (offset), recomputes every
-interval and credit from scratch (the grid, the owner's end, the rate, the committed weights, floor division, exhaustion, dust) and compares the result
-with the pool's cursor, available funding, total credits and each payee's credit. The recomputation shares no code with the contract.
-Exit 0 and one `REWARDS-CHECK ok ...` line on agreement.
+Rewards count certified seconds. The tool derives the timeline from the registry's root records (who owns which seconds), compares it with the pool's segments,
+recomputes every interval and credit from scratch (the grid, the owner's end, the rate changes, the committed weights, floor division, exhaustion, dust) and
+compares the result with the pool's cursor, available funding, total credits and each payee's credit. The recomputation shares no code with the contract.
+Exit 0 and one `REWARDS-CHECK ok ...` line on agreement, exit 1 on a mismatch. While the pool, custody or the registry has not taken in every record of the
+source log, the last interval cannot be settled and the books cannot be compared: `REWARDS-CHECK incomplete ...` and exit 3.
 """
 import argparse
 import json
@@ -16,8 +17,10 @@ import sys
 from functools import lru_cache
 from typing import NamedTuple
 
-GRID = 1000
-RATE_UNITS = 1000
+GRID = 1000         # certified seconds; the grid points are the multiples
+RATE_UNITS = 1000   # the rate is per 1,000 certified seconds
+ACK, RECOVERY_ACK = 2, 3   # P85Types.RecordKind
+NONE = "0x" + "0" * 64     # the owner of a stretch no assignment of this pool is acknowledged for
 
 
 class Member(NamedTuple):
@@ -42,31 +45,32 @@ def shares_at(members, budget, end):
     return shares, unpaid
 
 
-def model(segments, progress, open_reserved_at, start, rate, available, members_of):
-    """segments: [(assignment, start, end|None)] in order; members_of(assignment) -> [Member] or legacy [(weight, payee)]. Returns (credits, next_start, available, intervals).
-    Intervals are half-open [a, b), b the earliest of the owner's end and the next grid point, closed only up to `progress`. The tail (no end) is limited as
-    RewardPool's advance limits it (src/p85/RewardPool.sol): an open election result's Ack lands above the progress it was reserved at, so with one open
-    (open_reserved_at not None) the tail closes up to min(progress, reservedAt), not nowhere: an open result does not stop a tail interval that ends below it."""
-    credits, intervals = {}, 0
-    a = start
+def model(segments, now, snapshots, available, members_of):
+    """segments: [(assignment, start, end|None)] in order, in certified seconds; members_of(assignment) -> [Member] or legacy [(weight, payee)].
+    snapshots: [(effectiveTime, rate)] indexed by policy id (index 0 unused). Returns (credits, next_start, available, intervals). Intervals are half-open
+    [a, b), b the earliest of the owner's end, the next grid point and the next rate change, closed only up to `now`. A stretch owned by NONE is skipped."""
+    credits, intervals, policy = {}, 0, 1
+    a = segments[0][1]
     seg = 0
     while True:
-        while seg < len(segments) and segments[seg][2] is not None and a >= segments[seg][2]:
+        while seg < len(segments) and segments[seg][2] is not None and (a >= segments[seg][2] or segments[seg][0] == NONE):
+            a = segments[seg][2]
             seg += 1
-        if seg >= len(segments):
+        if seg >= len(segments) or segments[seg][0] == NONE:
             break
         owner, s_start, s_end = segments[seg]
         if a < s_start:
             raise ReplayError(f"timeline gap: the next interval starts at {a}, the owner at {s_start}")
-        limit = progress
-        if s_end is None and open_reserved_at is not None:
-            limit = min(progress, open_reserved_at)
-        b = (a - start) // GRID * GRID + GRID + start
+        b = (a // GRID + 1) * GRID
         if s_end is not None and s_end < b:
             b = s_end
-        if b > limit or b <= a:
+        while policy + 1 < len(snapshots) and snapshots[policy + 1][0] <= a:
+            policy += 1
+        if policy + 1 < len(snapshots) and snapshots[policy + 1][0] < b:
+            b = snapshots[policy + 1][0]
+        if b > now:
             break
-        nominal = rate * (b - a) // RATE_UNITS
+        nominal = snapshots[policy][1] * (b - a) // RATE_UNITS
         budget = min(nominal, available)
         available -= budget
         if budget:
@@ -79,8 +83,42 @@ def model(segments, progress, open_reserved_at, start, rate, available, members_
     return credits, a, available, intervals
 
 
+def timeline(records, session, genesis_assignment, start):
+    """The owners of the certified seconds, from the root records: [(assignment, start, end|None)]. records: [(kind, ucTime, first word, second word)];
+    session(result) -> (assignment, incumbent), or None for a result this pool's custody does not hold. An acknowledgement ends the owner at its own
+    ucTime. A recovery starts the restored committee there and leaves the failed one an empty stretch."""
+    out = [(genesis_assignment, start, None)]
+
+    def end(at, owner=None):
+        last, begun, _ = out[-1]
+        need(at >= begun, f"a record at {at} precedes the owner's start at {begun}")
+        need(owner is None or last in (owner, NONE), f"the record at {at} ends {owner}, the owner is {last}")
+        out[-1] = (last, begun, at)
+
+    for kind, at, result, second in records:
+        if kind not in (ACK, RECOVERY_ACK):
+            continue
+        known = session(result)
+        if known is None:
+            if out[-1][0] != NONE:
+                end(at)
+                out.append((NONE, at, None))
+            continue
+        assignment, incumbent = known
+        end(at, incumbent)
+        if kind == RECOVERY_ACK:
+            out += [(assignment, at, at), (second, at, None)]
+        else:
+            out.append((assignment, at, None))
+    return out
+
+
 class ReplayError(AssertionError):
     pass
+
+
+class IncompleteRecords(Exception):
+    """Not every record of the source log has reached the pool: there is nothing wrong, and nothing to compare yet."""
 
 
 def need(cond, message):
@@ -89,14 +127,14 @@ def need(cond, message):
         raise ReplayError(message)
 
 
-def replay(events, segments, members_of, start, snapshots, genesis_funding):
+def replay(events, segments, members_of, snapshots, genesis_funding):
     """X4: the pool's life replayed event by event, so funding that arrives AFTER intervals closed is accounted for as it happened (the one-block recompute above
     assumes every wei was there from the start). events: ordered dicts {kind: fund|close|claim, ...}; close has segment, start, end, rate, budget, distributed;
-    snapshots: [(effectiveProgress, rate)] indexed by policy id (index 0 unused: ids start at 1). Every close is checked against what the model derives from the segments
+    snapshots: [(effectiveTime, rate)] indexed by policy id (index 0 unused: ids start at 1). Every close is checked against what the model derives from the segments
     and the funding available at that moment: an interval closed while the pool was empty stays at budget 0 (no backfill when funds arrive later). Returns the
     final state and counters; raises ReplayError at the first disagreement."""
     available, total, credits = genesis_funding, 0, {}
-    nxt, seg, cursor, count = start, 0, 1, len(snapshots) - 1   # policy ids start at 1: the pool's rateCursor is 1 at construction
+    nxt, seg, cursor, count = segments[0][1], 0, 1, len(snapshots) - 1   # policy ids start at 1: the pool's rateCursor is 1 at construction
     stats = {"intervals": 0, "zeroBudget": 0, "paid": 0, "fundings": 0, "claims": 0, "exhaustedAt": None, "refilledAfterExhaustion": False, "dust": 0, "unpaid": 0}
     for ev in events:
         if ev["kind"] == "fund":
@@ -111,7 +149,8 @@ def replay(events, segments, members_of, start, snapshots, genesis_funding):
             total -= ev["amount"]
             stats["claims"] += 1
         elif ev["kind"] == "close":
-            while seg < len(segments) and segments[seg][2] is not None and nxt >= segments[seg][2]:
+            while seg < len(segments) and segments[seg][2] is not None and (nxt >= segments[seg][2] or segments[seg][0] == NONE):
+                nxt = segments[seg][2]
                 seg += 1
             if seg >= len(segments):
                 raise ReplayError(f"an interval closed at {ev['start']} with no owner left")
@@ -120,7 +159,7 @@ def replay(events, segments, members_of, start, snapshots, genesis_funding):
                 raise ReplayError(f"interval starts at {ev['start']} (segment {ev['segment']}), the model has {nxt} (segment {seg}): the timeline is not contiguous")
             while cursor < count and snapshots[cursor + 1][0] <= nxt:
                 cursor += 1
-            end = (nxt - start) // GRID * GRID + GRID + start
+            end = (nxt // GRID + 1) * GRID
             if s_end is not None and s_end < end:
                 end = s_end
             if cursor < count and snapshots[cursor + 1][0] < end:
@@ -220,39 +259,68 @@ def member_reader(c, custody, *, compact=False):
     return members_of
 
 
+def hexword(word):
+    return "0x" + format(word, "064x")
+
+
+def read_timeline(a, c):
+    """The pool's segments, compared with the timeline derived from the records the pool has read."""
+    segments = []
+    for i in range(c.raw(a.pool, "segmentCount()")[0]):
+        w = c.raw(a.pool, "segmentAt(uint256)", i)
+        segments.append((hexword(w[0]), w[1], w[2] if w[3] else None))
+    need(segments[0][0] == a.genesis_assignment.lower(), "segment 0 is not the genesis assignment")
+    genesis_time = getattr(a, "genesis_time", None)
+    need(genesis_time is None or segments[0][1] == genesis_time, f"rewards start at {segments[0][1]}, the genesis time is {genesis_time}")
+    records = []
+    for i in range(c.raw(a.pool, "recordCursor()")[0]):
+        # one dynamic struct: its offset, then index, recordID, predecessor, kind, progress, ucTime, the data's offset, its length and its words
+        w = c.raw(a.registry, "recordAt(uint64)", i)
+        need(w[1] == i, f"record {i} carries index {w[1]}")
+        if w[4] in (ACK, RECOVERY_ACK):
+            records.append((w[4], w[6], hexword(w[9]), hexword(w[10])))
+
+    def session(result):
+        w = c.raw(a.custody, "session(bytes32)", result)
+        return (hexword(w[1]), hexword(w[4])) if w[0] else None
+
+    want = timeline(records, session, segments[0][0], segments[0][1])
+    need(segments == want, f"the pool's segments {segments} differ from the records' {want}")
+    return segments
+
+
+def read_snapshots(a, c):
+    """The rate history at the pinned block: [(effectiveTime, rate)] indexed by policy id, index 0 unused."""
+    snaps = [(0, 0)]
+    for i in range(1, c.raw(a.policy, "currentPolicyID()")[0] + 1):
+        w = c.raw(a.policy, "snapshotAt(uint32)", i)
+        # Both policy versions end with rewardRate, hash, effectiveProgress, effectiveTime.
+        need(len(w) in (14, 15), "unexpected governance snapshot length")
+        snaps.append((w[-1], w[-4]))
+    return snaps
+
+
+def need_all_records(a, c):
+    """The pool settles the open interval only when it, custody and the registry hold every record of the source log."""
+    counts = {"pool": c.raw(a.pool, "recordCursor()")[0], "custody": c.raw(a.custody, "recordCursor()")[0],
+              "registry": c.raw(a.registry, "recordCount()")[0], "target": c.raw(a.registry, "recordTargetCount()")[0]}
+    need(list(counts.values()) == sorted(counts.values()), f"a record count is ahead of its source: {counts}")
+    if len(set(counts.values())) != 1:
+        raise IncompleteRecords(json.dumps(dict(counts, block=c.block)))
+
+
 def check(a):
     block = a.block
     if block is None:
         block = int(subprocess.run([a.cast, "block-number", "--rpc-url", a.rpc], text=True, capture_output=True, check=True).stdout.strip())
     c = Chain(a.rpc, a.cast, block)
-    n = c.raw(a.pool, "segmentCount()")[0]
-    segments = []
-    for i in range(n):
-        w = c.raw(a.pool, "segmentAt(uint256)", i)
-        assignment, start, end, ended = "0x" + format(w[0], "064x"), w[1], w[2], bool(w[3])
-        segments.append((assignment, start, end if ended else None))
-    # every boundary the pool took from the records is the one custody holds for the assignment it names
-    for i, (assignment, start, _) in enumerate(segments):
-        asg = c.raw(a.custody, "assignments(bytes32)", assignment)
-        offset, offset_set = asg[4], bool(asg[6])
-        need(offset_set, f"segment {i}: custody has not activated {assignment}")
-        need(start == offset, f"segment {i} starts at {start}, custody holds offset {offset} for {assignment}")
-    need(segments[0][0] == a.genesis_assignment.lower(), "segment 0 is not the genesis assignment")
-    for i in range(len(segments) - 1):
-        need(segments[i][2] is not None, f"segment {i} is not the last yet has no end")
-        need(segments[i][2] == segments[i + 1][1], f"segment {i} ends at {segments[i][2]}, segment {i + 1} starts at {segments[i + 1][1]}")
-
+    segments = read_timeline(a, c)
+    need_all_records(a, c)
     members_of = member_reader(c, a.custody, compact=getattr(a, "compact", False))
 
-    progress = c.raw(a.registry, "progress()")[0]
-    open_result = c.raw(a.election, "openResult()")[0]
-    tail_open = open_result != 0
-    # ElectionPolicy.Result: state, reason, attempt, progress (the reservedAt RewardPool reads), ...; read at the same pinned block
-    open_reserved_at = c.raw(a.election, "result(bytes32)", "0x" + format(open_result, "064x"))[3] if tail_open else None
-    rate = c.raw(a.policy, "currentRewardRate()")[0]
-    start = c.raw(a.pool, "START()")[0]
+    now = c.raw(a.registry, "ucTime()")[0]
     funded = a.initial_funding + a.extra_funding
-    credits, next_start, available, intervals = model(segments, progress, open_reserved_at, start, rate, funded, members_of)
+    credits, next_start, available, intervals = model(segments, now, read_snapshots(a, c), funded, members_of)
 
     got_next, got_avail, got_total = c.raw(a.pool, "nextStart()")[0], c.raw(a.pool, "available()")[0], c.raw(a.pool, "totalCredits()")[0]
     need(got_next == next_start, f"nextStart {got_next}, recomputed {next_start}")
@@ -263,8 +331,8 @@ def check(a):
         need(have == want, f"credit of {payee}: {have}, recomputed {want}")
     bal = int(subprocess.run([a.cast, "balance", "--rpc-url", a.rpc, "--block", str(block), a.pool], text=True, capture_output=True, check=True).stdout.strip())
     need(bal >= got_avail + got_total, f"the pool holds {bal}, it has allocated {got_avail + got_total}")
-    print("REWARDS-CHECK ok " + json.dumps({"block": block, "segments": len(segments), "intervals": intervals, "nextStart": got_next, "progress": progress,
-          "tailOpen": tail_open, "available": got_avail, "totalCredits": got_total, "surplus": bal - got_avail - got_total, "payees": len(credits)}))
+    print("REWARDS-CHECK ok " + json.dumps({"block": block, "segments": len(segments), "intervals": intervals, "nextStart": got_next, "ucTime": now,
+          "available": got_avail, "totalCredits": got_total, "surplus": bal - got_avail - got_total, "payees": len(credits)}))
 
 
 def topic(cast, sig):
@@ -299,20 +367,20 @@ def fetch_events(a, c, logs=None):
 
 
 def check_stops(events, segments, members_of, stops):
-    """Require a real foregone share at the first close crossing each admission."""
+    """Require a real foregone share at the first close crossing each admission. stops: identity -> (assignment, certified time of the admission)."""
     checked = {}
-    for identity, (assignment, progress) in stops.items():
-        first = next((e for e in events if e["kind"] == "close" and e["end"] > progress), None)
-        need(first is not None, f"no interval ended after proof at {progress} for identity {identity}")
+    for identity, (assignment, at) in stops.items():
+        first = next((e for e in events if e["kind"] == "close" and e["end"] > at), None)
+        need(first is not None, f"no interval ended after proof at {at} for identity {identity}")
         owner = segments[first["segment"]][0]
         need(owner == assignment, f"identity {identity}: first interval after proof belongs to {owner}, expected {assignment}")
         members = members_of(owner)
         member = next((m for m in members if m.identity == identity), None)
-        need(member is not None and member.excluded_from == progress + 1,
-             f"identity {identity}: missing exclusion at progress {progress}")
+        need(member is not None and member.excluded_from == at + 1,
+             f"identity {identity}: missing exclusion at {at}")
         share = first["budget"] * member.weight // sum(m.weight for m in members)
         need(share > 0, f"identity {identity}: no positive share to withhold at {first['end']}")
-        checked[identity] = dict(progress=progress, start=first["start"], end=first["end"], unpaid=share)
+        checked[identity] = dict(time=at, start=first["start"], end=first["end"], unpaid=share)
     return checked
 
 
@@ -321,25 +389,12 @@ def replay_check(a, chain=None, logs=None, *, compact=False, stops=None):
     if block is None:
         block = int(subprocess.run([a.cast, "block-number", "--rpc-url", a.rpc], text=True, capture_output=True, check=True).stdout.strip())
     c = chain if chain is not None else Chain(a.rpc, a.cast, block)
-    n = c.raw(a.pool, "segmentCount()")[0]
-    segments = []
-    for i in range(n):
-        w = c.raw(a.pool, "segmentAt(uint256)", i)
-        segments.append(("0x" + format(w[0], "064x"), w[1], w[2] if w[3] else None))
-    need(segments[0][0] == a.genesis_assignment.lower(), "segment 0 is not the genesis assignment")
-
+    segments = read_timeline(a, c)
     members_of = member_reader(c, a.custody, compact=compact)
 
-    count = c.raw(a.policy, "currentPolicyID()")[0]
-    snaps = [(0, 0)]   # index 0 unused
-    for i in range(1, count + 1):
-        w = c.raw(a.policy, "snapshotAt(uint32)", i)
-        # Both policy versions end with rewardRate, hash, effectiveProgress, effectiveTime.
-        need(len(w) in (14, 15), "unexpected governance snapshot length")
-        snaps.append((w[-2], w[-4]))
-    start = c.raw(a.pool, "START()")[0]
+    snaps = read_snapshots(a, c)
     events = fetch_events(a, c) if logs is None else fetch_events(a, c, logs)
-    state = replay(events, segments, members_of, start, snaps, a.initial_funding)
+    state = replay(events, segments, members_of, snaps, a.initial_funding)
     got = {"available": c.raw(a.pool, "available()")[0], "totalCredits": c.raw(a.pool, "totalCredits()")[0], "nextStart": c.raw(a.pool, "nextStart()")[0]}
     for k in got:
         need(got[k] == state[k], f"{k}: the chain has {got[k]}, the replay {state[k]}")
@@ -366,16 +421,18 @@ def main():
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("check")
-    for name in ("rpc", "cast", "pool", "custody", "registry", "election", "policy", "genesis-assignment"):
+    for name in ("rpc", "cast", "pool", "custody", "registry", "policy", "genesis-assignment"):
         c.add_argument("--" + name, required=True)
     c.add_argument("--initial-funding", type=int, required=True)
     c.add_argument("--extra-funding", type=int, default=0)
+    c.add_argument("--genesis-time", type=int, help="the genesis UC time, at which rewards start")
     c.add_argument("--block", type=int)
     c.add_argument("--compact", action="store_true", help="read governed custody assignment seats")
     r = sub.add_parser("replay")
-    for name in ("rpc", "cast", "pool", "custody", "registry", "election", "policy", "genesis-assignment"):
+    for name in ("rpc", "cast", "pool", "custody", "registry", "policy", "genesis-assignment"):
         r.add_argument("--" + name, required=True)
     r.add_argument("--initial-funding", type=int, required=True)
+    r.add_argument("--genesis-time", type=int, help="the genesis UC time, at which rewards start")
     r.add_argument("--block", type=int)
     r.add_argument("--min-paid", type=int)
     r.add_argument("--require-exhaustion", action="store_true")
@@ -384,6 +441,9 @@ def main():
     a = p.parse_args()
     try:
         replay_check(a, compact=a.compact) if a.cmd == "replay" else check(a)
+    except IncompleteRecords as e:
+        print(f"REWARDS-{a.cmd.upper()} incomplete {e}")
+        sys.exit(3)
     except AssertionError as e:
         sys.exit(f"REWARDS-{a.cmd.upper()} FAILED: {e}")
 

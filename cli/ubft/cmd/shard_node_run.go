@@ -818,15 +818,19 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 	if flags.RequireCertifiedBlockIntervalV1 && minCertifiedBlockInterval == 0 {
 		return fmt.Errorf("--%s needs a positive %s in the shard configuration", requireCertifiedBlockIntervalV1Flag, shardnode.MinCertifiedBlockIntervalParam)
 	}
-	const rootBlockRate = consensus.BlockRate * time.Millisecond
-	if err := shardnode.CheckCertifiedBlockInterval(minCertifiedBlockInterval, flags.BlockInterval, shardConf.T2Timeout, rootBlockRate); err != nil {
+	pace, err := certification.PaceOf(shardConf)
+	if err != nil {
+		return fmt.Errorf("invalid shard configuration: %w", err)
+	}
+	rootBlockRate := consensus.ShardRootBlockRate(pace)
+	if err := shardnode.CheckCertifiedBlockInterval(minCertifiedBlockInterval, flags.BlockInterval, pace.T2, rootBlockRate); err != nil {
 		return fmt.Errorf("invalid shard configuration: %w", err)
 	}
 	// A block interval the shard's T2 cannot cover turns every paced round into a root-chain timeout: refuse it before anything starts.
-	if err := shardnode.CheckBlockInterval(flags.BlockInterval, shardConf.T2Timeout, rootBlockRate); err != nil {
+	if err := shardnode.CheckBlockInterval(flags.BlockInterval, pace.T2, rootBlockRate); err != nil {
 		return fmt.Errorf("--target-block-interval: %w (regenerate the shard conf with a larger --t2-timeout, or lower the interval)", err)
 	}
-	if err := shardnode.CheckInactivityMargin(flags.BlockInterval, shardConf.T2Timeout, rootBlockRate, flags.InactivityTimeout); err != nil {
+	if err := shardnode.CheckInactivityMargin(flags.BlockInterval, pace.T2, rootBlockRate, flags.InactivityTimeout); err != nil {
 		flags.observe.Logger().Warn("--target-block-interval is close to --inactivity-timeout", "reason", err.Error())
 	}
 

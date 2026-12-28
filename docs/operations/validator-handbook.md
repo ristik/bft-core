@@ -12,7 +12,11 @@ Use disposable test keys and test UCT only. Confirm the pins below against the o
 
 ## Quick start with the validator container
 
-Use a Linux amd64 Docker host with Bash, Python 3.11 or later, curl, jq and GNU coreutils. Forward the root and shard P2P ports (TCP 27652 and 29252) if the host is behind a router. Keep the operator, execution and Engine API listeners on loopback. The image uses the host network. Check that the ports are free before starting.
+Use a Linux amd64 Docker host with Bash, Python 3.11 or later, curl, jq and GNU coreutils. The image uses the host network. Check that the ports are free before starting. Keep the operator, execution and Engine API listeners on loopback.
+
+We recommend a hosted server with a public address. If you run behind a router, forward TCP 27652 for the root and TCP 29252 for the shard. Check both ports from outside your network. Budget upload bandwidth for a separate copy of each proposal to every other root when you lead.
+
+On a testnet, a home root without port forwarding can join, vote and lead over connections it opens to reachable roots. Other home nodes behind routers may be unreachable directly. Check that your shard can reach its archive sources and that fresh certificates arrive after a restart.
 
 The minimum supported CPU for a portable release is **x86-64-v2** (for example, Intel Nehalem or Ivy Bridge). ADX, BMI2 and AVX2 are optional. The launcher warns and continues if `/proc/cpuinfo` omits the flags or lacks x86-64-v2 features. It refuses to start if any CPU exposes ADX without BMI2. The older Regen12 image pinned below still needs ADX and BMI2 for its bundled `unicity-reth` and predates the operator build options.
 
@@ -876,24 +880,24 @@ The root database retains the recovery boundaries. Its `.signing` companion reta
 
 ### Disk space for long epochs
 
-The table gives additional GiB per node for one epoch. Root storage assumes 1.055 root rounds per second on both networks, one committing evidence observation per validator per round, one local ordinary signing decision per round and one control cut per round. Execution sizing uses one finalized block every 10 seconds on mainnet and every second on the faster testnet. Companion sizes include their witnesses and indexes.
+The table gives additional GiB per node for one epoch. Root storage assumes 1.7 root rounds per second on both networks, the rate of 800 ms root rounds that mostly end early for waiting shard requests. The sizes are scaled from a measurement at 1.055 rounds per second. They assume one committing evidence observation per validator per round, one local ordinary signing decision per round and one control cut per round. Execution sizing uses one finalized block every 10 seconds on mainnet and every second on the faster testnet. Companion sizes include their witnesses and indexes.
 
 | Epoch | Root validators | Evidence budget, GiB encoded | Evidence disk, GiB allocated | Signing decisions, GiB allocated | Control cuts, GiB allocated | Mainnet companions, GiB allocated | Testnet companions, GiB allocated |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 7 days | 4 | 1.38 | 3.89 | 1.24 | 2.49 | 0.24 | 2.43 |
-| 7 days | 21 | 7.23 | 20.41 | 3.67 | 4.92 | 0.24 | 2.43 |
-| 28 days | 4 | 5.51 | 15.55 | 4.95 | 9.94 | 0.97 | 9.72 |
-| 28 days | 21 | 28.91 | 81.64 | 14.69 | 19.68 | 0.97 | 9.72 |
-| 84 days | 4 | 16.52 | 46.65 | 14.85 | 29.83 | 2.92 | 29.16 |
-| 84 days | 21 | 86.73 | 244.91 | 44.07 | 59.04 | 2.92 | 29.16 |
+| 7 days | 4 | 2.22 | 6.26 | 1.99 | 4.01 | 0.24 | 2.43 |
+| 7 days | 21 | 11.65 | 32.89 | 5.92 | 7.93 | 0.24 | 2.43 |
+| 28 days | 4 | 8.87 | 25.06 | 7.98 | 16.02 | 0.97 | 9.72 |
+| 28 days | 21 | 46.58 | 131.55 | 23.67 | 31.71 | 0.97 | 9.72 |
+| 84 days | 4 | 26.62 | 75.17 | 23.93 | 48.07 | 2.92 | 29.16 |
+| 84 days | 21 | 139.75 | 394.64 | 71.01 | 95.14 | 2.92 | 29.16 |
 
 Use the 84-day rows for three times the 28-day volume. Add any still-retained prior epochs, timeout decisions, other root storage and the separate execution database. Adjust the projections using the measured arrival rate and disk growth of your node. The 21-validator rows model native root storage. Check the release's committee limits before planning a deployment of that size.
 
 Generated networks and the validator container record votes by default. Each root creates `root/evidence.db` on its persistent volume, including on first start in an existing home. Use `--no-evidence-journal` with `generate.py` or `ubft-validator run` or `follow` to disable recording. Keep any existing journal.
 
-The packages default to 1 GiB encoded per root, about 2.8 GiB allocated at the table's measured ratio. This limits the initial disk commitment on small hosts. At the measured four-validator rate it covers about five days. Allow for file growth and check free space. The journal rolls forward by removing the oldest whole rounds of single votes at the budget. A separate 16 MiB reserve keeps conflicting pairs. If governance lengthens the evidence window, raise `--evidence-journal-budget-bytes` to cover the longer window.
+The packages default to 1 GiB encoded per root, about 2.8 GiB allocated at the table's measured ratio. This limits the initial disk commitment on small hosts. At the table's four-validator rate it covers about three days. Allow for file growth and check free space. The journal rolls forward by removing the oldest whole rounds of single votes at the budget. A separate 16 MiB reserve keeps conflicting pairs. If governance lengthens the evidence window, raise `--evidence-journal-budget-bytes` to cover the longer window.
 
-For a direct `root-node run`, enable the journal with `--evidence-journal FILE`. Its default budget is 32 GiB encoded, enough for the measured 28-day, 21-validator case with room for growth. For a four-validator deployment at the measured rate, 6 GiB (`--evidence-journal-budget-bytes 6442450944`) covers the same span. Provision about 91 GiB or 17 GiB of evidence disk respectively, using the observed allocation ratio. The journal allocates disk as records arrive.
+For a direct `root-node run`, enable the journal with `--evidence-journal FILE`. Its default budget is 32 GiB encoded, about 19 days at the table's 21-validator rate. For 28 days with room for growth, set 52 GiB (`--evidence-journal-budget-bytes 55834574848`) with 21 validators or 10 GiB (`--evidence-journal-budget-bytes 10737418240`) with four. Provision about 147 GiB or 28 GiB of evidence disk respectively, using the observed allocation ratio. The journal allocates disk as records arrive.
 
 Check `rootProgress.voteCoverage` in `ubft-validator status` or the root's `evidence observer stats` line. The inclusive span from `oldestRound` to the current round is incomplete below the 1,000-round genesis window. The root warns below 1,500 rounds. This is a sizing guide. A retained span can still contain gaps. The `droppedRounds` count records rotation and `budgetRefusals` records refusals. The alerts distinguish a short span from a budget refusal. Preserve consistent copies for longer retention.
 
@@ -1076,9 +1080,9 @@ without an operator, once a progress deadline has passed.
   and `H` proceed as before.
 - **The flag.** `ubft root-node run --vr-recovery-after N` sets `N`, counted in
   canonical root progress units (about one per root round). The built-in
-  default is 1200, a trial value for 10 s EVM blocks: about 10 minutes at
-  about 2 rounds/s. The testnet packages pass 240, a trial value for 1 s EVM
-  blocks: about 2 minutes (`generate.py --vr-recovery-after`; the manual exact-K
+  default is 1200, a trial value for 10 s EVM blocks: 10 to 18 minutes with
+  root rounds of 500 to 800 ms. The testnet packages pass 240, a trial value for 1 s EVM
+  blocks: about 2 to 4 minutes (`generate.py --vr-recovery-after`; the manual exact-K
   rehearsal generation uses `0`). Both are to be settled by measurement. `0` turns
   the automation off. The value is policy only: block validity, voting,
   replay and the protocol tuple never read it.

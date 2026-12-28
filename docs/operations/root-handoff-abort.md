@@ -72,10 +72,21 @@ document or a local approval response as that live evidence.
 ## The EVM is frozen from Prepare
 
 A `prepared` handoff already refuses every EVM certification (the freeze starts at Prepare, not at Freeze), and the root has bound the
-frozen parent there. Prepare comes before the endorsements: if no Freeze follows within the Prepare window (24 root rounds on the default testnet) (the operator went away,
-validators could not endorse, or a faulty leader ordered a Prepare nobody endorsed) the freeze lapses by itself, the EVM certifies
-again and the attempt is dead (`ErrPrepareLapsed`): no operator abort is needed to unfreeze it. `propose` re-plans the next attempt itself (the lapse is logged as `phase=lapsed`); if you drive it by hand, re-run `propose` for the next attempt
-(read `evm-context` again for the attempt number; a fresh Prepare is accepted 24 more rounds after the lapse).
+frozen parent there. Prepare comes before the endorsements. If no Freeze follows within the Prepare window (the operator went away, validators
+could not endorse, or a faulty leader ordered a Prepare nobody endorsed), the freeze lapses by itself, the EVM certifies again and the attempt
+is dead (`ErrPrepareLapsed`). No operator abort is needed to unfreeze it.
+
+The window has a number of rounds *L* and a certified time *W*. *L* is 24 rounds, or more where the network derives it from three EVM block
+intervals (30 for blocks of 8 s and rounds of 800 ms). *W* is three EVM block intervals in seconds. For a Prepare in round *p* whose block has
+the time *t*:
+
+- **On a chain with a validator registry** the window ends in the first block whose round is above *p + L* and whose parent has at least the time
+  *t + W*. The next attempt opens in the first block whose round is above *p + 2L* and whose parent has at least the time *t + 2W*. A fresh
+  Prepare may follow in the block after that one, because it needs the new attempt in its parent.
+- **On a chain without a registry** only the rounds count. A fresh Prepare may follow above *p + 2L*.
+
+`propose` plans the next attempt itself (the lapse is logged as `phase=lapsed`). If you drive it by hand, read `evm-context` again for the
+attempt number and re-run `propose` once that attempt is open.
 
 ## Endorsed expiry
 

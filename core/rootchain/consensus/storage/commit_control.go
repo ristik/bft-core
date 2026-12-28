@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 )
@@ -41,7 +42,7 @@ func CommittedHandoffControl(endorsed *handoffstate.ControlState, commit []byte,
 		return nil, fmt.Errorf("%w: not a Commit", ErrHandoffRecord)
 	}
 	authority := commitAuthority{predecessor: endorsed.PredecessorBodyID, rules: commitRules{derived: derived}}
-	committed, err := applyHandoffRecordWithWindow(endorsed, commit, endorsed.Network, endorsed.Epoch, r.OrderedRound, authority, nil, nil)
+	committed, err := applyHandoffRecordWithWindow(endorsed, commit, endorsed.Network, endorsed.Epoch, backoff.Moment{Round: r.OrderedRound}, authority, nil, nil)
 	if err != nil {
 		return nil, err
 	}

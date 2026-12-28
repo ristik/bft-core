@@ -41,7 +41,7 @@ func (r *RootModel) Quiet(round uint64) bool {
 	case backoff.CtlIdle, backoff.CtlAborted:
 		return true
 	case backoff.CtlPrepared:
-		return backoff.PrepareDeadAfterCooldown(r.Control.OrderedRound, round, r.Control.PrepareFreezeRounds)
+		return r.Control.PrepareDeadAfterCooldown(backoff.Moment{Round: round})
 	}
 	return false
 }
@@ -58,7 +58,7 @@ func (r *RootModel) Prepare(res vrword.Word, round uint64) error {
 	if r.Resolved[res] {
 		return ErrResolved
 	}
-	k, ok, err := backoff.PlannableAttempt(r.Control, round)
+	k, ok, err := backoff.PlannableAttempt(r.Control, backoff.Moment{Round: round})
 	if err != nil {
 		return err
 	}

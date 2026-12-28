@@ -116,7 +116,7 @@ func (p *posStep) rejectV2(c rctypes.PosControl, block *rctypes.BlockData, svc *
 	if svc.Registry.Deployment.StandingConsent && (data.ReadyBitmap != 0 || c.Reject.Misses != nil) {
 		return nil, fmt.Errorf("%w: standing-consent rejections reserve the bitmap and miss list", ErrVRControlRefused)
 	}
-	next, err := rejectNext(ctl, block.Round)
+	next, err := rejectNext(ctl, env.now)
 	if err != nil {
 		return nil, errors.Join(ErrVRControlRefused, err)
 	}

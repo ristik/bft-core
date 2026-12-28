@@ -158,7 +158,7 @@ class Profile(unittest.TestCase):
         for value in (str(len(IDS)), f'--quality-genesis-units {units}', str(stage.CADENCE['rounds']),
                       str(stage.CADENCE['ucSeconds'])):
             self.assertIn(f"matrix.profile == 'lost-members' && '{value}'", workflow)
-        self.assertIn("matrix.profile == 'outages' && 44 || matrix.profile == 'governed' && 60 || 45", workflow)
+        self.assertIn("matrix.profile == 'outages' && 44 || (matrix.profile == 'governed' || matrix.profile == 'raise') && 60 || 45", workflow)
         self.assertIn('--stages up,governed-lost-members', workflow)
         stage.vr_genesis.check_election_cadence(*stage.CADENCE.values())
         self.assertLess(6 * stage.CADENCE['ucSeconds'], 45 * 60)

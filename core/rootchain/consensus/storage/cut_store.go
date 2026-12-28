@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
@@ -296,7 +297,7 @@ func (db BoltDB) commitBlock(block *ExecutedBlock, recs []rootrecords.Record, cu
 		var closed bool
 		if c := block.ShardState.Control; c != nil {
 			pruneEpoch, pruneAttempt = c.Epoch, c.Attempt
-			closed = c.Phase == "aborted" || c.Phase == "committed" || PrepareLapsed(c, block.GetRound())
+			closed = c.Phase == "aborted" || c.Phase == "committed" || PrepareLapsed(c, backoff.StateMoment(block.GetRound()))
 		}
 		// The commit path may be newest first. Finalize every reference before
 		// pruning the staging area shared by all attempts in the transaction.

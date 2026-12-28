@@ -66,15 +66,31 @@ apply a terminal repeat as a timeout or reject a subsequent new UC.
    through round `p+L` inclusive, where `p` is the Prepare round. Before revision
    4, `L` is 24. Revision 4 and later fix `L` at Prepare as
    `max(24, ceil(3 × EVM interval / nominal root-round duration))`. Both inputs
-   come from the EVM shard configuration installed at the Prepare's parent.
+   are the pace of the network at the Prepare's parent, today the values of the
+   genesis shard configurations, which every handoff keeps.
    `min_certified_block_interval` absent or zero selects the 24-round minimum.
-   `nominal_root_round_duration` defaults to `1s` and must be positive when set.
+   `nominal_root_round_duration` must be positive when set. Any genesis shard
+   configuration may set it, and the EVM shard follows it if it has none of its
+   own. It counts as `1s` here when no shard sets it.
+   In the genesis configuration it is also the pace of the roots and the unit
+   in which T2 is counted (ADR 0013).
    The durations use Go duration syntax. A calculation above 120 rounds or one
    whose activation round overflows makes Prepare inadmissible. With one-second
    nominal root rounds, a one-second EVM interval gives `L=24` and a ten-second
    interval gives `L=30`. The window covers the two or three rounds for Prepare
    to commit, operator polling and endorsement delivery, and missed turns
    before an honest leader can order Freeze.
+
+   Root rounds can be shorter than their nominal length, so on a chain with a
+   validator registry the window also needs certified time. With `W` as three
+   EVM intervals in whole seconds, rounded up, it ends in the first block whose
+   round is above `p+L` and whose parent's block time is at least `t+W`, where
+   `t` is the block time of the Prepare. The registry state in the control
+   record already holds `t` (`PrepareUCTime`). Until then the EVM stays paused
+   and a Freeze is admitted. The parent's time is used because a leader cannot
+   choose it for its own block. The rounds remain the lower bound, which no
+   single leader's clock can shorten. A chain without a registry does not
+   record `t` and counts rounds only.
 
    Since revision 4 the rules set Prepare activation to `p+L+8`. Freeze repeats it and is
    refused if the body's `A_min` is later. Commit sets activation to
@@ -83,8 +99,11 @@ apply a terminal repeat as a timeout or reject a subsequent new UC.
    arbitrary activation (#1495). With the V3 rules a Freeze also requires the
    body to carry the chain's protocol tuple. If no Freeze is ordered in the
    window, EVM certification resumes, the attempt is dead, and the next
-   Prepare uses `attempt+1` after another `L` rounds of cooldown. These bounds
-   apply to numbered rounds and repeated lapsed attempts. A handoff left
+   Prepare uses `attempt+1` after a cooldown: its round must be above `p+2L`
+   and, with a recorded `t`, its parent's block time at least `t+2W`. With short
+   rounds a Freeze can come after `p+L+8`. It still repeats that number, and the
+   Commit sets the activation behind itself. These bounds apply to numbered
+   rounds and repeated lapsed attempts. A handoff left
    `prepared` with no endorsements therefore no
    longer needs an operator abort to unfreeze the EVM (root-handoff-abort.md
    still applies to `endorsed`). The plan a Prepare was ordered for is spent by
