@@ -82,6 +82,7 @@ type Round struct {
 	paceSource PaceSource
 	pace       certification.Pace
 	paceParent Hash
+	paceUnread Hash // the parent whose record could not be read, for one log line
 	onPace     func(certification.Pace)
 
 	mu      sync.Mutex
@@ -164,8 +165,6 @@ type Round struct {
 	// watchSupersession, when set, arms a cancel for a follower's wait on the held certificate, to fire when a repeat UC of it (same InputRecord, same root epoch, greater
 	// authenticated root round) arrives while the node is still waiting (bft-core#728). See produceBlock.
 	watchSupersession func(held *types.UnicityCertificate, cancel func()) (unregister func())
-	// watchNewer is the same for any newer certificate. It ends the repeated reads of the timing record. Set before Run.
-	watchNewer func(held *types.UnicityCertificate, cancel func()) (unregister func())
 	// restoredFrom, when non-nil, is the partition round of the certificate this process was
 	// resumed from (node.go's LoadLUC / verifyRestoredLUC / SeedLUC sequence). A Round marked this
 	// way observes, reconciles and stays diagnosable, but never signs — see abstainRestored.
@@ -923,15 +922,11 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 		return nil
 	}
 	endPace := trace.Phase("timingRecord")
-	err = r.followPace(ctx, uc, head)
+	err = r.followPace(ctx, head)
 	endPace()
 	if r.leaseLost() {
 		skipReason = nonVotingFollower
 		r.health.updateVoting(false, nonVotingFollower)
-		return nil
-	}
-	if errors.Is(err, errNewerCertificate) {
-		skipReason = err.Error() // the newer certificate is handled next
 		return nil
 	}
 	if err != nil {
@@ -1162,7 +1157,9 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 	// it led timed out awaiting a proposal: scripts/chaos-evm.sh -v 7 stalled at the cold-restart
 	// scenario with quorum numerically intact. Disseminating a block is not signing a statement
 	// about it, so withholding it buys no safety and costs the shard every round this node leads.
-	if r.abstainRestored(ctx, exp) {
+	signCtx, endBound := r.signingBound(ctx)
+	defer endBound()
+	if r.abstainRestored(signCtx, exp) {
 		skipReason = "restored process cannot sign"
 		return nil
 	}
@@ -1207,9 +1204,7 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 		return nil
 	}
 	endSign := trace.Phase("sign")
-	signCtx, endBound := r.signingBound(ctx)
 	signed, err := r.certSigner.Sign(signCtx, uc, tr, req)
-	endBound()
 	endSign()
 	if err != nil {
 		reason := signingDeclinedReason(err)
