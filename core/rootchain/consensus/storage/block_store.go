@@ -378,7 +378,7 @@ func (x *BlockStore) RejectionParent(parentRound, round uint64) (RejectionContex
 		return RejectionContext{}, false, nil
 	}
 	control := parent.ShardState.Control
-	next, err := rejectNext(control, round)
+	next, err := rejectNext(control, x.PrepareMoment(control, round, parent.BlockData.Timestamp))
 	if err != nil {
 		return RejectionContext{}, false, nil
 	}
@@ -751,7 +751,7 @@ func (x *BlockStore) logHandoffOutcome(root *ExecutedBlock) {
 	}
 	// A lapse is not an ordered record: it is the committed round passing the Prepare's window. Report it once per attempt so the
 	// operator (and the lane) retries at once instead of waiting out its own timeout.
-	if control := root.ShardState.Control; PrepareLapsed(control, root.GetRound()) &&
+	if control := root.ShardState.Control; PrepareLapsed(control, x.PrepareMoment(control, root.GetRound(), root.BlockData.Timestamp)) &&
 		!(x.lapseLogged && x.lapseLoggedEpoch == control.Epoch && x.lapseLoggedAttempt == control.Attempt) {
 		x.lapseLogged, x.lapseLoggedEpoch, x.lapseLoggedAttempt = true, control.Epoch, control.Attempt
 		x.log.Info("root handoff outcome", "phase", "lapsed", "attempt", control.Attempt,
@@ -1199,7 +1199,7 @@ func (x *BlockStore) FrozenShardAt(round uint64) (types.PartitionShardID, bool, 
 }
 
 // FrozenShardForBlock is the shard a block of blockRound, built on parentRound's block, must not certify. The block round matters:
-// a Prepare-time freeze lapses by round count.
+// a Prepare-time freeze lapses by round count and by the certified time of the parent.
 func (x *BlockStore) FrozenShardForBlock(parentRound, blockRound uint64) (types.PartitionShardID, bool, error) {
 	round := parentRound
 	var zero types.PartitionShardID
@@ -1218,7 +1218,11 @@ func (x *BlockStore) FrozenShardForBlock(parentRound, blockRound uint64) (types.
 	if err != nil {
 		return zero, false, err
 	}
-	return frozenShardOf(parent.ShardState, configs, control, blockRound)
+	now, err := prepareMoment(control, configs, blockRound, parent.BlockData.Timestamp)
+	if err != nil {
+		return zero, false, err
+	}
+	return frozenShardOf(parent.ShardState, configs, control, now)
 }
 
 // SwitchingShardsForBlock names the shards that a block of blockRound built on parentRound's block certifies again by itself: those whose

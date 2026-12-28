@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
@@ -264,6 +265,8 @@ func (s *PosServices) mandatory() bool { return s != nil && s.Authority != nil }
 type posEnv struct {
 	// Control is the handoff control state after this block's handoff record.
 	Control *handoffstate.ControlState
+	// now is what a Prepare in Control is judged by in this block.
+	now backoff.Moment
 	// LatestEVMRoot is the EVM state root certified in the parent block (the shard input record's Hash) and LatestEVMBlock its block hash,
 	// nil when the latest round was quiet (a quiet input record carries no block hash): the only P a Retirement or RejectResult may name.
 	LatestEVMRoot  [32]byte
@@ -423,14 +426,14 @@ func (p *posStep) retire(c rctypes.PosControl, block *rctypes.BlockData, svc *Po
 	return nil
 }
 
-// rejectNext is the root attempt a RejectResult names over the control state at this round: 0 at idle, the next attempt after an Abort or
+// rejectNext is the root attempt a RejectResult names over the control state in this block: 0 at idle, the next attempt after an Abort or
 // after a Prepare that lapsed and cooled down. A live handoff (a Prepare within its lapse and cooldown, an endorsed or committed one) has
 // no rejection: it ends by its own Commit or Abort.
-func rejectNext(ctl *handoffstate.ControlState, round uint64) (uint64, error) {
+func rejectNext(ctl *handoffstate.ControlState, m backoff.Moment) (uint64, error) {
 	switch {
 	case ctl.Phase == "idle":
 		return 0, nil
-	case ctl.Phase != "aborted" && !PrepareDeadAfterCooldown(ctl, round):
+	case ctl.Phase != "aborted" && !PrepareDeadAfterCooldown(ctl, m):
 		return 0, errors.Join(ErrPosControlRefused, ErrRejectNotQuiet, fmt.Errorf("the handoff is %s", ctl.Phase))
 	case ctl.Attempt == ^uint64(0):
 		return 0, fmt.Errorf("%w: attempt cursor exhausted", ErrPosControlRefused)
@@ -448,7 +451,7 @@ func (p *posStep) reject(c rctypes.PosControl, block *rctypes.BlockData, svc *Po
 	}
 	var resultID [32]byte
 	copy(resultID[:], c.Data[0:32])
-	next, err := rejectNext(ctl, block.Round)
+	next, err := rejectNext(ctl, env.now)
 	if err != nil {
 		return nil, err
 	}

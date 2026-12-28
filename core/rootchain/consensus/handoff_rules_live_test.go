@@ -19,6 +19,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
@@ -511,7 +512,7 @@ func (c *rulesCluster) handoff(plan func() abdrc.HandoffApprovalMsg) error {
 		c.t.Logf("handoff: the Prepare of attempt %d lapsed before it was endorsed (%v); re-planning after its cooldown", p.Attempt, err)
 		c.all(60*time.Second, "the lapsed attempt's cooldown passes", func(r *rulesRoot) bool {
 			_, round, control := r.head()
-			return storage.PrepareMayFollowLapse(&control, round)
+			return storage.PrepareMayFollowLapse(&control, backoff.Moment{Round: round})
 		})
 	}
 }
@@ -614,7 +615,7 @@ func TestHandoffReplansALapsedPrepare(t *testing.T) {
 		return func(plan abdrc.HandoffApprovalMsg) {
 			c.all(60*time.Second, "the attempt's Prepare lapses", func(r *rulesRoot) bool {
 				_, round, control := r.head()
-				return control.Attempt == plan.Attempt && storage.PrepareLapsed(&control, round)
+				return control.Attempt == plan.Attempt && storage.PrepareLapsed(&control, backoff.Moment{Round: round})
 			})
 		}
 	}
@@ -829,7 +830,7 @@ func TestLiveRevision4RecoveryFromACheckpointPastPrepare(t *testing.T) {
 			return false
 		}
 		head, control := candidate.CommittedHead, candidate.CommittedHead.Control
-		if control.Phase != "prepared" || head.Block.Round <= control.OrderedRound || storage.PrepareLapsed(control, head.Block.Round) {
+		if control.Phase != "prepared" || head.Block.Round <= control.OrderedRound || storage.PrepareLapsed(control, backoff.Moment{Round: head.Block.Round}) {
 			return false
 		}
 		state = candidate

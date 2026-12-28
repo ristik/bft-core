@@ -245,25 +245,25 @@ func TestResidenceDeferredVoteLifecycle(t *testing.T) {
 // planner already plans the next one.
 func TestPlannedAttemptIsCooldownAlignedInVRMode(t *testing.T) {
 	prepared := &handoffstate.ControlState{Network: 5, Epoch: 1, PredecessorBodyID: make([]byte, 32), Phase: "prepared", Attempt: 3, OrderedRound: 100}
-	k, err := plannedAttempt(prepared, 130)
+	k, err := plannedAttempt(prepared, backoff.Moment{Round: 130})
 	require.NoError(t, err, "the pre-VR planner plans past the lapse")
 	require.EqualValues(t, 4, k)
 
 	vr, err := rootregistry.GenesisRootState(1, 4).Encode()
 	require.NoError(t, err)
 	prepared.VR = vr
-	_, err = plannedAttempt(prepared, 130)
+	_, err = plannedAttempt(prepared, backoff.Moment{Round: 130})
 	require.True(t, errors.Is(err, ErrHandoffApproval), "lapsed but cooling down: no next attempt")
-	_, err = plannedAttempt(prepared, 148)
+	_, err = plannedAttempt(prepared, backoff.Moment{Round: 148})
 	require.ErrorIs(t, err, ErrHandoffApproval)
-	k, err = plannedAttempt(prepared, 149)
+	k, err = plannedAttempt(prepared, backoff.Moment{Round: 149})
 	require.NoError(t, err)
 	require.EqualValues(t, 4, k)
 	idle := &handoffstate.ControlState{Phase: "idle", VR: vr}
-	k, err = plannedAttempt(idle, 1)
+	k, err = plannedAttempt(idle, backoff.Moment{Round: 1})
 	require.NoError(t, err)
 	require.Zero(t, k)
 	aborted := &handoffstate.ControlState{Phase: "aborted", Attempt: ^uint64(0), VR: vr}
-	_, err = plannedAttempt(aborted, 1)
+	_, err = plannedAttempt(aborted, backoff.Moment{Round: 1})
 	require.ErrorIs(t, err, ErrHandoffApproval, "attempt exhaustion")
 }

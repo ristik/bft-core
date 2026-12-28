@@ -43,6 +43,9 @@ type progressEpoch struct {
 	EVMLastHeight    uint64         `json:"evmThroughHeight,omitempty"`
 	EVMEdgeExcluded  bool           `json:"evmHandoffExcluded,omitempty"`
 	EVMSourceLimited bool           `json:"evmSourceLimited,omitempty"`
+
+	// prepareSeconds is the certified time of the Prepare window under the configuration installed in this epoch, nil if that is unknown.
+	prepareSeconds *uint64
 }
 
 type validatorProgressReport struct {
@@ -66,7 +69,7 @@ func validatorProgressCmd() *cobra.Command {
 		Short: "Report lost root and EVM turns from finalized history",
 		Long: "Reports measured coverage by root epoch from public execution companions and signed trust history. " +
 			"For root gaps, supply a trusted offline copy of your root database. " +
-			"Optional EVM shard configurations allow attribution to the scheduled EVM leader. " + progressSources + " " + progressCaveat,
+			"Optional EVM shard configurations allow attribution to the scheduled EVM leader, and tell when the EVM pause of a handoff without a Freeze ended. " + progressSources + " " + progressCaveat,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if epochs == 0 || epochs > 100 || partition == 0 || timeout <= 0 {
@@ -85,7 +88,7 @@ func validatorProgressCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			pdrs, err := progressShardConfigs(confs, types.PartitionID(partition))
+			pdrs, windows, err := progressShardConfigs(confs, types.PartitionID(partition))
 			if err != nil {
 				return err
 			}
@@ -112,7 +115,7 @@ func validatorProgressCmd() *cobra.Command {
 				return err
 			}
 			if rootDB != "" {
-				if err := report.readRoot(ctx, rootDB, entries); err != nil {
+				if err := report.readRoot(ctx, rootDB, entries, types.PartitionID(partition), windows); err != nil {
 					return err
 				}
 			}

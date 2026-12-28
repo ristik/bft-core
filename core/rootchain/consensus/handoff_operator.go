@@ -14,6 +14,7 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
@@ -339,14 +340,14 @@ func (x *ConsensusManager) handoffBodyID(epoch uint64) ([]byte, error) {
 // On a validator-registry chain (a control state that carries the VR root state) planning is aligned with the cooldown predicate
 // (design section 5.5.2): between a Prepare's lapse and the end of its cooldown no next attempt exists, exactly as the backoff identity,
 // the intent's attemptOpenRound and Prepare validation read it (vradmit.PlannedAttempt). The pre-VR planner keeps its lapse rule.
-func plannedAttempt(control *handoffstate.ControlState, round uint64) (uint64, error) {
+func plannedAttempt(control *handoffstate.ControlState, now backoff.Moment) (uint64, error) {
 	if control != nil && len(control.VR) != 0 {
-		k, ok, err := rootregistry.PlannedAttempt(control, round)
+		k, ok, err := rootregistry.PlannedAttempt(control, now)
 		switch {
 		case err != nil:
 			return 0, errors.Join(ErrHandoffApproval, err)
 		case !ok:
-			return 0, fmt.Errorf("%w: no plannable attempt in phase %s at round %d", ErrHandoffApproval, control.Phase, round)
+			return 0, fmt.Errorf("%w: no plannable attempt in phase %s at round %d", ErrHandoffApproval, control.Phase, now.Round)
 		}
 		return k, nil
 	}
@@ -355,13 +356,20 @@ func plannedAttempt(control *handoffstate.ControlState, round uint64) (uint64, e
 		return 0, ErrHandoffApproval
 	case control.Phase == "idle":
 		return 0, nil
-	case control.Phase == "aborted" || storage.PrepareLapsed(control, round):
+	case control.Phase == "aborted" || storage.PrepareLapsed(control, now):
 		if control.Attempt == ^uint64(0) {
 			return 0, ErrHandoffApproval
 		}
 		return control.Attempt + 1, nil
 	}
 	return 0, ErrHandoffApproval
+}
+
+// momentAtHead is what a Prepare is judged by at the committed head: what has lapsed by the head's own round and time has lapsed for every
+// block after it.
+func (x *ConsensusManager) momentAtHead(state *abdrc.StateMsg) backoff.Moment {
+	head := state.CommittedHead
+	return x.blockStore().PrepareMoment(head.Control, head.Block.Round, head.Block.Timestamp)
 }
 
 // intentSummary is the body's state summary. It binds the network, predecessor and attempt only: the pre-freeze snapshot the older
@@ -429,8 +437,8 @@ func (x *ConsensusManager) acceptHandoffIntentAtState(plan abdrc.HandoffApproval
 	if state == nil || state.CommittedHead == nil || state.CommittedHead.Block == nil {
 		return fmt.Errorf("%w: no committed head", ErrHandoffApproval)
 	}
-	control, round := state.CommittedHead.Control, state.CommittedHead.Block.Round
-	if control != nil && control.Phase == "prepared" && control.Attempt == plan.Attempt && !storage.PrepareLapsed(control, round) {
+	control, now := state.CommittedHead.Control, x.momentAtHead(state)
+	if control != nil && control.Phase == "prepared" && control.Attempt == plan.Attempt && !storage.PrepareLapsed(control, now) {
 		body, _, err := x.checkPlanBody(&plan)
 		if err != nil {
 			return err
@@ -444,7 +452,7 @@ func (x *ConsensusManager) acceptHandoffIntentAtState(plan abdrc.HandoffApproval
 		}
 		return nil
 	}
-	attempt, err := plannedAttempt(control, round)
+	attempt, err := plannedAttempt(control, now)
 	if err != nil {
 		return fmt.Errorf("%w: no plannable attempt in the committed control state (phase %q): %w", ErrHandoffApproval, controlPhase(control), err)
 	}
@@ -557,7 +565,7 @@ func (x *ConsensusManager) buildHandoffPlanFromState(next *types.RootTrustBaseV1
 		return abdrc.HandoffApprovalMsg{}, ErrHandoffApproval
 	}
 	round := state.CommittedHead.Block.Round
-	attempt, err := plannedAttempt(state.CommittedHead.Control, round)
+	attempt, err := plannedAttempt(state.CommittedHead.Control, x.momentAtHead(state))
 	if err != nil {
 		return abdrc.HandoffApprovalMsg{}, err
 	}
@@ -1103,7 +1111,7 @@ func (x *ConsensusManager) endorseHandoffAtStateWithReceipt(ctx context.Context,
 	case control.Phase != "prepared" || control.Attempt < plan.Attempt:
 		// Idle, aborted, or an older Prepare (possibly lapsed) still in the way: the plan's own Prepare has yet to be committed.
 		return fmt.Errorf("%w: %w (control phase %q, attempt %d, plan for %d)", ErrHandoffApproval, ErrEndorseBeforePrepare, control.Phase, control.Attempt, plan.Attempt)
-	case storage.PrepareLapsed(control, state.CommittedHead.Block.Round):
+	case storage.PrepareLapsed(control, x.momentAtHead(state)):
 		return fmt.Errorf("%w: %w", ErrHandoffApproval, ErrPrepareLapsed)
 	}
 	prepared, err := storage.DecodeOrderedHandoffRecord(control.RecordBytes)
@@ -1494,8 +1502,9 @@ func (x *ConsensusManager) handoffRecordsForRoundCtx(ctx context.Context, round 
 	}
 	// A Prepare whose freeze lapsed is dead: no Freeze is ordered for it, and once the cooldown has passed the leader may start the
 	// next attempt exactly as after an abort.
-	lapsed := storage.PrepareLapsed(control, round)
-	if lapsed && !storage.PrepareMayFollowLapse(control, round) {
+	now := x.blockStore().PrepareMoment(control, round, parent.BlockData.Timestamp)
+	lapsed := storage.PrepareLapsed(control, now)
+	if lapsed && !storage.PrepareMayFollowLapse(control, now) {
 		return nil, nil
 	}
 	expectedAttempt := uint64(0)
@@ -1802,7 +1811,7 @@ func (x *ConsensusManager) EVMAssignmentContext() (EVMAssignmentContext, error) 
 	if err != nil || state == nil || state.CommittedHead == nil || state.CommittedHead.Block == nil || state.CommittedHead.Control == nil {
 		return EVMAssignmentContext{}, ErrHandoffApproval
 	}
-	attempt, err := plannedAttempt(state.CommittedHead.Control, state.CommittedHead.Block.Round)
+	attempt, err := plannedAttempt(state.CommittedHead.Control, x.momentAtHead(state))
 	if err != nil {
 		return EVMAssignmentContext{}, err
 	}

@@ -3,9 +3,12 @@ package storage
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"math/bits"
 	"time"
 
+	"github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -14,6 +17,8 @@ import (
 const (
 	// MaxPrepareFreezeRounds bounds both the revision 4 freeze window and its cooldown.
 	MaxPrepareFreezeRounds = 120
+	// prepareWindowBlocks is the window in EVM blocks: its rounds and its certified seconds are both derived from it.
+	prepareWindowBlocks = 3
 	// NominalRootRoundDurationParam is the network's root round length. A revision 4
 	// configuration without it counts the Prepare window in rounds of one second.
 	NominalRootRoundDurationParam = certification.RootRoundLengthParam
@@ -72,6 +77,67 @@ func (parent *ExecutedBlock) prepareFreezeWindow(orchestration Orchestration) (u
 	return ConfiguredPrepareFreezeWindow(conf)
 }
 
+// PrepareWindowSeconds is the certified time of the window of an installed EVM shard: three of its intervals, in whole seconds rounded up.
+func PrepareWindowSeconds(conf *types.PartitionDescriptionRecord) (uint64, error) {
+	interval, err := certification.ConfiguredBlockInterval(conf)
+	if err != nil {
+		return 0, err
+	}
+	if interval > math.MaxInt64/prepareWindowBlocks {
+		return 0, fmt.Errorf("%s %s is too long for the Prepare window", certification.MinCertifiedBlockIntervalParam, interval)
+	}
+	return uint64((prepareWindowBlocks*interval + time.Second - 1) / time.Second), nil
+}
+
+// prepareWindowSeconds is the certified time of the window among the installed configurations. They cannot change while a Prepare is live,
+// because only a handoff changes them.
+func prepareWindowSeconds(configs map[types.PartitionShardID]*types.PartitionDescriptionRecord) (uint64, error) {
+	var longest uint64
+	for _, conf := range configs {
+		if conf == nil || conf.PartitionTypeID != EVMPartitionTypeID {
+			continue
+		}
+		seconds, err := PrepareWindowSeconds(conf)
+		if err != nil {
+			return 0, err
+		}
+		longest = max(longest, seconds)
+	}
+	return longest, nil
+}
+
+// prepareMoment is what a Prepare in control is judged by in a block of round whose parent has parentTime. Without a live or lapsed Prepare
+// there is no window, and the configuration is not read.
+func prepareMoment(control *handoffstate.ControlState, configs map[types.PartitionShardID]*types.PartitionDescriptionRecord, round, parentTime uint64) (backoff.Moment, error) {
+	m := backoff.Moment{Round: round, ParentTime: parentTime}
+	if control == nil || control.Phase != "prepared" {
+		return m, nil
+	}
+	var err error
+	m.WindowSeconds, err = prepareWindowSeconds(configs)
+	return m, err
+}
+
+// PrepareMoment is what a Prepare in control is judged by in a block of round whose parent has parentTime. Execution refuses a block whose
+// window cannot be determined; here such a Prepare counts as live, so that this root neither certifies the EVM nor plans over it.
+func (s *BlockStore) PrepareMoment(control *handoffstate.ControlState, round, parentTime uint64) backoff.Moment {
+	undecided := backoff.Moment{Round: round, ParentTime: parentTime, WindowSeconds: backoff.Undecided}
+	if control == nil || control.Phase != "prepared" {
+		return undecided
+	}
+	configs, err := s.orchestration.ShardConfigs(round)
+	if err == nil {
+		var m backoff.Moment
+		if m, err = prepareMoment(control, configs, round, parentTime); err == nil {
+			return m
+		}
+	}
+	if s.log != nil {
+		s.log.Warn("handoff: the Prepare window cannot be determined", "round", round, "error", err)
+	}
+	return undecided
+}
+
 // ValidatePrepareFreezeCadence checks the EVM cadence when admitting configurations for revision 4.
 func ValidatePrepareFreezeCadence(conf *types.PartitionDescriptionRecord) error {
 	if conf == nil || conf.PartitionTypeID != EVMPartitionTypeID {
@@ -124,7 +190,7 @@ func prepareFreezeRounds(interval, nominal time.Duration) (uint64, error) {
 		return 0, fmt.Errorf("%s must be positive", NominalRootRoundDurationParam)
 	}
 	// Multiply in 128 bits so valid duration inputs cannot overflow before rounding.
-	hi, lo := bits.Mul64(3, uint64(interval))
+	hi, lo := bits.Mul64(prepareWindowBlocks, uint64(interval))
 	denominator := uint64(nominal)
 	if hi < denominator {
 		rounds, remainder := bits.Div64(hi, lo, denominator)

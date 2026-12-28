@@ -68,7 +68,7 @@ func TestBackoffTraceVectors(t *testing.T) {
 				}
 			}
 			if err == nil {
-				next, err = next.EndBlock(step.Block.Epoch, step.Block.Round, step.Block.ControlAfter, step.Block.CommitteeSize)
+				next, err = next.EndBlock(step.Block.Epoch, backoff.Moment{Round: step.Block.Round}, step.Block.ControlAfter, step.Block.CommitteeSize)
 			}
 			if step.Error != "" {
 				require.Error(t, err, "%s block %d", v.Name, i)

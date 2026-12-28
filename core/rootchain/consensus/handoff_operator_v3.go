@@ -299,7 +299,7 @@ func (x *ConsensusManager) v3CandidateFromState(next *types.RootTrustBaseV1, sta
 		return none, ErrHandoffApproval
 	}
 	round := state.CommittedHead.Block.Round
-	attempt, err := plannedAttempt(state.CommittedHead.Control, round)
+	attempt, err := plannedAttempt(state.CommittedHead.Control, x.momentAtHead(state))
 	if err != nil {
 		return none, err
 	}

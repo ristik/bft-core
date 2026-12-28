@@ -1377,7 +1377,7 @@ func TestPrepareBindsTheFrozenParentAndFreezeMustNameIt(t *testing.T) {
 // once instead of waiting out its own timeout.
 func TestLapsedPrepareIsReportedOnceAsAnOutcome(t *testing.T) {
 	var logs bytes.Buffer
-	s := &BlockStore{profile: ProfileHandoff, log: slog.New(slog.NewTextHandler(&logs, nil))}
+	s := &BlockStore{profile: ProfileHandoff, orchestration: emptyOrchestration(), log: slog.New(slog.NewTextHandler(&logs, nil))}
 	committedAt := func(round uint64, phase string) *ExecutedBlock {
 		block := &ExecutedBlock{BlockData: &rctypes.BlockData{Round: round, Epoch: 1}}
 		block.ShardState.Control = &handoffstate.ControlState{Network: 5, Epoch: 1, Attempt: 2, Phase: phase, OrderedRound: 10}

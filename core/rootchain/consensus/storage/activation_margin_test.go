@@ -2,6 +2,7 @@ package storage
 
 import (
 	"bytes"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
 	"math"
 	"testing"
 
@@ -11,7 +12,7 @@ import (
 
 // Record-only fixtures use the default Prepare window; block execution resolves it from the parent.
 func applyHandoffRecord(previous *handoffstate.ControlState, data []byte, network, epoch, round uint64, authority handoffAuthority, companion []byte) (*handoffstate.ControlState, error) {
-	return applyHandoffRecordWithWindow(previous, data, network, epoch, round, authority, companion, func() (uint64, error) {
+	return applyHandoffRecordWithWindow(previous, data, network, epoch, backoff.Moment{Round: round}, authority, companion, func() (uint64, error) {
 		return PrepareFreezeLapseRounds, nil
 	})
 }

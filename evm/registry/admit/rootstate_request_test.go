@@ -2,6 +2,7 @@ package vradmit
 
 import (
 	"bytes"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -50,12 +51,12 @@ func TestRootStateCarriesThePoPRequestOnlyWhileHeld(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, d2, d)
 
-	same, err := held.EndBlock(3, 50, rootregistry.ControlOf(nil), 4)
+	same, err := held.EndBlock(3, backoff.Moment{Round: 50}, rootregistry.ControlOf(nil), 4)
 	require.NoError(t, err)
 	require.NotNil(t, same.Request, "the same epoch keeps it")
 	moved := held
 	moved.Backoff.Epoch = 4
-	moved, err = moved.EndBlock(4, 50, rootregistry.ControlOf(nil), 4)
+	moved, err = moved.EndBlock(4, backoff.Moment{Round: 50}, rootregistry.ControlOf(nil), 4)
 	require.NoError(t, err)
 	require.Nil(t, moved.Request, "another epoch drops it")
 

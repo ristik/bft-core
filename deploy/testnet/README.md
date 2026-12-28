@@ -518,15 +518,16 @@ The public testnet uses
 `--block-interval-ms 1000`, a 1-second certified minimum and a 5-second shard T2.
 Governed genesis uses these defaults for the build target and certified minimum.
 
-| Quality profile | Target and minimum | Shard T2 | Prepare window and cooldown | Expected block time |
+| Quality profile | Target and minimum | Shard T2 | Prepare window, and the pause after it | Expected block time |
 |---|---:|---:|---:|---:|
-| Test (1) | 1 s | 5 s | 24 rounds | 2.1 s |
-| Main (2, provisional) | 8 s | 18 s | 24 rounds | 9.1 s |
+| Test (1) | 1 s | 5 s | 24 rounds and 3 s | 2.1 s |
+| Main (2, provisional) | 8 s | 18 s | 30 rounds and 24 s | 9.1 s |
 
 The estimates include 1.1 s for certification in the private run. Revision 5
 derives the window from three certified intervals rounded up to nominal root
-rounds, with a floor of 24. Root block rate and registry clocks are independent
-of EVM pacing.
+rounds (800 ms in a governed genesis), with a floor of 24. The window ends when
+these rounds and three intervals of certified time have both passed. Root block
+rate and registry clocks are independent of EVM pacing.
 
 Outside governed genesis the default 10-second build target uses a 20-second shard T2. Revision 5 commits
 a 10-second certified minimum at that target, giving a 30-round Prepare window

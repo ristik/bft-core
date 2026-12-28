@@ -312,7 +312,7 @@ See [PoS architecture](pos-architecture.md) and [PR #415](https://github.com/ris
   lot reference, records caught up and the chain digest verbatim; the carrying block's progress must reach the maximum liability anchor;
   it is refused while any handoff is in flight (a conservative stand-in for "no prepared/session obligation for the generation"); a
   repeat with the same digest emits nothing, another digest conflicts (`State.Retired`). RejectResult (contracts#73, [bft-core #857](https://github.com/ristik/bft-core/issues/857)): only at a quiet control state (idle, aborted, or a Prepare whose freeze lapsed and whose cooldown
-  has passed, `PrepareDeadAfterCooldown`: carrying round > ordered + 24 + 24), with no committed handoff awaiting its acknowledgement, the
+  has passed, `PrepareDeadAfterCooldown`: twice the Prepare window in rounds and in certified time, ADR 0006), with no committed handoff awaiting its acknowledgement, the
   progress tracker not frozen and the result not already resolved; it names the next attempt of the root's own authority (0 at idle, else
   the control state's attempt + 1). Election's attempt counter is not compared with it: the two count different things. One witness proves
   at P, from the three pinned accounts (Election, custody, registry, with their code hashes and the pointers between them): Election's

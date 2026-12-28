@@ -96,7 +96,7 @@ rule) and *measured*.
 | `MaxCandidateBytes` | 262,144 (separate from the peer-message limit) | existing |
 | `T0` / `LMax` / saturation | 10 s / 9 / exponent ≥ 37 or `T > 2^40` s: `never` | rule |
 | `EarliestActivation` offset | `anchorRound + 16` | rule |
-| Prepare lapse / cooldown / activation floor | `L` / dead after `p+2L` / `p+L+8`; `max(o+8, A_min)` for a registry result, ordered in one block at `o` | `L=24` before revision 4 and the [cadence-scaled window](../../adr/0006-epoch-handoff-state-machine.md) in revision 4 |
+| Prepare lapse / cooldown / activation floor | `L` rounds and 3 EVM intervals of certified time / dead after twice both / `p+L+8`; `max(o+8, A_min)` for a registry result, ordered in one block at `o` | `L=24` before revision 4 and the [cadence-scaled window](../../adr/0006-epoch-handoff-state-machine.md) in revision 4 |
 | retained views / buffered ahead / intents | 4 / 2 / 2 | rule |
 | peer message / queue | 256 KiB / 64 per peer | rule |
 | verification queue | `(1 + n_s) × 4 × 2` | rule |
@@ -108,11 +108,11 @@ rule) and *measured*.
 | live-vote residence wait | `T(L, v)·(1+ρ)` on the local monotonic clock (§10.5) | rule (local voting policy) |
 | `MAX_BASE_FEE` | `1 << 62` | existing |
 | partition ceiling | 64 | rule |
-| `--target-block-interval` | default 450 ms, ≥ 100 ms, < `LocalTimeout/2` | local, non-consensus |
-| `MaxClockSkew` / `LocalTimeout` | 5 s / 10 s | existing |
+| `--target-block-interval` | default: the network's `nominal_root_round_duration` (800 ms in a governed genesis), 450 ms without it; ≥ 100 ms, < `LocalTimeout/2` | local, non-consensus |
+| `MaxClockSkew` / `LocalTimeout` | 5 s / 3 s at first, up to 10 s after repeated timeouts | existing |
 | ρ | 10⁻⁴ | **premise** |
 | `G_f` | 8, provisional | **premise** |
-| `τ_tgt` | 450 ms | **premise** |
+| `τ_tgt` | 800 ms, 500 ms while a shard request waits (450 ms without a configured length) | **premise** |
 | `C_Fz` | 32 | **premise** |
 | `Q_max`, `O_max`, Λ, Λ_r, δ, D, `T_req` | measured (design §13) | **premise** |
 

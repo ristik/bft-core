@@ -394,8 +394,9 @@ func (s RootState) event(e backoff.BackoffEvent) (RootState, error) {
 // EndBlock is the Open step, once at the end of every committed block after all records and controls: when the attempt identity of the
 // control state after the block is defined and differs from the stored one, the stored attempt settles and the state resets to the new
 // identity with the current committee size; the open time goes with the intent.
-func (s RootState) EndBlock(epoch, round uint64, after backoff.ControlState, committee uint32) (RootState, error) {
-	b, err := backoff.ApplyBlock(s.Backoff, backoff.Block{Epoch: epoch, Round: round, ControlAfter: after, CommitteeSize: committee})
+func (s RootState) EndBlock(epoch uint64, m backoff.Moment, after backoff.ControlState, committee uint32) (RootState, error) {
+	b, err := backoff.ApplyBlock(s.Backoff, backoff.Block{Epoch: epoch, Round: m.Round, ParentTime: m.ParentTime, WindowSeconds: m.WindowSeconds,
+		ControlAfter: after, CommitteeSize: committee})
 	if err != nil {
 		return s, err
 	}
@@ -424,21 +425,21 @@ func (s RootState) ApplyPoPRequest(r possession.PoPRequest) (RootState, error) {
 	return s, nil
 }
 
-// EndBlockAt is EndBlock for the block at round with committed UC time ucTime: an Open step that changes the attempt identity records
+// EndBlockAt is EndBlock for the block judged at m with committed UC time ucTime: an Open step that changes the attempt identity records
 // that block as the attempt's opening.
-func (s RootState) EndBlockAt(epoch, round, ucTime uint64, after backoff.ControlState, committee uint32) (RootState, error) {
-	n, err := s.EndBlock(epoch, round, after, committee)
+func (s RootState) EndBlockAt(epoch uint64, m backoff.Moment, ucTime uint64, after backoff.ControlState, committee uint32) (RootState, error) {
+	n, err := s.EndBlock(epoch, m, after, committee)
 	if err != nil {
 		return n, err
 	}
 	if n.Backoff.Epoch != s.Backoff.Epoch || n.Backoff.Attempt != s.Backoff.Attempt {
-		n.AttemptOpenRound, n.AttemptOpenUCTime = round, ucTime
+		n.AttemptOpenRound, n.AttemptOpenUCTime = m.Round, ucTime
 	}
 	return n, nil
 }
 
 // ControlOf is the backoff's view of a committed root control state (evmroot.ControlState): idle, aborted at k, prepared at k with its
-// ordered round, or a handoff running past its Freeze (endorsed, committed, frozen), whose next attempt is undefined.
+// ordered round and time, or a handoff running past its Freeze (endorsed, committed, frozen), whose next attempt is undefined.
 func ControlOf(c *handoffstate.ControlState) backoff.ControlState {
 	if c == nil {
 		return backoff.ControlState{Kind: backoff.CtlFrozen}
@@ -449,9 +450,23 @@ func ControlOf(c *handoffstate.ControlState) backoff.ControlState {
 	case "aborted":
 		return backoff.ControlState{Kind: backoff.CtlAborted, Attempt: c.Attempt}
 	case "prepared":
-		return backoff.ControlState{Kind: backoff.CtlPrepared, Attempt: c.Attempt, OrderedRound: c.OrderedRound, PrepareFreezeRounds: c.PrepareFreezeRounds}
+		return backoff.ControlState{Kind: backoff.CtlPrepared, Attempt: c.Attempt, OrderedRound: c.OrderedRound, PrepareFreezeRounds: c.PrepareFreezeRounds,
+			OrderedTime: prepareTime(c)}
 	}
 	return backoff.ControlState{Kind: backoff.CtlFrozen, Attempt: c.Attempt, OrderedRound: c.OrderedRound}
+}
+
+// prepareTime is the block time of the Prepare in a prepared control state, zero on a chain without a registry state, which does not record
+// it. A registry state that does not decode gives a time that never passes; block execution refuses such a state before it gets here.
+func prepareTime(c *handoffstate.ControlState) uint64 {
+	if len(c.VR) == 0 {
+		return 0
+	}
+	s, err := DecodeRootState(c.VR)
+	if err != nil {
+		return ^uint64(0)
+	}
+	return s.PrepareUCTime
 }
 
 // PlannedAttempt is VR-mode planning aligned with the cooldown predicate (design section 5.5.2, "plannedAttempt alignment"): the
@@ -459,8 +474,8 @@ func ControlOf(c *handoffstate.ControlState) backoff.ControlState {
 // and the end of its cooldown no next attempt exists. ok is false where it is
 // undefined; k = 2^64 - 1 is ErrHandoffApproval. The legacy (pre-VR) planner keeps its lapse rule, which stages the next plan during
 // the cooldown.
-func PlannedAttempt(c *handoffstate.ControlState, round uint64) (uint64, bool, error) {
-	return backoff.PlannableAttempt(ControlOf(c), round)
+func PlannedAttempt(c *handoffstate.ControlState, m backoff.Moment) (uint64, bool, error) {
+	return backoff.PlannableAttempt(ControlOf(c), m)
 }
 
 // AuthenticatedSchedule is the activation schedule a verified checkpoint's control state holds. wantDigest is the control digest a

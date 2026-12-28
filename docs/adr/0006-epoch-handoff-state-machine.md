@@ -78,6 +78,17 @@ apply a terminal repeat as a timeout or reject a subsequent new UC.
    to commit, operator polling and endorsement delivery, and missed turns
    before an honest leader can order Freeze.
 
+   Root rounds can be shorter than their nominal length, so on a chain with a
+   validator registry the window also needs certified time. With `W` as three
+   EVM intervals in whole seconds, rounded up, it ends in the first block whose
+   round is above `p+L` and whose parent's block time is at least `t+W`, where
+   `t` is the block time of the Prepare. The registry state in the control
+   record already holds `t` (`PrepareUCTime`). Until then the EVM stays paused
+   and a Freeze is admitted. The parent's time is used because a leader cannot
+   choose it for its own block. The rounds remain the lower bound, which no
+   single leader's clock can shorten. A chain without a registry does not
+   record `t` and counts rounds only.
+
    Since revision 4 the rules set Prepare activation to `p+L+8`. Freeze repeats it and is
    refused if the body's `A_min` is later. Commit sets activation to
    `max(p+L+8, h+8)`, where `h` is the Commit round. Block validation enforces
@@ -85,8 +96,11 @@ apply a terminal repeat as a timeout or reject a subsequent new UC.
    arbitrary activation (#1495). With the V3 rules a Freeze also requires the
    body to carry the chain's protocol tuple. If no Freeze is ordered in the
    window, EVM certification resumes, the attempt is dead, and the next
-   Prepare uses `attempt+1` after another `L` rounds of cooldown. These bounds
-   apply to numbered rounds and repeated lapsed attempts. A handoff left
+   Prepare uses `attempt+1` after a cooldown: its round must be above `p+2L`
+   and, with a recorded `t`, its parent's block time at least `t+2W`. With short
+   rounds a Freeze can come after `p+L+8`. It still repeats that number, and the
+   Commit sets the activation behind itself. These bounds apply to numbered
+   rounds and repeated lapsed attempts. A handoff left
    `prepared` with no endorsements therefore no
    longer needs an operator abort to unfreeze the EVM (root-handoff-abort.md
    still applies to `endorsed`). The plan a Prepare was ordered for is spent by

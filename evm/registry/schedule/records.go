@@ -9,6 +9,7 @@ import (
 
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
@@ -133,14 +134,16 @@ func LeaderRecords(p PreparePlan, parent *storage.ExecutedBlock, parentQC *rctyp
 	if p.Epoch != control.Epoch {
 		return LeaderStep{Reason: "the plan is of another epoch (its intent died)"}, nil
 	}
-	lapsed := storage.PrepareLapsed(control, round)
-	if lapsed && !storage.PrepareMayFollowLapse(control, round) {
+	// the state alone decides here: an operator's Prepare stays in the way until the plan's attempt has opened
+	now := backoff.StateMoment(round)
+	lapsed := storage.PrepareLapsed(control, now)
+	if lapsed && !storage.PrepareMayFollowLapse(control, now) {
 		return LeaderStep{Reason: "a lapsed Prepare's cooldown"}, nil
 	}
 	if control.Phase != "idle" && control.Phase != "aborted" && !lapsed {
 		return LeaderStep{Reason: "a handoff is in flight (" + control.Phase + ")"}, nil
 	}
-	attempt, ok, err := rootregistry.PlannedAttempt(control, round)
+	attempt, ok, err := rootregistry.PlannedAttempt(control, now)
 	if err != nil {
 		return LeaderStep{}, err
 	}

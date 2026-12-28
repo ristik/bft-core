@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
@@ -98,15 +99,15 @@ func TestPrepareFreezeWindowSurvivesPersistenceThroughCooldown(t *testing.T) {
 	record := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, Kind: "prepare", OrderedRound: p,
 		ActivationRound: p + window + HandoffActivationMarginRounds, PredecessorBodyID: zero,
 		NextBodyID: body, FrozenID: zero, SuccessorTRHash: zero}
-	prepared, err := applyHandoffRecordWithWindow(initialControl(5), record.Bytes(), 5, 1, p, auth, nil, func() (uint64, error) { return window, nil })
+	prepared, err := applyHandoffRecordWithWindow(initialControl(5), record.Bytes(), 5, 1, backoff.Moment{Round: p}, auth, nil, func() (uint64, error) { return window, nil })
 	require.NoError(t, err)
 	encoded, err := types.Cbor.Marshal(prepared)
 	require.NoError(t, err)
 	var restored handoffstate.ControlState
 	require.NoError(t, types.Cbor.Unmarshal(encoded, &restored))
 	require.Equal(t, prepared.Digest(), restored.Digest())
-	require.False(t, PrepareLapsed(&restored, p+window))
-	require.True(t, PrepareLapsed(&restored, p+window+1))
+	require.False(t, PrepareLapsed(&restored, backoff.Moment{Round: p + window}))
+	require.True(t, PrepareLapsed(&restored, backoff.Moment{Round: p + window + 1}))
 	changed := restored
 	changed.PrepareFreezeRounds++
 	require.NotEqual(t, prepared.Digest(), changed.Digest(), "the root authenticates the fixed window")
@@ -116,10 +117,10 @@ func TestPrepareFreezeWindowSurvivesPersistenceThroughCooldown(t *testing.T) {
 	require.NoError(t, err)
 	for _, round := range []uint64{p + 49, p + 2*window, p + 2*window + 1} {
 		wantOpen := round > p+2*window
-		attempt, ok, err := rootregistry.PlannedAttempt(&restored, round)
+		attempt, ok, err := rootregistry.PlannedAttempt(&restored, backoff.Moment{Round: round})
 		require.NoError(t, err)
 		require.Equal(t, wantOpen, ok, "VR's planner, round %d", round)
-		vr, err = vr.EndBlockAt(1, round, 1000+round, rootregistry.ControlOf(&restored), 4)
+		vr, err = vr.EndBlockAt(1, backoff.Moment{Round: round}, 1000+round, rootregistry.ControlOf(&restored), 4)
 		require.NoError(t, err)
 		require.Equal(t, attempt, vr.Backoff.Attempt, "VR's attempt bookkeeping, round %d", round)
 	}

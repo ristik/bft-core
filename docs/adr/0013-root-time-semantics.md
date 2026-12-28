@@ -62,6 +62,9 @@ validators reject equal-second proposals, even though #479 changes no wire encod
   progress: a repeat UC is issued when the root has advanced that many rounds, and its certified time by at least T2, without a
   certification request from the shard. The rounds are the lower bound that no single leader's timestamp can shorten. Elapsed real seconds are neither measured nor promised;
   if a deployment needs T2 to mean elapsed real time, that is a separate timing-rule change, and changing one constant is not a proof.
+- **The window from Prepare to Freeze has the same form** where the chain has a validator registry: a number of rounds and three EVM
+  intervals of certified time, both from the Prepare (ADR 0006). A leader with a fast clock can end it earlier by at most that clock
+  error, and never before its rounds. The pause before the next Prepare follows the same rule.
 - **The seal a shard is judged by comes from the chain.** T2 counts from the root round of that seal, and a shard's request must carry its
   time. Every root derives it from the parent's state and the certificate the block carries (`ShardReference.Next`) and binds it in the
   state root; the certificate a root itself holds for the shard plays no part, because its seal depends on when that root committed. A
