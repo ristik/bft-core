@@ -420,7 +420,9 @@ Selection scans Scheduled changes in ascending id and binds while ≤ 8 root-sid
 and the change's scope is not yet bound in this output. A change that does not fit — including a second change of a scope — is
 **deferred** and stays Scheduled for a later output; it is never bound to be rejected. A ForceRemove binds only if the chosen trial
 performs it; ModuleAction never binds. SetParameters binds alone, in a registry-native result with the unchanged committee, and only the
-one with the greatest id ever scheduled. Vectors: `change.binding`, `change.scope`.
+one with the greatest id ever scheduled. That result needs no fault and does not count for the election interval. The ordinary election has
+the turn first; after a block in which it left too little gas for this result, the result goes first in the next one. After a failed try
+it waits one epoch gap. Vectors: `change.binding`, `change.scope`, `change.parameters`.
 
 ---
 
