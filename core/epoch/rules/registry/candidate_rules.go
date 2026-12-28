@@ -5,10 +5,13 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/unicitynetwork/bft-core/core/continuity"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 )
 
 // V5Of is the candidate v6 as the v5 candidate the H3 checks and the install path read: the same fields, Version 5, no Changes and no
@@ -158,6 +161,69 @@ func CheckQualityCandidateCommitments(c CandidateV6) error {
 	base, err := BaseChangesDigest(c.RegistryChanges)
 	if err != nil || base != q.BaseChanges {
 		return fmt.Errorf("%w: quality base changes", ErrH3)
+	}
+	return nil
+}
+
+// ParametersVersion is the version of the record that a SetParameters change carries.
+const ParametersVersion = 1
+
+// The range of timing values that the roots accept, within the relations. Every root must give the same verdict, so a release may widen it only
+// through a scheduled rule activation, and it never becomes narrower. The early end has a floor because the evidence windows, the lifetime of a
+// result and the proof-of-possession window count progress only.
+const (
+	minTimingEarlyEnd = 500 * time.Millisecond
+	maxTimingInterval = 32 * time.Second
+	maxTimingT2       = 60 * time.Second
+)
+
+// ErrTiming refuses a timing record.
+var ErrTiming = errors.New("timing record refused")
+
+// TimingRecord reads the record of a SetParameters payload.
+func TimingRecord(payload []byte) (certification.Pace, error) {
+	v, err := DecodeChangePayload(KindSetParameters, payload)
+	if err != nil {
+		return certification.Pace{}, err
+	}
+	if version := v[0].(uint64); version != ParametersVersion {
+		return certification.Pace{}, fmt.Errorf("%w: version %d", ErrTiming, version)
+	}
+	return certification.PaceOfMillis(v[1].(uint64), v[2].(uint64), v[3].(uint64), v[4].(uint64))
+}
+
+// AcceptedTiming is the timing record that the verified changes of a result put in force at its primary Boundary, nil if there is none.
+func AcceptedTiming(changes []RegistryChange) (*certification.Pace, error) {
+	for _, c := range changes {
+		if c.Kind == uint64(KindSetParameters) && c.Verdict == uint64(VerdictAccepted) {
+			record, err := TimingRecord(c.Payload)
+			return &record, err
+		}
+	}
+	return nil, nil
+}
+
+// CheckTiming requires that the record can follow the one in force on the running network: the relations of a step, the range of the roots, and
+// T2 of every other installed shard with the new early end. The record before the one in force is always in range, so a step back stays possible
+// also when it leads to genesis values outside the range.
+func (in FoldInput) CheckTiming(record certification.Pace) error {
+	if err := record.CheckStep(in.Timing.Current); err != nil {
+		return errors.Join(ErrTiming, err)
+	}
+	if record != in.Timing.Preceding && (record.EarlyEnd < minTimingEarlyEnd || record.BlockInterval > maxTimingInterval || record.T2 > maxTimingT2) {
+		return fmt.Errorf("%w: early end %s, EVM block interval %s and T2 %s are not in the range of this release", ErrTiming, record.EarlyEnd, record.BlockInterval, record.T2)
+	}
+	for shard, conf := range in.Installed {
+		if conf.PartitionTypeID == epochtrust.EVMPartitionTypeID {
+			continue
+		}
+		own, err := certification.PaceOf(conf)
+		if err == nil {
+			err = record.CheckShard(own.BlockInterval, conf.T2Timeout)
+		}
+		if err != nil {
+			return errors.Join(ErrTiming, fmt.Errorf("shard %d/%x: %w", shard.Partition, shard.Shard, err))
+		}
 	}
 	return nil
 }

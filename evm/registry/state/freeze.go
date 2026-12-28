@@ -82,6 +82,9 @@ func (a Authority) VerifyOutput(fv handoffview.FreezeV5, stateRoot [32]byte, evm
 	if err != nil {
 		return out, nil
 	}
+	if out.Timing, out.StageError = rootregistry.AcceptedTiming(cand.RegistryChanges); out.StageError != nil {
+		return out, nil
+	}
 
 	out.Receipts, out.RetentionError = q3format.EncodeReceipts(verified.Readiness.Receipts)
 	if out.RetentionError == nil {
