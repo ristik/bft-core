@@ -370,10 +370,12 @@ def limits(old: tuple[Seat, ...], new: tuple[Seat, ...], classes: Classes,
             # Only the ordinary reserve may yield, for one certified service
             # swap. A rebind of the same identity is not a new applicant.
             prior = weight(old, classes.poor | classes.unmeasured)
+            old_min = min(s.weight for s in old)
+            spent = prior > old_min and prior + old_min > f
             if not (m == Mode.ROUTINE and d == a == 1
                     and removed <= classes.poor
                     and arriving.isdisjoint(s.identity for s in old)
-                    and (prior >= f or removed <= double_signed) and uncertain <= nf
+                    and (spent or removed <= double_signed) and uncertain <= nf
                     and (nf - uncertain) * total(old) >= (f - prior) * total(new)):
                 errors.append("uncertain-weight")
     # All surviving stable identities, including rebindings. Build the
