@@ -45,7 +45,8 @@ func newTimingFixture(t *testing.T, verdict uint8) *timingFixture {
 		genesisPace: paceMillis(t, 800, 500, 10_000, 18_000), next: paceMillis(t, 1_000, 500, 8_000, 16_000)}
 	f.current.T2Timeout = 18 * time.Second
 	var err error
-	f.succ, err = epochtrust.NewSuccessor(f.current, f.succ.Validators)
+	f.j = f.k // such a result keeps the committee
+	f.succ, err = epochtrust.NewSuccessor(f.current, f.current.Validators)
 	require.NoError(t, err)
 	kd, err := assignment.IdentitiesDigest(f.k)
 	require.NoError(t, err)
