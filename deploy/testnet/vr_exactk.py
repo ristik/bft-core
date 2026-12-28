@@ -330,10 +330,10 @@ class ExactK:
             out[i] = [l for l in text.splitlines() if any(k.lower() in l.lower() for k in LOG_KEYWORDS)]
         return out
 
-    def held_successor(self, observer, transport, seconds):
+    def held_successor(self, observer, transport, seconds, *, since=None):
         """Wait until the election's successor is staged and every genesis root holds its complete certificate, so the handoff is due and only
         the hold keeps it back."""
-        since = self.times['handoff-hold-set']
+        since = since or self.times['handoff-hold-set']
 
         def held():
             staged = (self.r.q3_status(observer, transport) or {}).get('staged') or {}
@@ -372,7 +372,7 @@ class ExactK:
         r.expect(self.word(VR_REGISTRY, 'openOutput()') == ZERO, 'no election output is open yet')
         if self.same_members:
             import governed_rehearsal   # it imports this module
-            governed_rehearsal.election_work(r, max(self.members), ev / 'new-payee.log')
+            self.first_payee = governed_rehearsal.election_work(r, max(self.members), ev / 'new-payee.log')
         self.before = self.custody_state()
         self.idents = {i: genesis_identity(self.gen, i)[0] for i in self.members}
         self.positions_before = {i: rec.position(self.idents[i]) for i in self.members}
@@ -750,7 +750,9 @@ class GovernedRecovery(ExactK):
                  'the post-Abort payment is certified by K', self.payment)
         trust = json.loads(rec.fetch('root1', 'q3', 'trust-base', '--root-rpc', rec.root_rpc, '--epoch', '3'))
         governed_join.check_vote(rec, 3, trust, self.transport.root_node_id(4), 3, self.ev, 'recovered-vote.json')
-        governed_rehearsal.check_empty_store(rec, trust, stall['jShardEpoch'] + 1, epoch=3)
+        from recovery_handover import follow_up
+        trust, shard = follow_up(self, stall['jShardEpoch'] + 1)
+        governed_rehearsal.check_empty_store(rec, trust, shard, epoch=4)
 
     def check_state(self, result, before, *args):
         super().check_state(result, before, *args)

@@ -61,13 +61,8 @@ def reth_args(i, chain):
     home = Path(f"test-nodes/reth{i}")
     jwt = f"test-nodes/evm{i}/jwt.hex"
     threshold = os.environ.get("D2C_PERSISTENCE_THRESHOLD", "64")
-    vr_lane = os.environ.get("VR_LANE") == "1"
-    if vr_lane:
-        unicity_flags = reth_pin_flags("urethPinUnicityFlags")
-        gas_limit = os.environ.get("URETH_BUILDER_GASLIMIT", "30000000")
-    else:
-        unicity_flags = ["--unicity.fee-collector", os.environ["URETH_PIN_FEE_COLLECTOR"]]
-        gas_limit = "30000000"
+    unicity_flags = ["--unicity.fee-collector", os.environ["URETH_PIN_FEE_COLLECTOR"]]
+    gas_limit = "30000000"
     return [os.environ["URETH_BIN"], "node", "--chain", str(chain),
             "--datadir", str(home / "dd"), "--authrpc.jwtsecret", jwt,
             "--authrpc.addr", "127.0.0.1", "--authrpc.port", str(ENGINE_BASE + i - 1),

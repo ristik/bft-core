@@ -35,6 +35,17 @@ The separate 16-seat governed replay used contracts
 `674d2143835ae182a70ed5e39b9ff78407bf4312`. The tag preserves the
 same production contract sources and the same ureth tree.
 
+## Lost and departing members in the election
+
+The package pairs contracts `74af15a94b28d346f8b6b03b089044282da79ea8`
+with ureth `95eba8b6f0d3a1c7248ab8f68c62a6725a9a0616`. Three quality
+facets, the selection engine and the reader have new code. The adapter is
+the same, so the hook measurements and the table below still apply. The
+costliest cold election entry in the contract suite needs 34,430,309 gas,
+well inside the 96,000,000 of the governed profile. The bridge contracts
+did not change and keep their own pin and measurements. Use a fresh
+genesis.
+
 ## Block-hash history in the SealRegistry
 
 The package pairs contracts `edc51f19be6b8ccd86b2e3d69e67e90f559447af`

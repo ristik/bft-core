@@ -65,7 +65,7 @@ func ValidateEVMStakingIDs(conf *types.PartitionDescriptionRecord, ids []assignm
 	if !usesEVMOrder(conf) || len(conf.Validators) <= 1 {
 		return nil
 	}
-	source := "--genesis-identities or --pos-genesis-identities"
+	source := "--genesis-identities"
 	if !epochtrust.CouplingRequired(conf) {
 		source = EVMStakingIDsParam + " in the shard configuration"
 		ids, _ = IndependentEVMIdentities(conf)

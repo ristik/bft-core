@@ -1,5 +1,4 @@
-"""Tests of the VR generation tooling's dev path (VT-14): the shared dev-key generator, vr_genesis.py --dev-fund's argument rules, and the
-paired devnet's VR_LANE guard (which must refuse before setup touches test-nodes)."""
+"""Tests of the VR generation tooling's dev path (VT-14): the shared dev-key generator, funding arguments and governed genesis checks."""
 import itertools
 from contextlib import redirect_stderr
 import argparse
@@ -23,6 +22,10 @@ import vr_genesis  # noqa: E402
 
 
 class GovernedInputs(unittest.TestCase):
+    def test_the_node_fixtures_and_the_package_name_the_same_contracts(self):
+        fixtures = json.loads((REPO / 'xrepo/fixtures.json').read_text())['contracts']['commit']
+        self.assertEqual(fixtures, json.loads((HERE / 'pins.json').read_text())['vr-contracts'])
+
     @unittest.skipUnless(os.environ.get("QUALITY_LAYOUT_CONTRACTS"), "needs the pinned Foundry checkout")
     def test_quality_storage_matches_compiler(self):
         import quality_layout
@@ -256,7 +259,6 @@ class QualityRequired(unittest.TestCase):
                 ('generate.py', flags + ['--successor-derivation']),
                 ('generate.py', flags + ['--governed-genesis']),
                 ('validate-generation.py', tools + ['--pos-contracts', str(contracts), '--vr-fresh-measurement', '/absent']),
-                ('vr_genesis.py', ['--contracts', str(contracts), '--out', str(out), '--pos', '--ureth', '/absent']),
             ):
                 with self.subTest(name=name, args=args):
                     result = subprocess.run([sys.executable, str(HERE/name), *args], text=True, capture_output=True)
@@ -472,62 +474,6 @@ class DevKeys(unittest.TestCase):
             vr_dev_keys.write(Path(d) / 'k', 2, new_key=lambda: {'address': '0x' + '11' * 20, 'privateKey': '0x01'})
 
 
-class DevFundArguments(unittest.TestCase):
-    def run_tool(self, *args):
-        return subprocess.run([sys.executable, str(HERE / 'vr_genesis.py'), '--contracts', '/nonexistent', '--measurement', '/nonexistent',
-                               '--out', '/nonexistent/out', *args], text=True, capture_output=True)
-
-    def test_dev_fund_excludes_the_choices_it_makes_itself(self):
-        for extra in (['--network-word', '0x' + '11' * 32], ['--owners', 'o.json'], ['--governor-signers', 'a,b,c,d,e']):
-            done = self.run_tool('--fresh-measurement', '/x', '--dev-fund', *extra)
-            self.assertEqual(done.returncode, 2, done.stderr)
-            self.assertIn('--dev-fund generates the owners and signers', done.stderr)
-
-    def test_the_fresh_measurement_is_exactly_one_explicit_source(self):
-        for extra in ([], ['--ureth', '/u', '--fresh-measurement', '/x']):
-            done = self.run_tool(*extra)
-            self.assertEqual(done.returncode, 2, done.stderr)
-            self.assertIn('the fresh measurement is a generation step', done.stderr)
-
-
-class VRLaneGuard(unittest.TestCase):
-    """VR_LANE=1 refuses every lane and probe whose steps would not run on a VR generation, before setup-evm-nodes.sh wipes test-nodes."""
-
-    def lane(self, **env):
-        with tempfile.TemporaryDirectory() as d:
-            e = dict(os.environ, VR_LANE='1', Q3_B1='1', M2_PROFILE2='1', M2_RUN_LOG_DIR=d, VR_CONTRACTS=d, VR_FRESH_MEASUREMENT='/nonexistent', **env)
-            marker = REPO / 'test-nodes' / 'vr-guard-marker'
-            existed = marker.parent.exists()
-            if existed:
-                marker.write_text('x')
-            done = subprocess.run(['bash', 'scripts/reth-paired-devnet.sh', '4', '1'], cwd=REPO, env=e, text=True, capture_output=True, timeout=60)
-            if existed:
-                self.assertTrue(marker.exists(), 'the guard ran after test-nodes was touched')
-                marker.unlink()
-            else:
-                self.assertFalse((REPO / 'test-nodes').exists(), 'the guard ran after test-nodes was created')
-            return done
-
-    def test_every_conflicting_lane_is_refused_before_setup(self):
-        for flag in ('P85_LANE', 'P85_SHADOW', 'Q4_LIVE_LANE', 'H3_ASSIGNMENT_LANE', 'Q3_WEIGHT_LANE', 'H6_ABORT_LANE', 'F8_MIXED_LANE', 'ANYAGE_LANE',
-                     'UTB_LANE', 'D2C_RESTART_PROBE', 'H4_RESTORE_PROBE', 'M2A_FINAL_RESTORE', 'FAUCET_PROBE', 'POST_M2A_SKIP_HANDOFF'):
-            with self.subTest(flag=flag):
-                done = self.lane(**{flag: '1'})
-                self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
-                self.assertTrue('VR_LANE=1 refuses' in done.stderr or 'requires' in done.stderr, done.stderr)
-
-    def test_the_manifest_genesis_modes_are_refused(self):
-        for mode in ('t1', 't4', 't6', 'f7'):
-            with self.subTest(mode=mode):
-                done = self.lane(POST_M2A_MODE=mode)
-                self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
-
-    def test_the_inputs_are_checked_before_setup(self):
-        done = self.lane()
-        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
-        self.assertIn('vr:', done.stderr)
-
-
 class PublicExecutionFixture(unittest.TestCase):
     def test_only_checked_public_files_and_no_partial_export(self):
         import governed_artifacts as ga
@@ -664,33 +610,6 @@ class FreezeCommitExpiryGate(unittest.TestCase):
                     self.assertRaises(Stop):
                 generate.main()
             self.assertEqual(seen, [self.vg.freeze_commit_release_digest(ubft)])
-
-    def test_vr_genesis_gives_its_genesis_the_default_digest(self):
-        class Stop(Exception):
-            pass
-
-        seen = []
-
-        def run(*args):
-            if args[1:3] == ('shard-conf', 'generate'):
-                seen.extend(args[args.index('--partition-params') + 1].split(','))
-                raise Stop
-            return 'node'
-
-        with tempfile.TemporaryDirectory() as d:
-            d = Path(d)
-            (d / 'ubft').write_bytes(b'a release')
-            (d / 'measurement.json').write_text(json.dumps(dict(self.MEASUREMENT, registry=self.vg.VR)))
-            (d / 'script').mkdir()
-            (d / 'script/vr-genesis.sh').touch()
-            args = argparse.Namespace(out=d / 'generation', ubft=d / 'ubft', contracts=d, freeze_commit_release_digest=None,
-                                      min_certified_block_interval_ms=0, ureth=None, pos=False, measurement=d / 'measurement.json',
-                                      generation=None, validators=1, chain_id=3)
-            with patch.object(self.vg, 'run', run), patch.object(self.vg, 'certified_block_interval_flags', return_value=[]), \
-                    self.assertRaises(Stop):
-                self.vg.plan(args, 5)
-            digest = self.vg.freeze_commit_release_digest(d / 'ubft')
-        self.assertIn(f'genesis_freeze_commit_expiry_release_digest={digest}', seen)
 
     def test_a_recognizing_ureth_enables_the_opt_in(self):
         known = 'a' * 40

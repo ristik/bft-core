@@ -16,8 +16,7 @@ import (
 // of lMax lots), so a reservation that covers a small committee does not cover the committee the caps admit, and a block whose hook cannot apply
 // its record within the reservation is invalid (the shard halts: P85 contracts#32). The reservation is therefore checked against a COLD
 // measurement of the worst committee the deployment's caps admit (unicity-pos-contracts `script/measure-hook-gas.sh V L C`), with the margin
-// the election's price carries, at profile generation (`b1-profile --hook-measurement`) and again against a fresh measurement
-// (`check-hook-gas`).
+// the election's price carries. The historical profile reader checks the stored measurement.
 
 var (
 	// ErrHookMeasurement reports a measurement that cannot be a worst-case record of a profile.

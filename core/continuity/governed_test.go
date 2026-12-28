@@ -27,7 +27,7 @@ func TestGovernedDifferential(t *testing.T) {
 		}
 	}
 	require.NoError(t, json.Unmarshal(data, &corpus))
-	require.Equal(t, "1b003bee6e4cebcae285c5eb6b03753ef87c50c9", corpus.Model)
+	require.Equal(t, "bae28e8f96aff804281ed1d15957e236e376ebc8", corpus.Model)
 	require.Equal(t, "15fb75af17f59215acd8f78d987dfa3ab29195fd", corpus.Shared)
 	require.Len(t, corpus.Cases, 13*26+6)
 	decode := func(rows [][]json.RawMessage) []Member {
@@ -179,6 +179,49 @@ func TestRegistryFeasibility(t *testing.T) {
 	}
 }
 
+func TestSingleSwapUsesServiceState(t *testing.T) {
+	old := make([]Member, 7)
+	for i := range old {
+		old[i].ID[31] = byte(i + 1)
+		old[i].Weight = 10
+	}
+	old[0].Weight = 15
+	next := append([]Member(nil), old[1:]...)
+	next = append(next, Member{Weight: 10})
+	next[6].ID[31] = 8
+	d := Decision{Authority: ServicePoS, Mode: Routine, Reasons: make([]Departure, 7)}
+	for _, reason := range []Departure{PoorService, VoluntaryExit, GovernanceRemoval} {
+		d.Reasons[0] = reason
+		d.Classes = Classes{Healthy: 124, Poor: 3, PoorEVM: 3}
+		require.NoError(t, CheckGoverned(old, next, d))
+		d.Classes.Silent = 1
+		require.NoError(t, CheckGoverned(old, next, d))
+		d.Classes = Classes{Healthy: 124, Unmeasured: 1, Poor: 2, PoorEVM: 2}
+		require.Error(t, CheckGoverned(old, next, d))
+	}
+	d.Classes = Classes{Healthy: 124, Poor: 3, PoorEVM: 3}
+	d.Reasons[0] = AuthorizedRebinding
+	rebound := append([]Member(nil), old...)
+	rebound[0].RootNodeID = "new"
+	require.Error(t, CheckGoverned(old, rebound, d))
+}
+
+func TestRebindingPreservesUncertaintyReserve(t *testing.T) {
+	weights := []uint64{12, 11, 10, 10, 9, 9, 9}
+	old := make([]Member, len(weights))
+	for i, weight := range weights {
+		old[i].ID[31] = byte(i + 1)
+		old[i].Weight = weight
+	}
+	next := append([]Member(nil), old...)
+	d := Decision{Authority: ServicePoS, Mode: Routine, Reasons: make([]Departure, len(old))}
+	d.Classes = Classes{Healthy: 124, Poor: 3, PoorEVM: 3}
+	require.NoError(t, CheckGoverned(old, next, d))
+	next[0].RootNodeID = "new"
+	d.Reasons[0] = AuthorizedRebinding
+	require.ErrorContains(t, CheckGoverned(old, next, d), "uncertainty reserve")
+}
+
 func TestPhasedEvidenceDepartureUsesCertifiedPoorSwapOnly(t *testing.T) {
 	old := make([]Member, 7)
 	for i := range old {
@@ -246,7 +289,7 @@ func TestGovernedSurvivingGroups(t *testing.T) {
 		next := append([]Member(nil), old...)
 		next[0].Weight = 2
 		d := Decision{Authority: ServicePoS, Mode: Routine, Reasons: make([]Departure, n), Classes: Classes{Healthy: uint16((1 << n) - 1)}}
-		if n >= 7 && n%3 == 0 {
+		if n >= 7 {
 			require.NoError(t, CheckGoverned(old, next, d), "permitted promotion n=%d", n)
 		} else {
 			require.Error(t, CheckGoverned(old, next, d), "n=%d", n)
@@ -254,7 +297,7 @@ func TestGovernedSurvivingGroups(t *testing.T) {
 		if n == 7 {
 			next[0].RootNodeID = "other"
 			d.Reasons[0] = AuthorizedRebinding
-			require.ErrorContains(t, CheckGoverned(old, next, d), "surviving group")
+			require.ErrorContains(t, CheckGoverned(old, next, d), "uncertainty reserve")
 		}
 	}
 }

@@ -1,5 +1,4 @@
-"""Keccak-256 (the original Keccak padding 0x01, as the EVM's KECCAK256; NOT hashlib.sha3_256), in pure Python so the shadow reference shares no code
-with the contracts, with ureth or with cast. Checked against known vectors in test_shadow.py."""
+"""Keccak-256 with the EVM padding byte 0x01, checked against known vectors in test_rewards_check.py."""
 
 _RC = [
     0x0000000000000001, 0x0000000000008082, 0x800000000000808A, 0x8000000080008000, 0x000000000000808B, 0x0000000080000001,

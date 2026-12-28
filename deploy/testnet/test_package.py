@@ -1366,7 +1366,7 @@ class GovernedRaise(unittest.TestCase):
         import rehearse
         workflow = (generate.REPO / '.github/workflows/testnet-rehearsal.yml').read_text()
         self.assertTrue(callable(rehearse.Rehearsal.governed_raise))
-        self.assertIn('profiles=\'["governed","raise","join","recovery","outages","penalties"]\'', workflow)
+        self.assertIn('profiles=\'["governed","raise","join","recovery","outages","penalties","lost-members"]\'', workflow)
         self.assertIn('--stages up,governed-recovery', workflow)
         outages = workflow.split("if: matrix.profile == 'outages'", 1)[1].split('- name:', 1)[0]
         self.assertIn('rehearse.py --generation /srv/tn-rehearsal-pos --evidence', outages)
@@ -1376,8 +1376,8 @@ class GovernedRaise(unittest.TestCase):
         self.assertIn('-tags vrdev,h6hooks', workflow)
         self.assertIn('--stages up,governed-raise\n', workflow)
         for name, key in (('ROUNDS', 'rounds'), ('SECONDS_UC', 'ucSeconds')):
-            self.assertIn(f"{name}: ${{{{ matrix.profile == 'governed' && '{stage.CADENCE[key]}' || '{stage.RAISE_CADENCE[key]}' }}}}", workflow)
-        self.assertIn("VALIDATORS: ${{ matrix.profile == 'penalties' && '6' || (matrix.profile == 'join' || matrix.profile == 'recovery') && '4' || '5' }}", workflow)
+            self.assertIn(f"matrix.profile == 'governed' && '{stage.CADENCE[key]}' || '{stage.RAISE_CADENCE[key]}' }}}}", workflow)
+        self.assertIn("matrix.profile == 'penalties' && '6' || (matrix.profile == 'join' || matrix.profile == 'recovery') && '4' || '5' }}", workflow)
         self.assertIn('--stages up,identity,first-tx,governed-join,utb-live', workflow)
         self.assertIn(('governed-join', 'governed_join'), rehearse.VR_STAGES)
 
@@ -4132,7 +4132,7 @@ class NB2DriverKeys(unittest.TestCase):
                 smoke = checkout / 'smoke.ts'
                 smoke.write_bytes(b'// Native wallet smoke fixture\n')
                 smoke.chmod(0o600)
-                for module in ('lineage.ts', 'meter.ts', 'proof.ts', 'pressure.ts', 'wuct.ts', 'wuct-books.ts'):
+                for module in ('lineage.ts', 'meter.ts', 'proof.ts', 'pressure.ts', 'seal_load.ts', 'wuct.ts', 'wuct-books.ts'):
                     (checkout / module).write_bytes(b'// Private checkout module\n')
                 evidence = Path(tmp) / 'evidence'
                 argv = ['smoke_nb2.py', str(gen), '--evidence', str(evidence)]

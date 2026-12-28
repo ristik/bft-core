@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Manual install override for a network without a validator registry. Offline: it writes files, it starts and stops nothing.
 
-The lane's handoff (scripts/p85-recovery-steps.sh, q3-flow-lib.sh) installs an epoch by restarting every root with `--install-handoff-epoch N` (m2_start_root) while
+The paired devnet handoff (q3-flow-lib.sh) installs an epoch by restarting every root with `--install-handoff-epoch N` (m2_start_root) while
 everything else of its command stays. In the package the roots are Compose services whose entrypoint is fixed at generation, so the restart into epoch N is a
 Compose override that adds the flag to each root's entrypoint, applied with `docker compose -f compose.yaml -f compose.install-epoch-N.json up -d --force-recreate root<i>`
 (a root's state directory is kept: the lane keeps every store of the root, rootchain.db / trustbase.db / root-trust-history.db / orchestration.db, as one set).

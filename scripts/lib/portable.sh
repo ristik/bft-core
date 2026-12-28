@@ -1,7 +1,7 @@
 # Portable helpers of the lane scripts (Mac and a Linux CI runner). Definitions only: sourcing this file starts nothing and reads nothing.
 # The caller sets REPO_ROOT. AGRE_ROOT is the lane's explicit root (builds/, briefs/devnet-runs, .devnet-lock live under it): the caller's value, else the parent of the checkout.
 
-# Both the VR launcher and standalone H3 seed restore read the generated protocol pin.
+# Standalone H3 seed restore reads the generated protocol pin.
 utb_protocol_pin() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["derived"]["protocolConfigId"])' "${UTB_DIR:-test-nodes/utb}/utb-manifest.json"; }
 
 lane_agre_root() { echo "${AGRE_ROOT:-$(cd "$REPO_ROOT/.." && pwd)}"; }
@@ -75,7 +75,7 @@ host_evidence() {
 # A Go tool of scripts/<name>: the prebuilt binary in $LANE_TOOLS_DIR when there is one (a CI run job carries binaries only), else `go run ./scripts/<name>`.
 lane_go_run() { local t=$1; shift; if [ -n "${LANE_TOOLS_DIR:-}" ] && [ -x "$LANE_TOOLS_DIR/$t" ]; then "$LANE_TOOLS_DIR/$t" "$@"; else go run "./scripts/$t" "$@"; fi; }
 # `go version -m BIN...` (module and VCS information embedded in a Go binary): the prebuilt buildinfo tool when $LANE_TOOLS_DIR has it, else the go command.
-lane_buildinfo() { if [ -n "${LANE_TOOLS_DIR:-}" ] && [ -x "$LANE_TOOLS_DIR/buildinfo" ]; then "$LANE_TOOLS_DIR/buildinfo" "$@"; else go version -m "$@"; fi; }
+lane_buildinfo() { go version -m "$@"; }
 
 # A command that must not reach the network (the offline F7 verification). lane_net_deny_mechanism prints how it is done here, or nothing when no real mechanism
 # exists (the caller then keeps its stripped-proxy-environment fallback and says so); lane_net_deny_run CMD... runs CMD with the network denied: macOS sandbox-exec,

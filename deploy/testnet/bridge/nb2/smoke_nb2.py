@@ -61,7 +61,7 @@ def main():
         # Stage only the smoke modules for the unprivileged tools user.
         with TemporaryDirectory(prefix='nb2-wallet-smoke-') as staged:
             Path(staged).chmod(0o755)
-            for name in ('smoke.ts', 'lineage.ts', 'meter.ts', 'proof.ts', 'pressure.ts', 'wuct.ts', 'wuct-books.ts'):
+            for name in ('smoke.ts', 'lineage.ts', 'meter.ts', 'proof.ts', 'pressure.ts', 'seal_load.ts', 'wuct.ts', 'wuct-books.ts'):
                 fixture = Path(staged) / name
                 shutil.copyfile(HERE / name, fixture)
                 fixture.chmod(0o644)
@@ -192,7 +192,8 @@ def main():
                        'reserveWei': burn['quotedFee'], 'actualFeeWei': str(actual),
                        'transactions': len(rows), 'signedBytes': sum(row['signedBytes'] for row in rows),
                        'gas': sum(int(row['gasUsed']) for row in rows), 'seals': len(payout['seals']),
-                       'pressureTransactions': len(pressure['rows']) if pressure else 0,
+                       'pressureTransactions': len(pressure['rows']) + pressure['retries'] if pressure else 0,
+                       'pressureRetries': pressure['retries'] if pressure else 0,
                        'durationMs': round((time.monotonic() - started) * 1000)}
             (output / f'{name}.json').write_text(json.dumps(summary) + '\n')
             print(json.dumps(summary), flush=True)

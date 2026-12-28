@@ -929,7 +929,7 @@ class TheCallersUseIt(unittest.TestCase):
                         'the claim is validated before an exporter is signalled')
         self.assertIn('claim_retire "$MON"', monitor)
         # The remaining CI lanes have no Mongo lifecycle to own.
-        self.assertNotIn('mongo-up.sh', self.source('scripts/ci/run-lane.sh'))
+        self.assertNotIn('mongo-up.sh', self.source('.github/workflows/ci-lane.yml'))
 
     def test_the_live_gate_driver_and_stage_share_the_owner(self):
         driver = self.source('scripts/checkpoint-live-gate.sh')

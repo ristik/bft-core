@@ -16,7 +16,7 @@ func TestGenesisRemovalWarningsAreAdvisory(t *testing.T) {
 		removable  []int
 		check      string
 	}{
-		{"4,4,4,4,3,1", []int{6}, "validator6 (weight 1, Routine) can be removed"},
+		{"4,4,4,4,3,1", []int{1, 2, 3, 4, 5, 6}, "validator6 (weight 1, Routine) can be removed"},
 		{"20000,20000,20000,10001,9999", []int{1, 2, 3, 4, 5}, "EmergencyRepair"},
 		{"1,1,1,1", nil, "minimum of 4 validators"},
 		{"1,1,1,1,1,1", []int{1, 2, 3, 4, 5, 6}, "EmergencyRepair"},

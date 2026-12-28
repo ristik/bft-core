@@ -47,7 +47,7 @@ func TestExpectUnicityPrecompilesRefusesAnyRevisionButTheCurrentOne(t *testing.T
 }
 
 // The BFT/ureth half of the #1199 startup matrix: new BFT (this binary at the current revision) against new and old (0x0105) ureth. The converse
-// (old BFT + new ureth) is the frozen binary's own check, which requires 0x0105; it is exercised by scripts/ci/lane-product.sh selftest.
+// (old BFT + new ureth) is the frozen binary's own check, which requires 0x0105; the checkout is checked by scripts/ci/lane-product.sh.
 func TestExecutionRevisionStartupMatrix_BFTUrethPairs(t *testing.T) {
 	newBFT := func() map[string]string {
 		a := &Adapter{}

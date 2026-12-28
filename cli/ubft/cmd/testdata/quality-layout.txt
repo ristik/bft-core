@@ -86,6 +86,8 @@ Quality.Waiting.eligibleProgress 4:0 uint256 32
 Quality.Waiting.eligibleTime 5:0 uint256 32
 Quality.Waiting.exit 1:0 struct Position 32
 Quality.Waiting.fingerprint 2:0 bytes32 32
+Quality.Waiting.marks 6:17 uint8 1
+Quality.Waiting.measuredGeneration 6:9 uint64 8
 Quality.Waiting.removals 3:0 uint64 8
 Rate.den 0:2 uint16 2
 Rate.num 0:0 uint16 2

@@ -335,7 +335,7 @@ def structural(old: tuple[Seat, ...], new: tuple[Seat, ...], m: Mode,
 
 def limits(old: tuple[Seat, ...], new: tuple[Seat, ...], classes: Classes,
            m: Mode, p: Parameters = Parameters(), *,
-           service_departure: int | None = None, double_signed: frozenset[int] = frozenset(), barred: frozenset[int] = frozenset()) -> tuple[str, ...]:
+           double_signed: frozenset[int] = frozenset(), barred: frozenset[int] = frozenset(), lost: frozenset[int] = frozenset()) -> tuple[str, ...]:
     """Primary and authorized exact return to old; use original classes on return."""
     if not old or not new:
         return ("size",)
@@ -371,7 +371,7 @@ def limits(old: tuple[Seat, ...], new: tuple[Seat, ...], classes: Classes,
             # swap. A rebind of the same identity is not a new applicant.
             prior = weight(old, classes.poor | classes.unmeasured)
             if not (m == Mode.ROUTINE and d == a == 1
-                    and removed == {service_departure} and removed <= classes.poor
+                    and removed <= classes.poor
                     and arriving.isdisjoint(s.identity for s in old)
                     and (prior >= f or removed <= double_signed) and uncertain <= nf
                     and (nf - uncertain) * total(old) >= (f - prior) * total(new)):
@@ -379,6 +379,7 @@ def limits(old: tuple[Seat, ...], new: tuple[Seat, ...], classes: Classes,
     # All surviving stable identities, including rebindings. Build the
     # Pareto frontier of (old cost, new value) independently of both clients.
     after = {s.identity: s.weight for s in new}
+    f = max(0, f - weight(old, (lost | (barred & double_signed)) - after.keys()))
     frontier = {0: 0}
     for seat in old:
         value = after.get(seat.identity, 0)
@@ -387,7 +388,7 @@ def limits(old: tuple[Seat, ...], new: tuple[Seat, ...], classes: Classes,
         for cost, gain in list(frontier.items()):
             k = cost + seat.weight
             if k <= f:
-                frontier[k] = max(frontier.get(k, 0), gain + value)
+                frontier[k] = max(frontier.get(k, 0), gain + min(value, seat.weight))
     if max(frontier.values()) > nf:
         errors.append("group")
     return tuple(dict.fromkeys(errors))
@@ -406,7 +407,8 @@ def select(old: tuple[Seat, ...], classes: Classes, offers: tuple[Offer, ...],
            scheduled: tuple[tuple[int, int, int], ...] = (),
            exits: tuple[tuple[int, int], ...] = (),
            double_signed: frozenset[int] = frozenset(),
-           rebindings: tuple[Seat, ...] = (), resume: int = 0) -> Decision:
+           rebindings: tuple[Seat, ...] = (), resume: int = 0,
+           marked_dead: frozenset[int] = frozenset(), waited: frozenset[int] = frozenset()) -> Decision:
     """7.3 ordered trials. scheduled=(position, change ID, identity); exits=(position,id)."""
     if p.voting_cap > 4 * p.bond_unit and not p.fine:
         raise ValueError("unsupported voting stake for paged selection")
@@ -427,6 +429,9 @@ def select(old: tuple[Seat, ...], classes: Classes, offers: tuple[Offer, ...],
     reasons = {}
     scheduled_ids = {i for _, _, i in scheduled}
     exit_ids = {i for _, i in exits}
+    dead = classes.silent if m == Mode.REPAIR else classes.silent & marked_dead
+    mature = (exit_ids & waited) - scheduled_ids - barred if m == Mode.ROUTINE else set()
+    lost = dead | mature
 
     slots = {s.identity: i for i, s in enumerate(old)}
     pending = {s.identity for s in rebindings}
@@ -459,7 +464,7 @@ def select(old: tuple[Seat, ...], classes: Classes, offers: tuple[Offer, ...],
                 seen.add(key)
                 yield s
 
-    def evaluate(trial, service=None, final=False):
+    def evaluate(trial, final=False):
         nonlocal trials, stopped
         if not final:
             if trials == 32:
@@ -473,13 +478,13 @@ def select(old: tuple[Seat, ...], classes: Classes, offers: tuple[Offer, ...],
             candidate = reweight(trial, p)
         except ValueError:
             return None
-        errors = limits(old, candidate, classes, m, p, service_departure=service, double_signed=barred & double_signed, barred=barred)
+        errors = limits(old, candidate, classes, m, p, double_signed=barred & double_signed, barred=barred, lost=lost)
         if any(s.identity in (barred | exit_ids) and s.identity in previous and
                s.weight > previous[s.identity].weight for s in candidate):
             return None
         return candidate if not errors else None
 
-    def admissible(trial, service=None):
+    def admissible(trial):
         # A retained offender never regains votes after a successful handover.
         # Only the failed handover's exact K may restore its predecessor.
         # Keep each accepted award fixed as later bids are tried.
@@ -490,7 +495,7 @@ def select(old: tuple[Seat, ...], classes: Classes, offers: tuple[Offer, ...],
                 (distance(trial) and distance(trial) >= distance(old)) or
                 (m == Mode.ROUTINE and 4 * max(d, a) > min(len(old), len(trial))) or
                 (m == Mode.REPAIR and (not d or a > d))):
-            evaluate(trial, service)
+            evaluate(trial)
             return None
         installed = {s.authority for s in roster}
         arrival = next((s for s in trial if s.authority not in installed), None)
@@ -499,14 +504,14 @@ def select(old: tuple[Seat, ...], classes: Classes, offers: tuple[Offer, ...],
         for award in awards:
             candidate = tuple(replace(s, allocation=award) if s == arrival and award < top
                               else s for s in trial)
-            accepted = evaluate(candidate, service)
+            accepted = evaluate(candidate)
             if accepted is not None:
                 return accepted
             reduced = tuple(replace(s, allocation=1)
                             if s.identity in barred & double_signed and s.weight > 1 else s
                             for s in candidate)
             if reduced != candidate:
-                accepted = evaluate(reduced, service)
+                accepted = evaluate(reduced)
                 if accepted is not None:
                     return accepted
         return None
@@ -527,11 +532,11 @@ def select(old: tuple[Seat, ...], classes: Classes, offers: tuple[Offer, ...],
         key = (actual, previous[identity].weight, outgoing.allocation or previous[identity].weight,
                identity in double_signed, identity in double_signed & classes.poor,
                identity in classes.poor | classes.unmeasured, identity in classes.silent,
-               identity in barred | exit_ids | pending)
+               identity in barred | exit_ids | pending, identity in lost)
         if key == failed:
             return False
         for additions in [(s,) for s in distinct_bids()] + [()]:
-            trial = admissible(rest + additions, identity if actual == "service" or (actual == "excluded" and identity in double_signed) else None)
+            trial = admissible(rest + additions)
             if trial is not None:
                 roster = trial
                 reasons[identity] = actual
@@ -547,18 +552,18 @@ def select(old: tuple[Seat, ...], classes: Classes, offers: tuple[Offer, ...],
     if m == Mode.ROUTINE:
         for _, _, i in sorted(scheduled):
             depart(i, "governance")
-    for i in sorted(classes.silent - required, key=lambda i: (-previous[i].weight, i)):
+    for i in sorted(classes.silent - required - mature, key=lambda i: (-previous[i].weight, i)):
         depart(i, "service")
     if m == Mode.ROUTINE:
         accepted = 0
-        for i in sorted(classes.poor - classes.silent - required,
+        for i in sorted(classes.poor - classes.silent - required - mature,
                         key=lambda i: (-classes.poor_duties[i], i)):
             if accepted >= p.non_silent_removals:
                 break
             if depart(i, "service"):
                 accepted += 1
         for _, i in sorted(exits):
-            if i not in classes.poor | required:
+            if i not in required and (i not in classes.poor or i in mature):
                 depart(i, "exit")
         for seat in sorted(rebindings, key=lambda x: x.identity):
             i = seat.identity
@@ -643,8 +648,7 @@ def select(old: tuple[Seat, ...], classes: Classes, offers: tuple[Offer, ...],
     if roster == old or (p.fine and not reasons and len(roster) == len(old)
                          and all(a.weight == b.weight for a, b in zip(roster, old))):
         return Decision(m, old, (), resume)
-    service = next((i for i, why in reasons.items() if why in ("service", "excluded")), None)
-    final = evaluate(roster, service, final=True)
+    final = evaluate(roster, final=True)
     if final is None:
         return Decision(m, old, (), resume)
     return Decision(m, final, tuple(sorted(reasons.items())), resume)
