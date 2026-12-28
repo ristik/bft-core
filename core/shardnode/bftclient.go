@@ -184,8 +184,7 @@ type BFTClient struct {
 
 	// arrived is when the response now being delivered was queued, for the slow step's log line; Run alone touches it
 	arrived time.Time
-	// recordRetry is the certificate to hand to the round again (pace_record.go); Run alone touches it
-	recordRetry recordRetry
+	retry   heldRetry // see bftclient_retry.go
 
 	admissionFactory     CertificateAdmissionFactory
 	admissionGate        FinalityBoundary
@@ -756,10 +755,13 @@ func (c *BFTClient) Run(ctx context.Context) error {
 			if deliver(msg) {
 				return errors.New("shardnode: network received channel closed")
 			}
-		case <-c.recordRetry.due:
-			cr := c.recordRetry.response
-			c.recordRetry = recordRetry{}
-			if deliver(cr) {
+		case <-c.retry.due:
+			c.retry.due = nil
+			closed := deliver(c.retry.response)
+			if c.retry.response != nil && c.retry.due == nil {
+				c.retry.arm() // nothing decided it
+			}
+			if closed {
 				return errors.New("shardnode: network received channel closed")
 			}
 		case cr := <-c.followed:
@@ -1066,10 +1068,13 @@ func (c *BFTClient) handleMessage(ctx context.Context, msg any) {
 		}
 		return
 	}
-	if err := c.handleCertificationResponse(ctx, cr); err != nil && c.log != nil {
+	repeated := cr != nil && c.retry.response == cr
+	err := c.handleCertificationResponse(ctx, cr)
+	c.retry.returned(cr, err)
+	if err != nil && c.log != nil {
 		level := slog.LevelError
-		if errors.Is(err, errRecordUnread) {
-			level = slog.LevelDebug // the round has told it, once for all repeats
+		if errors.Is(err, errRecordUnread) || repeated && isTransient(err) {
+			level = slog.LevelDebug // told before: by the round, or with the first delivery
 		}
 		c.log.Log(ctx, level, "processing certification response", slog.String("err", err.Error()))
 	}
@@ -1127,7 +1132,7 @@ func (c *BFTClient) verifyNativeCertificationAuthorization(ctx context.Context, 
 	epoch := cr.UC.GetRootEpoch()
 	tb, err := c.trustBaseStore.GetByEpoch(ctx, epoch)
 	if err != nil {
-		return nil, fmt.Errorf("loading trust base for epoch %d: %w", epoch, err)
+		return nil, &trustBaseLoadError{epoch: epoch, err: err}
 	}
 	if tb == nil {
 		return nil, fmt.Errorf("loading trust base for epoch %d: trust base is nil", epoch)
@@ -1536,7 +1541,7 @@ func (c *BFTClient) handleCertificationResponse(ctx context.Context, cr *certifi
 				}
 				tb, err := c.trustBaseStore.GetByEpoch(ctx, certificateEpoch)
 				if err != nil {
-					return fmt.Errorf("loading trust base for epoch %d: %w", certificateEpoch, err)
+					return &trustBaseLoadError{epoch: certificateEpoch, err: err}
 				}
 				conf, err := c.expectedShardConf(cr.Technical.Epoch)
 				if err != nil {
@@ -1603,7 +1608,7 @@ func (c *BFTClient) handleCertificationResponse(ctx context.Context, cr *certifi
 
 	tb, err := c.trustBaseStore.GetByEpoch(ctx, cr.UC.GetRootEpoch())
 	if err != nil {
-		return fmt.Errorf("loading trust base for epoch %d: %w", cr.UC.GetRootEpoch(), err)
+		return &trustBaseLoadError{epoch: cr.UC.GetRootEpoch(), err: err}
 	}
 	// The configured shard configuration is part of what is verified: a certificate correctly signed
 	// by the trusted root quorum, for this partition and shard, but issued under another shard
@@ -1701,10 +1706,10 @@ func (c *BFTClient) handleCertificationResponse(ctx context.Context, cr *certifi
 	c.mu.Unlock()
 
 	trace.Worked()
-	c.recordRetry = recordRetry{} // of an older certificate, or this one
 	endRound := trace.Phase("round")
 	err = driver.HandleCertificate(ctx, &cr.UC, &cr.Technical)
 	endRound()
+	c.retry.decided(cr, err)
 
 	// Renew before returning. Only a certificate carrying something this node had not already
 	// observed counts: a retry of one it has is not progress, and treating it as progress is what
@@ -1734,9 +1739,6 @@ func (c *BFTClient) handleCertificationResponse(ctx context.Context, cr *certifi
 		metrics.recordIRDivergence(ctx, "delivery_send_failed")
 	default:
 		c.unapplied = &deliveryAttempt{partitionRound: cr.UC.GetRoundNumber(), rootRound: cr.UC.GetRootRoundNumber()}
-		if errors.Is(err, errRecordUnread) {
-			c.retryRecordLater(cr)
-		}
 	}
 	c.mu.Unlock()
 	return err
