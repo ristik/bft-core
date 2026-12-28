@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 )
 
 // A node's handshake is answered with the last certificate and everything it may have missed. A refused one may cost the node its
@@ -13,8 +14,8 @@ import (
 //     and becoming a validator one.
 //   - The others follow a silence of seconds.
 const (
-	shortestRootRound = 400 * time.Millisecond
-	handshakeEvery    = shortestRootRound / 2 // twice what the certificates need
+	shortestRootRound = consensus.MinTargetBlockInterval // the least early end that the timing values allow
+	handshakeEvery    = shortestRootRound / 2            // twice what the certificates need
 	handshakesOfStart = 1 + 5 + 4 + 1
 	handshakeBurst    = 2 * handshakesOfStart // a node may start again at once
 )
