@@ -23,9 +23,9 @@ func QualityMinBond(unit *big.Int) *big.Int {
 	return new(big.Int).Set(unit)
 }
 
-// MaxSeatVotes is the most votes one member may have. The election contract tries up to 33 rosters in a call, and the cost of a trial
-// grows with the votes of a seat, so this bounds its gas.
-const MaxSeatVotes = 20
+// MaxSeatVotes is the most votes one member may have. Sixteen members with it have 65,536 votes, the most a committee may have, so votes
+// are never divided.
+const MaxSeatVotes = 4096
 
 // StakeValuesValid are the relations of the minimum bond and the voting limit, at genesis and for every change: whole votes, at least ten
 // behind the minimum, a limit not below it and at most MaxSeatVotes. They do not depend on the size of the committee.

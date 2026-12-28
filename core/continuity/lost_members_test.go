@@ -18,6 +18,7 @@ func TestLostMembers(t *testing.T) {
 		Rows          [][9]int
 		Replacements  [][6]int
 		ReducedAwards [][9]int
+		Groups        [][35]uint64
 	}
 	require.NoError(t, json.Unmarshal(data, &cases))
 	require.NotEmpty(t, cases.Rows)
@@ -78,6 +79,22 @@ func TestLostMembers(t *testing.T) {
 		d.Reasons[0] = PoorService
 		err := CheckGoverned(old, next, d)
 		require.Equal(t, expected == 1, err == nil, "replacement %v: %v", row, err)
+	}
+	// Budget, limit and answer, then the old and the new votes of 16 members. The answers come from a check of all groups.
+	require.NotEmpty(t, cases.Groups)
+	for i, row := range cases.Groups {
+		var old []Member
+		next := make(map[StakingID]Member)
+		for j := range 16 {
+			m := Member{Weight: row[3+j]}
+			m.ID[31] = byte(j + 1)
+			if m.Weight != 0 {
+				old = append(old, m)
+			}
+			m.Weight = row[19+j]
+			next[m.ID] = m
+		}
+		require.Equal(t, row[2] == 1, preservesGroups(old, next, row[0], row[1]), "group case %d", i)
 	}
 	for _, row := range cases.ReducedAwards {
 		old := make([]Member, 7)
