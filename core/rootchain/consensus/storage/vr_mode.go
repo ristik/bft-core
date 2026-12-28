@@ -169,8 +169,10 @@ type VRRootFacts struct {
 }
 
 // vrRootFacts is VRIntentQuery.Root over a block's state: the designated EVM shard of the configurations, its committed lifecycle, the fold
-// input of epoch+1 over the installed configurations and the committed schedule, and the authority's successor link.
-func vrRootFacts(state ShardStates, confs map[types.PartitionShardID]*types.PartitionDescriptionRecord, orchestration Orchestration, svc *VRServices,
+// input of epoch+1 over the installed configurations and the committed schedule, and the authority's successor link. The timing values are those of
+// judge, the control state that the block is judged by: an ordered record replaces the control state of its block before the controls run, and the
+// new one has no registry state until the block ends.
+func vrRootFacts(state ShardStates, judge *handoffstate.ControlState, confs map[types.PartitionShardID]*types.PartitionDescriptionRecord, orchestration Orchestration, svc *VRServices,
 	network, epoch uint64, authority handoffAuthority) func() (VRRootFacts, error) {
 	return func() (VRRootFacts, error) {
 		var f VRRootFacts
@@ -190,7 +192,10 @@ func vrRootFacts(state ShardStates, confs map[types.PartitionShardID]*types.Part
 		if err != nil {
 			return f, errors.Join(ErrVRUnavailable, err)
 		}
-		timing, err := timingAt(orchestration, state.Control)
+		if judge == nil || len(judge.VR) == 0 {
+			return f, fmt.Errorf("%w: no registry state to judge by", ErrVRUnavailable)
+		}
+		timing, err := timingAt(orchestration, judge)
 		if err != nil {
 			return f, errors.Join(ErrVRUnavailable, err)
 		}
@@ -884,7 +889,7 @@ func (x *BlockStore) VRQueryAt(b *ExecutedBlock) (VRIntentQuery, bool, error) {
 	q := VRIntentQuery{Control: b.ShardState.Control, Backoff: s.Backoff, Epoch: b.BlockData.Epoch, Round: b.GetRound(), LatestEVMRoot: latestRoot,
 		LatestEVMBlock: latestBlock, LatestEVMOK: latestOK, NoEVM: !latestOK && designatesNoEVM(b.ShardState, confs)}
 	if svc != nil && svc.Registry != nil {
-		q.Root = vrRootFacts(b.ShardState, confs, x.orchestration, svc.Registry, b.ShardState.Control.Network, b.BlockData.Epoch, auth)
+		q.Root = vrRootFacts(b.ShardState, b.ShardState.Control, confs, x.orchestration, svc.Registry, b.ShardState.Control.Network, b.BlockData.Epoch, auth)
 	}
 	return q, true, nil
 }
@@ -923,7 +928,7 @@ func (x *BlockStore) committedVRQueryAt(root *ExecutedBlock) (VRIntentQuery, roo
 	q := VRIntentQuery{Control: root.ShardState.Control, Backoff: s.Backoff, Epoch: root.BlockData.Epoch, Round: root.GetRound(), LatestEVMRoot: latestRoot,
 		LatestEVMBlock: latestBlock, LatestEVMOK: latestOK, NoEVM: !latestOK && designatesNoEVM(root.ShardState, confs)}
 	if svc != nil && svc.Registry != nil {
-		q.Root = vrRootFacts(root.ShardState, confs, x.orchestration, svc.Registry, root.ShardState.Control.Network, root.BlockData.Epoch, auth)
+		q.Root = vrRootFacts(root.ShardState, root.ShardState.Control, confs, x.orchestration, svc.Registry, root.ShardState.Control.Network, root.BlockData.Epoch, auth)
 	}
 	return q, s, root.GetRound(), true, nil
 }

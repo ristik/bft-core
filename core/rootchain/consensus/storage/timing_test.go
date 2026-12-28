@@ -2,6 +2,7 @@ package storage_test
 
 import (
 	"bytes"
+	"errors"
 	"testing"
 	"time"
 
@@ -293,4 +294,41 @@ func TestPrepareKeepsTheWindowItWasOrderedWith(t *testing.T) {
 	ended, reopened := f.run(func(round uint64) uint64 { return windowStart + (round-windowPrepared)/2 })
 	require.Equal(t, uint64(49), ended-windowPrepared, "24 s, not the 12 s of the new record")
 	require.Equal(t, uint64(97), reopened-windowPrepared)
+}
+
+// factsAtQuery reads the timing values at the moment of each query, as the real derivation does: the end of the block completes the control state.
+type factsAtQuery struct {
+	*vxIntents
+	timing []rootregistry.Timing
+	err    error
+}
+
+func (i *factsAtQuery) Intent(q storage.VRIntentQuery) (storage.VRIntent, bool, error) {
+	facts, err := q.Root()
+	i.timing, i.err = append(i.timing, facts.Fold.Timing), errors.Join(i.err, err)
+	return i.vxIntents.Intent(q)
+}
+
+// A control beside an ordered record is judged by the record in force, as in a block of its own: the ordered record has replaced the control state
+// by then.
+func TestControlBesideAnOrderedRecordIsJudgedByTheRecordInForce(t *testing.T) {
+	f := newTimingFixture(t, rootregistry.VerdictAccepted)
+	f.withRequest()
+	g := f.genesis()
+	s := rootState(t, g)
+	s.Timing, s.PrecedingTiming = &f.next, &f.genesisPace
+	raw, err := s.Encode()
+	require.NoError(t, err)
+	g.ShardState.Control.VR = raw
+
+	asked := &factsAtQuery{vxIntents: f.intents}
+	f.svc.Registry.Intents = asked
+	prepare := f.record("prepare", 0, 11)
+	for name, records := range map[string][][]byte{"alone": nil, "beside a Prepare": {prepare.Bytes()}} {
+		*asked = factsAtQuery{vxIntents: f.intents}
+		_, err := f.exec(g, f.block(g, 11, 1_010, records, f.popRequest(11)))
+		require.NoError(t, err, name)
+		require.NoError(t, asked.err, name)
+		require.Equal(t, []rootregistry.Timing{{Current: f.next, Preceding: f.genesisPace}}, asked.timing, name)
+	}
 }

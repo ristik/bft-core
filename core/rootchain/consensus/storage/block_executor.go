@@ -406,7 +406,7 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 					evm: soleEVM(nextShardState, shardConfs), controls: newBlock.Payload.PosControls,
 					query: VRIntentQuery{Control: nextShardState.Control, Backoff: vr.state.Backoff, Epoch: newBlock.Epoch, Round: newBlock.Round,
 						LatestEVMRoot: latestRoot, LatestEVMBlock: latestBlock, LatestEVMOK: latestEVMOK,
-						Root: vrRootFacts(nextShardState, shardConfs, orchestration, services.Registry, nextShardState.Control.Network, newBlock.Epoch, authority)}}
+						Root: vrRootFacts(nextShardState, x.ShardState.Control, shardConfs, orchestration, services.Registry, nextShardState.Control.Network, newBlock.Epoch, authority)}}
 			}
 			control, err := applyHandoffRecordWithWindow(nextShardState.Control, newBlock.Payload.HandoffRecords[0], uint64(orchestration.NetworkID()), newBlock.Epoch, now, recordAuthority, companion, func() (uint64, error) {
 				return x.prepareFreezeWindow(orchestration)
@@ -698,7 +698,7 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 		env.vr = &vrEnv{step: &vr, svc: services.Registry, committee: vrCommittee(nextShardState, shardConfs, orchestration),
 			query: VRIntentQuery{Control: nextShardState.Control, Epoch: newBlock.Epoch, Round: newBlock.Round, LatestEVMRoot: latestRoot,
 				LatestEVMBlock: latestBlock, LatestEVMOK: latestEVMOK,
-				Root: vrRootFacts(nextShardState, shardConfs, orchestration, services.Registry, nextShardState.Control.Network, newBlock.Epoch, authority)},
+				Root: vrRootFacts(nextShardState, x.ShardState.Control, shardConfs, orchestration, services.Registry, nextShardState.Control.Network, newBlock.Epoch, authority)},
 			root: currentRootOf(authority), quorum: currentQuorumOf(authority)}
 	}
 	replaced, err := pos.controls(newBlock, services, env)
