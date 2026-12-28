@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
@@ -297,23 +299,25 @@ func TestPrepareKeepsTheWindowItWasOrderedWith(t *testing.T) {
 	require.Equal(t, uint64(97), reopened-windowPrepared)
 }
 
-// factsAtQuery reads the timing values at the moment of each query, as the real derivation does: the end of the block completes the control state.
+// factsAtQuery reads the timing values and the rule schedule at the moment of each query, as the real derivation does: the end of the block completes the control state.
 type factsAtQuery struct {
 	*vxIntents
-	timing []rootregistry.Timing
-	err    error
+	timing   []rootregistry.Timing
+	schedule [][]rules.Activation
+	err      error
 }
 
 func (i *factsAtQuery) Intent(q storage.VRIntentQuery) (storage.VRIntent, bool, error) {
 	facts, err := q.Root()
-	i.timing, i.err = append(i.timing, facts.Fold.Timing), errors.Join(i.err, err)
+	i.timing, i.schedule, i.err = append(i.timing, facts.Fold.Timing), append(i.schedule, facts.Fold.Schedule), errors.Join(i.err, err)
 	return i.vxIntents.Intent(q)
 }
 
-// A control beside an ordered record is judged by the record in force, as in a block of its own: the ordered record has replaced the control state
+// A control beside an ordered record is judged by the timing record and the rule schedule in force, as in a block of its own: the ordered record has replaced the control state
 // by then.
-func TestControlBesideAnOrderedRecordIsJudgedByTheRecordInForce(t *testing.T) {
+func TestControlBesideAnOrderedRecordIsJudgedByTheStateInForce(t *testing.T) {
 	f := newTimingFixture(t, rootregistry.VerdictAccepted)
+	f.schedule = []rules.Activation{{RuleID: rules.RuleID("rule"), ReleaseDigest: vrword.Keccak([]byte("release")), RootEpoch: 9, State: rules.ActActive, ChangeID: 2}}
 	f.withRequest()
 	g := f.genesis()
 	s := rootState(t, g)
@@ -331,5 +335,6 @@ func TestControlBesideAnOrderedRecordIsJudgedByTheRecordInForce(t *testing.T) {
 		require.NoError(t, err, name)
 		require.NoError(t, asked.err, name)
 		require.Equal(t, []rootregistry.Timing{{Current: f.next, Preceding: f.genesisPace}}, asked.timing, name)
+		require.Equal(t, [][]rules.Activation{f.schedule}, asked.schedule, name)
 	}
 }

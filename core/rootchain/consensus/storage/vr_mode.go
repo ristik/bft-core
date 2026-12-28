@@ -169,9 +169,9 @@ type VRRootFacts struct {
 }
 
 // vrRootFacts is VRIntentQuery.Root over a block's state: the designated EVM shard of the configurations, its committed lifecycle, the fold
-// input of epoch+1 over the installed configurations and the committed schedule, and the authority's successor link. The timing values are those of
-// judge, the control state that the block is judged by: an ordered record replaces the control state of its block before the controls run, and the
-// new one has no registry state until the block ends.
+// input of epoch+1 over the installed configurations, and the authority's successor link. The committed schedule and the timing values are those
+// of judge, the control state that the block is judged by. An ordered record replaces the control state of its block before the controls run, and
+// the new one has no registry state until the block ends.
 func vrRootFacts(state ShardStates, judge *handoffstate.ControlState, confs map[types.PartitionShardID]*types.PartitionDescriptionRecord, orchestration Orchestration, svc *VRServices,
 	network, epoch uint64, authority handoffAuthority) func() (VRRootFacts, error) {
 	return func() (VRRootFacts, error) {
@@ -188,12 +188,12 @@ func vrRootFacts(state ShardStates, judge *handoffstate.ControlState, confs map[
 		if f.Lifecycle, err = LifecycleFor(orchestration, si.PartitionID, si.ShardID, si.IR.Epoch, f.Installed); err != nil {
 			return f, errors.Join(ErrVRUnavailable, err)
 		}
-		schedule, err := controlSchedule(state.Control)
-		if err != nil {
-			return f, errors.Join(ErrVRUnavailable, err)
-		}
 		if judge == nil || len(judge.VR) == 0 {
 			return f, fmt.Errorf("%w: no registry state to judge by", ErrVRUnavailable)
+		}
+		schedule, err := controlSchedule(judge)
+		if err != nil {
+			return f, errors.Join(ErrVRUnavailable, err)
 		}
 		timing, err := timingAt(orchestration, judge)
 		if err != nil {
