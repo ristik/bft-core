@@ -298,7 +298,25 @@ def fetch_events(a, c, logs=None):
     return events
 
 
-def replay_check(a, chain=None, logs=None, *, compact=False):
+def check_stops(events, segments, members_of, stops):
+    """Require a real foregone share at the first close crossing each admission."""
+    checked = {}
+    for identity, (assignment, progress) in stops.items():
+        first = next((e for e in events if e["kind"] == "close" and e["end"] > progress), None)
+        need(first is not None, f"no interval ended after proof at {progress} for identity {identity}")
+        owner = segments[first["segment"]][0]
+        need(owner == assignment, f"identity {identity}: first interval after proof belongs to {owner}, expected {assignment}")
+        members = members_of(owner)
+        member = next((m for m in members if m.identity == identity), None)
+        need(member is not None and member.excluded_from == progress + 1,
+             f"identity {identity}: missing exclusion at progress {progress}")
+        share = first["budget"] * member.weight // sum(m.weight for m in members)
+        need(share > 0, f"identity {identity}: no positive share to withhold at {first['end']}")
+        checked[identity] = dict(progress=progress, start=first["start"], end=first["end"], unpaid=share)
+    return checked
+
+
+def replay_check(a, chain=None, logs=None, *, compact=False, stops=None):
     block = a.block
     if block is None:
         block = int(subprocess.run([a.cast, "block-number", "--rpc-url", a.rpc], text=True, capture_output=True, check=True).stdout.strip())
@@ -328,6 +346,8 @@ def replay_check(a, chain=None, logs=None, *, compact=False):
     for payee, want in sorted(state["credits"].items()):
         have = c.raw(a.pool, "credits(address)", payee)[0]
         need(have == want, f"credit of {payee}: {have}, replayed {want}")
+    if stops:
+        state["stops"] = check_stops(events, segments, members_of, stops)
     s = state["stats"]
     if a.min_paid is not None:
         need(s["paid"] >= a.min_paid, f"{s['paid']} paid intervals, {a.min_paid} required")

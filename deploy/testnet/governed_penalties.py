@@ -359,6 +359,8 @@ class Penalties:
                  f'running {running}, killed {killed}, exit {first.returncode}')
         log = r.wait('the evidence is admitted', accepted, 120, every=1)
         off.case = log['topics'][1]
+        at = {'blockHash': log['blockHash'], 'requireCanonical': True}
+        off.progress, = self.read(SEAL_REGISTRY, 'progress()', at=at)
         tx = r.ureth(1, 'eth_getTransactionByHash', [log['transactionHash']])
         receipt = r.ureth(1, 'eth_getTransactionReceipt', [log['transactionHash']])
         signature, *args = self.seat_call(off, a, b)
@@ -513,7 +515,10 @@ class Penalties:
             payee = self.seats[1]['payee']
             r.wait_receipt_block(r.funder_send(payee, 10 ** 18))
             receipt = governed_rehearsal.claim_rewards(self.rec, self.rec.home(1, 'reward-operator'), payee)
-            governed_rehearsal.replay_rewards(self.rec, receipt, self.funding)
+            stops = {case.seat['ident']: (case.assignment, case.progress) for case in (off, other)}
+            replay = governed_rehearsal.replay_rewards(self.rec, receipt, self.funding, stops=stops)
+            for case in (off, other):
+                case.summary['rewardStop'] = replay['state']['stops'][case.seat['ident']]
             r.wait('custody applied every root record', lambda: self.read(self.custody, 'recordCursor()') == self.read(SEAL_REGISTRY, 'recordCount()'), 180)
         check_span(heads.samples, began, time.monotonic())
         gap, height = longest_gap(heads.samples)
