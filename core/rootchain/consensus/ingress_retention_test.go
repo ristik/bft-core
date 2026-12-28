@@ -15,12 +15,14 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
 
+	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
+	testnetwork "github.com/unicitynetwork/bft-core/internal/testutils/network"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 )
 
@@ -139,6 +141,79 @@ func TestRetainedRequestIsSentOncePerRoundUnchanged(t *testing.T) {
 	last, err := types.Cbor.Marshal(f.sends()[3])
 	require.NoError(t, err)
 	require.Equal(t, first, last, "the shard's proof and the signature are byte-identical")
+}
+
+// slowNet takes the sends and leaves them under way until the test ends them.
+type slowNet struct {
+	RootNet
+	sent []context.Context
+	to   []peer.ID
+	done []func(bool)
+}
+
+func (n *slowNet) Send(ctx context.Context, _ any, to ...peer.ID) error {
+	n.sent = append(n.sent, ctx)
+	n.to = append(n.to, to...)
+	n.done = append(n.done, network.WatchSend(ctx))
+	return nil
+}
+
+// A forward that takes longer than a round goes on. No second copy goes to the same leader beside it, and one to a different leader does.
+// Once one has ended, the request goes to the next leader again. A stale request is sent no further.
+func TestForwardMayTakeLongerThanARound(t *testing.T) {
+	f := newRetentionFixture(t)
+	net := &slowNet{RootNet: f.cm.net}
+	f.cm.net = net
+	nextLeader := func(id peer.ID) {
+		f.cm.leaderSelector = constLeader{leader: id, nodes: f.cm.Validators()}
+		f.nextRound()
+	}
+	require.NoError(t, f.cm.retainRequest(f.ctx, f.request(t)))
+	nextLeader(f.other)
+	require.Equal(t, []peer.ID{f.other}, net.to)
+	nextLeader("b")
+	require.Equal(t, []peer.ID{f.other, "b"}, net.to)
+	nextLeader("c")
+	nextLeader("b")
+	require.Len(t, net.to, maxForwards)
+	require.NoError(t, net.sent[0].Err())
+	net.done[0](false)
+	nextLeader("b")
+	require.Len(t, net.to, maxForwards)
+	nextLeader("c")
+	require.Equal(t, []peer.ID{f.other, "b", "c"}, net.to)
+	// the shard's last certificate moved on: the proof is built on another seal
+	si, err := f.cm.ShardInfo(partitionID, types.ShardID{})
+	require.NoError(t, err)
+	f.cm.retained[f.shard].msg.IrChangeReq.Requests[0].InputRecord.Timestamp = si.LastCR.UC.UnicitySeal.Timestamp + 1
+	f.cm.forwardRetained(f.ctx)
+	require.Empty(t, f.cm.retained)
+	require.ErrorIs(t, net.sent[2].Err(), context.Canceled)
+}
+
+// A forwarded request is taken only from the root that signed it.
+func TestForwardedRequestOfAnotherRoot(t *testing.T) {
+	mockNet := testnetwork.NewRootMockNetwork()
+	cm, rootNode, shardNodes := initConsensusManager(t, mockNet)
+	si, err := cm.ShardInfo(partitionID, types.ShardID{})
+	require.NoError(t, err)
+	msg := &abdrc.IrChangeReqMsg{Author: rootNode.PeerConf.ID.String(), IrChangeReq: &drctypes.IRChangeReq{Partition: partitionID,
+		CertReason: drctypes.Quorum, Requests: buildBlockCertificationRequest(t, shardNodes[:2], si.LastCR)}}
+	require.NoError(t, msg.Sign(rootNode.Signer))
+	cm.pacemaker.startNewRound(t.Context(), 2) // a running manager is always in a round
+	for _, test := range []struct {
+		from  peer.ID
+		taken bool
+	}{{"another", false}, {rootNode.PeerConf.ID, true}} {
+		cm.origins = originOf(test.from)
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- cm.loop(ctx) }()
+		mockNet.WaitReceive(t, msg)
+		cancel()
+		<-done
+		require.Equal(t, test.taken, cm.irReqBuffer.IsChangeInBuffer(partitionID, types.ShardID{}))
+	}
 }
 
 // More than the shard's ten duplicate retries with no repeat UC: one entry, and each still leaves a working retry behind.
@@ -469,7 +544,7 @@ func frozenRetentionFixture(t *testing.T) (*ConsensusManager, *drctypes.IRChange
 	req := retentionProof(t, r)
 	cm.leaderSelector = constLeader{leader: cm.id, nodes: cm.Validators()}
 	key := types.PartitionShardID{PartitionID: q3fixture.PartitionID, ShardID: types.ShardID{}.Key()}
-	entry := &retainedRequest{msg: &abdrc.IrChangeReqMsg{Author: cm.id.String(), IrChangeReq: req}}
+	entry := newRetainedRequest(t.Context(), &abdrc.IrChangeReqMsg{Author: cm.id.String(), IrChangeReq: req})
 	cm.retained = map[types.PartitionShardID]*retainedRequest{key: entry}
 	return cm, req, key, entry
 }

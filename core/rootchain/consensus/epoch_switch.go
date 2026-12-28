@@ -649,6 +649,14 @@ func (o messageOrigin) names(node string) error {
 	return nil
 }
 
+// signed refuses a request that another root forwarded than the one that signed it: nobody passes it on.
+func (o messageOrigin) signed(author string) error {
+	if o.known && author != o.from.String() {
+		return fmt.Errorf("%s sent a request signed by %q", o.from, author)
+	}
+	return nil
+}
+
 func (x *ConsensusManager) takeOrigin(msg any) messageOrigin {
 	if x.origins == nil {
 		return messageOrigin{}

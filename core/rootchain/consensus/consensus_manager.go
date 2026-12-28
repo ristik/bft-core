@@ -1119,6 +1119,8 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 				}
 			case *abdrc.StateRequestMsg:
 				err = origin.names(rsp.NodeId)
+			case *abdrc.IrChangeReqMsg:
+				err = origin.signed(rsp.Author)
 			case *abdrc.CommitCertRequestMsg:
 				err = origin.names(rsp.NodeId)
 			case *abdrc.CommitCertMsg:
@@ -1606,16 +1608,8 @@ func (x *ConsensusManager) onIRChangeMsg(ctx context.Context, irChangeMsg *abdrc
 	if err := x.refuseFrozenIR(irChangeMsg.IrChangeReq); err != nil {
 		return err
 	}
-	nextLeader, err := x.leaderAfter(x.pacemaker.GetCurrentRound())
-	if err != nil {
-		return fmt.Errorf("failed to get next leader of an IR change request: %w", err)
-	}
-	// A recipient that is not the next leader drops it: its ingress holds the request and sends it again next round, so a forward here
-	// would only add a relay and a hop count to bound (#886 S3).
-	if nextLeader != x.id {
-		x.log.DebugContext(ctx, fmt.Sprintf("IR change request from node %s dropped: this node is not the next leader", irChangeMsg.Author), logger.Shard(irChangeMsg.IrChangeReq.Partition, irChangeMsg.IrChangeReq.Shard))
-		return nil
-	}
+	// A request can take longer than the round it was sent in, so this node may no longer be the next leader. It keeps the request for its
+	// next proposal, which judges it again, and sends it to nobody: its ingress still holds it and sends it to the next leaders (#886 S3).
 	if err := x.bufferIRChange(irChangeMsg.IrChangeReq); err != nil {
 		return fmt.Errorf("failed to add IR change request from %s into buffer: %w", irChangeMsg.Author, err)
 	}
@@ -2765,7 +2759,7 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 	// every root refuses a proposal frame over abdrc.MaxProposalFrame before reading it (#1113): the change requests that do not fit are
 	// left out, before the controls are ordered, since a control is placed only if the block it joins executes (a request in the block can
 	// change what a control finds), so the requests the controls were judged with are the ones the block carries
-	dropped, err := fitProposal(proposalMsg, abdrc.MaxProposalFrame-proposalSignatureRoom-proposalControlRoom)
+	dropped, err := fitProposal(proposalMsg, abdrc.MaxProposalFrame-proposalSignatureRoom-proposalControlRoom, timedOutShards)
 	for _, r := range dropped {
 		x.log.WarnContext(ctx, "change request left out of the proposal: the proposal frame limit", logger.Shard(r.Partition, r.Shard))
 	}
@@ -2830,6 +2824,7 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 func (x *ConsensusManager) ordinaryPayload(ctx context.Context, round uint64, parents *storage.RequestParents, timedOutShards []*storage.ShardInfo,
 	resolver ViewResolver, profile uint64, parentQC *drctypes.QuorumCert) (*drctypes.Payload, bool) {
 	var payload *drctypes.Payload
+	x.irReqBuffer.choose = x.requestChoice(round, parentQC)
 	if resolver != nil {
 		var perr error
 		if payload, perr = x.irReqBuffer.GeneratePayloadView(round, timedOutShards, resolver, x.irReqVerifier); perr != nil {

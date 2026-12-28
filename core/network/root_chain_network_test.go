@@ -77,8 +77,12 @@ func handshakeFrom(p *Peer) *handshake.Handshake {
 	return &handshake.Handshake{PartitionID: 1, ShardID: types.ShardID{}, NodeID: p.ID().String()}
 }
 
+var requestMessages atomic.Uint64
+
+// requestMessage is another request each time: the same one again would wait for the send under way.
 func requestMessage() *certification.BlockCertificationRequest {
-	return &certification.BlockCertificationRequest{PartitionID: 1, NodeID: "node", InputRecord: &types.InputRecord{Version: 1, RoundNumber: 1}, Signature: []byte{1}}
+	return &certification.BlockCertificationRequest{PartitionID: 1, NodeID: "node", InputRecord: &types.InputRecord{Version: 1, RoundNumber: 1},
+		Signature: binary.AppendUvarint(nil, requestMessages.Add(1))}
 }
 
 // Whatever other hosts have waiting, a validator's handshakes and requests are received, up to its own places.
@@ -90,18 +94,18 @@ func TestRootKeepsPlacesForValidators(t *testing.T) {
 	stranger, fromStranger := f.host(t)
 	next, fromNext := f.host(t)
 
-	count := func(send func(any) bool, msg any) (n int) {
-		for send(msg) {
+	count := func(send func(any) bool, msg func() any) (n int) {
+		for send(msg()) {
 			n++
 		}
 		return n
 	}
-	require.Equal(t, handshakesOthers/2, count(fromStranger, handshakeFrom(stranger)))
-	require.Equal(t, requestBytesOthers/2/requestMinChargeOthers, count(fromStranger, requestMessage()))
+	require.Equal(t, handshakesOthers/2, count(fromStranger, func() any { return handshakeFrom(stranger) }))
+	require.Equal(t, requestBytesOthers/2/requestMinChargeOthers, count(fromStranger, func() any { return requestMessage() }))
 	require.True(t, fromNext(handshakeFrom(next)), "another host still has places")
 	require.True(t, fromNext(requestMessage()))
 
-	require.Equal(t, handshakesPerValidator, count(fromValidator, handshakeFrom(validator)))
+	require.Equal(t, handshakesPerValidator, count(fromValidator, func() any { return handshakeFrom(validator) }))
 	for range requestBytesPerValidator / requestMinCharge {
 		require.True(t, fromValidator(requestMessage()))
 	}

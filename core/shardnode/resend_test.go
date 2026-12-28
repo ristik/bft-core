@@ -423,7 +423,7 @@ func TestARepeatedSubmitKeepsTheAttemptAndItsBudget(t *testing.T) {
 	require.NoError(t, c.Submit(ctx, pendingRequest(f)), "Round's retry: the same bytes again")
 	c.mu.Lock()
 	require.Same(t, o, c.outstanding, "the same attempt")
-	require.Equal(t, 1, o.resent, "its budget is kept")
+	require.EqualValues(t, 1, o.resent, "its budget is kept")
 	c.mu.Unlock()
 	for i := 0; i < 4; i++ {
 		c.resendStale(ctx, due(c))

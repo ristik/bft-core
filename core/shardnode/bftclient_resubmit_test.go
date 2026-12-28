@@ -9,6 +9,7 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	testcertificates "github.com/unicitynetwork/bft-core/internal/testutils/certificates"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -22,7 +23,10 @@ type swallowingNet struct {
 	wire     [][]byte // each request's encoding, taken when it was sent (what the network serializes then)
 }
 
-func (n *swallowingNet) Send(_ context.Context, msg any, _ ...peer.ID) error {
+func (n *swallowingNet) Send(ctx context.Context, msg any, _ ...peer.ID) error {
+	if done := network.WatchSend(ctx); done != nil {
+		done(false)
+	}
 	if req, ok := msg.(*certification.BlockCertificationRequest); ok {
 		raw, err := types.Cbor.Marshal(req)
 		if err != nil {
