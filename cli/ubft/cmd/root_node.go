@@ -443,8 +443,8 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 	if flags.CheckpointStopReader {
 		gate.Hold("checkpoint-stop-reader", "the retired checkpoint pair serves evidence with signing disabled")
 	}
-	stopFencedStatus := serveFencedStatus(log, flags.RPCServerAddress, gate)
-	defer stopFencedStatus()
+	rpc := serveFencedStatus(log, flags.RPCServerAddress, gate)
+	defer rpc.stop()
 	if err := gate.awaitNoFault(ctx, log, ""); err != nil {
 		return err
 	}
@@ -1012,8 +1012,6 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 		node.SetEntryOffers(offers)
 	}
 
-	// the start is done holding: the full RPC server takes the address over from the restricted status, and reports the same gate (q3/status)
-	stopFencedStatus()
 	g, ctx := errgroup.WithContext(ctx)
 
 	if cm.SafetyModule() != nil {
@@ -1091,15 +1089,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 			}
 			mux.HandleFunc("POST /api/v1/handoff/abort/status", rootHandoffAbortStatusHandler(cm))
 		}
-		return httpsrv.Run(ctx,
-			&http.Server{
-				Addr:              flags.RPCServerAddress,
-				Handler:           mux,
-				ReadTimeout:       3 * time.Second,
-				ReadHeaderTimeout: time.Second,
-				WriteTimeout:      5 * time.Second,
-				IdleTimeout:       30 * time.Second,
-			})
+		return rpc.run(ctx, flags.RPCServerAddress, mux)
 	})
 
 	if flags.UTBBundleAddress != "" {
