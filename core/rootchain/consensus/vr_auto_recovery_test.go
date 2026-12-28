@@ -7,11 +7,13 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
@@ -59,6 +61,9 @@ func autoWorld(t *testing.T, same *recoveryWorld, index int) *recoveryWorld {
 	x.vr = &vrProposalState{LeaderState: &handoffview.LeaderState{}}
 	x.vrRecordsForRound = func(uint64, *storage.ExecutedBlock, *rctypes.QuorumCert) ([][]byte, error) { return nil, nil }
 	x.autoRecoveryAfter = testAfter
+	params := *x.params
+	params.BlockRate = 20 * time.Second // the timeout of the shard is no longer than a round, so the wait is the configured one
+	x.params = &params
 	return w
 }
 
@@ -101,16 +106,57 @@ func TestRecoveryDueAge(t *testing.T) {
 	}
 
 	w := autoWorld(t, nil, 0)
-	due, _ := w.r.manager.recoveryDue(&handoffstate.ControlState{Pos: posAged(t, testAfter-1)}, 7)
-	require.False(t, due)
-	due, _ = w.r.manager.recoveryDue(&handoffstate.ControlState{Pos: posAged(t, testAfter)}, 7)
-	require.True(t, due)
+	deadline := w.r.manager.recoveryDue(&handoffstate.ControlState{Pos: posAged(t, testAfter-1)}, 7)
+	require.False(t, deadline.due)
+	deadline = w.r.manager.recoveryDue(&handoffstate.ControlState{Pos: posAged(t, testAfter)}, 7)
+	require.True(t, deadline.due)
 	w.r.manager.autoRecoveryAfter = 0
-	due, _ = w.r.manager.recoveryDue(&handoffstate.ControlState{Pos: posAged(t, 6)}, 7)
-	require.False(t, due, "0 turns the automation off")
+	deadline = w.r.manager.recoveryDue(&handoffstate.ControlState{Pos: posAged(t, 6)}, 7)
+	require.False(t, deadline.due, "0 turns the automation off")
 }
 
 // The proposer: nothing before the deadline, the exact recovery once due, ordered by the unchanged route; an operator's plan is never replaced.
+// The wait has room for two lost EVM turns and a block at the timeout in force. A root with a longer one keeps it, and zero stays off.
+func TestAutoRecoveryWaitsForTheTimeoutInForce(t *testing.T) {
+	x := autoWorld(t, nil, 0).r.manager
+	for _, tc := range []struct {
+		name              string
+		earlyEnd, t2      uint64 // milliseconds
+		configured, after uint64
+	}{
+		{"the values of today", 500, 18_000, 240, 240},
+		{"the longest timeout", 500, 120_000, 240, 720},
+		{"with the shortest early end", 100, 120_000, 240, 3600},
+		{"rounded up", 700, 120_000, 240, 515},
+		{"a longer wait stays", 500, 120_000, 1200, 1200},
+		{"off", 500, 120_000, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pace, err := certification.PaceOfMillis(800, tc.earlyEnd, 10_000, tc.t2)
+			require.NoError(t, err)
+			state := rootregistry.GenesisRootState(1, 4)
+			state.Timing, state.PrecedingTiming = &pace, &pace
+			raw, err := state.Encode()
+			require.NoError(t, err)
+			log, err := rootrecords.NewState(1, 1).Commit(1, 2, 8, true, [32]byte{7})
+			require.NoError(t, err)
+			log, err = log.Block(2, 8)
+			require.NoError(t, err)
+			control := &handoffstate.ControlState{VR: raw, Pos: log.Bytes()}
+
+			x.autoRecoveryAfter = tc.configured
+			after, err := x.recoveryAfter(control)
+			require.NoError(t, err)
+			require.Equal(t, tc.after, after)
+			require.False(t, x.recoveryDue(control, 6+after).due)
+			deadline := x.recoveryDue(control, 7+after)
+			require.Equal(t, tc.configured != 0, deadline.due)
+			require.Equal(t, after, deadline.after)
+			require.Equal(t, after, deadline.age)
+		})
+	}
+}
+
 func TestAutoRecoveryPlansOnceDue(t *testing.T) {
 	ctx := context.Background()
 	w := autoWorld(t, nil, 0)

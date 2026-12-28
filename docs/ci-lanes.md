@@ -48,7 +48,7 @@ manifest does not say `vr_recovery_after: 0`. Evidence: `<evidence>/exactk-membe
 `--stages up,vr-exactk-auto` (`deploy/testnet/vr_exactk_auto.py`) is the same stall with **no operator command**: it requires a generation that leaves the automatic
 exact recovery on (`--vr-recovery-after N`, N > 0; it refuses `0`, the mirror of the two stages above) and never asks for anything. It first throws the same stall
 away (handoff held, J's shard quorum denied, K's own kept up), then asserts from the roots' own evidence that the recovery came from the policy: `vr.recovery.due`
-on every incumbent with the generation's deadline (`afterProgress` = `vr_recovery_after`, `age` >= it), the recovery's Prepare and its H committed no earlier than
+on every incumbent with one deadline (`afterProgress`: `vr_recovery_after`, or more if the timeout of the EVM shard needs it; `age` >= it), the recovery's Prepare and its H committed no earlier than
 H + that deadline, `vr.recovery.endorsed` from the incumbents, and then the same exact-K facts as `vr-exactk-recover` (kind, K's identities, superseding J, no
 proofs, no changes, the acknowledgement as the Freeze parent's direct child, custody unchanged, the UTB entry, J's result Recovered). Progress is recorded at H, at
 the deadline, at the Prepare, at the Freeze, at the recovery's H and at K's acknowledgement. `p_H` is the pending primary's `Offset - 1` and H's round its

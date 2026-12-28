@@ -166,6 +166,8 @@ type q3StatusResponse struct {
 	// HandoffRefused are the handoff records this root's leader leaves out because its own executor refuses them, the way every root
 	// would (#1306): a refused Prepare or Freeze leaves the election result to expire through RejectResult
 	HandoffRefused []q3HandoffRefusedResponse `json:"handoffRefused,omitempty"`
+	// RecoveryAfter is the root progress from a handoff to the automatic exact recovery on this root, absent if it is off
+	RecoveryAfter uint64 `json:"recoveryAfter,omitempty"`
 	// SigningFault is the uncleared conflict this root signs nothing under: present for as long as it exists, cleared only by an operator
 	SigningFault  *rootSigningFault      `json:"signingFault,omitempty"`
 	VoteConflicts *uint64                `json:"voteConflicts,omitempty"`
@@ -212,7 +214,7 @@ func (a rootQ3API) statusResponse() (q3StatusResponse, error) {
 	if err != nil {
 		return q3StatusResponse{}, err
 	}
-	out := q3StatusResponse{Network: st.Network, Genesis: hex.EncodeToString(st.Genesis[:]), ActiveEpoch: st.ActiveEpoch, Follower: st.Follower}
+	out := q3StatusResponse{Network: st.Network, Genesis: hex.EncodeToString(st.Genesis[:]), ActiveEpoch: st.ActiveEpoch, Follower: st.Follower, RecoveryAfter: st.RecoveryAfter}
 	if a.VoteCoverage != nil {
 		coverage := a.VoteCoverage()
 		out.VoteCoverage = &coverage
