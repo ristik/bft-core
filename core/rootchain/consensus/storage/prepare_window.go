@@ -16,7 +16,7 @@ import (
 
 const (
 	// MaxPrepareFreezeRounds bounds both the revision 4 freeze window and its cooldown.
-	MaxPrepareFreezeRounds = 120
+	MaxPrepareFreezeRounds = certification.MaxPrepareRounds
 	// NominalRootRoundDurationParam is the network's root round length. A revision 4
 	// configuration without it counts the Prepare window in rounds of one second.
 	NominalRootRoundDurationParam = certification.RootRoundLengthParam

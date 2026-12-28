@@ -148,6 +148,12 @@ func shardConfGenerate(flags *ShardConfGenerateFlags) error {
 	if err := shardnode.CheckBlockInterval(interval, pace.T2, rootBlockRate); err != nil {
 		return fmt.Errorf("invalid shard configuration: %w", err)
 	}
+	if pace.RootRound != 0 && interval != 0 {
+		// all relations of the values that a governed change can replace later
+		if err := pace.Check(); err != nil {
+			return fmt.Errorf("invalid shard configuration: %w", err)
+		}
+	}
 	profile, err := assignment.QualityProfile(shardConf)
 	if err != nil {
 		return err

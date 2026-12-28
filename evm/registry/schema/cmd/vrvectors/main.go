@@ -37,7 +37,7 @@ func main() {
 			os.Exit(1)
 		}
 	}
-	for _, name := range []string{"encoding.json", "statemachine.json", "arithmetic.json", "storage.json"} {
+	for _, name := range []string{"encoding.json", "statemachine.json", "arithmetic.json", "pace.json", "storage.json"} {
 		c, _ := vrschema.Counts(files[name])
 		fmt.Println(name, c)
 	}

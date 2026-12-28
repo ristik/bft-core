@@ -322,6 +322,11 @@ func networkParameters(params Parameters, orchestration Orchestration) (*Paramet
 	if err := ValidateRootRoundLength(pace.RootRound, params.LocalTimeout); err != nil {
 		return nil, 0, err
 	}
+	if pace.BlockInterval != 0 {
+		if err := pace.Check(); err != nil {
+			return nil, 0, fmt.Errorf("genesis configuration: %w", err)
+		}
+	}
 	params.BlockRate = 2 * pace.RootRound
 	return &params, pace.EarlyEnd, nil
 }
