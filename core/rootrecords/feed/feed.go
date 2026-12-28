@@ -243,10 +243,11 @@ func (s *Source) retainCut(key CutKey, cut Cut) {
 	if s.cuts == nil {
 		s.cuts = map[CutKey]Cut{}
 	}
-	if _, ok := s.cuts[key]; ok {
+	_, held := s.cuts[key]
+	s.cuts[key] = cut
+	if held {
 		return
 	}
-	s.cuts[key] = cut
 	s.cutOrder = append(s.cutOrder, key)
 	if len(s.cutOrder) > maxMirroredCuts {
 		delete(s.cuts, s.cutOrder[0])
@@ -287,6 +288,7 @@ func (s *Source) Cursor(ctx context.Context, origin observation.RootOriginV2) (r
 			}
 		} else {
 			known = false
+			verified = false
 		}
 	}
 	sources := s.candidates()
