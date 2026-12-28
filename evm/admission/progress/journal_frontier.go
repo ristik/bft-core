@@ -760,6 +760,9 @@ func (s *Store) PruneFrontier(ctx context.Context, c Context, limits JournalLimi
 			}
 			restoredHash = restored.Hash
 		}
+		// Deleting from a bbolt leaf shifts the next entry into the current
+		// slot. Finish both scans before deleting so Next cannot skip it.
+		var pruneKeys [][]byte
 		curs := b.Cursor()
 		for k, raw := curs.Seek(journalCandidatePrefix); k != nil && bytes.HasPrefix(k, journalCandidatePrefix); k, raw = curs.Next() {
 			w, e := decodeCandidate(raw)
@@ -786,12 +789,7 @@ func (s *Store) PruneFrontier(ctx context.Context, c Context, limits JournalLimi
 						}
 					}
 				}
-				if err := curs.Delete(); err != nil {
-					return err
-				}
-				if err := s.at("mid-prune"); err != nil {
-					return err
-				}
+				pruneKeys = append(pruneKeys, bytes.Clone(k))
 			}
 		}
 		for k, raw := curs.Seek(journalObservationPrefix); k != nil && bytes.HasPrefix(k, journalObservationPrefix); k, raw = curs.Next() {
@@ -810,12 +808,15 @@ func (s *Store) PruneFrontier(ctx context.Context, c Context, limits JournalLimi
 				if _, needed := retainedAuthorizations[[3]uint64{observedUC.GetRootEpoch(), w.RootRound, w.Round}]; needed {
 					continue
 				}
-				if err := curs.Delete(); err != nil {
-					return err
-				}
-				if err := s.at("mid-prune"); err != nil {
-					return err
-				}
+				pruneKeys = append(pruneKeys, bytes.Clone(k))
+			}
+		}
+		for _, key := range pruneKeys {
+			if err := b.Delete(key); err != nil {
+				return err
+			}
+			if err := s.at("mid-prune"); err != nil {
+				return err
 			}
 		}
 		floor, err := encodeFloor(journalFloorWire{Version: journalVersion, Descriptor: state.i.descriptorDigest[:], Sequence: f.Anchor.Sequence, Round: f.Anchor.Round, Height: f.Anchor.Height})
