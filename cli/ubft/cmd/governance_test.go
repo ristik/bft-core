@@ -187,11 +187,11 @@ func TestGovernanceProposeRefusals(t *testing.T) {
 	_, err = runGov(t, g.args("propose", "fee-params", "--base-fee-floor", "0", "--change-denominator", "8", "--fee-collector", "0x00000000000000000000000000000000000000fe")...)
 	require.ErrorContains(t, err, "frozen queue check refuses")
 	// raw: the kinds with builders and unknown kinds are refused; SetModule and SetGovernor need --i-understand
-	for _, k := range []string{"2", "4", "5", "10"} {
+	for _, k := range []string{"2", "4", "5", "10", "11"} {
 		_, err = runGov(t, g.args("propose", "raw", "--kind", k, "--payload", "0x1234")...)
 		require.ErrorContains(t, err, "has its own builder", k)
 	}
-	_, err = runGov(t, g.args("propose", "raw", "--kind", "11", "--payload", "0x1234")...)
+	_, err = runGov(t, g.args("propose", "raw", "--kind", "12", "--payload", "0x1234")...)
 	require.ErrorContains(t, err, "unknown change kind")
 	_, err = runGov(t, g.args("propose", "raw", "--kind", "3", "--payload", "0x1234")...)
 	require.ErrorContains(t, err, "--i-understand")

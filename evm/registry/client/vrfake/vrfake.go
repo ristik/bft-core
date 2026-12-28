@@ -81,6 +81,7 @@ type Chain struct {
 	Poa       map[uint64][2]uint64 // state, since
 	Committee []uint64
 	Config    vrclient.ConfigView
+	Timing    vrclient.ParametersView // version 0: the genesis has no timing record
 	Health    uint8
 	Changes   map[uint64]vrclient.ChangeView
 	Pending   []uint64
@@ -744,6 +745,9 @@ func (c *Chain) exec(from, to ethcommon.Address, data []byte, write bool) ([]byt
 	var a abi.ABI
 	switch to {
 	case c.Registry:
+		if bytes.Equal(data[:4], vrclient.ParametersABI.Methods["parameters"].ID) {
+			return pack(vrclient.ParametersABI, "parameters", c.Timing.Timing, c.Timing.Version, c.Timing.ChangeId, c.Timing.FirstBlock), nil
+		}
 		a = vrclient.VRABI
 	case c.Module:
 		a = vrclient.PoaABI

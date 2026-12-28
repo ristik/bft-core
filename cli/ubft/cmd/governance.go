@@ -426,6 +426,9 @@ func localQueueCheck(ctx context.Context, gc *govChain, data []byte) error {
 			env.PendingForce++
 			env.RemovalPending = env.RemovalPending || kind == vrclient.KindForceRemove && bytes.Equal(ch.Payload, payload)
 		}
+		if ch.Kind == vrclient.KindSetParameters {
+			env.PendingParams++
+		}
 	}
 	members, err := gc.vr.Committee(ctx)
 	if err != nil {
@@ -525,7 +528,7 @@ func propose(cmd *cobra.Command, f *proposeFlags, gc *govChain, target common.Ad
 func newGovProposeCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "propose",
-		Short: "Build a proposal: a ModuleAction, force-remove, committee limits, fee parameters, cancel, or any payload",
+		Short: "Build a proposal: a ModuleAction, force-remove, committee limits, fee parameters, timing values, cancel, or any payload",
 		Long: `Builds the call VR.queue(kind, payload) (or VR.cancel), reads the multisig's nonce, computes the EIP-712 digest the signers sign,
 pre-judges the payload with the frozen schema checks, simulates the call as the governor against the chain (a VR refusal is decoded) and
 writes the proposal file. The preview shows the decoded call; signers sign what it does, not the note.`,
@@ -534,7 +537,7 @@ writes the proposal file. The preview shows the decoded call; signers sign what 
 		govRewardCmd(false), govRewardCmd(true),
 		govModuleActionCmd("confirm-exit", "Confirm a validator's requested exit (PoA ModuleAction ConfirmExit)", vrclient.ActionConfirmExit),
 		govModuleActionCmd("remove", "Remove a validator in any state but None and Exited (PoA ModuleAction Remove)", vrclient.ActionRemove),
-		govForceRemoveCmd(), govCommitteeLimitsCmd(), govFeeParamsCmd(), govScheduleActivationCmd(), govCancelCmd(), govRawCmd())
+		govForceRemoveCmd(), govCommitteeLimitsCmd(), govFeeParamsCmd(), govParametersCmd(), govScheduleActivationCmd(), govCancelCmd(), govRawCmd())
 	return cmd
 }
 
@@ -843,14 +846,15 @@ func govRawCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "raw", Short: "Queue a change kind that has no builder here, from an abi.encode payload built elsewhere",
 		Long: `For the kinds whose payloads are built by their own tools: AddPartition (7) and UpdatePartition (8) from
 ` + "`ubft vr-change add-partition` and `update-partition`" + `, and SetModule (1), SetGovernor (3), ReplaceAggregatorValidators (6) and
-ScheduleActivation (9). The kinds with a builder here (ModuleAction 2, CommitteeLimits 4, FeeParams 5, ForceRemove 10) are refused: their
+ScheduleActivation (9). The kinds with a builder here (ModuleAction 2, CommitteeLimits 4, FeeParams 5, ForceRemove 10,
+SetParameters 11) are refused: their
 builders check the module's guard and the live values. The payload goes through the frozen queue check (vrschema.QueueCheck) against
 the state read from the chain, then VR's own check is simulated as the governor. SetModule (1) and SetGovernor (3) replace the election
 module or the governor itself: they need --i-understand, and every signer sees a warning.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			switch kind {
-			case vrclient.KindModuleAction, vrclient.KindCommitteeLimits, vrclient.KindFeeParams, vrclient.KindForceRemove:
-				return fmt.Errorf("%w: kind %d (%s) has its own builder: use `propose admit|confirm-exit|remove|committee-limits|fee-params|force-remove`",
+			case vrclient.KindModuleAction, vrclient.KindCommitteeLimits, vrclient.KindFeeParams, vrclient.KindForceRemove, vrclient.KindSetParameters:
+				return fmt.Errorf("%w: kind %d (%s) has its own builder: use `propose admit|confirm-exit|remove|committee-limits|fee-params|parameters|force-remove`",
 					ErrGovernance, kind, vrclient.ChangeKind(kind))
 			case vrclient.KindSetModule, vrclient.KindSetGovernor:
 				if !understand {
@@ -1466,6 +1470,10 @@ func rejectText(ch vrclient.ChangeView) string {
 		return " (the module's action failed: the module is Faulted)"
 	case 20:
 		return " (the target was not the active module)"
+	case 22:
+		return " (a later change of the timing values replaced it)"
+	case 23:
+		return " (the timing values are too large a step from those in force)"
 	}
 	return fmt.Sprintf(" (reason %d)", ch.RejectReason)
 }
@@ -1501,7 +1509,7 @@ func newGovernanceCmd() *cobra.Command {
 		Long: `The Foundation's governance of the validator registry under proof of authority: a 3-of-5 multisig approves each change, offline, one
 signer at a time, and anyone submits it. The pipeline is a set of files:
   propose <kind> --out p.json     the call to approve, decoded and simulated      (admit, confirm-exit, remove, force-remove,
-                                                                                   committee-limits, fee-params, cancel, raw)
+                                                                                   committee-limits, fee-params, parameters, cancel, raw)
   sign --proposal p.json --signer-key k --out a1.json         each of three signers, offline
   aggregate --proposal p.json --approval a1.json ... --out b.json
   execute --bundle b.json --sender-key k                      the change is queued, with its two delays

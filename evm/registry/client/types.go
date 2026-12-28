@@ -213,7 +213,7 @@ func ActionName(a uint64) string {
 const KindModuleAction uint8 = 2
 
 var changeKinds = []string{"", "SetModule", "ModuleAction", "SetGovernor", "CommitteeLimits", "FeeParams", "ReplaceAggregatorValidators",
-	"AddPartition", "UpdatePartition", "ScheduleActivation", "ForceRemove"}
+	"AddPartition", "UpdatePartition", "ScheduleActivation", "ForceRemove", "SetParameters"}
 
 // ChangeKind names a change kind.
 func ChangeKind(k uint8) string {

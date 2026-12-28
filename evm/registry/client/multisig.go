@@ -167,6 +167,7 @@ const (
 	KindUpdatePartition    uint8 = 8
 	KindScheduleActivation uint8 = 9
 	KindForceRemove        uint8 = 10
+	KindSetParameters      uint8 = 11
 )
 
 // Change states (src/vr/VRConstants.sol CH_*).
@@ -397,6 +398,10 @@ func QueueRefusal(code int) string {
 		return "the module's code, code hash or metadata is not acceptable"
 	case 23:
 		return "too many activations scheduled"
+	case 24:
+		return "the timing values or their version are not acceptable"
+	case 25:
+		return "the registry has no timing record from its genesis"
 	}
 	return fmt.Sprintf("code %d", code)
 }
