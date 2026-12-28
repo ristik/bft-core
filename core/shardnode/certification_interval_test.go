@@ -23,7 +23,7 @@ func TestCertificationIntervalAcrossHandover(t *testing.T) {
 	round := &Round{certificationInterval: tracker}
 	round.SetRole(role)
 	require.True(t, round.takeLease())
-	tracker.deadline(executionParentOf(old.InputRecord), start)
+	tracker.observe(executionParentOf(old.InputRecord), start)
 	role.token.Store(5)
 	require.True(t, round.leaseLost(), "the old role can no longer sign")
 	require.True(t, round.takeLease())
@@ -34,19 +34,18 @@ func TestCertificationIntervalAcrossHandover(t *testing.T) {
 }
 
 func TestCertificationIntervalLearnsEachParent(t *testing.T) {
-	const wait = time.Second + 100*time.Microsecond
 	start := time.Now()
 	parent := executionParentOf(&types.InputRecord{BlockHash: []byte{1}, Hash: []byte{3}})
 	next := executionParentOf(&types.InputRecord{BlockHash: []byte{2}, Hash: []byte{3}})
-	tracker := &certificationInterval{wait: wait}
-	require.Equal(t, start.Add(wait), tracker.deadline(parent, start))
+	tracker := &certificationInterval{}
+	require.Equal(t, start, tracker.observe(parent, start))
 
 	later := start.Add(time.Hour)
-	require.Equal(t, start.Add(wait), tracker.deadline(parent, later), "redelivery keeps the first observation")
-	require.Equal(t, later.Add(wait), tracker.deadline(next, later), "the next parent was learned late")
+	require.Equal(t, start, tracker.observe(parent, later), "redelivery keeps the first observation")
+	require.Equal(t, later, tracker.observe(next, later), "the next parent was learned late")
 
-	restarted := &certificationInterval{wait: wait}
-	require.Equal(t, later.Add(wait), restarted.deadline(parent, later), "the restarted process has no earlier observation")
+	restarted := &certificationInterval{}
+	require.Equal(t, later, restarted.observe(parent, later), "the restarted process has no earlier observation")
 }
 
 func TestCertificationIntervalRetainsDeadlineAcrossRepeats(t *testing.T) {
@@ -57,12 +56,12 @@ func TestCertificationIntervalRetainsDeadlineAcrossRepeats(t *testing.T) {
 		first := &types.UnicityCertificate{InputRecord: ir, UnicitySeal: &types.UnicitySeal{RootChainRoundNumber: 20}}
 		repeat := &types.UnicityCertificate{InputRecord: ir, UnicitySeal: &types.UnicitySeal{RootChainRoundNumber: 32}}
 		parent := executionParentOf(first.InputRecord)
-		tracker.deadline(parent, start)
+		tracker.observe(parent, start)
 		deadline := tracker.hold(parent, start.Add(100*time.Millisecond))
 		require.Equal(t, start.Add(time.Second), deadline)
 		for i := range tracker.keys {
 			other := executionParentOf(&types.InputRecord{BlockHash: []byte{2, byte(i)}})
-			tracker.deadline(other, start.Add(time.Second))
+			tracker.observe(other, start.Add(time.Second))
 		}
 		later := start.Add(3 * time.Second)
 		require.Equal(t, deadline, tracker.hold(executionParentOf(repeat.InputRecord), later))
@@ -91,7 +90,7 @@ func TestCertificationIntervalIgnoresCertificateWallTime(t *testing.T) {
 			InputRecord: &types.InputRecord{Version: 1},
 			UnicitySeal: &types.UnicitySeal{Version: 1, Timestamp: stamp},
 		}
-		deadline := tracker.deadline(executionParentOf(uc.InputRecord), now)
+		deadline := tracker.hold(executionParentOf(uc.InputRecord), now)
 		require.NotEqual(t, deadline.Round(0), deadline, "the deadline retains Go's monotonic clock reading")
 		require.Equal(t, 100*time.Microsecond, deadline.Sub(now.Add(time.Second)))
 		require.Equal(t, time.Duration(0), deadline.Sub(now.Add(wait)))

@@ -147,6 +147,10 @@ tested operating range on one host. Multi-host validation is pending.
 
 **EVM block interval.** The public testnet uses a 1 s target, a 1 s certified minimum and a 5 s shard T2. The generation's `manifest.json` records these values under `evm_block`. [Public network identity](TESTER.md#public-testnet-current-generation)
 
+In a network whose registry has a timing record, the shard nodes take the interval, T2 and the waits below from the record of the parent block.
+`--target-block-interval` then has no effect. The log line `timing values of the chain` shows the values at the start and at each change. The rest of
+this section is about networks without a record.
+
 The generator's default target is 10 s. `--block-interval-ms` sets the target used by each shard node's `--target-block-interval`.
 Target pacing is best effort and per node. The leader waits until the interval has passed since its previous block, and a follower gives it that much longer.
 The certified minimum is enforced separately by shard signers using their first local verification of the execution parent. The shard conf's T2 must cover

@@ -78,6 +78,11 @@ type Round struct {
 	pacer blockPacer
 	// certificationInterval times the certified parent before the common signature.
 	certificationInterval *certificationInterval
+	// paceSource, pace, paceParent and onPace follow the timing record of the chain (pace_record.go). They replace the values above.
+	paceSource PaceSource
+	pace       certification.Pace
+	paceParent Hash
+	onPace     func(certification.Pace)
 
 	mu      sync.Mutex
 	pending *pendingSubmission // what we last submitted, awaiting certification
@@ -720,9 +725,8 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 		r.health.updateVoting(false, nonVotingFollower)
 		return nil
 	}
-	var certificationDeadline time.Time
 	if r.certificationInterval != nil {
-		certificationDeadline = r.certificationInterval.hold(certificationParent, time.Now())
+		r.certificationInterval.hold(certificationParent, time.Now())
 	}
 	if r.activation != nil {
 		var end func()
@@ -916,6 +920,12 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 		r.health.updateVoting(false, nonVotingFollower)
 		return nil
 	}
+	endPace := trace.Phase("timingRecord")
+	err = r.followPace(ctx, head)
+	endPace()
+	if err != nil {
+		return err
+	}
 	block, params, err := r.produceBlock(ctx, head, exp, sealHash, leader, uc, tr, readinessTicket)
 	if err != nil {
 		skipReason = err.Error()
@@ -1104,10 +1114,10 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 		return nil
 	}
 	var signingWait time.Duration
-	if !certificationDeadline.IsZero() {
+	if r.certificationInterval != nil && r.certificationInterval.wait > 0 {
 		endInterval := trace.Phase("certificationInterval")
 		waitStarted := time.Now()
-		err := r.waitToCertify(ctx, uc, certificationDeadline)
+		err := r.waitToCertify(ctx, uc, r.certificationInterval.hold(certificationParent, waitStarted))
 		signingWait = time.Since(waitStarted)
 		trace.Excuse(signingWait) // the configured spacing of certified blocks
 		endInterval()
@@ -1186,7 +1196,9 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 		return nil
 	}
 	endSign := trace.Phase("sign")
-	signed, err := r.certSigner.Sign(ctx, uc, tr, req)
+	signCtx, endBound := r.signingBound(ctx)
+	signed, err := r.certSigner.Sign(signCtx, uc, tr, req)
+	endBound()
 	endSign()
 	if err != nil {
 		reason := signingDeclinedReason(err)

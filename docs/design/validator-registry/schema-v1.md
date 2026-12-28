@@ -719,6 +719,12 @@ bytes. The first accepted record also writes the genesis values as `inForce`. Th
 `preceding` and `accepted` to `inForce`; a RecoveryAck drops `accepted`. Block `N` is judged by the old record in all its checks, block `N + 1` by the
 new one. The fold gives Invalid to a record that breaks relations 1 to 7 or is outside the range of the release.
 
+**The record at a shard node** is read for each block from the certified state root of its parent, with a proof against the pinned registry code. It
+sets the interval of builds and the least time between certified blocks (`I`), the wait for a silent leader, the bound for the signing authority and
+the time after which a node asks the roots or its peers for a certificate. A repeat certificate has the same parent and changes nothing. A node that
+cannot read the record makes no block and tries again when the certificate is delivered again. On a network without a record the shard configuration
+and `--target-block-interval` set these values, as before.
+
 ---
 
 ## 13. HolderRetirement witness

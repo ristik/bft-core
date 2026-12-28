@@ -230,6 +230,31 @@ func (n *Node) SetAwaitTimeout(d time.Duration) {
 // SetBlockInterval sets the best-effort minimum interval between this node's blocks (Round.SetBlockInterval); zero disables it.
 func (n *Node) SetBlockInterval(d time.Duration) {
 	n.round.SetBlockInterval(d)
+	n.client.blockInterval.Store(int64(max(d, 0)))
+}
+
+// SetPaceSource makes the node take the block interval, T2 and the waits that follow from them from the timing record of the chain, for each
+// block from the state of its certified parent. They replace SetBlockInterval, SetAwaitTimeout and the values of the options. On a chain
+// without a record nothing changes. Call before Run.
+func (n *Node) SetPaceSource(source PaceSource) {
+	if n.round.certificationInterval == nil {
+		n.round.certificationInterval = &certificationInterval{}
+		n.client.observeCertification = n.round.observeCertification
+	}
+	n.round.setPaceSource(source, n.usePace)
+}
+
+func (n *Node) usePace(p certification.Pace) {
+	n.client.recordedT2.Store(int64(p.T2))
+	n.client.blockInterval.Store(int64(p.BlockInterval))
+	if n.log == nil {
+		return
+	}
+	n.log.Info("timing values of the chain", slog.Duration("blockInterval", p.BlockInterval), slog.Duration("t2Timeout", p.T2),
+		slog.Duration("rootRound", p.RootRound), slog.Duration("earlyEnd", p.EarlyEnd), slog.Duration("leaderAwaitTimeout", AwaitTimeoutForT2(p.T2)))
+	if err := CheckInactivityMargin(p.BlockInterval, p.T2, rootBlockRateOf(p), n.client.opts.InactivityTimeout); err != nil {
+		n.log.Warn("the block interval is close to the inactivity timeout", slog.String("reason", err.Error()))
+	}
 }
 
 // SetMetrics attaches an optional Metrics recorder to both the round loop
