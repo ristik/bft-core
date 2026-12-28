@@ -140,7 +140,12 @@ func shardConfGenerate(flags *ShardConfGenerateFlags) error {
 	if err != nil {
 		return fmt.Errorf("invalid shard configuration: %w", err)
 	}
-	if err := shardnode.CheckCertifiedBlockInterval(interval, 0, pace.T2, consensus.ShardRootBlockRate(pace)); err != nil {
+	// the two checks a shard node makes when it starts, for a node that builds at the certified interval
+	rootBlockRate := consensus.ShardRootBlockRate(pace)
+	if err := shardnode.CheckCertifiedBlockInterval(interval, interval, pace.T2, rootBlockRate); err != nil {
+		return fmt.Errorf("invalid shard configuration: %w", err)
+	}
+	if err := shardnode.CheckBlockInterval(interval, pace.T2, rootBlockRate); err != nil {
 		return fmt.Errorf("invalid shard configuration: %w", err)
 	}
 	profile, err := assignment.QualityProfile(shardConf)

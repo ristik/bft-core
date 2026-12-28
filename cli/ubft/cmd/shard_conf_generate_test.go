@@ -160,6 +160,9 @@ func TestGovernedGenesisSetsTheRootRoundLength(t *testing.T) {
 		{name: "default", params: governed, want: "800ms", t2: "18000", interval: "8s", window: 30},
 		{name: "chosen", params: governed + ",nominal_root_round_duration=1s", want: "1s", t2: "18000", interval: "8s", window: 24},
 		{name: "T2 too short", params: governed, t2: "10000", interval: "8s", refused: "cannot cover"},
+		// the interval, 5 s in which a follower waits for its leader, and two short root rounds
+		{name: "least T2", params: governed, want: "800ms", t2: "14000", interval: "8s", window: 30},
+		{name: "T2 too short for a follower", params: governed, t2: "13999", interval: "8s", refused: "needs a shard T2 of at least 14s"},
 		// the roots start with 100 ms to less than half their timeout of 3 s
 		{name: "shortest", params: governed + ",nominal_root_round_duration=100ms", want: "100ms", t2: "18000", interval: "1s", window: 30},
 		{name: "too short", params: governed + ",nominal_root_round_duration=99ms", t2: "18000", interval: "1s", refused: "root round length"},
