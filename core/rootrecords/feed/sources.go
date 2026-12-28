@@ -28,6 +28,16 @@ func (s *Source) PreferRoot(root func() peer.ID) {
 	s.preferred = root
 }
 
+func (s *Source) pairedRoot() peer.ID {
+	s.mu.Lock()
+	preferred := s.preferred
+	s.mu.Unlock()
+	if preferred == nil {
+		return ""
+	}
+	return preferred()
+}
+
 // Resolve the current role on every lookup. Keep each peer separate so a
 // multi-peer transport cannot consume the time reserved for its alternatives.
 func (s *Source) candidates() []candidate {
@@ -50,11 +60,8 @@ func (s *Source) candidates() []candidate {
 		}
 		sources = append(sources, candidate{fmt.Sprintf("remote:%d", i), remote})
 	}
-	s.mu.Lock()
-	preferred := s.preferred
-	s.mu.Unlock()
-	if preferred != nil {
-		key := "peer:" + preferred().String()
+	if preferred := s.pairedRoot(); preferred != "" {
+		key := "peer:" + preferred.String()
 		if i := slices.IndexFunc(sources, func(src candidate) bool { return src.id == key }); i > 0 {
 			first := sources[i]
 			copy(sources[1:i+1], sources[:i])

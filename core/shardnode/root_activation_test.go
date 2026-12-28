@@ -12,11 +12,16 @@ func TestVerifiedActivationCancelsWorkBeforeAdmittingSuccessor(t *testing.T) {
 	old := RootActivation{Epoch: 5, BodyID: [32]byte{1}}
 	next := RootActivation{Epoch: 6, BodyID: [32]byte{2}}
 	g := NewRootActivationGate(t.Context(), old)
+	lifetime, ok := g.Lifetime(old.Epoch)
+	require.True(t, ok)
 	work, end, err := g.work(t.Context(), old.Epoch)
 	require.NoError(t, err)
 	defer end()
 	require.Equal(t, old, rootActivationOf(work))
 	require.NoError(t, g.Begin(next))
+	require.ErrorIs(t, lifetime.Err(), context.Canceled)
+	_, ok = g.Lifetime(next.Epoch)
+	require.False(t, ok)
 	select {
 	case <-work.Done():
 		require.ErrorIs(t, context.Cause(work), ErrRootActivationSuperseded)
@@ -29,6 +34,9 @@ func TestVerifiedActivationCancelsWorkBeforeAdmittingSuccessor(t *testing.T) {
 	require.ErrorIs(t, err, ErrRootActivationSuperseded)
 	require.ErrorIs(t, g.Install(RootActivation{Epoch: next.Epoch, BodyID: [32]byte{3}}), ErrRootActivationSuperseded)
 	require.NoError(t, g.Install(next))
+	lifetime, ok = g.Lifetime(next.Epoch)
+	require.True(t, ok)
+	require.NoError(t, lifetime.Err())
 	fresh, done, err := g.work(t.Context(), next.Epoch)
 	require.NoError(t, err)
 	defer done()
