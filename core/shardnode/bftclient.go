@@ -222,6 +222,8 @@ type BFTClient struct {
 	// attemptGen is the generation of the pending attempt (resend.go): it advances on a new attempt, on every adopted certificate and on an
 	// installed shard configuration, and an attempt of an older generation is never sent again.
 	attemptGen uint64
+	// attempts counts the attempts made, whatever their generation: outstandingRequest.order.
+	attempts uint64
 	// activation is Run's catch-up with a root epoch installed beyond the held certificate (activation.go). Run alone touches it.
 	activation activationCatchUp
 	// lastWatchdogAttempt records the start of the watchdog's trust-base lookup, even if the lookup fails. Run alone touches it.
@@ -403,9 +405,11 @@ type outstandingRequest struct {
 	firstSent   time.Time       // the first submission of this logical attempt: a re-send never changes it (lastSent does)
 	submittedAt time.Time       // the first transport-successful send, which arms the subscription watchdog
 	lastSent    time.Time
-	resent      int
+	resent      int // re-sends that put a copy on the way or failed
 	// gen is the generation the attempt was made in (resend.go). It never changes; wire, req, on and rootEpoch never change either.
 	gen uint64
+	// order is the attempt's place among all of this client: a root is sent no request of an earlier attempt after one of a later.
+	order uint64
 	// wire is the request's canonical encoding, frozen when the attempt is made: every send puts exactly these bytes on the wire, and req is
 	// a private decoded copy of them (never the caller's request).
 	wire []byte

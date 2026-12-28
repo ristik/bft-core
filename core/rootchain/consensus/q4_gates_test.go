@@ -38,7 +38,6 @@ type q4Site struct {
 
 var q4LookupSites = []q4Site{
 	{Func: "startContext", Arg: "x.pacemaker.GetCurrentRound()", Source: "local"}, // the start of every consensus context (Run, and the in-process epoch switch, #1086)
-	{Func: "onIRChangeMsg", Arg: "x.pacemaker.GetCurrentRound()", Source: "local"},
 	{Func: "castVote", Arg: "voteMsg.VoteInfo", Source: "local"},
 	{Func: "voteAfterRecovery", Arg: "voteMsg.VoteInfo", Source: "local"},
 	{Func: "voteCollector", Arg: "v.RoundNumber + 1", Source: "local"}, // locally signed vote, overflow checked

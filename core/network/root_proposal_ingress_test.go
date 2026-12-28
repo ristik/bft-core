@@ -25,6 +25,13 @@ type testGate struct {
 	known    map[peer.ID]bool
 	eligible map[peer.ID]bool
 	current  map[peer.ID]bool
+	timeout  time.Duration
+}
+
+func (g *testGate) RoundTimeout() time.Duration {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.timeout
 }
 
 func (g *testGate) CurrentRoot(id peer.ID) bool {
@@ -196,7 +203,7 @@ func TestRootProposalPacingBound(t *testing.T) {
 	require.Eventually(t, func() bool { return budget.Used() == RootProposalIngressShare }, time.Second, time.Millisecond)
 	time.Sleep(1100 * time.Millisecond)
 	require.EqualValues(t, RootProposalIngressShare, budget.Used())
-	require.Eventually(t, func() bool { return budget.Used() == 0 }, 1200*time.Millisecond, time.Millisecond)
+	require.Eventually(t, func() bool { return budget.Used() == 0 }, defaultRoundTimeout-1100*time.Millisecond+500*time.Millisecond, time.Millisecond)
 }
 
 type proposalReadProbe struct {
@@ -220,7 +227,7 @@ func TestRootProposalPacingRechecksMembership(t *testing.T) {
 	current := true
 	start := time.Now()
 	reader := &pacedReader{Stream: stream, start: start, grace: rootProposalGrace, rate: rootProposalMinRate,
-		limit: start.Add(rootProposalReadLimit), eligible: func(id peer.ID) bool { return current && id == "root" }}
+		limit: start.Add(defaultRoundTimeout), eligible: func(id peer.ID) bool { return current && id == "root" }}
 	buf := make([]byte, frameReadChunk)
 	_, err := reader.Read(buf)
 	require.NoError(t, err)

@@ -84,6 +84,10 @@ func NewLibP2PRootChainNetwork(self *Peer, capacity uint, sendCertificateTimeout
 			Ingress:      leastCharge(requestBytesShared, requestBytesPerValidator, requestMinCharge),
 			Known:        n.isShardValidator,
 			IngressOther: leastCharge(requestBytesOthers, 0, requestMinChargeOthers),
+			PacePeer:     n.isShardValidator,
+			Grace:        rootProposalGrace,
+			MinRate:      rootProposalMinRate,
+			ReadLimit:    func() time.Duration { return defaultRoundTimeout },
 		},
 		{
 			ProtocolID:   ProtocolHandshake,

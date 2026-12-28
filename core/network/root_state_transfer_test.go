@@ -349,21 +349,25 @@ func TestAnnouncedStateAnswersKeepNobodyOut(t *testing.T) {
 		}
 	}
 	wantUsed := int64(roots * streams * chargeStep)
-	for f.budget().Used() != wantUsed {
-		require.LessOrEqual(t, f.budget().Used(), wantUsed, "announced answers reserved more than their share")
-		time.Sleep(time.Millisecond)
+	// The receiver cuts these streams off after RootStateGrace, so what has not been reserved by then never will be.
+	for deadline := time.Now().Add(2 * RootStateGrace); ; time.Sleep(time.Millisecond) {
+		used := f.budget().Used()
+		require.LessOrEqual(t, used, wantUsed, "announced answers reserved more than their share")
+		if used == wantUsed {
+			break
+		}
+		require.True(t, time.Now().Before(deadline), "announced answers reserved %d of %d bytes", used, wantUsed)
 	}
 	_, out := f.sender(t, true, false)
 	for _, size := range []int{4096, 24 << 20} {
 		// The answer before can arrive a moment before its sender is done with it, and a peer gets one at a time.
 		err := out.Send(t.Context(), stateOfSize(t, size), f.recv.ID())
-		for ; errors.Is(err, ErrSendLimit); err = out.Send(t.Context(), stateOfSize(t, size), f.recv.ID()) {
+		for deadline := time.Now().Add(time.Minute); errors.Is(err, ErrSendLimit) && time.Now().Before(deadline); {
 			time.Sleep(time.Millisecond)
+			err = out.Send(t.Context(), stateOfSize(t, size), f.recv.ID())
 		}
 		require.NoError(t, err)
-		m := <-received
-		require.IsType(t, &abdrc.StateMsg{}, m)
-		require.InDelta(t, size, len(m.(*abdrc.StateMsg).CommittedHead.Block.Payload.HandoffRecords[0]), 1024)
+		awaitState(t, received, size)
 	}
 }
 

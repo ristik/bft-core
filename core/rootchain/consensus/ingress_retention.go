@@ -5,10 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 
+	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/unicitynetwork/bft-go-base/types"
 
 	"github.com/unicitynetwork/bft-core/core/logger"
+	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
@@ -21,6 +24,46 @@ import (
 type retainedRequest struct {
 	msg    *abdrc.IrChangeReqMsg // signed once: every send carries the shard's proof byte for byte
 	sentAt uint64                // the last round it was sent or buffered in: one send per entry per round
+	ctx    context.Context       // of all its sends
+	stop   context.CancelFunc    // ends them: the request is stale
+
+	mu     sync.Mutex
+	active map[peer.ID]struct{} // the leaders a copy is under way to
+}
+
+func newRetainedRequest(ctx context.Context, msg *abdrc.IrChangeReqMsg) *retainedRequest {
+	r := &retainedRequest{msg: msg, active: make(map[peer.ID]struct{})}
+	r.ctx, r.stop = context.WithCancel(ctx)
+	return r
+}
+
+// maxForwards is how many leaders a request is under way to at a time, one copy to each. A large one can take longer than a round, and more
+// copies would slow each other down. With two, one slow or dead leader does not hold the request up.
+const maxForwards = 2
+
+// mayForward reports whether a copy may be sent to the leader now.
+func (r *retainedRequest) mayForward(to peer.ID) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, sending := r.active[to]
+	return !sending && len(r.active) < maxForwards
+}
+
+// retainedForward is the copy of a request on its way to one leader (network.SendWatch).
+type retainedForward struct {
+	*retainedRequest
+	to peer.ID
+}
+
+func (f retainedForward) SendStarted() func(cancelled bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.active[f.to] = struct{}{}
+	return func(bool) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		delete(f.active, f.to)
+	}
 }
 
 type retainedVerdict int
@@ -96,12 +139,13 @@ func (x *ConsensusManager) retainRequest(ctx context.Context, req *drctypes.IRCh
 			}
 			return fmt.Errorf("%w for partition %s-%s: a valid request is held", ErrEquivocation, req.Partition, req.Shard)
 		}
+		old.stop()
 	}
 	msg := &abdrc.IrChangeReqMsg{Author: x.id.String(), IrChangeReq: req}
 	if err := x.safety.signRetained(x.trustBase.Load().Epoch, msg, verdict); err != nil {
 		return fmt.Errorf("failed to sign IR change request from partition %s: %w", req.Partition, err)
 	}
-	entry := &retainedRequest{msg: msg}
+	entry := newRetainedRequest(ctx, msg)
 	if x.retained == nil {
 		x.retained = make(map[types.PartitionShardID]*retainedRequest)
 	}
@@ -133,6 +177,7 @@ func (x *ConsensusManager) forwardRetained(ctx context.Context) {
 		verdict, err := x.judgeRetained(entry.msg.IrChangeReq)
 		if verdict == retainedRefused {
 			x.log.DebugContext(ctx, "retained IR change request refused by the verifier, dropped", logger.Shard(entry.msg.IrChangeReq.Partition, entry.msg.IrChangeReq.Shard), logger.Error(err))
+			entry.stop()
 			delete(x.retained, key)
 			continue
 		}
@@ -151,15 +196,18 @@ func (x *ConsensusManager) sendRetained(ctx context.Context, key types.Partition
 		x.log.WarnContext(ctx, "no next leader for a retained IR change request", logger.Error(err))
 		return
 	}
-	entry.sentAt = round
 	req := entry.msg.IrChangeReq
+	if next != x.id && !entry.mayForward(next) {
+		return // a leader it reaches too late keeps it for its next proposal
+	}
+	entry.sentAt = round
 	if next == x.id {
 		if err := x.bufferIRChange(req); err != nil {
 			x.log.DebugContext(ctx, "retained IR change request not buffered", logger.Shard(req.Partition, req.Shard), logger.Error(err))
 		}
 		return
 	}
-	if err := x.net.Send(ctx, entry.msg, next); err != nil {
+	if err := x.net.Send(network.WithSendWatch(entry.ctx, retainedForward{entry, next}), entry.msg, next); err != nil {
 		x.log.WarnContext(ctx, "failed to send a retained IR change request", logger.Shard(req.Partition, req.Shard), logger.Error(err))
 		return
 	}

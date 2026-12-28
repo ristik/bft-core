@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"time"
 
+	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -40,7 +41,8 @@ import (
 //     certificate and generation) keep the attempt and its retry budget.
 //
 // It is due once both the attempt's last send and the last delivery (deliveryClock) are older than the interval, the send plus its jitter: the
-// first paces the re-sends, the second is the stall the UC relay also reads. The re-sends of both kinds count toward MaxResubmits. The roots
+// first paces the re-sends, the second is the stall the UC relay also reads. The re-sends of both kinds count toward MaxResubmits, each when it
+// puts a copy on the way: none starts to a root the one before is still being sent to, unless that fails (attemptSend). The roots
 // take a byte-identical request as idempotent (rootchain.Node.countRequest).
 const (
 	// DefaultResendInterval is the base of the timed re-send's delay (see BFTClientOptions.ResendInterval).
@@ -142,6 +144,8 @@ func (c *BFTClient) beginAttemptLocked(req *certification.BlockCertificationRequ
 	if o.req, err = thaw(wire); err != nil {
 		return nil, err
 	}
+	c.attempts++
+	o.order = c.attempts
 	c.outstanding = o
 	return o, nil
 }
@@ -260,7 +264,36 @@ func (c *BFTClient) sendAttempt(ctx context.Context, o *outstandingRequest, held
 	if o.bound {
 		ctx = withRoleToken(ctx, o.token) // a re-send stays bound to the role the request was produced under
 	}
-	return c.sendRequest(ctx, msg, held, o.rootEpoch, c.currentAttempt(o))
+	return c.sendRequest(network.WithSendOrder(ctx, o.order), msg, held, o.rootEpoch, c.currentAttempt(o))
+}
+
+// attemptSend is one send of an attempt to its roots, the first or a re-send (network.SendWatch). Each copy is admitted when it starts, which
+// for a copy that waits for the one before it is later: only while the attempt is current and its role lasts. A re-send counts toward
+// MaxResubmits once, with its first copy, and starts none when the others have used the limit up. Its fields are under c.mu.
+type attemptSend struct {
+	c       *BFTClient
+	o       *outstandingRequest
+	resend  bool
+	counted bool
+}
+
+func (s *attemptSend) SendStarted() func(cancelled bool) {
+	s.c.mu.Lock()
+	defer s.c.mu.Unlock()
+	ended := s.c.roleEndedLocked(s.o) || !s.o.bound && s.c.isFollower()
+	if ended || !s.c.currentLocked(s.o) || s.resend && !s.countLocked() {
+		return nil
+	}
+	return func(bool) {}
+}
+
+// countLocked counts the re-send unless it is counted already. It reports false if the limit is reached. c.mu must be held.
+func (s *attemptSend) countLocked() bool {
+	if !s.counted && s.o.resent < s.c.maxResubmits() {
+		s.o.resent++
+		s.counted = true
+	}
+	return s.counted
 }
 
 // settleLocked applies the outcome of a send of o: an attempt refused for good, or no longer current, is dropped if it is still the published
@@ -288,7 +321,7 @@ func (c *BFTClient) settleLocked(ctx context.Context, o *outstandingRequest, err
 // firstSend is Submit's send of the attempt it published, and its completion: a sent request refills the subscription, a send that failed
 // keeps the attempt pending only while it is still current.
 func (c *BFTClient) firstSend(ctx context.Context, o *outstandingRequest, held *types.UnicityCertificate) error {
-	err := c.sendAttempt(ctx, o, held)
+	err := c.sendAttempt(network.WithSendWatch(ctx, &attemptSend{c: c, o: o}), o, held)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err == nil {
@@ -340,16 +373,23 @@ func (c *BFTClient) resendPending(ctx context.Context, held *types.UnicityCertif
 		c.mu.Unlock()
 		return
 	}
-	o.resent++
 	o.lastSent, o.jitter = now, c.resendJitter()
-	attempt := o.resent
 	c.mu.Unlock()
 
-	err := c.sendAttempt(ctx, o, held)
+	retry := &attemptSend{c: c, o: o, resend: true}
+	err := c.sendAttempt(network.WithSendWatch(ctx, retry), o, held)
 	c.mu.Lock()
+	if err != nil {
+		retry.countLocked()
+	}
+	attempt, counted := o.resent, retry.counted
 	c.settleLocked(ctx, o, err)
 	c.mu.Unlock()
 	switch {
+	case err == nil && !counted:
+		if c.log != nil {
+			c.log.DebugContext(ctx, "certification request still being sent", slog.String("trigger", trigger), slog.Uint64("round", o.req.InputRecord.RoundNumber))
+		}
 	case err == nil:
 		if c.log != nil {
 			c.log.InfoContext(ctx, "certification request still outstanding, re-sent unchanged", slog.String("trigger", trigger),

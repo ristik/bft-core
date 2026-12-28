@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -25,7 +26,7 @@ type admittedRoots struct {
 	ids       map[string]struct{}
 }
 
-// CurrentRoot limits extended proposal reads to the installed committee.
+// CurrentRoot reports whether id is a root of the installed committee: only these forward requests and have the time a large proposal needs.
 func (x *ConsensusManager) CurrentRoot(id peer.ID) bool {
 	tb := x.trustBase.Load()
 	name := id.String()
@@ -97,6 +98,11 @@ type proposerSet struct {
 func (x *ConsensusManager) EligibleProposer(id peer.ID) bool {
 	p := x.proposers.Load()
 	return p != nil && id != "" && (p.ids[0] == id || p.ids[1] == id)
+}
+
+// RoundTimeout is the timeout of the current round, zero before the first. It is safe for concurrent use.
+func (x *ConsensusManager) RoundTimeout() time.Duration {
+	return time.Duration(x.pacemaker.currentTimeout.Load())
 }
 
 // leaderIf is id when ok, else "".

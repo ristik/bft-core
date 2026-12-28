@@ -18,12 +18,16 @@ import (
 var DefaultShardNetworkOptions = ShardNetworkOptions{
 	ReceivedChannelCapacity:   10_000, // more than the places of a third of 100 roots (certificateBytesPerRoot): the queue itself is never the limit
 	BlockCertificationTimeout: 300 * time.Millisecond,
+	BlockCertificationMaxTime: defaultRoundTimeout,
 	HandshakeTimeout:          300 * time.Millisecond,
 }
 
 type ShardNetworkOptions struct {
 	ReceivedChannelCapacity   uint
 	BlockCertificationTimeout time.Duration
+	// BlockCertificationMaxTime, when set, gives a certification request the time its size needs on top of BlockCertificationTimeout, up
+	// to this in all. Zero keeps the fixed timeout.
+	BlockCertificationMaxTime time.Duration
 	HandshakeTimeout          time.Duration
 }
 
@@ -98,12 +102,17 @@ func NewShardNetwork(self *Peer, obs Observability, opts ShardNetworkOptions) (*
 
 	n := &ShardNetwork{LibP2PNetwork: base}
 
+	request := SendProtocolDescription{
+		ProtocolID: ProtocolBlockCertification,
+		Timeout:    opts.BlockCertificationTimeout,
+		MsgType:    certification.BlockCertificationRequest{},
+		OnlyLatest: true,
+	}
+	if opts.BlockCertificationMaxTime > 0 {
+		request.MinRate, request.MaxTime = rootProposalMinRate, func() time.Duration { return opts.BlockCertificationMaxTime }
+	}
 	sendProtocols := []SendProtocolDescription{
-		{
-			ProtocolID: ProtocolBlockCertification,
-			Timeout:    opts.BlockCertificationTimeout,
-			MsgType:    certification.BlockCertificationRequest{},
-		},
+		request,
 		{
 			ProtocolID: ProtocolHandshake,
 			Timeout:    opts.HandshakeTimeout,
