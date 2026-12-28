@@ -89,6 +89,7 @@ func vrPosAccounts(in vrGenesisInput, d vrDeploymentFile) (map[common.Address]st
 	out := map[common.Address]string{}
 	if d.Views != "" {
 		out[common.HexToAddress(d.Views)] = "views"
+		out[common.HexToAddress(d.QualityLimits)] = "qualityLimits"
 		for i := 0; i < 4; i++ {
 			out[vrGenesisAddress(byte(11+i))] = fmt.Sprintf("qualityFacet%d", i)
 		}
@@ -106,6 +107,7 @@ func vrPosAccounts(in vrGenesisInput, d vrDeploymentFile) (map[common.Address]st
 		"evidence": d.Evidence, "selection": d.Selection, "reader": d.Reader, "policy": d.Policy, "rewardPool": d.RewardPool}
 	if d.Views != "" {
 		roles["identityImpl"] = d.IdentityImpl
+		roles["selectionCore"] = d.SelectionCore
 	}
 	if d.ElectionPublication != "" || in.Limits.VMax > vrPosLegacyPool {
 		roles["electionPublication"] = d.ElectionPublication
@@ -432,7 +434,15 @@ func vrPosElectionExpected(in vrGenesisInput, d vrDeploymentFile, network []byte
 		[3]uint64{12, 8, in.Continuity.MaxM}, [3]uint64{20, 8, in.Continuity.DistNum}))
 	e.set(vrword.U64(vrElectionCadenceSlot), packed([3]uint64{0, 8, in.Continuity.DistDen}, [3]uint64{8, 8, in.Pos.CadenceRounds}, [3]uint64{16, 8, in.Pos.CadenceSeconds}))
 	if d.Views != "" {
-		e.set(vrword.U64(26), packed([3]uint64{0, 8, in.Pos.CadenceRounds}, [3]uint64{8, 8, in.Pos.CadenceSeconds}))
+		clocks := packed([3]uint64{0, 8, in.Pos.CadenceRounds}, [3]uint64{8, 8, in.Pos.CadenceSeconds})
+		if in.QualityProfile != 0 {
+			stakes, err := in.Pos.stakeValues()
+			if err != nil {
+				return nil, err
+			}
+			put128(&clocks, 16, stakes.VotingLimit)
+		}
+		e.set(vrword.U64(26), clocks)
 	}
 	e.set(vrword.U64(vrElectionAnchorsSlot), packed([3]uint64{8, 8, in.Pos.GenesisUCTime}))
 	e.set(vrword.U64(vrElectionMaxBatchSlot), vrword.U64(uint64(in.Limits.MaxBatch)))

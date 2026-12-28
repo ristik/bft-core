@@ -650,6 +650,8 @@ type vrDeploymentFile struct {
 	QualityFacet0         string `json:"qualityFacet0,omitempty"`
 	QualityFacet0CodeHash string `json:"qualityFacet0CodeHash,omitempty"`
 	QualityFacet1         string `json:"qualityFacet1,omitempty"`
+	QualityLimits         string `json:"qualityLimits,omitempty"`
+	QualityLimitsCodeHash string `json:"qualityLimitsCodeHash,omitempty"`
 	QualityFacet1CodeHash string `json:"qualityFacet1CodeHash,omitempty"`
 	QualityFacet2         string `json:"qualityFacet2,omitempty"`
 	QualityFacet2CodeHash string `json:"qualityFacet2CodeHash,omitempty"`
@@ -659,6 +661,8 @@ type vrDeploymentFile struct {
 	IdentityImplCodeHash  string `json:"identityImplCodeHash,omitempty"`
 	FactoryCodeHash       string `json:"factoryCodeHash,omitempty"`
 	EvidenceCodeHash      string `json:"evidenceCodeHash,omitempty"`
+	SelectionCore         string `json:"selectionCore,omitempty"`
+	SelectionCoreCodeHash string `json:"selectionCoreCodeHash,omitempty"`
 	SelectionCodeHash     string `json:"selectionCodeHash,omitempty"`
 	ReaderCodeHash        string `json:"readerCodeHash,omitempty"`
 

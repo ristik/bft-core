@@ -263,6 +263,17 @@ def pos_sample_deployment(contracts, work):
     return json.loads((work / 'out/deployment.json').read_text())
 
 
+def stake_parameters(minimum, limit):
+    """The same base units for the weight calculation and the EVM shard configuration."""
+    if minimum is None and limit is None:
+        return {'min_bond': POS_BOND_UNIT, 'voting_limit': QUALITY_MAX_VOTING_STAKE}
+    if minimum is None or limit is None:
+        raise VRGenesisError('give --quality-min-bond and --quality-voting-limit together')
+    if minimum <= 0 or limit <= 0:
+        raise VRGenesisError('governed stake values must be positive')
+    return {'min_bond': minimum * 10**18, 'voting_limit': limit * 10**18}
+
+
 def genesis_plan(gen):
     """The plan a governed generation's genesis was built from (public: network/vr-input.json)."""
     return json.loads((Path(gen) / 'network/vr-input.json').read_text())

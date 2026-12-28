@@ -22,6 +22,14 @@ import vr_genesis  # noqa: E402
 
 
 class GovernedInputs(unittest.TestCase):
+    def test_genesis_stakes_are_a_pair_in_base_units(self):
+        for inputs, expected in (((None, None), (100, 200)), ((120, 150), (120, 150))):
+            self.assertEqual(vr_genesis.stake_parameters(*inputs),
+                             dict(min_bond=expected[0] * 10**18, voting_limit=expected[1] * 10**18))
+        for inputs in ((120, None), (None, 150), (0, 150)):
+            with self.assertRaises(vr_genesis.VRGenesisError):
+                vr_genesis.stake_parameters(*inputs)
+
     def test_layout_uses_the_genesis_artifact(self):
         import governed_artifacts as evidence
 

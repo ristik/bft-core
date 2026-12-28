@@ -22,7 +22,7 @@ func reviewedStack(d vrDeploymentFile, alloc map[common.Address]vrAllocAccount) 
 	}{
 		{"views", d.Views, d.ViewsCodeHash, "0xd1efb1bda9bb8a295029ed74b2552b5892f7d6fb", "0x7e31fc841f62b3d960ec65e2bbc6e78d7352b745327e6fb7e8a07790b056c1c0", 1},
 		{"qualityFacet0", d.QualityFacet0, d.QualityFacet0CodeHash, "0xff0000000000000000000000000000000000000b", "0x1a749552cbdf56cbf05bf88b7ccb897b99df88d3cdd58a0c7a52cb0e85d616d9", 0},
-		{"qualityFacet1", d.QualityFacet1, d.QualityFacet1CodeHash, "0xff0000000000000000000000000000000000000c", "0x10f0cc5807badd6260afc9d2cfe133947eeb486d358316e5fd1d5464d3688d22", 0},
+		{"qualityFacet1", d.QualityFacet1, d.QualityFacet1CodeHash, "0xff0000000000000000000000000000000000000c", "0x10f0cc5807badd6260afc9d2cfe133947eeb486d358316e5fd1d5464d3688d22", 1},
 		{"qualityFacet2", d.QualityFacet2, d.QualityFacet2CodeHash, "0xff0000000000000000000000000000000000000d", "0xcd7798c331cb818d8a1a49adb88c17a95996ca18d237c750348d7da50f5013c1", 0},
 		{"qualityFacet3", d.QualityFacet3, d.QualityFacet3CodeHash, "0xff0000000000000000000000000000000000000e", "0xb936543d53289a023a34aa798f5f2b2525d6ae81fa07321f3a074215e3786564", 0},
 		{"module", d.Module, d.ModuleCodeHash, "0xff00000000000000000000000000000000000007", "0xb71347140923caa2174ef394f62d4d2873f6728f9205105486c3767469176bf0", 0},
@@ -30,7 +30,7 @@ func reviewedStack(d vrDeploymentFile, alloc map[common.Address]vrAllocAccount) 
 		{"custody", d.Custody, d.CustodyCodeHash, "0xc399a50da6437b10e26aef8db67eb7f79f8f1d93", "0x1cf3441e537128eb9cba58df23484a0df3eaabe7c91cb52f4e99062bb5c453c2", 2},
 		{"genesisImpl", d.GenesisImpl, d.GenesisImplCodeHash, "0xcd220ea34a9d650f58317411a2be2733e4f0c46f", "0x252b9765ddc18d0e3c85bc727929477a30e6c6bdc086b4ebf9d6e89da255733d", 1},
 		{"evidence", d.Evidence, d.EvidenceCodeHash, "0x0436ae1d18f43e988e79066835ada48804614b54", "0x86d140a23d6b6891aecab8554c3bc02cf235a412262cea6c214aeb05c9ca31bb", 1},
-		{"selection", d.Selection, d.SelectionCodeHash, "0xd4650d6e4ee28e85749877bb7e589973a9c3a14d", "0xc2af4df977dec4942c9f6aca2f5ccfe42d00bb6c283569434a38f509eace3c44", 1},
+		{"selection", d.Selection, d.SelectionCodeHash, "0xd4650d6e4ee28e85749877bb7e589973a9c3a14d", "0xc2af4df977dec4942c9f6aca2f5ccfe42d00bb6c283569434a38f509eace3c44", 2},
 		{"reader", d.Reader, d.ReaderCodeHash, "0x42bf584fd95bf48119f9fd1626efb9ea7ae11dad", "0xb22890004d9f0b12595678fdb21269f2ff1a087407f1cd317eb29ece7595a4b0", 1},
 		{"election", d.Election, d.ElectionCodeHash, "0x051a08c2e5262403690784a4ff712809d55a53c3", "0xc93106bee3ad6706fd25e88d3ab320e6cc5d411f29a60fdbe46e05d3952df01b", 2},
 		{"electionPublication", d.ElectionPublication, d.ElectionPublicationCodeHash, "0x08bdcce3b1c878e9162f118d47e826c782d521a3", "0xa0a57dc0f1a016a60c1b8faa179ca96d44f5c9246a38e148dcddaa741d2c153a", 1},
@@ -61,6 +61,26 @@ func reviewedStack(d vrDeploymentFile, alloc map[common.Address]vrAllocAccount) 
 		if (pin.role == "views" || strings.HasPrefix(pin.role, "qualityFacet") || pin.role == "selection" || pin.role == "reader" || pin.role == "electionPublication" || pin.role == "factory") && len(acct.Storage) != 0 {
 			return fmt.Errorf("%w: unexpected %s storage", ErrVRGenesis, pin.role)
 		}
+	}
+	if err := checkQualityChild(alloc, "qualityLimits", vrGenesisAddress(12), d.QualityLimits, d.QualityLimitsCodeHash); err != nil {
+		return err
+	}
+	if d.Pos {
+		return checkQualityChild(alloc, "selectionCore", common.HexToAddress(d.Selection), d.SelectionCore, d.SelectionCoreCodeHash)
+	}
+	return nil
+}
+
+// Each reviewed parent creates its child at nonce 1 and embeds its address.
+// The deployment report also commits to the child's runtime.
+func checkQualityChild(alloc map[common.Address]vrAllocAccount, role string, parent common.Address, address, hash string) error {
+	child := ethcrypto.CreateAddress(parent, 1)
+	acct, ok := alloc[child]
+	code := common.FromHex(acct.Code)
+	nonce, valid := bigWord(cmpOr(acct.Nonce, "0x0"))
+	if !ok || !valid || nonce != vrword.U64(1) || len(code) == 0 || len(acct.Storage) != 0 ||
+		!strings.EqualFold(address, child.Hex()) || !strings.EqualFold(hash, ethcrypto.Keccak256Hash(code).Hex()) {
+		return fmt.Errorf("%w: invalid %s allocation or code hash", ErrVRGenesis, role)
 	}
 	return nil
 }
