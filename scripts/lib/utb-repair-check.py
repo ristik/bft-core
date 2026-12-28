@@ -21,16 +21,20 @@ responses = [row for row in lines if row['msg'] == 'trust-base entries appended 
              and row['added'] > 0]
 response_tip = max((row['tip'] for row in responses), default=1)
 start = None
-page = None
+page = False
+requested = set()
 fetched = set()
 finished = False
 for row in lines:
     msg = row['msg']
     if msg == 'trust-base catch-up started':
         start = row['from']
-        page = None
-    elif msg == 'trust-base catch-up page' and row['from'] == start and row['status'] == 'OK' and row['entries'] > 0:
-        page = row
+        page = False
+    elif msg in ('trust-base catch-up page', 'trust-base catch-up page failed') and row['from'] == start:
+        if start <= target:
+            requested.add(start)
+        if row.get('status') == 'OK' and row['entries'] > 0:
+            page = True
     elif msg == 'trust-base catch-up finished' and start is not None:
         if 'error' not in row:
             if page and row['added'] > 0 and row['tip'] >= start:
@@ -41,11 +45,13 @@ for row in lines:
 
 if not finished:
     raise SystemExit('no successful catch-up finished at epoch 3 after the restart')
-# A response through epoch N authenticates the whole prefix. For each later
-# missing epoch require a completed fetch of that specific successor.
-for epoch in range(response_tip + 1, target + 1):
+# The tip logged after a response is shared state. Require a completed fetch
+# for each requested missing epoch, even if a response advanced the store.
+# A first probe past the snapshot can legitimately have no entries to fetch.
+required = requested | set(range(response_tip + 1, target + 1))
+for epoch in sorted(required):
     if epoch not in fetched:
         raise SystemExit(f'no successful root page for missing epoch {epoch}')
 
-summary = f'peer repair: verified tip {target}; completed root pages for epochs {sorted(fetched)}; response tip {response_tip}'
+summary = f'peer repair: verified tip {target}; completed root pages for epochs {sorted(fetched)}; tip after response {response_tip}'
 Path(sys.argv[2]).write_text(summary + '\n' + ''.join(json.dumps(row) + '\n' for row in lines))

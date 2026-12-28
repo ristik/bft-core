@@ -1346,7 +1346,7 @@ class HistoryRepair(unittest.TestCase):
             rows = [json.loads(row) for row in (r.gen / 'empty-1.jsonl').read_text().splitlines()]
             self.assertEqual(sum(row['msg'] == loaded for row in rows), 1)
             self.assertEqual(rows[-1]['msg'], done)
-            self.assertIn('response tip 3', (r.gen / 'empty-1.txt').read_text().splitlines()[0])
+            self.assertIn('tip after response 3', (r.gen / 'empty-1.txt').read_text().splitlines()[0])
         self.assertEqual(polls, ['again', 'again'])
 
     def test_peer_pages_must_cover_the_missing_epochs_without_a_response(self):
@@ -1372,6 +1372,13 @@ class HistoryRepair(unittest.TestCase):
             self.assertNotEqual(check([loaded] + fetch(3)).returncode, 0)
             self.assertNotEqual(check(valid + [dict(msg='dropping an invalid trust-base update')]).returncode, 0)
             self.assertNotEqual(check(valid[:-1] + [dict(valid[-1], error='failed')]).returncode, 0)
+            response = dict(msg='trust-base entries appended from certification response', added=2, tip=3)
+            probe = [fetch(4)[0], dict(fetch(4)[1], status='NotYetAvailable', entries=0),
+                     dict(fetch(4)[2], tip=3, added=0)]
+            self.assertEqual(check([loaded, response] + probe).returncode, 0)
+            refused = [fetch(2)[0], dict(fetch(2)[1], status='Unavailable', entries=0),
+                       dict(fetch(2)[2], error='failed')]
+            self.assertNotEqual(check([loaded] + refused + [response] + probe).returncode, 0)
 
 
 class RehearsalCalls(unittest.TestCase):
