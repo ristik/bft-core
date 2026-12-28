@@ -152,11 +152,11 @@ def show(state):
     if reward := state.get('reward'):
         rate, pool, p = reward['Rate'], reward['Available'], reward['Pending']
         print('GovernanceParams', reward['Policy'], 'policy', reward['ID'], 'reward', uct(rate),
-              'UCT per 1,000 progress, pool', uct(pool), 'UCT, lasts', pool * 1000 // rate if rate else 'indefinitely',
-              'progress units at this rate')
+              'UCT per 1,000 seconds, pool', uct(pool), 'UCT, lasts', pool * 1000 // rate if rate else 'indefinitely',
+              'seconds at this rate')
         if p['State']:
             print('reward-' + str(p['Nonce']), ('Queued', 'Scheduled')[p['State'] - 1], uct(rate), '->',
-                  uct(p['Rate']), 'UCT per 1,000 progress, remaining progress and seconds',
+                  uct(p['Rate']), 'UCT per 1,000 seconds, remaining progress and seconds',
                   *remaining(state, p['Progress'], p['Time']))
     for activation in state['activations']:
         print('rule', bytes(activation['RuleId']).hex(), 'epoch', activation['RootEpoch'],
@@ -486,7 +486,7 @@ def main():
         parser.error('expected a change number or reward-N')
     if args.command == 'change' and args.kind == 'reward-rate':
         if not re.fullmatch(r'[0-9]+(\.[0-9]{1,18})?', args.rate) or Decimal(args.rate) > 10:
-            parser.error('expected 0 to 10 UCT per 1,000 progress, at most 18 decimal places')
+            parser.error('expected 0 to 10 UCT per 1,000 seconds, at most 18 decimal places')
     args.pins = pin(args)
     state = live(args)
     if args.command == 'show':

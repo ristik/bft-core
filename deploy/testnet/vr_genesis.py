@@ -26,7 +26,9 @@ QUALITY_VOTE_UNIT = 10 * 10**18
 QUALITY_MAX_VOTING_STAKE = 200 * 10**18   # assignment.QualityMaxVotingStake
 POS_TREASURY = '0x00000000000000000000000000000000000000ee'
 POS_REWARD_FUNDING = 10_000 * 10**18
-POS_REWARD_RATE = 10**18
+# Per 1,000 certified seconds: 172.8 UCT a day at any round length. Rates per 1,000 root
+# rounds paid about 180 UCT a day at 0.48 s per round.
+POS_REWARD_RATE = 2 * 10**18
 # A design bound for pairing floors, independent of consensus and EVM pacing.
 SLOW_ROOT_SECONDS = 2
 POS_CADENCE = (600, 1200)

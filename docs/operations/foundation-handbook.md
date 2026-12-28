@@ -36,7 +36,7 @@ For a disposable five-validator rehearsal, use `rehearse.py --stages up,governed
 
 The Foundation owns the Validator Registry governance workflow. The default governor is a three-of-five multisig. Signers independently check the chain ID, multisig, nonce, decoded call and intended effect. Keep signer keys offline. Any funded account can submit a complete approval bundle or execute a matured queue item.
 
-For reward changes use the release manifest or add `--deployment RELEASE/network/deployment.json` to the explicit pins. The rate is in UCT per 1,000 progress, from 0 to 10. Use the returned `reward-N` for finish or cancel. Signing requires an online check against the deployment. Finish waits for both clocks, executes and verifies the rate after the next eligible election. Show estimates pool lifetime at the current rate assuming full distribution and no top-ups.
+For reward changes use the release manifest or add `--deployment RELEASE/network/deployment.json` to the explicit pins. The rate is in UCT per 1,000 certified seconds, from 0 to 10. One UCT per 1,000 seconds is 86.4 UCT a day. Use the returned `reward-N` for finish or cancel. Signing requires an online check against the deployment. Finish waits for both clocks, executes and verifies the rate after the next eligible election. Show estimates pool lifetime at the current rate assuming full distribution and no top-ups.
 
 ## Governing a generation
 
