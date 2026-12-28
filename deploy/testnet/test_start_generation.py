@@ -1,6 +1,9 @@
+import contextlib
+import io
 import json
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -45,6 +48,18 @@ class StartClock(unittest.TestCase):
         start_generation.start_generation(self.gen, skip_signer=True)
         self.assertEqual(compose.run.call_args.args, (self.gen, 'up', '-d', '--no-deps', 'root1', 'shard1'))
 
+    @patch('start_generation.compose_guard')
+    def test_warns_without_bbr_and_starts(self, compose):
+        failed = subprocess.CalledProcessError(1, 'docker')
+        for value, warning in (('bbr\n', ''), ('cubic\n', "'cubic', not bbr"), (failed, 'cannot read')):
+            compose.output.side_effect = ['pod1 root1', value]
+            with self.subTest(value=value), contextlib.redirect_stderr(io.StringIO()) as err:
+                start_generation.start_generation(self.gen)
+            self.assertIn(warning, err.getvalue())
+            self.assertEqual(bool(warning), 'WARNING' in err.getvalue())
+            self.assertEqual('pod1', compose.output.call_args.args[3])
+            self.assertEqual('up', compose.run.call_args.args[1])
+
     def test_stale_manifest(self):
         (self.gen / 'network/b1-profile.json').write_text(json.dumps({'genesisUcTime': 10001}))
         with self.assertRaisesRegex(ValueError, 'manifest'):
@@ -55,7 +70,7 @@ class StartClock(unittest.TestCase):
         gen = self.gen / 'tn-public-fixture'
         gen.mkdir()
         (gen / 'compose.yaml').write_text(json.dumps({'name': gen.name}))
-        with patch('start_generation.check_start'), patch('compose_guard.root', return_value=gen.parent):
+        with patch('start_generation.check_start'), patch('start_generation.check_congestion_control'), patch('compose_guard.root', return_value=gen.parent):
             with self.assertRaises(compose_guard.Refused):
                 start_generation.start_generation(gen)
             run.assert_not_called()

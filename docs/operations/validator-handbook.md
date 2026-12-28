@@ -366,7 +366,7 @@ sudo sysctl -p /etc/sysctl.d/90-bbr.conf
 
 Then restart the node, since open connections keep the old setting: `docker restart --time 60 unicity-node` with the validator container. Restart only the node and keep the authority running, see [Authority loss](#authority-loss).
 
-With `--network host`, as in the quick start, a container uses the host's value. A container with its own network copies it when it starts. To set it for such a container only, load the module on the host and create the container with `--sysctl net.ipv4.tcp_congestion_control=bbr`.
+With `--network host`, as in the quick start, a container uses the host's value. A container with its own network copies it when it starts. A container that joins the network of another one has that one's value. To set it for such a container only, load the module on the host and create the container with `--sysctl net.ipv4.tcp_congestion_control=bbr`.
 
 Check the value where the node runs:
 
