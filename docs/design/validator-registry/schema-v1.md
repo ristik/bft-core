@@ -726,9 +726,9 @@ start: 3 and 4 with `E` for the round length of the shard's own configuration (5
 ### 12.2 Stake values
 
 The minimum bond `m` and the voting limit `l` of a member, with `u` the bond unit of the genesis (the stake behind one vote). Relations: `m` and `l`
-are multiples of `u`, `m ≥ 10·u`, `l ≥ m` and `l ≤ 20·u`. The last one bounds the gas of an election, whose rule on groups costs more with every
-vote of a seat. It is measured for 16 members and applies to a committee of any size. A genesis with a voting limit follows the same relations. A
-generation without stake or without a voting limit refuses the change (`NoStakeValues`).
+are multiples of `u`, `m ≥ 10·u`, `l ≥ m` and `l ≤ 4096·u`. With the last one 16 members have at most 65,536 votes, the most a committee may
+have, so votes are never divided. It applies to a committee of any size. A genesis with a voting limit follows the same relations. A generation
+without stake or without a voting limit refuses the change (`NoStakeValues`).
 
 **Rule for a new minimum:** of `n` members with `b` of them below `m`, `4·b ≤ n` and `n − b ≥ nMin`. The registry reads it from the sitting committee
 when the change is to be scheduled; if it does not hold, `execute` reverts and the change stays Queued. The roots decide it for the primary and the

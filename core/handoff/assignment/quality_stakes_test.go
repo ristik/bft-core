@@ -135,6 +135,7 @@ func TestCommitteeWithThousandsOfVotes(t *testing.T) {
 	for i := range principals {
 		principals[i] = uct(most + int64(i))
 	}
+	require.True(t, values(1000, most).Valid())
 	raw, votes, err := QualityGenesisVotes(principals, values(1000, most))
 	require.NoError(t, err)
 	require.Equal(t, raw, votes)
@@ -155,6 +156,7 @@ func TestCommitteeWithThousandsOfVotes(t *testing.T) {
 	check := func(limit int64, old, next []QualitySeat, reasons []uint8) error {
 		p := fineVotingPolicy()
 		p.BondUnit, p.MinBond, p.MaxVotingStake = uct(1), uct(1000), uct(limit)
+		require.NoError(t, p.validate(true))
 		r := QualityResult{Authority: uint8(continuity.ServicePoS), Mode: uint8(continuity.Routine), Policy: p, Departures: reasons, Primary: next, Recovery: old,
 			Classes: QualityClasses{Healthy: uint16(1<<len(old) - 1)}}
 		require.NoError(t, r.verifySeatWeights(r.Recovery))

@@ -518,8 +518,8 @@ func genEncoding() ([]Vector, error) {
 		{"stake values: minimum of 10.5 votes", rootregistry.KindSetStakeValues, []any{fxUCT(105), fxUCT(200)}, nil},
 		{"stake values: limit of 19.5 votes", rootregistry.KindSetStakeValues, []any{fxUCT(100), fxUCT(195)}, nil},
 		{"stake values: limit below the minimum", rootregistry.KindSetStakeValues, []any{fxUCT(150), fxUCT(140)}, nil},
-		{"stake values: highest limit", rootregistry.KindSetStakeValues, []any{fxUCT(100), fxUCT(200)}, nil},
-		{"stake values: limit too high", rootregistry.KindSetStakeValues, []any{fxUCT(100), fxUCT(210)}, nil},
+		{"stake values: highest limit", rootregistry.KindSetStakeValues, []any{fxUCT(100), fxUCT(40_960)}, nil},
+		{"stake values: limit too high", rootregistry.KindSetStakeValues, []any{fxUCT(100), fxUCT(40_970)}, nil},
 		{"stake values: another one is pending", rootregistry.KindSetStakeValues, []any{fxUCT(150), fxUCT(200)}, func(e QueueEnv) QueueEnv { e.PendingStakes = true; return e }},
 		{"stake values: thirty-first change", rootregistry.KindSetStakeValues, []any{fxUCT(150), fxUCT(200)}, func(e QueueEnv) QueueEnv { e.Pending = 30; return e }},
 		{"stake values: fixed by the genesis", rootregistry.KindSetStakeValues, []any{fxUCT(150), fxUCT(200)}, func(e QueueEnv) QueueEnv { e.BondUnit = new(big.Int); return e }},
@@ -537,8 +537,8 @@ func genEncoding() ([]Vector, error) {
 			map[string]any{"ok": err == nil, "error": errName(err)})
 	}
 	// The genesis and the queue apply the same relations: minimum and limit in UCT, the bond unit in UCT.
-	for _, c := range [][3]int64{{100, 100, 10}, {100, 150, 10}, {100, 200, 10}, {200, 200, 10}, {100, 210, 10}, {100, 4_000, 10}, {90, 200, 10}, {105, 200, 10}, {100, 195, 10}, {150, 140, 10},
-		{210, 210, 10}, {10, 20, 1}, {10, 21, 1}, {100, 200, 1}, {100, 200, 100}, {1_000, 2_000, 100}, {100, 200, 0}} {
+	for _, c := range [][3]int64{{100, 100, 10}, {100, 150, 10}, {100, 200, 10}, {100, 40_960, 10}, {40_960, 40_960, 10}, {100, 40_970, 10}, {90, 200, 10}, {105, 200, 10}, {100, 195, 10}, {150, 140, 10},
+		{40_970, 40_970, 10}, {10, 4_096, 1}, {10, 4_097, 1}, {100, 200, 1}, {100, 200, 100}, {1_000, 409_600, 100}, {100, 200, 0}} {
 		m, l, u := fxUCT(c[0]), fxUCT(c[1]), fxUCT(c[2])
 		b.add(fmt.Sprintf("minimum %d, limit %d, unit %d UCT", c[0], c[1], c[2]), "change.stakeValues", map[string]any{"minimum": m.String(), "limit": l.String(), "unit": u.String()},
 			map[string]any{"ok": assignment.StakeValuesValid(m, l, u)})
