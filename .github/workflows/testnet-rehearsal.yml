@@ -1,7 +1,7 @@
 name: testnet-rehearsal
 # The container package, built from pins.json and run on a hosted runner: deploy/testnet/rehearse.py. Evidence of the PACKAGE only (TN-1 #432/#433/#434/#435),
 # never of the host: nothing here measures capacity, DNS/TLS, real hCaptcha or a second operator. No third-party service is contacted (the faucet signer, which
-# verifies hCaptcha, is not started). The nightly run exercises recovery, outages and the penalties with the package pins.
+# verifies hCaptcha, is not started). The nightly run exercises recovery, outages, penalties and lost members with the package pins.
 on:
   pull_request:
     # Opt in with rehearse (package pins) or rehearse-head (PR node and its paired VR fixtures).
