@@ -80,7 +80,7 @@ func TestQualityPublicGenesisStakeLimit(t *testing.T) {
 	principals := []*big.Int{new(big.Int), unit, unit, unit, unit, unit, unit, unit}
 	for _, amount := range []int64{200, 201, 2000000} {
 		principals[0].Mul(big.NewInt(amount), big.NewInt(1e18))
-		raw, votes, err := QualityGenesisVotes(principals, unit)
+		raw, votes, err := QualityGenesisVotes(principals, StakeValues{BondUnit: unit, MinBond: unit, VotingLimit: QualityMaxVotingStake()})
 		require.NoError(t, err)
 		require.Equal(t, []uint64{2, 1, 1, 1, 1, 1, 1, 1}, raw)
 		require.Equal(t, raw, votes)
@@ -95,15 +95,15 @@ func TestQualityAbsoluteCeiling(t *testing.T) {
 	for range 8 {
 		principals = append(principals, new(big.Int).Mul(unit, big.NewInt(10)))
 	}
-	raw, votes, err := QualityGenesisVotes(principals, unit)
+	raw, votes, err := QualityGenesisVotes(principals, StakeValues{BondUnit: unit, MinBond: unit, VotingLimit: QualityMaxVotingStake()})
 	require.NoError(t, err)
 	require.Equal(t, []uint64{4, 4, 4, 4, 4, 4, 4, 4}, raw)
 	require.Equal(t, raw, votes)
 }
 
-func TestQualityFineVotingProfile(t *testing.T) {
-	uct := func(n int64) *big.Int { return new(big.Int).Mul(big.NewInt(n), big.NewInt(1e18)) }
-	p := QualityPolicy{
+// fineVotingPolicy has votes of 10 UCT, a minimum of 100 and a limit of 200 UCT.
+func fineVotingPolicy() QualityPolicy {
+	return QualityPolicy{
 		Profile: 1, MinSeats: 4, MaxSeats: 16, MaxVotes: 65536, MaxOffers: 20, MaxLots: 1,
 		Turns: 8, CollectorMin: 4, TurnMin: 4, HorizonFactor: 2, GapFactor: 4, GapOffset: 4,
 		Regular: QualityInterval{1, 2}, EmergencyMin: QualityInterval{1, 2},
@@ -111,10 +111,14 @@ func TestQualityFineVotingProfile(t *testing.T) {
 		PoorRate: QualityRate{1, 2}, HealthyRate: QualityRate{7, 8}, OtherPoorMax: 1, FirstExclusion: 2, MaxExclusion: 8, NewcomerDeferral: 1,
 		BondUnit: uct(10), MinBond: uct(100), MaxVotingStake: uct(200),
 	}
+}
+
+func TestQualityFineVotingProfile(t *testing.T) {
+	p := fineVotingPolicy()
 	require.NoError(t, p.validate(true))
 	for _, amount := range []*big.Int{p.BondUnit, p.MinBond, p.MaxVotingStake} {
 		amount.Add(amount, big.NewInt(1))
-		require.ErrorContains(t, p.validate(true), "unsupported voting stake profile")
+		require.ErrorContains(t, p.validate(true), "minimum bond and voting limit")
 		amount.Sub(amount, big.NewInt(1))
 	}
 	// The contract refuses these policies too.
@@ -130,11 +134,11 @@ func TestQualityFineVotingProfile(t *testing.T) {
 		require.ErrorContains(t, q.validate(true), "PoS policy")
 	}
 	principals := []*big.Int{uct(201), uct(119), uct(100), uct(100), uct(100), uct(100), uct(100), uct(100)}
-	raw, votes, err := QualityGenesisVotes(principals, p.BondUnit)
+	raw, votes, err := QualityGenesisVotes(principals, StakeValues{BondUnit: p.BondUnit, MinBond: p.MinBond, VotingLimit: p.MaxVotingStake})
 	require.NoError(t, err)
 	require.Equal(t, []uint64{20, 11, 10, 10, 10, 10, 10, 10}, raw)
 	require.Equal(t, raw, votes)
 	principals[0] = uct(99)
-	_, _, err = QualityGenesisVotes(principals, p.BondUnit)
+	_, _, err = QualityGenesisVotes(principals, StakeValues{BondUnit: p.BondUnit, MinBond: p.MinBond, VotingLimit: p.MaxVotingStake})
 	require.ErrorIs(t, err, ErrQualityResult)
 }

@@ -320,6 +320,9 @@ type LifecycleContext struct {
 	CommittedRecoveries int
 	// Pending is the number of committed, unacknowledged steps of that chain.
 	Pending int
+	// Stakes are the stake values in force, which the result of a new primary must have. They come from the control state, not from the handoff
+	// history, so they are set where a root judges a new result. They are nil where a committed handoff is read again.
+	Stakes *StakeValues
 }
 
 // MaxProfileSpan is the longest unacknowledged chain this profile admits: an ordinary transition acknowledges one step, J followed by
@@ -374,8 +377,12 @@ func VerifyLifecycle(c Candidate, ctx LifecycleContext) error {
 			if c.Version == QualityRecoveryVersion {
 				return ErrKind
 			}
-			if _, err := c.verifyQuality(ctx.Incumbent); err != nil {
+			q, err := c.verifyQuality(ctx.Incumbent)
+			if err != nil {
 				return errors.Join(ErrContinuity, err)
+			}
+			if ctx.Stakes != nil && q.posAuthority() {
+				return ctx.Stakes.CheckPolicy(q.Policy)
 			}
 			return nil
 		}

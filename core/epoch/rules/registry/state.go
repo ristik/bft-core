@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"math/big"
 
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
@@ -69,6 +70,9 @@ type RootState struct {
 	// PrepareSeconds is the window in certified seconds that the stored attempt's Prepare was ordered with (the control state holds its rounds). It is
 	// zero on a network without a timing record, where the window cannot change. It is reset with PrepareUCTime.
 	PrepareSeconds uint64
+	// Stakes are the minimum bond and the voting limit in force, nil while those of the genesis hold. StagedStakes are those the staged primary
+	// carries: they come into force at its Boundary, also at a recovered one. A state without both keeps its earlier encoding.
+	Stakes, StagedStakes *Stakes
 }
 
 type activationWire struct {
@@ -254,8 +258,57 @@ func decodeTiming(v []uint64) (*certification.Pace, error) {
 	return &p, nil
 }
 
+// rootStateWireV5 is a version 2, 3 or 4 encoding followed by the stake values. Two values are 32 bytes, 16 each, and none are the empty string.
+type rootStateWireV5 struct {
+	_       struct{} `cbor:",toarray"`
+	Domain  string
+	Version uint64
+	State   hex.Bytes
+	Stakes  hex.Bytes
+	Staged  hex.Bytes
+}
+
+func encodeStakes(s *Stakes) ([]byte, error) {
+	if s == nil {
+		return []byte{}, nil
+	}
+	if s.MinBond == nil || s.VotingLimit == nil || s.MinBond.Sign() <= 0 || s.VotingLimit.Cmp(s.MinBond) < 0 || s.VotingLimit.BitLen() > 128 {
+		return nil, fmt.Errorf("%w: stake values", ErrRootState)
+	}
+	b := make([]byte, 32)
+	s.MinBond.FillBytes(b[:16])
+	s.VotingLimit.FillBytes(b[16:])
+	return b, nil
+}
+
+func decodeStakes(b []byte) (*Stakes, error) {
+	if len(b) == 0 {
+		return nil, nil
+	}
+	if len(b) != 32 {
+		return nil, fmt.Errorf("%w: stake values of %d bytes", ErrRootState, len(b))
+	}
+	return &Stakes{MinBond: new(big.Int).SetBytes(b[:16]), VotingLimit: new(big.Int).SetBytes(b[16:])}, nil
+}
+
 // Encode is the canonical encoding the control state carries.
 func (s RootState) Encode() ([]byte, error) {
+	base, err := s.encodeWithTiming()
+	if err != nil || s.Stakes == nil && s.StagedStakes == nil {
+		return base, err
+	}
+	if s.StagedStakes != nil && s.StagedBody == [32]byte{} {
+		return nil, fmt.Errorf("%w: staged stake values without a staged primary", ErrRootState)
+	}
+	current, err1 := encodeStakes(s.Stakes)
+	staged, err2 := encodeStakes(s.StagedStakes)
+	if err := errors.Join(err1, err2); err != nil {
+		return nil, err
+	}
+	return types.Cbor.Marshal(rootStateWireV5{Domain: rootStateDomain, Version: 5, State: base, Stakes: current, Staged: staged})
+}
+
+func (s RootState) encodeWithTiming() ([]byte, error) {
 	if !s.hasTiming() {
 		return s.encodeBase()
 	}
@@ -339,9 +392,39 @@ func DecodeRootState(raw []byte) (RootState, error) {
 	if err := types.Cbor.Unmarshal(raw, &head); err == nil && len(head) >= 2 && head[0] == rootStateDomain {
 		if v, ok := head[1].(uint64); ok && v == 1 {
 			return RootState{}, ErrRootStateV1
-		} else if ok && v == 4 {
-			return decodeTimingState(raw)
+		} else if ok && v == 5 {
+			return decodeStakesState(raw)
 		}
+	}
+	return decodeWithTiming(raw)
+}
+
+func decodeStakesState(raw []byte) (RootState, error) {
+	var w rootStateWireV5
+	if err := types.Cbor.Unmarshal(raw, &w); err != nil {
+		return RootState{}, fmt.Errorf("%w: encoding", ErrRootState)
+	}
+	s, err := decodeWithTiming(w.State)
+	if err != nil {
+		return RootState{}, err
+	}
+	var err1, err2 error
+	s.Stakes, err1 = decodeStakes(w.Stakes)
+	s.StagedStakes, err2 = decodeStakes(w.Staged)
+	if err := errors.Join(err1, err2); err != nil {
+		return RootState{}, err
+	}
+	again, err := s.Encode()
+	if err != nil || !bytes.Equal(again, raw) {
+		return RootState{}, fmt.Errorf("%w: not canonical", ErrRootState)
+	}
+	return s, nil
+}
+
+func decodeWithTiming(raw []byte) (RootState, error) {
+	var head []any
+	if err := types.Cbor.Unmarshal(raw, &head); err == nil && len(head) >= 2 && head[0] == rootStateDomain && head[1] == uint64(4) {
+		return decodeTimingState(raw)
 	}
 	return decodeBase(raw)
 }
@@ -509,6 +592,20 @@ func (s RootState) ResolveTiming(recovered bool) RootState {
 		s.PrecedingTiming, s.Timing = s.Timing, s.StagedTiming
 	}
 	s.StagedTiming = nil
+	return s
+}
+
+// StageStakes records at a Freeze the stake values that the primary carries, or that it carries none.
+func (s RootState) StageStakes(v *Stakes) RootState {
+	s.StagedStakes = v
+	return s
+}
+
+// ResolveStakes ends the staging at the Boundary, primary or recovered, and puts the staged values in force for the next block.
+func (s RootState) ResolveStakes() RootState {
+	if s.StagedStakes != nil {
+		s.Stakes, s.StagedStakes = s.StagedStakes, nil
+	}
 	return s
 }
 

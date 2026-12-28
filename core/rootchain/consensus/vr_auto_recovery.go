@@ -18,7 +18,7 @@ import (
 //
 // The exact recovery to K of a committed, unacknowledged VR primary (vr_recovery.go, #1221) needed an operator twice on every root: the plan,
 // then the endorsement of the committed Prepare. This file does both as proposer and endorser POLICY once the recovery is due, i.e. once the
-// canonical root progress has advanced T_ack past the pending primary's H on this root's committed snapshot:
+// canonical root progress has advanced T_ack (recoveryAfter) past the pending primary's H on this root's committed snapshot:
 //
 //   - proposer: a root whose committed snapshot shows the recovery due, with an attempt to plan and no plan held for it, derives the exact
 //     recovery (planVRRecoveryAt, unchanged) and holds it as its intent; whichever root leads next orders its Prepare through the unchanged
@@ -75,10 +75,44 @@ func recoveryDueAge(control *handoffstate.ControlState, round uint64) (age uint6
 	return now - pH, true
 }
 
-// recoveryDue is the deadline of this root's policy on a committed snapshot.
-func (x *ConsensusManager) recoveryDue(control *handoffstate.ControlState, round uint64) (due bool, age uint64) {
+// recoveryTurns are the turns of EVM leaders that must fit before the recovery is due: two that are lost, and an ordinary block.
+const recoveryTurns = 3
+
+// recoveryAfter is the progress after which the recovery is due here: the value of --vr-recovery-after, or more if recoveryTurns timeouts of the
+// EVM shard take longer. A lost turn costs T2 in certified time, and the progress can go on at the early end all that time. The values are those
+// in force at the given committed state. They stay until the acknowledgement, which ends the wait. Zero is off.
+func (x *ConsensusManager) recoveryAfter(control *handoffstate.ControlState) (uint64, error) {
+	if x.autoRecoveryAfter == 0 {
+		return 0, nil
+	}
+	pace, err := storage.PaceAt(x.orchestration, control)
+	if err != nil {
+		return 0, fmt.Errorf("the timing values in force: %w", err)
+	}
+	round := pace.EarlyEnd
+	if round <= 0 { // the network sets no round length
+		round = x.params.BlockRate / 2
+	}
+	return max(x.autoRecoveryAfter, uint64((recoveryTurns*pace.T2+round-1)/round)), nil // #nosec G115 -- never negative
+}
+
+// recoveryDeadline is the deadline of this root's policy on a committed snapshot.
+type recoveryDeadline struct {
+	due        bool
+	age, after uint64 // in canonical root progress
+}
+
+func (x *ConsensusManager) recoveryDue(control *handoffstate.ControlState, round uint64) recoveryDeadline {
 	age, ok := recoveryDueAge(control, round)
-	return ok && x.autoRecoveryAfter != 0 && age >= x.autoRecoveryAfter, age
+	if !ok || x.autoRecoveryAfter == 0 {
+		return recoveryDeadline{age: age}
+	}
+	after, err := x.recoveryAfter(control)
+	if err != nil {
+		x.noteAutoRecovery("after", "VR recovery: the wait can't be determined, so nothing is due here", "error", err)
+		return recoveryDeadline{age: age}
+	}
+	return recoveryDeadline{due: age >= after, age: age, after: after}
 }
 
 // runAutoRecoveryUntil polls the committed head until the context ends or the worker drains (an epoch switch: the next context starts a new
@@ -87,7 +121,13 @@ func (x *ConsensusManager) runAutoRecoveryUntil(ctx context.Context, drain <-cha
 	if x.autoRecoveryAfter == 0 || x.vr == nil {
 		return
 	}
-	x.log.Info("VR recovery: automatic exact recovery is on", "afterProgress", x.autoRecoveryAfter)
+	control, _ := x.blockStore().CommittedControl()
+	after, err := x.recoveryAfter(control)
+	if err != nil {
+		x.log.Warn("VR recovery: automatic exact recovery is on, but the wait can't be determined yet", "configured", x.autoRecoveryAfter, "error", err)
+	} else {
+		x.log.Info("VR recovery: automatic exact recovery is on", "afterProgress", after, "configured", x.autoRecoveryAfter)
+	}
 	every := autoRecoveryPoll
 	if x.autoRecoveryEvery > 0 {
 		every = x.autoRecoveryEvery
@@ -115,8 +155,7 @@ func (x *ConsensusManager) autoRecoveryPoll(ctx context.Context, now time.Time) 
 		if control == nil {
 			return nil
 		}
-		due, _ := x.recoveryDue(control, round)
-		if !due && control.Phase != "prepared" {
+		if !x.recoveryDue(control, round).due && control.Phase != "prepared" {
 			return nil
 		}
 		state, err := x.blockStore().GetState()
@@ -136,13 +175,13 @@ func (x *ConsensusManager) autoRecoveryStep(ctx context.Context, state *abdrc.St
 		return
 	}
 	control, round := state.CommittedHead.Control, state.CommittedHead.Block.Round
-	due, age := x.recoveryDue(control, round)
+	deadline := x.recoveryDue(control, round)
 	if control.Phase == "prepared" && !storage.PrepareLapsed(control, x.momentAtHead(state)) {
-		x.autoEndorse(ctx, state, due, age, now)
+		x.autoEndorse(ctx, state, deadline, now)
 		return
 	}
-	if due {
-		x.autoPlan(state, age)
+	if deadline.due {
+		x.autoPlan(state, deadline)
 	}
 }
 
@@ -164,7 +203,7 @@ func (x *ConsensusManager) isIncumbent() bool {
 // autoPlan holds the exact recovery as this root's intent when an attempt is plannable and nothing is held for it (an operator's plan is
 // never replaced). The intent is spent by the Prepare whichever root orders it; a lapse, an Abort or a restart leaves nothing behind, and the
 // next poll plans the next attempt once one opens.
-func (x *ConsensusManager) autoPlan(state *abdrc.StateMsg, age uint64) {
+func (x *ConsensusManager) autoPlan(state *abdrc.StateMsg, deadline recoveryDeadline) {
 	control := state.CommittedHead.Control
 	attempt, err := plannedAttempt(control, x.momentAtHead(state))
 	if err != nil {
@@ -176,7 +215,7 @@ func (x *ConsensusManager) autoPlan(state *abdrc.StateMsg, age uint64) {
 	plan, err := x.deriveVRRecoveryAt(state)
 	if err != nil {
 		x.noteAutoRecovery(fmt.Sprintf("plan/%d/%d", control.Epoch, attempt), "VR recovery: due, but no exact recovery can be planned",
-			"attempt", attempt, "age", age, "error", err)
+			"attempt", attempt, "age", deadline.age, "error", err)
 		return
 	}
 	if x.autoRecoveryBeforeInstall != nil {
@@ -187,12 +226,12 @@ func (x *ConsensusManager) autoPlan(state *abdrc.StateMsg, age uint64) {
 		return
 	}
 	x.rememberAutoPlan(plan)
-	x.log.Info("VR recovery: due; this root holds the exact recovery for its next turn as leader", "attempt", attempt, "age", age,
-		"afterProgress", x.autoRecoveryAfter, monitoring.Event(monitoring.EvVRRecoveryDue))
+	x.log.Info("VR recovery: due; this root holds the exact recovery for its next turn as leader", "attempt", attempt, "age", deadline.age,
+		"afterProgress", deadline.after, monitoring.Event(monitoring.EvVRRecoveryDue))
 }
 
 // autoEndorse endorses the committed recovery Prepare once it is due here, or re-shares the endorsement this root already holds.
-func (x *ConsensusManager) autoEndorse(ctx context.Context, state *abdrc.StateMsg, due bool, age uint64, now time.Time) {
+func (x *ConsensusManager) autoEndorse(ctx context.Context, state *abdrc.StateMsg, deadline recoveryDeadline, now time.Time) {
 	control := state.CommittedHead.Control
 	prepared, err := storage.DecodeOrderedHandoffRecord(control.RecordBytes)
 	if err != nil || len(prepared.NextBodyID) != 32 {
@@ -214,9 +253,9 @@ func (x *ConsensusManager) autoEndorse(ctx context.Context, state *abdrc.StateMs
 	if _, recovery := isRecoveryPlan(plan); !recovery {
 		return // an ordinary Prepare: not this policy's
 	}
-	if !due {
+	if !deadline.due {
 		x.noteAutoRecovery(fmt.Sprintf("notdue/%x", id[:4]), "VR recovery: a recovery Prepare is committed, not yet due here; this root does not endorse it before the deadline",
-			"attempt", control.Attempt, "age", age, "afterProgress", x.autoRecoveryAfter)
+			"attempt", control.Attempt, "age", deadline.age, "afterProgress", deadline.after)
 		return
 	}
 	sctx, cancel := context.WithTimeout(ctx, autoRecoveryBudget)
@@ -232,7 +271,7 @@ func (x *ConsensusManager) autoEndorse(ctx context.Context, state *abdrc.StateMs
 	}
 	x.autoRecovery.shared[id] = now
 	x.autoRecovery.mu.Unlock()
-	x.log.Info("VR recovery: due; this root endorses the committed exact recovery", "attempt", control.Attempt, "age", age, "source", source,
+	x.log.Info("VR recovery: due; this root endorses the committed exact recovery", "attempt", control.Attempt, "age", deadline.age, "source", source,
 		monitoring.Event(monitoring.EvVRRecoveryEndorsed))
 }
 

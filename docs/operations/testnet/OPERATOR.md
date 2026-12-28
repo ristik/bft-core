@@ -326,7 +326,8 @@ available until acknowledgement or recovery completes. The installed successor
 still needs a live root quorum.
 
 The roots start recovery after `--vr-recovery-after` units of canonical root
-progress beyond the pending handoff. The package default is 240. Zero disables
+progress beyond the pending handoff. The package default is 240. A root waits
+longer if the timeout of the EVM shard in force needs it. Zero disables
 automatic recovery. For an early request, `ubft root handoff propose --vr-recovery`
 requires access to the incumbent root RPCs. The Compose endpoints are local to
 each pod. The `vr-exactk-recover` rehearsal sends the recovery request through

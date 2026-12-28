@@ -105,17 +105,23 @@ func (m *VRModel) pending() int {
 
 // Queue queues a change at the model's current progress and UC time.
 func (m *VRModel) Queue(kind uint8, payloadSize int) (uint64, error) {
-	params := 0
+	params, stakes := 0, 0
 	for _, c := range m.Changes {
-		if c.Kind == rootregistry.KindSetParameters && c.State != ChActive && c.State != ChCancelled && c.State != ChRejected {
+		if c.State == ChActive || c.State == ChCancelled || c.State == ChRejected {
+			continue
+		}
+		switch c.Kind {
+		case rootregistry.KindSetParameters:
 			params++
+		case rootregistry.KindSetStakeValues:
+			stakes++
 		}
 	}
 	taken, places := m.pending()-params, MaxPendingChanges-MaxPendingParameters
 	if kind == rootregistry.KindSetParameters {
 		taken, places = params, MaxPendingParameters
 	}
-	if taken >= places {
+	if taken >= places || (kind == rootregistry.KindSetStakeValues && stakes != 0) {
 		return 0, ErrTooManyPending
 	}
 	id := m.NextChange

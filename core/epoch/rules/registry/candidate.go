@@ -101,7 +101,7 @@ func CheckRegistryBounds(rc []RegistryChange) error {
 		if i > 0 && rc[i-1].ID >= c.ID {
 			return vrword.ErrOrder
 		}
-		if c.ID == 0 || c.Kind == 0 || c.Kind > uint64(KindSetParameters) || c.Kind == uint64(KindModuleAction) {
+		if c.ID == 0 || c.Kind == 0 || c.Kind > uint64(KindSetStakeValues) || c.Kind == uint64(KindModuleAction) {
 			return fmt.Errorf("%w: change kind %d", vrword.ErrUnknownKind, c.Kind)
 		}
 		if c.Kind == uint64(KindSetParameters) && len(rc) != 1 {

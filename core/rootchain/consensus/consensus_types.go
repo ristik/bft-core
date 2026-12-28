@@ -71,8 +71,9 @@ type (
 		TargetBlockIntervalSet bool
 		// VRAutoRecoveryAfter is the generation's T_ack (design exactk-auto-recovery v2.1 section 6): the canonical root progress after the pending
 		// primary's H from which this root, on a VR chain, plans the exact recovery to K itself and endorses a committed recovery Prepare without its
-		// operator. Zero turns the automation off; the operator's early request (`root handoff propose --vr-recovery`) works either way. A policy
-		// value only: validity, voting, replay and the protocol tuple never read it.
+		// operator. The root waits longer if the timeout of the EVM shard needs it (recoveryAfter). Zero turns the automation off; the operator's
+		// early request (`root handoff propose --vr-recovery`) works either way. A policy value only: validity, voting, replay and the protocol
+		// tuple never read it.
 		VRAutoRecoveryAfter uint64
 		// Custody, set, is the signer custody of a checkpoint-started root (WithCheckpointCustody): the root signs only through its voting
 		// gate. Without it a checkpoint-started root follows and signs nothing.

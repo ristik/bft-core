@@ -183,6 +183,9 @@ type Q3Status struct {
 	// Handoff is the committed head's handoff deadline state: the Freeze/Commit expiry round, the protected blocks after an opted-in
 	// endorsed Abort and the terminal outcome. Nil when the chain has no handoff control.
 	Handoff *HandoffDeadline `json:",omitempty"`
+	// RecoveryAfter is the canonical root progress from a handoff to the automatic exact recovery on this root, with the timing values in force
+	// at its committed head (recoveryAfter). Zero: this root starts none, or the values can't be read.
+	RecoveryAfter uint64
 }
 
 // Q3Status reports the chain this node's verified history is rooted in, the staged candidate and the installed epoch.
@@ -204,7 +207,12 @@ func (x *ConsensusManager) Q3Status() (Q3Status, error) {
 			follower = x.safety.member(installed) != nil
 		}
 	}
-	return Q3Status{Network: cfg.Network, Genesis: cfg.Genesis, Staged: x.q3Staged.Load(), ActiveEpoch: installed, Follower: follower,
+	var after uint64
+	if x.vr != nil {
+		control, _ := x.blockStore().CommittedControl()
+		after, _ = x.recoveryAfter(control) // an error is logged where the wait is used
+	}
+	return Q3Status{RecoveryAfter: after, Network: cfg.Network, Genesis: cfg.Genesis, Staged: x.q3Staged.Load(), ActiveEpoch: installed, Follower: follower,
 		Switch: x.SwitchState(), InProcessSwitch: x.switcher != nil, AcquiresActivations: x.acquirer() != nil, HandoffRefused: x.HandoffRefusals(), Handoff: x.HandoffDeadline()}, nil
 }
 

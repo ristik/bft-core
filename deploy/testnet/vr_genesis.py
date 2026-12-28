@@ -272,7 +272,8 @@ def genesis_weights(plan):
     """{root node id: voting weight} of a governed genesis, from the plan's own vote unit and stakes: whole vote units of the stake up to the
     voting ceiling, with no seat above a quarter of the total."""
     unit = int(plan['pos']['bondUnit'])
-    units = {i['rootNodeID']: min(int(i['principal']), QUALITY_MAX_VOTING_STAKE) // unit for i in plan['identities']}
+    ceiling = int(plan['pos'].get('maxVotingStake', QUALITY_MAX_VOTING_STAKE))  # an older plan does not name it
+    units = {i['rootNodeID']: min(int(i['principal']), ceiling) // unit for i in plan['identities']}
     cap = max(c for c in range(1, max(units.values()) + 1) if 4 * c <= sum(min(v, c) for v in units.values()))
     return {root: min(v, cap) for root, v in units.items()}
 

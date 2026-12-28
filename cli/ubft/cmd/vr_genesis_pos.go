@@ -187,6 +187,19 @@ func vrPosExpectedState(in vrGenesisInput, d vrDeploymentFile, identities []assi
 	return nil
 }
 
+// stakeValues are the plan's stake values of a governed committee.
+func (p *vrInputPos) stakeValues() (assignment.StakeValues, error) {
+	v := [3]*big.Int{}
+	for i, text := range []string{p.BondUnit, p.MinBond, p.MaxVotingStake} {
+		x, ok := new(big.Int).SetString(text, 10)
+		if !ok || x.Sign() <= 0 || x.BitLen() > 128 {
+			return assignment.StakeValues{}, fmt.Errorf("%w: the plan's stake value %q is not a positive decimal", ErrVRGenesis, text)
+		}
+		v[i] = x
+	}
+	return assignment.StakeValues{BondUnit: v[0], MinBond: v[1], VotingLimit: v[2]}, nil
+}
+
 // vrGenesisBonds uses the full committed principal in governed genesis,
 // including any collateral above the clipped raw units. Legacy plans have
 // the existing raw-weight-times-unit bond.
@@ -207,7 +220,11 @@ func vrGenesisBonds(in vrGenesisInput) ([]*big.Int, []uint64, error) {
 		if err != nil {
 			return nil, nil, err
 		}
-		raw, q, err := assignment.QualityGenesisVotes(bonds, unit)
+		stakes, err := in.Pos.stakeValues()
+		if err != nil {
+			return nil, nil, err
+		}
+		raw, q, err := assignment.QualityGenesisVotes(bonds, stakes)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -584,7 +601,15 @@ func vrPosCustodyExpected(in vrGenesisInput, d vrDeploymentFile, network []byte,
 	// bondUnit low, minBond high.
 	var bw vrword.Word
 	put128(&bw, 0, bondUnit)
-	put128(&bw, 16, vrMinimumBond(in.QualityProfile, bondUnit))
+	minBond := bondUnit // of an ungoverned committee
+	if in.QualityProfile != 0 {
+		stakes, err := in.Pos.stakeValues()
+		if err != nil {
+			return nil, err
+		}
+		minBond = stakes.MinBond
+	}
+	put128(&bw, 16, minBond)
 	e.set(U(10), bw)
 	e.set(U(11), packed([3]uint64{0, 4, uint64(in.Limits.VMax)}, [3]uint64{4, 4, uint64(in.Limits.LMax)}, [3]uint64{8, 4, uint64(in.Limits.RMax)}, [3]uint64{12, 4, uint64(in.Limits.MaxBatch)}))
 	n := uint64(len(in.Identities))

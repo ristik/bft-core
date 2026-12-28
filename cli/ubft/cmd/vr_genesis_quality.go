@@ -126,16 +126,16 @@ func vrQualityGenesis(in vrGenesisInput, d vrDeploymentFile, ids []assignment.Id
 	set(29, packed([3]uint64{0, 1, uint64(profile)}, [3]uint64{1, 1, turns}, [3]uint64{2, 1, turns / 2}, [3]uint64{3, 1, turns / 2}, [3]uint64{4, 1, 2}, [3]uint64{5, 1, 4}, [3]uint64{6, 1, 4}))
 	set(30, packed([3]uint64{0, 8, in.Pos.CadenceRounds}, [3]uint64{8, 8, in.Pos.CadenceSeconds}))
 	set(31, state[vrschema.VRSlot(29)])
-	unit, ok := new(big.Int).SetString(in.Pos.BondUnit, 10)
-	if !ok || unit.Sign() <= 0 || unit.BitLen() > 128 {
-		return ErrVRGenesis
+	stakes, err := in.Pos.stakeValues()
+	if err != nil {
+		return err
 	}
 	seats = orWord(seats, u(20<<16|1<<24))
-	put128(&seats, 4, unit)
+	put128(&seats, 4, stakes.BondUnit)
 	set(32, seats)
 	var minimum vrword.Word
-	put128(&minimum, 0, vrMinimumBond(in.QualityProfile, unit))
-	put128(&minimum, 16, assignment.QualityMaxVotingStake())
+	put128(&minimum, 0, stakes.MinBond)
+	put128(&minimum, 16, stakes.VotingLimit)
 	set(qualityMinimumSlot, minimum)
 	set(qualityMaxVotesSlot, u(65536))
 	// Share cap, poor/healthy service, turnover, distances and exclusion rules.
@@ -168,13 +168,6 @@ func vrQualityGenesis(in vrGenesisInput, d vrDeploymentFile, ids []assignment.Id
 }
 
 const vrMinTopUp = 1_000_000_000_000_000_000
-
-func vrMinimumBond(profile uint8, unit *big.Int) *big.Int {
-	if profile == 0 {
-		return unit
-	}
-	return assignment.QualityMinBond(unit)
-}
 
 // genesisPolicyDigest mirrors GovernanceParams._snapshotHash for policy 1.
 // The genesis policy commits to the actual chain ID, address and reward rate.

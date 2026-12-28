@@ -211,6 +211,13 @@ class Problems(unittest.TestCase):
     def test_a_due_event_with_another_deadline_is_a_failure(self):
         self.assertTrue(any('T_ack' in p for p in a.auto_problems({**self.GOOD, 'due': a.due_rows([due(1800, 240, after=120)])}, 240, ['n1', 'n2'])))
 
+    def test_the_roots_may_wait_longer_than_the_generation_asks(self):
+        rows = a.due_rows([due(1800, 721, after=720), due(1801, 722, after=720)])
+        self.assertEqual(a.deadline_in_force(rows, 240), 720)
+        self.assertEqual(a.deadline_in_force(rows + a.due_rows([due(1802, 723, after=240)]), 240), 240)  # they disagree: auto_problems reports it
+        self.assertEqual(a.deadline_in_force(a.due_rows([due(1800, 240, after=120)]), 240), 240)
+        self.assertEqual(a.deadline_in_force([], 240), 240)
+
     def test_an_incumbent_that_never_saw_it_due_is_a_failure(self):
         self.assertTrue(any('never logged' in p for p in a.auto_problems(self.GOOD, 240, ['n1', 'n2', 'n3'])))
 

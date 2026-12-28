@@ -271,7 +271,8 @@ func rootNodeRunCmd(baseFlags *baseFlags) *cobra.Command {
 	cmd.Flags().Uint64Var(&flags.VRRecoveryAfter, "vr-recovery-after", consensus.DefaultVRRecoveryAfter,
 		"VR mode: the generation's T_ack, in canonical root progress units (about root rounds). When the pending successor committee has not "+
 			"acknowledged this long after its handoff, this root plans the exact recovery to the previous committee and endorses its committed "+
-			"Prepare without an operator. Every root of a generation should use the same value. 0 turns the automation off (then only "+
+			"Prepare without an operator. Every root of a generation should use the same value. A root waits longer if the timeout "+
+			"of the EVM shard in force needs it: three times T2 at the early end of the rounds. 0 turns the automation off (then only "+
 			"`root handoff propose --vr-recovery` recovers, and a quorum with it off defeats unattended recovery). A policy value: never part of validity. "+
 			"Trial values: 1200 (mainnet, 10 s EVM blocks), 240 (testnet, 1 s EVM blocks)")
 

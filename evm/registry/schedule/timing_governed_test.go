@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"math/big"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -88,39 +89,68 @@ func governedSeats(t *testing.T, ids []assignment.Identity) []assignment.Quality
 	return out
 }
 
+// windowAssignment is the assignment that the service windows of a committee are kept for.
+func windowAssignment(t *testing.T, ids []assignment.Identity) *quality.Assignment {
+	t.Helper()
+	var members []continuity.Member
+	for _, id := range ids {
+		members = append(members, continuity.Member{ID: continuity.StakingID(id.StakingID), RootNodeID: id.RootNodeID, RootKey: id.RootKey, EVMNodeID: id.EVMNodeID,
+			EVMKey: id.EVMKey, Weight: id.Weight})
+	}
+	a, err := quality.NewAssignment(members)
+	require.NoError(t, err)
+	return a
+}
+
 // The backing principals of the members, and that of the member that has withdrawn a part.
 const sitting, lowered = 9, 3
+
+// nativeResult is a result that the registry makes of its own, over a committee of four that stays.
+type nativeResult struct {
+	interval string // the genesis value of the least time between two certified blocks
+	kind     uint8  // of the only change
+	payload  []byte
+	least    uint8 // the smallest permitted committee
+	// genesis are the bond unit, the minimum bond and the voting limit of the genesis, and policy those that the result was made with.
+	genesis, policy [3]int64
+	// the backing principals of the members, and that of the second member in the new committee
+	sitting, second int64
+}
 
 // governedTiming is a network with service windows, whose registry made a result of its own for a timing record. Four members sit and the minimum
 // is six meanwhile. One member has withdrawn a part of its principal since the last election.
 func governedTiming(t *testing.T, interval string, payload []byte) (*registryExecutorFixture, governedLeaders) {
+	t.Helper()
+	one := [3]int64{1, 1, 1}
+	return governedNative(t, nativeResult{interval: interval, kind: rootregistry.KindSetParameters, payload: payload, least: 6, genesis: one, policy: one,
+		sitting: sitting, second: lowered})
+}
+
+func governedNative(t *testing.T, n nativeResult) (*registryExecutorFixture, governedLeaders) {
 	t.Helper()
 	var leaders governedLeaders
 	setup := func(f *vrhandofffix.Fixture) {
 		pdr := f.RC.Installed
 		pdr.T2Timeout = 18 * time.Second
 		pdr.PartitionParams[certification.RootRoundLengthParam] = "800ms"
-		pdr.PartitionParams[certification.MinCertifiedBlockIntervalParam] = interval
+		pdr.PartitionParams[certification.MinCertifiedBlockIntervalParam] = n.interval
 		pdr.PartitionParams[assignment.QualityProfileParam] = "1"
+		for i, name := range []string{assignment.QualityGenesisBondUnitParam, assignment.QualityGenesisMinBondParam, assignment.QualityGenesisVotingLimitParam} {
+			pdr.PartitionParams[name] = strconv.FormatInt(n.genesis[i], 10)
+		}
 		for i := range f.K {
-			f.K[i].Principal = big.NewInt(sitting)
+			f.K[i].Principal = big.NewInt(n.sitting)
 		}
 		leaders = newGovernedLeaders(f.K)
 		var err error
 		pdr.PartitionParams[assignment.QualityGenesisPrincipalsParam], err = assignment.EncodeQualityGenesisPrincipals(0, f.K)
 		require.NoError(t, err)
 		f.J = sameMembers(f)
-		f.J[1].Principal = big.NewInt(lowered)
-		publishNative(t, f, payload)
+		f.J[1].Principal = big.NewInt(n.second)
+		publishNative(t, f, n)
 	}
 	head := func(f *vrhandofffix.Fixture, b *storage.ExecutedBlock) {
-		var members []continuity.Member
-		for _, id := range f.K {
-			members = append(members, continuity.Member{ID: continuity.StakingID(id.StakingID), RootNodeID: id.RootNodeID, RootKey: id.RootKey, EVMNodeID: id.EVMNodeID,
-				EVMKey: id.EVMKey, Weight: id.Weight})
-		}
-		a, err := quality.NewAssignment(members)
-		require.NoError(t, err)
+		a := windowAssignment(t, f.K)
 		state, err := quality.NewState(quality.TestProfile, b.BlockData.Epoch, a)
 		require.NoError(t, err)
 		summary, err := state.Summary(0, 0).Encode()
@@ -159,13 +189,13 @@ func governedTiming(t *testing.T, interval string, payload []byte) (*registryExe
 	return f, leaders
 }
 
-// publishNative makes the output of f the registry's own result for the timing record in payload, with the service result that goes with it.
-func publishNative(t *testing.T, f *vrhandofffix.Fixture, payload []byte) {
+// publishNative makes the output of f the result n of the registry, with the service result that goes with it.
+func publishNative(t *testing.T, f *vrhandofffix.Fixture, n nativeResult) {
 	t.Helper()
-	changes := []rootregistry.RegistryChange{{ID: 4, Kind: uint64(rootregistry.KindSetParameters), Payload: payload}}
+	changes := []rootregistry.RegistryChange{{ID: 4, Kind: uint64(n.kind), Payload: n.payload}}
 	f.Out = f.Output(f.J, changes)
 	s := &f.Out.State
-	s.Limits = vrschema.CommitteeLimits{NMin: 6, NTarget: 6, NMax: 7}
+	s.Limits = vrschema.CommitteeLimits{NMin: uint32(n.least), NTarget: uint32(n.least), NMax: 7}
 	base, err := vrschema.ChangesDigestOf(changes)
 	require.NoError(t, err)
 	rate := func(num, den uint16) assignment.QualityRate { return assignment.QualityRate{Num: num, Den: den} }
@@ -173,8 +203,8 @@ func publishNative(t *testing.T, f *vrhandofffix.Fixture, payload []byte) {
 	q := assignment.QualityResult{Version: 1, Authority: uint8(continuity.Native), Mode: uint8(continuity.Routine), ResultId: f.R, Predecessor: s.Output.Predecessor,
 		Attempt: s.Output.Attempt, Origin: vrword.Keccak([]byte("origin")), TrHash: vrword.Keccak([]byte("TR")), AcknowledgedDigest: assignment.AcknowledgedQualityDigest(f.K),
 		Policy: assignment.QualityPolicy{PolicyId: 1, ModuleTag: vrword.Keccak([]byte("unicity.vr.pos-p85.v1")), EconomicDigest: vrword.Keccak([]byte("economics")), Profile: 1,
-			Turns: 8, CollectorMin: 4, TurnMin: 4, HorizonFactor: 2, GapFactor: 4, GapOffset: 4, Regular: interval, EmergencyMin: interval, MinSeats: 6, MaxSeats: 7, MaxOffers: 20,
-			MaxLots: 1, BondUnit: big.NewInt(1), MinBond: big.NewInt(1), MaxVotingStake: big.NewInt(1), MaxVotes: 65536, ShareCap: rate(1, 4), PoorRate: rate(1, 2),
+			Turns: 8, CollectorMin: 4, TurnMin: 4, HorizonFactor: 2, GapFactor: 4, GapOffset: 4, Regular: interval, EmergencyMin: interval, MinSeats: n.least, MaxSeats: 7, MaxOffers: 20,
+			MaxLots: 1, BondUnit: big.NewInt(n.policy[0]), MinBond: big.NewInt(n.policy[1]), MaxVotingStake: big.NewInt(n.policy[2]), MaxVotes: 65536, ShareCap: rate(1, 4), PoorRate: rate(1, 2),
 			HealthyRate: rate(7, 8), Turnover: rate(1, 4), OtherPoorMax: 1, RoutineDistance: rate(1, 2), RepairDistance: rate(2, 3), FirstExclusion: 2, MaxExclusion: 8,
 			NewcomerDeferral: 1},
 		Excluded: 0b0100, Departures: make([]uint8, len(f.K)), Primary: governedSeats(t, f.J), Recovery: governedSeats(t, f.K), BaseChanges: base}

@@ -253,6 +253,10 @@ func (c *Chain) governance(from ethcommon.Address, method string, in []any, writ
 			if c.Changes[id].Kind == vrclient.KindSetParameters {
 				env.PendingParams++
 			}
+			env.PendingStakes = env.PendingStakes || c.Changes[id].Kind == vrclient.KindSetStakeValues
+		}
+		if c.Pos != nil && c.Pos.Quality != nil {
+			env.BondUnit = c.bondUnit()
 		}
 		if err := vrschema.QueueCheck(kind, payload, env); err != nil {
 			code := queueCode(err)
@@ -269,6 +273,10 @@ func (c *Chain) governance(from ethcommon.Address, method string, in []any, writ
 				code = 24
 			case "NoParameters":
 				code = 25
+			case "StakeValues":
+				code = 26
+			case "NoStakeValues":
+				code = 27
 			}
 			return nil, revert(a, "QueueRefused", code)
 		}

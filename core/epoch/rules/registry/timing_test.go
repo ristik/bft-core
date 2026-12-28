@@ -239,7 +239,7 @@ func TestSetParametersIsAloneInItsList(t *testing.T) {
 	require.Error(t, CheckRegistryBounds([]RegistryChange{record, other}))
 	other.ID = 4
 	require.Error(t, CheckRegistryBounds([]RegistryChange{other, record}))
-	record.Kind++
+	record.Kind = uint64(KindSetStakeValues) + 1
 	require.Error(t, CheckRegistryBounds([]RegistryChange{record}))
 }
 
