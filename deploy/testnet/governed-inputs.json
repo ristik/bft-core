@@ -1,8 +1,8 @@
 {
   "commits": {
-    "bft": "5463378a4d9713253e33c409633c3ff5777d9b4f",
+    "bft": "4071c4ac150e82dcdd629a4765aaebea9808583c",
     "ureth": "0051cf6c2acaebda27e3e806ffa01eae99211c94",
-    "vr-contracts": "7862523abf38d52620935f8aac2d6a678b6d896e"
+    "vr-contracts": "8bc0276f14f59a2e0270350ca35f73539a552827"
   },
   "sha256": {
     "core/continuity/testdata/continuity-vectors.json": "accebe1de0920e82c765b6913ec6f2995386141e45e113a681ef7c4a8de91ac4",
@@ -40,8 +40,9 @@
     "evm/registry/artifact/quality-seal-registry.json": "1720257ad7ec0132eb7d701fa9d1fd2ac166d6b90382644c2061021eda405848",
     "reference/sealevidence/s1gen/testdata/post-term-corpus-go-v1.json": "4801e89d5c9ec13b493fbae19cc40e13aab429cbf732cccf381aa83d25adadb4",
     "reference/sealevidence/testdata/evidence-digest-corpus-v1.json": "882b6d6822242c0274f869f56fc92ccccb889a1b1f97de26bc5e705eb4bbfd67",
-    "testvectors/validator-registry/MANIFEST.sha256": "6255c585cce8c445a710b606b6998d25322f2d762286f6b410b88b2dbe0c5a1a",
+    "testvectors/validator-registry/MANIFEST.sha256": "fe402c151c10deadbb7c8a631aa3e6204a529de54d663a534ac49a842909c6ab",
     "testvectors/validator-registry/encoding.json": "9ba620997d24ca4abb722768737d0f64466315d3bb5d9774d182aa487f9f64ef",
+    "testvectors/validator-registry/pace.json": "52a5b0a4fe6277612b531786ffd026e5d10b106542f70f0ee38f0570c8c38099",
     "testvectors/validator-registry/storage-flat.json": "94ab6c8095e5273276b1382c7fcac99f14947dfb6873ecbdb8764450d0f8a355",
     "testvectors/validator-registry/storage-forge.json": "19cb63eac6a225eaf6fa4c372a455354bae2e0ec2c1363606618302e1d9cbd52",
     "ureth/Cargo.lock": "171ed3c478c883967fe7f26b4378802b4821109717513d83d36a78114345163a",
