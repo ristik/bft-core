@@ -169,6 +169,11 @@ func TestInProcessSwitchStayersCommitTheSuccessorWithoutATimeout(t *testing.T) {
 			// vote of epoch 2 below, not a wall-clock bound, which only measures the host.
 			took := awaitSuccessorCommit(t, c, start, 3*LocalTimeout*time.Millisecond)
 			t.Logf("every member committed a successor block %v after the start", took)
+			for _, r := range c.replicas {
+				require.Eventually(t, func() bool {
+					return r.manager.closure.active.Load() == nil
+				}, time.Second, time.Millisecond, "a committed successor no longer needs the speculative witness")
+			}
 
 			traffic.mu.Lock()
 			require.Empty(t, traffic.timeouts[2], "no timeout vote of the successor epoch")

@@ -38,6 +38,65 @@ func TestClosurePreparedAtRestart(t *testing.T) {
 	require.Equal(t, "other epoch", miss)
 }
 
+func TestClosurePreparedDuringInstallation(t *testing.T) {
+	f := q3fixture.New(t, q3fixture.Options{})
+	r := openAlone(t, f, 0, func(r *q3Replica) { r.noCheckpoint = true })
+	m := r.manager
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	defer m.closure.clear()
+	defer m.pacemaker.Stop()
+	sw := ownSwitch(r).(*Q3EpochSwitch)
+	var during *closurePreparation
+	sw.After = func(context.Context, uint64) error {
+		// Still inside Install, before startContext can start a local read.
+		during = m.closure.active.Load()
+		return nil
+	}
+	captured, err := sw.Capture(ctx, 2)
+	require.NoError(t, err)
+	transition, ok := m.enterSwitching(1, 2, nil, captured).(*errEpochSwitch)
+	require.True(t, ok)
+	require.NoError(t, m.switchEpoch(ctx, transition))
+	require.NotNil(t, during)
+	require.Same(t, during, m.closure.active.Load())
+	want, err := m.ClosureWitness(ctx, 2)
+	require.NoError(t, err)
+	got, miss := m.closure.lookup(ctx, 2, sha256.Sum256(want))
+	require.Empty(t, miss)
+	require.NotEmpty(t, got)
+	require.Equal(t, want, got)
+}
+
+func TestClosureLookupStopsAtCancellationBeforeReaderReturns(t *testing.T) {
+	var cache closureCache
+	ctx, cancel := context.WithCancel(t.Context())
+	release := make(chan struct{})
+	started := make(chan struct{})
+	defer func() {
+		cancel()
+		close(release)
+		cache.workers.Wait()
+		cache.clear()
+	}()
+	cache.prepare(ctx, 2, func(context.Context, uint64) ([]byte, error) {
+		close(started)
+		<-release
+		return []byte("late"), nil
+	})
+	<-started
+	wait, stop := context.WithTimeout(t.Context(), time.Second)
+	defer stop()
+	result := make(chan string, 1)
+	go func() {
+		_, miss := cache.lookup(wait, 2, sha256.Sum256([]byte("late")))
+		result <- miss
+	}()
+	cancel()
+	require.Equal(t, "not local", <-result)
+	require.NoError(t, wait.Err())
+}
+
 func TestClosureLookupWaitsOnlyWithinTheBlockBudget(t *testing.T) {
 	var cache closureCache
 	defer cache.clear()
@@ -89,6 +148,9 @@ func TestClosureMatchesExactProof(t *testing.T) {
 	x.closure.prepare(t.Context(), 2, func(context.Context, uint64) ([]byte, error) { return local, nil })
 	x.closure.workers.Wait()
 	defer x.closure.clear()
+	got, miss := x.closure.lookup(t.Context(), 2, sha256.Sum256(remote))
+	require.Nil(t, got)
+	require.Equal(t, "other hash", miss)
 	var calls atomic.Int32
 	x.witnesses = func(ctx context.Context, _ [32]byte, ids []peer.ID, _ int) ([]byte, error) {
 		calls.Add(1)

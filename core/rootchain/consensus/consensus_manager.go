@@ -987,8 +987,8 @@ func (x *ConsensusManager) startContext(ctx context.Context) error {
 	}
 	x.log.InfoContext(ctx, fmt.Sprintf("CM starting, leader is %s", leader))
 	x.observeVR() // a (re)started context learns its committed opening at its start, never earlier than a restart
-	if x.epochAnchor != nil && x.closure.active.Load() == nil {
-		x.closure.prepare(ctx, x.epochAnchor.Epoch, x.ClosureWitness)
+	if x.epochAnchor != nil {
+		x.syncClosurePreparation(ctx)
 	}
 	// a gap a jump left before a restart is reconstructed without waiting for another install
 	x.continueBackfill(ctx)
@@ -2165,6 +2165,9 @@ func (x *ConsensusManager) processQC(ctx context.Context, qc *drctypes.QuorumCer
 		}
 		return fmt.Errorf("QC of round %d not accepted: %w", qc.GetRound(), err)
 	}
+	if x.closure.active.Load() != nil {
+		x.syncClosurePreparation(ctx)
+	}
 	if handoff {
 		x.log.InfoContext(ctx, "handoff proposal certified", "epoch", qc.VoteInfo.Epoch, "round", qc.GetRound())
 	}
@@ -3053,6 +3056,9 @@ func (x *ConsensusManager) acceptAnswer(ctx context.Context, a *recoveryAnswer) 
 	}
 	// all ok
 	x.storeRef.Store(blockStore)
+	if x.epochAnchor != nil {
+		x.syncClosurePreparation(ctx)
+	}
 	x.voting.setInstalling(false)
 	x.irReqVerifier = reqVerifier
 	x.t2Timeouts = t2TimeoutGen
