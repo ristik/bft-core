@@ -198,6 +198,38 @@ func TestRootProposalPacingBound(t *testing.T) {
 	require.Eventually(t, func() bool { return budget.Used() == 0 }, 1200*time.Millisecond, time.Millisecond)
 }
 
+type proposalReadProbe struct {
+	libp2pNetwork.Stream
+	deadline time.Time
+}
+
+func (s *proposalReadProbe) Conn() libp2pNetwork.Conn { return proposalReadConn{} }
+func (s *proposalReadProbe) SetReadDeadline(deadline time.Time) error {
+	s.deadline = deadline
+	return nil
+}
+func (s *proposalReadProbe) Read(p []byte) (int, error) { return len(p), nil }
+
+type proposalReadConn struct{ libp2pNetwork.Conn }
+
+func (proposalReadConn) RemotePeer() peer.ID { return "root" }
+
+func TestRootProposalPacingRechecksMembership(t *testing.T) {
+	stream := &proposalReadProbe{}
+	current := true
+	start := time.Now()
+	reader := &pacedReader{Stream: stream, start: start, grace: rootProposalGrace, rate: rootProposalMinRate,
+		limit: start.Add(rootProposalReadLimit), eligible: func(id peer.ID) bool { return current && id == "root" }}
+	buf := make([]byte, frameReadChunk)
+	_, err := reader.Read(buf)
+	require.NoError(t, err)
+	require.Equal(t, start.Add(1500*time.Millisecond), stream.deadline)
+	current = false
+	_, err = reader.Read(buf)
+	require.NoError(t, err)
+	require.Equal(t, start.Add(defaultStreamReadTimeout), stream.deadline)
+}
+
 func TestRootProposalPacedLengthLimit(t *testing.T) {
 	f := newProposalIngressFixture(t)
 	f.in.streamReadTimeout = 0
@@ -309,7 +341,7 @@ func TestRootProposalBudgetUnderConcurrentLargeFrames(t *testing.T) {
 	require.EqualValues(t, RootProposalIngressBytes, budget.Used())
 }
 
-// Every peer without priority has its own share: nobody else can take it, it ends where it is full, and Used counts it.
+// Each sender's own allowance is charged first, including for a leader.
 func TestIngressBudgetOwnShare(t *testing.T) {
 	b := NewProtectedIngressBudget(300, 200, 100)
 	b.SetOwnShare(10)
@@ -326,8 +358,11 @@ func TestIngressBudgetOwnShare(t *testing.T) {
 	require.EqualValues(t, 116, b.Used())
 	l, ok := b.reserve("l", 5)
 	require.True(t, ok)
-	require.False(t, l.own, "a leader has the protected share")
-	for _, c := range []ingressCharge{full, first, second, l} {
+	require.True(t, l.own)
+	large, ok := b.reserve("l", 6)
+	require.True(t, ok)
+	require.False(t, large.own)
+	for _, c := range []ingressCharge{full, first, second, l, large} {
 		b.release(c)
 	}
 	require.Zero(t, b.Used())
