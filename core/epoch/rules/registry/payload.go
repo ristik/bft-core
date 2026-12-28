@@ -18,6 +18,7 @@ const (
 	KindScheduleActivation uint8 = 9
 	KindForceRemove        uint8 = 10
 	KindSetParameters      uint8 = 11 // a registry result of its own binds it, never an election result
+	KindSetStakeValues     uint8 = 12 // minimum bond and voting limit, bound by an ordinary election result
 )
 
 // RootSide reports the kinds counted against the 8 root-side bound changes.
@@ -55,6 +56,7 @@ var ChangePayloadTypes = map[uint8][]string{
 	KindScheduleActivation: {"bytes32", "bytes32", "uint64", "uint64", "string"},
 	KindForceRemove:        {"uint64"},
 	KindSetParameters:      {"uint32", "uint64", "uint64", "uint64", "uint64"},
+	KindSetStakeValues:     {"uint128", "uint128"},
 }
 
 // EncodeChange is abi.encode of a kind's fields.
@@ -83,4 +85,10 @@ func DecodeChangePayload(kind uint8, payload []byte) ([]any, error) {
 		return nil, vrword.ErrOversize
 	}
 	return vrword.DecodeABI(ts, payload)
+}
+
+// MinimumHeld is the rule for a new minimum bond: of a committee of n members with below of them under it, at most a quarter are under
+// it, and the others are at least the smallest permitted committee.
+func MinimumHeld(n, below, nMin int) bool {
+	return n > 0 && below >= 0 && 4*below <= n && n-below >= nMin
 }

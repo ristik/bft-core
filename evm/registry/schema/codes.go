@@ -77,7 +77,8 @@ const (
 
 // ChangeKindNames are the frozen kind names.
 var ChangeKindNames = map[uint8]string{1: "SetModule", 2: "ModuleAction", 3: "SetGovernor", 4: "CommitteeLimits", 5: "FeeParams",
-	6: "ReplaceAggregatorValidators", 7: "AddPartition", 8: "UpdatePartition", 9: "ScheduleActivation", 10: "ForceRemove", 11: "SetParameters"}
+	6: "ReplaceAggregatorValidators", 7: "AddPartition", 8: "UpdatePartition", 9: "ScheduleActivation", 10: "ForceRemove", 11: "SetParameters",
+	12: "SetStakeValues"}
 
 // RootSide reports the kinds counted against the 8 root-side bound changes.
 

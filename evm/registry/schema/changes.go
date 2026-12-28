@@ -2,6 +2,7 @@ package vrschema
 
 import (
 	"fmt"
+	"math/big"
 
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
@@ -21,6 +22,7 @@ var ChangePayloadFields = map[uint8][]string{
 	rootregistry.KindScheduleActivation: {"ruleId", "releaseDigest", "rootEpoch", "notBeforeUcTime", "label"},
 	rootregistry.KindForceRemove:        {"id"},
 	rootregistry.KindSetParameters:      {"version", "rootRound", "earlyEnd", "blockInterval", "t2"},
+	rootregistry.KindSetStakeValues:     {"minimumBond", "votingLimit"},
 }
 
 // PoA ModuleAction actions, abi.encode(uint64 action, uint64 id).
@@ -37,6 +39,8 @@ type QueueEnv struct {
 	Pending        int      // changes not Active, Cancelled or Rejected
 	PendingParams  int      // SetParameters among them
 	ParamsVersion  uint32   // version of the timing record in force, 0 when the genesis has none
+	PendingStakes  bool     // a SetStakeValues change is Queued, Scheduled or Bound
+	BondUnit       *big.Int // stake behind one vote, nil or 0 when the stake values cannot change
 	PendingForce   int      // ForceRemove changes Queued, Scheduled or Bound
 	RemovalPending bool     // one of them has this payload, so it names the same member
 	Committee      []uint64 // ids of the committee in force
@@ -49,7 +53,7 @@ type QueueEnv struct {
 // nonzero address and code hash for SetModule and SetGovernor are what "code present, the hash matches" needs of the payload. The only
 // additions are FD-24 (a nonzero ruleId) and FD-25 (a readable AddPartition partition id). It returns nil or the refusal.
 func QueueCheck(kind uint8, payload []byte, env QueueEnv) error {
-	if kind == 0 || kind > rootregistry.KindSetParameters {
+	if kind == 0 || kind > rootregistry.KindSetStakeValues {
 		return fmt.Errorf("%w: change kind %d", vrword.ErrUnknownKind, kind)
 	}
 	// The places of SetParameters stay free for it, so a full queue does not keep out a correction.
@@ -121,6 +125,26 @@ func QueueCheck(kind uint8, payload []byte, env QueueEnv) error {
 		if env.ParamsVersion == 0 {
 			return fmt.Errorf("NoParameters")
 		}
+	case rootregistry.KindSetStakeValues:
+		if env.BondUnit == nil || env.BondUnit.Sign() == 0 {
+			return fmt.Errorf("NoStakeValues")
+		}
+		if !StakeValuesValid(v[0].(*big.Int), v[1].(*big.Int), env.BondUnit) {
+			return fmt.Errorf("StakeValues")
+		}
+		// One at a time, so that nobody can put an earlier one in force after a later one.
+		if env.PendingStakes {
+			return fmt.Errorf("TooManyPending")
+		}
 	}
 	return nil
+}
+
+// StakeValuesValid are the relations of the two stake values: whole votes, at least ten votes behind the minimum bond, a limit not below
+// it, and a vote total of at most 65,536 with the largest committee, so that votes never need scaling.
+func StakeValuesValid(minimum, limit, unit *big.Int) bool {
+	whole := func(x *big.Int) bool { return new(big.Int).Mod(x, unit).Sign() == 0 }
+	times := func(n int64) *big.Int { return new(big.Int).Mul(unit, big.NewInt(n)) }
+	return whole(minimum) && whole(limit) && minimum.Cmp(times(10)) >= 0 && limit.Cmp(minimum) >= 0 &&
+		limit.Cmp(times(65_536/16)) <= 0
 }

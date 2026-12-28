@@ -385,6 +385,7 @@ Vectors: `codec.elect`, `codec.output`, `codec.adoption`, `codec.void`, `codec.m
 | 9 ScheduleActivation | `(bytes32 ruleId, bytes32 releaseDigest, uint64 rootEpoch, uint64 notBeforeUcTime, string label)` |
 | 10 ForceRemove | `(uint64 id)` |
 | 11 SetParameters | `(uint32 version, uint64 rootRound, uint64 earlyEnd, uint64 blockInterval, uint64 t2)`, version 1, whole milliseconds |
+| 12 SetStakeValues | `(uint128 minimumBond, uint128 votingLimit)`, base units |
 
 Strict decoding accepts exactly `abi.encode` output: dynamic tails in field order directly after the head (canonical offsets), zero
 padding, narrow integers zero-extended, and no trailing bytes. This is byte canonicality only: a `string` is any bytes (no UTF-8 rule)
@@ -399,12 +400,12 @@ keccak256(pdr), nodeId])` with `network` the root network id (uint), VR the 20-b
 
 ### 6.2 Queue-time checks (structural)
 
-Payload ≤ 16 KiB and the exact shape; fewer than 30 pending of kinds 1 to 10, fewer than 2 of kind 11 (`TooManyPending`). Per kind, exactly the design's checks:
+Payload ≤ 16 KiB and the exact shape; fewer than 30 pending of the kinds other than 11, fewer than 2 of kind 11 (`TooManyPending`). Per kind, exactly the design's checks:
 SetModule/SetGovernor a nonzero address and code hash (what "code present, the hash matches" needs of the payload; code presence and
 metadata are VR's chain checks); CommitteeLimits `1 ≤ nMin ≤ nTarget ≤ nMax ≤ 16`; FeeParams the ureth `BlockProfile.validate`
 equivalent (§12) plus a nonzero collector; ScheduleActivation `rootEpoch ≥ knownRootEpoch + 3` (`ScheduleTooEarly`) and
 `notBeforeUcTime ≥ ucTime + 3,600` (`ScheduleTooSoon`); ForceRemove an id of the committee (`NotInCommittee`), no other
-ForceRemove of the same member Queued, Scheduled or Bound (`RemovalPending`) and fewer than 4 pending (`TooManyForceRemoves`); SetParameters version 1 and relations 1 to 5 of §12.1 (`Timing`). Two additions, recorded as freeze decisions: a nonzero `ruleId` (FD-24) and an AddPartition PDR
+ForceRemove of the same member Queued, Scheduled or Bound (`RemovalPending`) and fewer than 4 pending (`TooManyForceRemoves`); SetParameters version 1 and relations 1 to 5 of §12.1 (`Timing`); SetStakeValues the relations of §12.2 (`StakeValues`) and no other one Queued, Scheduled or Bound (`TooManyPending`). Two additions, recorded as freeze decisions: a nonzero `ruleId` (FD-24) and an AddPartition PDR
 whose partition id VR can read (`UnreadableScope`, FD-25). An empty ModuleAction and a label of any length are admitted. Vectors:
 `change.queue`.
 
@@ -412,7 +413,7 @@ whose partition id VR can read (`UnreadableScope`, FD-25). An empty ModuleAction
 
 Every change has a **binding scope** (`ChangeScope`, design §3.5.1 "singleton per output"): its kind for 1, 3, 4 and 5; its shard
 `(partition, shard bytes)` for kinds 6 **and** 8, which share it, so one output changes a shard at most once; its partition for kind
-7; its `ruleId` for kind 9; none for 2, 10 and 11. VR reads the kind 7 partition from the PDR's leading bytes without a CBOR decoder:
+7; its `ruleId` for kind 9; none for 2, 10, 11 and 12. VR reads the kind 7 partition from the PDR's leading bytes without a CBOR decoder:
 the tag head `d9 98 60` (39008), a shortest-form array head of at least three items, then three shortest-form unsigned integers
 (version, network id, partition id ≤ 2^32−1).
 
@@ -423,6 +424,8 @@ performs it; ModuleAction never binds. SetParameters binds alone, in a registry-
 one with the greatest id ever scheduled. That result needs no fault and does not count for the election interval. The ordinary election has
 the turn first; after a block in which it left too little gas for this result, the result goes first in the next one. After a failed try
 it waits one epoch gap. Vectors: `change.binding`, `change.scope`, `change.parameters`.
+
+SetStakeValues binds like CommitteeLimits, in an ordinary election result.
 
 ---
 
@@ -711,6 +714,21 @@ relation 7, so a change and its reverse are permitted or refused together. The i
 changeId u64 @4 · firstBlock u64 @12`. Version 0 means that the genesis has no record; then kind 11 is refused. Change id 0 is the genesis record. The
 Boundary of an acknowledged result replaces it in block `B`; the state after `B` applies to `B + 1 = firstBlock`. After a recovery or a closure the
 change is Scheduled again. Vectors: `pace.*`, `storage.*`.
+
+### 12.2 Stake values
+
+The minimum bond `m` and the voting limit `l` of a member, with `u` the bond unit of the genesis (the stake behind one vote). Relations: `m` and `l`
+are multiples of `u`, `m ≥ 10·u`, `l ≥ m` and `16·l ≤ 65536·u`, so that votes are never scaled, whatever the size of the committee. A generation
+without stake or without a voting limit refuses the change (`NoStakeValues`).
+
+**Rule for a new minimum:** of `n` members with `b` of them below `m`, `4·b ≤ n` and `n − b ≥ nMin`. The registry reads it from the sitting committee
+when the change is to be scheduled; if it does not hold, `execute` reverts and the change stays Queued. The roots decide it for the primary and the
+recovery committee of the result that carries the change (verdict `Invalid`). The registry does not judge it again at the Boundary.
+
+**In force:** the word at quality namespace + 33, `minimumBond u128 @0 · votingLimit u128 @16`. The Boundary that makes the change Active writes it, also
+after a recovery. The result that carries the change is still made with the values before it; the next one has the new values in its policy. The
+sitting committee and its votes stay as they are until then. After a closure the change is Scheduled again. Vectors: `change.minimum`, `change.queue`,
+`change.lifecycle`.
 
 ---
 
