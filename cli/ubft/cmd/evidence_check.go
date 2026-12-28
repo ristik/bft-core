@@ -21,6 +21,8 @@ func checkEvidenceJournalCmd() *cobra.Command {
 			damaged, err := rootevidence.CheckJournalFile(args[0])
 			if damaged {
 				_, err = fmt.Fprint(cmd.OutOrStdout(), "damaged")
+			} else if err == nil {
+				_, err = fmt.Fprint(cmd.OutOrStdout(), "ok")
 			}
 			return err
 		},
@@ -51,8 +53,14 @@ func checkEvidenceJournalWith(ctx context.Context, exe, path string) (bool, erro
 	if err != nil {
 		return false, fmt.Errorf("checking evidence journal: %w", err)
 	}
-	switch string(out) {
-	case "":
+	return evidenceJournalVerdict(string(out))
+}
+
+func evidenceJournalVerdict(out string) (bool, error) {
+	// A panic in bbolt's checker can close the result channel before the
+	// runtime exits. A successful process exit alone is not a verdict.
+	switch out {
+	case "ok":
 		return false, nil
 	case "damaged":
 		return true, errors.New("evidence journal integrity check failed")
