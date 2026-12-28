@@ -489,6 +489,11 @@ func genEncoding() ([]Vector, error) {
 		{"force remove member", rootregistry.KindForceRemove, []any{uint64(3)}, nil},
 		{"force remove non-member", rootregistry.KindForceRemove, []any{uint64(9)}, nil},
 		{"force remove fifth pending", rootregistry.KindForceRemove, []any{uint64(3)}, func(e QueueEnv) QueueEnv { e.PendingForce = 4; return e }},
+		{"force remove member with a removal pending", rootregistry.KindForceRemove, []any{uint64(3)}, func(e QueueEnv) QueueEnv { e.RemovalPending = true; return e }},
+		{"force remove fifth pending of a member with a removal pending", rootregistry.KindForceRemove, []any{uint64(3)}, func(e QueueEnv) QueueEnv {
+			e.PendingForce, e.RemovalPending = 4, true
+			return e
+		}},
 		{"thirty-third pending change", rootregistry.KindCommitteeLimits, []any{uint64(1), uint64(5), uint64(7)}, func(e QueueEnv) QueueEnv { e.Pending = 32; return e }},
 		{"set module zero code hash", rootregistry.KindSetModule, []any{fxModule, vrword.Word{}, []byte{}}, nil},
 	}
@@ -500,7 +505,7 @@ func genEncoding() ([]Vector, error) {
 		p := mustChange(q.kind, q.vals...)
 		err := QueueCheck(q.kind, p, e)
 		b.add("queue "+q.name, "change.queue", map[string]any{"kind": q.kind, "payload": Hexb(p), "knownRootEpoch": e.KnownRootEpoch, "ucTime": e.UCTime,
-			"pending": e.Pending, "pendingForceRemove": e.PendingForce, "committee": e.Committee, "maxGas": e.MaxGas, "systemGas": e.SystemGas},
+			"pending": e.Pending, "pendingForceRemove": e.PendingForce, "removalPending": e.RemovalPending, "committee": e.Committee, "maxGas": e.MaxGas, "systemGas": e.SystemGas},
 			map[string]any{"ok": err == nil, "error": errName(err)})
 	}
 
