@@ -85,6 +85,55 @@ def measurement(before, weights, stakes, *, silent=None, leaving=None, departed=
 
 
 class Measurements(unittest.TestCase):
+    def test_returning_voter_first_election(self):
+        for turns, completed in ((7, 0), (8, 1)):
+            with self.subTest(turns=turns, completed=completed):
+                before = status(FIRST, GENESIS)
+                first, data = measurement(before, FIRST, GENESIS, silent=12)
+                data[2][-1][sorted(FIRST).index(12)][8:] = [turns, completed]
+                reports = [dict(quality=first, block=1)]
+                assessments = [data]
+                if completed:
+                    data[1][-2][3] = 0
+                    second, silent = measurement(first, FIRST, GENESIS, silent=12)
+                    reports.append(dict(quality=second, block=2))
+                    assessments.append(silent)
+                test = stage.Rehearsal.__new__(stage.Rehearsal)
+                test.r = Mock()
+                test.r.expect.side_effect = lambda ok, what, *detail: self.assertTrue(ok, what)
+                test.stakes = GENESIS
+                test.wait = Mock(side_effect=reports)
+                test.assessment = Mock(side_effect=assessments)
+                test.record = Mock()
+                test.mark = Mock()
+                watch = Mock()
+                result = test.election('returning-marked', before, silence=12, watch=watch, initial_outage=True)
+                self.assertIs(result, reports[-1]['quality'])
+                self.assertEqual(watch.stopped.call_count, len(reports))
+                self.assertEqual(test.wait.call_count, len(reports))
+                if completed:
+                    test.mark.assert_called_once_with(stage.RETURNING, 'returning-outage')
+                    self.assertEqual(test.record.call_args.args[0], '2-returning-marked.json')
+                else:
+                    test.mark.assert_not_called()
+                    self.assertEqual(test.record.call_args.args[0], '1-returning-marked.json')
+
+    def test_initial_outage_cannot_pass_as_silence(self):
+        before = status(FIRST, GENESIS)
+        after, data = measurement(before, FIRST, GENESIS, silent=12)
+        row = data[2][-1][sorted(FIRST).index(12)]
+        row[9] = 1
+        with self.assertRaisesRegex(ValueError, 'was not silent'):
+            stage.check_measurement(before, after, data, GENESIS, silent=12)
+        with self.assertRaises(ValueError):
+            stage.check_measurement(before, after, data, GENESIS, outage=12)
+        data[1][-2][3] = 0
+        self.assertEqual(stage.check_measurement(before, after, data, GENESIS, outage=12), FIRST)
+        later, repeated = measurement(after, FIRST, GENESIS, silent=12)
+        repeated[2][-1][sorted(FIRST).index(12)][9] = 1
+        with self.assertRaisesRegex(ValueError, 'was not silent'):
+            stage.check_measurement(after, later, repeated, GENESIS, silent=12)
+
     def test_order_and_identity(self):
         before = status(FIRST, GENESIS)
         for weights, stakes, changes in (
@@ -161,7 +210,7 @@ class Profile(unittest.TestCase):
         self.assertIn("matrix.profile == 'outages' && 44 || (matrix.profile == 'governed' || matrix.profile == 'raise') && 60 || 45", workflow)
         self.assertIn('--stages up,governed-lost-members', workflow)
         stage.vr_genesis.check_election_cadence(*stage.CADENCE.values())
-        self.assertLess(6 * stage.CADENCE['ucSeconds'], 45 * 60)
+        self.assertLess(7 * stage.CADENCE['ucSeconds'], 45 * 60)
         plan = dict(identities=[dict(principal=str(v)) for v in GENESIS.values()], pos=dict(bondUnit=str(VOTE)))
         r = SimpleNamespace(gen=Path('tn-rehearsal-pos'), joiners=[], manual_vr_publication=False)
         with patch.object(stage.governed_rehearsal, 'require_profile') as check, \
