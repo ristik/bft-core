@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync/atomic"
 
 	"github.com/unicitynetwork/bft-go-base/types"
 
 	"github.com/unicitynetwork/bft-core/core/logger"
+	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
@@ -21,6 +23,25 @@ import (
 type retainedRequest struct {
 	msg    *abdrc.IrChangeReqMsg // signed once: every send carries the shard's proof byte for byte
 	sentAt uint64                // the last round it was sent or buffered in: one send per entry per round
+	active atomic.Int32          // sends under way
+	ctx    context.Context       // of all its sends
+	stop   context.CancelFunc    // ends them: the request is stale
+}
+
+func newRetainedRequest(ctx context.Context, msg *abdrc.IrChangeReqMsg) *retainedRequest {
+	r := &retainedRequest{msg: msg}
+	r.ctx, r.stop = context.WithCancel(network.WithSendWatch(ctx, r))
+	return r
+}
+
+// maxForwards is how many copies of a request are under way at a time. A large one can take longer than a round, and more copies would slow
+// each other down. With two, one slow or dead leader does not hold the request up.
+const maxForwards = 2
+
+// SendStarted counts the sends under way (network.SendWatch).
+func (r *retainedRequest) SendStarted() func(cancelled bool) {
+	r.active.Add(1)
+	return func(bool) { r.active.Add(-1) }
 }
 
 type retainedVerdict int
@@ -96,12 +117,13 @@ func (x *ConsensusManager) retainRequest(ctx context.Context, req *drctypes.IRCh
 			}
 			return fmt.Errorf("%w for partition %s-%s: a valid request is held", ErrEquivocation, req.Partition, req.Shard)
 		}
+		old.stop()
 	}
 	msg := &abdrc.IrChangeReqMsg{Author: x.id.String(), IrChangeReq: req}
 	if err := x.safety.signRetained(x.trustBase.Load().Epoch, msg, verdict); err != nil {
 		return fmt.Errorf("failed to sign IR change request from partition %s: %w", req.Partition, err)
 	}
-	entry := &retainedRequest{msg: msg}
+	entry := newRetainedRequest(ctx, msg)
 	if x.retained == nil {
 		x.retained = make(map[types.PartitionShardID]*retainedRequest)
 	}
@@ -133,6 +155,7 @@ func (x *ConsensusManager) forwardRetained(ctx context.Context) {
 		verdict, err := x.judgeRetained(entry.msg.IrChangeReq)
 		if verdict == retainedRefused {
 			x.log.DebugContext(ctx, "retained IR change request refused by the verifier, dropped", logger.Shard(entry.msg.IrChangeReq.Partition, entry.msg.IrChangeReq.Shard), logger.Error(err))
+			entry.stop()
 			delete(x.retained, key)
 			continue
 		}
@@ -151,15 +174,18 @@ func (x *ConsensusManager) sendRetained(ctx context.Context, key types.Partition
 		x.log.WarnContext(ctx, "no next leader for a retained IR change request", logger.Error(err))
 		return
 	}
-	entry.sentAt = round
 	req := entry.msg.IrChangeReq
+	if next != x.id && entry.active.Load() >= maxForwards {
+		return // a leader it reaches too late keeps it for its next proposal
+	}
+	entry.sentAt = round
 	if next == x.id {
 		if err := x.bufferIRChange(req); err != nil {
 			x.log.DebugContext(ctx, "retained IR change request not buffered", logger.Shard(req.Partition, req.Shard), logger.Error(err))
 		}
 		return
 	}
-	if err := x.net.Send(ctx, entry.msg, next); err != nil {
+	if err := x.net.Send(entry.ctx, entry.msg, next); err != nil {
 		x.log.WarnContext(ctx, "failed to send a retained IR change request", logger.Shard(req.Partition, req.Shard), logger.Error(err))
 		return
 	}

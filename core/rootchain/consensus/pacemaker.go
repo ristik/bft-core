@@ -27,8 +27,9 @@ type Pacemaker struct {
 	// minimum round duration, ie rounds shouldn't advance faster than that
 	minRoundLen time.Duration
 	// Initial deadline. Only a round advanced by a TC counts towards backoff.
-	maxRoundLen   time.Duration
-	timeoutStreak int
+	maxRoundLen    time.Duration
+	timeoutStreak  int
+	currentTimeout atomic.Int64 // roundTimeout of the current round, for readers outside the manager loop
 	// Last commit.
 	lastQcToCommitRound uint64
 	// Current round is max(highest QC, highest TC) + 1.
@@ -322,6 +323,7 @@ func (x *Pacemaker) startNewRound(ctx context.Context, round uint64) {
 	x.timeoutVote = nil
 	x.timeoutBroadcast = false
 	x.pendingVotes.Reset()
+	x.currentTimeout.Store(int64(x.roundTimeout()))
 	x.currentRound.Store(round)
 
 	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx)) // #nosec G118 cancel is called via x.stopRoundClock closure

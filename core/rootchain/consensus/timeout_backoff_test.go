@@ -29,6 +29,7 @@ func TestPacemakerTimeoutBackoff(t *testing.T) {
 		for _, ms := range []time.Duration{3000, 3000, 3000, 3000, 3000, 3000, 4500, 6750, 10000, 10000} {
 			start := time.Now()
 			require.Equal(t, ms*time.Millisecond/2, cm.witnessFetchBudget())
+			require.Equal(t, ms*time.Millisecond, cm.RoundTimeout())
 			require.Equal(t, pmsRoundMatured, <-pm.StatusEvents())
 			require.Equal(t, pmsRoundTimeout, <-pm.StatusEvents())
 			require.Equal(t, ms*time.Millisecond, time.Since(start))

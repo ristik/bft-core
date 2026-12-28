@@ -48,12 +48,17 @@ const (
 	// arrives whatever the others hold.
 	RootProposalIngressShare = 4 << 20
 	// The first 64 KiB get 1.5 s. Later reads advance the deadline with
-	// progress, up to two thirds of the initial round timeout. The measured
-	// 125 KB frames took up to 1.684 s. The cap leaves time to execute and vote.
-	rootProposalGrace     = time.Second
-	rootProposalMinRate   = 128 << 10
-	rootProposalReadLimit = drctypes.DefaultRoundTimeoutMillis * time.Millisecond * 2 / 3
+	// progress, up to the timeout of the round. The measured 125 KB frames
+	// took up to 1.684 s. One that comes too late for a vote is still the
+	// parent of the next proposal.
+	//
+	// Sending keeps to the same rate: a proposal, or a shard request on its way to the next leader, gets the time its size needs on top of
+	// the send timeout, and all attempts together end with the timeout of the round.
+	rootProposalGrace   = time.Second
+	rootProposalMinRate = 128 << 10
 )
+
+const defaultRoundTimeout = drctypes.DefaultRoundTimeoutMillis * time.Millisecond
 
 // State answers (#1819). Only an answer of a root this node asked is read, one for each request. Every root has RootStateOwnBytes for its
 // answer that no other root can use, which is enough for nearly all of them. Beyond that they share RootStateSharedBytes (NewSharedBudget),
@@ -80,6 +85,8 @@ type RootConsensusGate interface {
 	CurrentRoot(id peer.ID) bool
 	EligibleProposer(id peer.ID) bool
 	AwaitsState(id peer.ID) bool
+	// RoundTimeout is the timeout of the round this root is in, zero before its first round. It grows after repeated timeouts.
+	RoundTimeout() time.Duration
 }
 
 type rootGate struct {
@@ -106,6 +113,16 @@ func (g *rootGate) awaitsState(id peer.ID) bool {
 	return p != nil && (*p).AwaitsState(id)
 }
 
+// roundTimeout is that of the current round, or the initial one while no round is known.
+func (g *rootGate) roundTimeout() time.Duration {
+	if p := g.gate.Load(); p != nil {
+		if t := (*p).RoundTimeout(); t > 0 {
+			return t
+		}
+	}
+	return defaultRoundTimeout
+}
+
 // SetRootConsensusGate sets the admission and priority of received proposals of a root consensus network (NewLibP2RootConsensusNetwork);
 // it is a no-op on any other network.
 func (n *LibP2PNetwork) SetRootConsensusGate(g RootConsensusGate) {
@@ -130,10 +147,12 @@ func NewLibP2RootConsensusNetwork(self *Peer, capacity uint, sendTimeout time.Du
 	if approvalTimeout < 5*time.Second {
 		approvalTimeout = 5 * time.Second
 	}
+	roundTimeout := func() time.Duration { return max(sendTimeout, n.rootGate.roundTimeout()) }
 	sendProtocolDescriptions := []SendProtocolDescription{
-		{ProtocolID: ProtocolRootIrChangeReq, Timeout: sendTimeout, MsgType: abdrc.IrChangeReqMsg{}},
+		{ProtocolID: ProtocolRootIrChangeReq, Timeout: sendTimeout, MinRate: rootProposalMinRate, MaxTime: roundTimeout, MsgType: abdrc.IrChangeReqMsg{}},
 		// a lost proposal or vote has no other repair and stalls a round with exactly a quorum live; a lost timeout vote waits a local timeout
-		{ProtocolID: ProtocolRootProposal, Timeout: sendTimeout, MsgType: abdrc.ProposalMsg{}, Retries: consensusSendRetries},
+		{ProtocolID: ProtocolRootProposal, Timeout: sendTimeout, MinRate: rootProposalMinRate, MaxTime: roundTimeout, MsgType: abdrc.ProposalMsg{},
+			Retries: consensusSendRetries},
 		{ProtocolID: ProtocolRootVote, Timeout: sendTimeout, MsgType: abdrc.VoteMsg{}, Retries: consensusSendRetries},
 		{ProtocolID: ProtocolRootTimeout, Timeout: sendTimeout, MsgType: abdrc.TimeoutMsg{}, Retries: consensusSendRetries},
 		{ProtocolID: ProtocolRootStateReq, Timeout: sendTimeout, MsgType: abdrc.StateRequestMsg{}},
@@ -154,6 +173,10 @@ func NewLibP2RootConsensusNetwork(self *Peer, capacity uint, sendTimeout time.Du
 		{
 			ProtocolID: ProtocolRootIrChangeReq,
 			TypeFn:     func() any { return &abdrc.IrChangeReqMsg{} },
+			PacePeer:   n.rootGate.currentRoot,
+			Grace:      rootProposalGrace,
+			MinRate:    rootProposalMinRate,
+			ReadLimit:  n.rootGate.roundTimeout,
 		},
 		{
 			ProtocolID:     ProtocolRootProposal,
@@ -165,7 +188,7 @@ func NewLibP2RootConsensusNetwork(self *Peer, capacity uint, sendTimeout time.Du
 			PacePeer:       n.rootGate.currentRoot,
 			Grace:          rootProposalGrace,
 			MinRate:        rootProposalMinRate,
-			ReadLimit:      rootProposalReadLimit,
+			ReadLimit:      n.rootGate.roundTimeout,
 		},
 		{
 			ProtocolID:   ProtocolRootVote,

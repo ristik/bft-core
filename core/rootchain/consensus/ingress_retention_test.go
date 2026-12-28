@@ -15,6 +15,7 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
 
+	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
@@ -139,6 +140,45 @@ func TestRetainedRequestIsSentOncePerRoundUnchanged(t *testing.T) {
 	last, err := types.Cbor.Marshal(f.sends()[3])
 	require.NoError(t, err)
 	require.Equal(t, first, last, "the shard's proof and the signature are byte-identical")
+}
+
+// slowNet takes the sends and leaves them under way until the test ends them.
+type slowNet struct {
+	RootNet
+	sent []context.Context
+	done []func(bool)
+}
+
+func (n *slowNet) Send(ctx context.Context, _ any, _ ...peer.ID) error {
+	n.sent = append(n.sent, ctx)
+	n.done = append(n.done, network.WatchSend(ctx))
+	return nil
+}
+
+// A forward that takes longer than a round goes on, and at most one more copy is sent beside it. Once one has ended, the request goes to the
+// next leader again. A stale request is sent no further.
+func TestForwardMayTakeLongerThanARound(t *testing.T) {
+	f := newRetentionFixture(t)
+	net := &slowNet{RootNet: f.cm.net}
+	f.cm.net = net
+	require.NoError(t, f.cm.retainRequest(f.ctx, f.request(t)))
+	require.Len(t, net.sent, 1)
+	f.nextRound()
+	require.Len(t, net.sent, 2)
+	f.nextRound()
+	f.nextRound()
+	require.Len(t, net.sent, maxForwards)
+	require.NoError(t, net.sent[0].Err())
+	net.done[0](false)
+	f.nextRound()
+	require.Len(t, net.sent, 3)
+	// the shard's last certificate moved on: the proof is built on another seal
+	si, err := f.cm.ShardInfo(partitionID, types.ShardID{})
+	require.NoError(t, err)
+	f.cm.retained[f.shard].msg.IrChangeReq.Requests[0].InputRecord.Timestamp = si.LastCR.UC.UnicitySeal.Timestamp + 1
+	f.cm.forwardRetained(f.ctx)
+	require.Empty(t, f.cm.retained)
+	require.ErrorIs(t, net.sent[2].Err(), context.Canceled)
 }
 
 // More than the shard's ten duplicate retries with no repeat UC: one entry, and each still leaves a working retry behind.
@@ -469,7 +509,7 @@ func frozenRetentionFixture(t *testing.T) (*ConsensusManager, *drctypes.IRChange
 	req := retentionProof(t, r)
 	cm.leaderSelector = constLeader{leader: cm.id, nodes: cm.Validators()}
 	key := types.PartitionShardID{PartitionID: q3fixture.PartitionID, ShardID: types.ShardID{}.Key()}
-	entry := &retainedRequest{msg: &abdrc.IrChangeReqMsg{Author: cm.id.String(), IrChangeReq: req}}
+	entry := newRetainedRequest(t.Context(), &abdrc.IrChangeReqMsg{Author: cm.id.String(), IrChangeReq: req})
 	cm.retained = map[types.PartitionShardID]*retainedRequest{key: entry}
 	return cm, req, key, entry
 }

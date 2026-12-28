@@ -146,7 +146,7 @@ func TestTauOfAnUnknownLeaderRound(t *testing.T) {
 			f := func() {
 				if entry := m.retained[key]; top && entry != nil {
 					for extra := len(m.retained); extra < entries; extra++ {
-						m.retained[types.PartitionShardID{PartitionID: q3fixture.PartitionID + types.PartitionID(extra), ShardID: key.ShardID}] = &retainedRequest{msg: entry.msg}
+						m.retained[types.PartitionShardID{PartitionID: q3fixture.PartitionID + types.PartitionID(extra), ShardID: key.ShardID}] = newRetainedRequest(t.Context(), entry.msg)
 					}
 				}
 				held <- len(m.retained)

@@ -42,6 +42,11 @@ type (
 		Retries int
 		// MinRate, when non-zero, is the slowest rate in bytes per second a message is sent at: its size at this rate is added to Timeout.
 		MinRate uint64
+		// MaxTime, when set, bounds the sending of a message to one receiver, all attempts together. It is asked for every message.
+		MaxTime func() time.Duration
+		// OnlyLatest sends one message at a time to each receiver: the same message is not sent again beside itself, and a different one
+		// ends the send before it.
+		OnlyLatest bool
 		// MaxFrameSize, when non-zero, is the receivers' limit: a message with a larger encoding is not sent, and Send returns
 		// ErrFrameTooLarge.
 		MaxFrameSize uint64
@@ -84,20 +89,22 @@ type (
 		Grace   time.Duration
 		MinRate uint64
 		// PacePeer restricts pacing to a subset of admitted peers. ReadLimit caps
-		// the entire stream, including all frames, independently of its progress.
+		// the entire stream, including all frames, independently of its progress. It is asked for every stream.
 		PacePeer  func(peer.ID) bool
-		ReadLimit time.Duration
+		ReadLimit func() time.Duration
 		// OneFrame ends a stream after its first message, so that every message needs its own admission.
 		OneFrame bool
 	}
 
 	sendProtocolData struct {
 		protocolID string
-		timeout    time.Duration // per receiver timeout, ie when sending batch this is for each msg!
-		retries    int           // more attempts per receiver after an undelivered one (SendProtocolDescription.Retries)
-		minRate    uint64        // SendProtocolDescription.MinRate
-		maxFrame   uint64        // SendProtocolDescription.MaxFrameSize
-		limit      *SendLimit    // SendProtocolDescription.Limit
+		timeout    time.Duration        // per receiver timeout, ie when sending batch this is for each msg!
+		retries    int                  // more attempts per receiver after an undelivered one (SendProtocolDescription.Retries)
+		minRate    uint64               // SendProtocolDescription.MinRate
+		maxTime    func() time.Duration // SendProtocolDescription.MaxTime
+		maxFrame   uint64               // SendProtocolDescription.MaxFrameSize
+		limit      *SendLimit           // SendProtocolDescription.Limit
+		latest     *latestSend          // SendProtocolDescription.OnlyLatest
 	}
 
 	Observability interface {
@@ -388,8 +395,17 @@ func (n *LibP2PNetwork) sendEncoded(ctx context.Context, protocol *sendProtocolD
 			continue
 		}
 		started = true
-		watched := watchSend(ctx)
-		go func(host *Peer, receiverID peer.ID) {
+		sendCtx, sent := ctx, func() {}
+		if protocol.latest != nil {
+			var ok bool
+			if sendCtx, sent, ok = protocol.latest.begin(ctx, receiver, data); !ok {
+				done.end()
+				continue
+			}
+		}
+		watched := WatchSend(ctx)
+		go func(ctx context.Context, host *Peer, receiverID peer.ID) {
+			defer sent()
 			defer done.end()
 			ctx, span := n.tracer.Start(ctx, "LibP2PNetwork.sendAsync.func", trace.WithNewRoot(), trace.WithLinks(trace.LinkFromContext(ctx)), trace.WithAttributes(attribute.String("protocol", protocol.protocolID)))
 			defer span.End()
@@ -397,9 +413,13 @@ func (n *LibP2PNetwork) sendEncoded(ctx context.Context, protocol *sendProtocolD
 			attempts, err := n.sendWithRetries(ctx, host, protocol, data, receiverID)
 			watched(err != nil && errors.Is(ctx.Err(), context.Canceled))
 			if err != nil {
-				n.log.WarnContext(ctx, fmt.Sprintf("sending %s to %v (%d attempts)", protocol.protocolID, receiverID, attempts), logger.Error(err))
+				level := slog.LevelWarn
+				if errors.Is(ctx.Err(), context.Canceled) {
+					level = slog.LevelDebug // the sender no longer wants it sent
+				}
+				n.log.Log(ctx, level, fmt.Sprintf("sending %s to %v (%d attempts)", protocol.protocolID, receiverID, attempts), logger.Error(err))
 			}
-		}(n.self, receiver)
+		}(sendCtx, n.self, receiver)
 	}
 	return nil
 }
@@ -419,8 +439,13 @@ func (n *LibP2PNetwork) sendEncoded(ctx context.Context, protocol *sendProtocolD
 // Only an attempt to a peer the host is connected to is repeated, and a repeat never dials: connectedness is checked again after the delay
 // (it may have ended meanwhile) and the repeat runs under libp2p's no-dial context, so a peer that disconnected between the check and the
 // stream is not dialed. The first attempt dials as before. The delay before repeat k is k times 100-200 ms, spreading the repeats of a
-// burst; it ends when ctx does.
+// burst; it ends when ctx does. All attempts and delays together take no longer than protocol.maxTime.
 func (n *LibP2PNetwork) sendWithRetries(ctx context.Context, host *Peer, protocol *sendProtocolData, data []byte, receiverID peer.ID) (int, error) {
+	if protocol.maxTime != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, protocol.maxTime())
+		defer cancel()
+	}
 	attempts := 0
 	attempt := func(ctx context.Context) error {
 		attempts++
@@ -716,8 +741,8 @@ func (n *LibP2PNetwork) streamHandlerForProtocol(p ReceiveProtocolDescription) l
 		reader := bufio.NewReader(s)
 		if p.MinRate > 0 && (p.PacePeer == nil || p.PacePeer(remote)) {
 			paced := &pacedReader{Stream: s, start: start, grace: p.Grace, rate: p.MinRate, eligible: p.PacePeer}
-			if p.ReadLimit > 0 {
-				limit := p.ReadLimit
+			if p.ReadLimit != nil {
+				limit := p.ReadLimit()
 				if n.streamReadTimeout != 0 {
 					limit = n.streamReadTimeout
 				}
@@ -967,7 +992,10 @@ func (n *LibP2PNetwork) registerSendProtocol(protocol SendProtocolDescription) e
 		return fmt.Errorf("negative retry count is not allowed, got %d for %s", protocol.Retries, protocol.ProtocolID)
 	}
 	spx := &sendProtocolData{protocolID: protocol.ProtocolID, timeout: protocol.Timeout, retries: protocol.Retries,
-		minRate: protocol.MinRate, maxFrame: protocol.MaxFrameSize, limit: protocol.Limit}
+		minRate: protocol.MinRate, maxTime: protocol.MaxTime, maxFrame: protocol.MaxFrameSize, limit: protocol.Limit}
+	if protocol.OnlyLatest {
+		spx.latest = &latestSend{}
+	}
 	n.sendProtocols[typ] = spx
 	n.sendProtocols[reflect.PointerTo(typ)] = spx
 	return nil

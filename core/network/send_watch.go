@@ -15,7 +15,8 @@ func WithSendWatch(ctx context.Context, w SendWatch) context.Context {
 	return context.WithValue(ctx, sendWatchKey{}, w)
 }
 
-func watchSend(ctx context.Context) func(cancelled bool) {
+// WatchSend reports the start of a send to the watch of ctx. The network calls it, and so does a network that replaces it.
+func WatchSend(ctx context.Context) func(cancelled bool) {
 	if w, ok := ctx.Value(sendWatchKey{}).(SendWatch); ok {
 		return w.SendStarted()
 	}

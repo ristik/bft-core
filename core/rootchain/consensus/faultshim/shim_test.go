@@ -825,6 +825,7 @@ func (*testRootGate) KnownRoot(peer.ID) bool        { return true }
 func (*testRootGate) CurrentRoot(peer.ID) bool      { return true }
 func (*testRootGate) EligibleProposer(peer.ID) bool { return true }
 func (*testRootGate) AwaitsState(peer.ID) bool      { return true }
+func (*testRootGate) RoundTimeout() time.Duration   { return 0 }
 
 func TestRootShimPreservesIngressGateAndMessageOrigin(t *testing.T) {
 	msg := &abdrc.VoteMsg{}

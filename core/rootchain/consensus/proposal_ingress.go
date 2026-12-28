@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -97,6 +98,11 @@ type proposerSet struct {
 func (x *ConsensusManager) EligibleProposer(id peer.ID) bool {
 	p := x.proposers.Load()
 	return p != nil && id != "" && (p.ids[0] == id || p.ids[1] == id)
+}
+
+// RoundTimeout is the timeout of the current round, zero before the first. It is safe for concurrent use.
+func (x *ConsensusManager) RoundTimeout() time.Duration {
+	return time.Duration(x.pacemaker.currentTimeout.Load())
 }
 
 // leaderIf is id when ok, else "".

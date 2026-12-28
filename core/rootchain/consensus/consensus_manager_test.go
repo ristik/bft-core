@@ -952,10 +952,10 @@ func Test_ConsensusManager_messages(t *testing.T) {
 		require.True(t, sawIRCR, "expected to see the IRCR in one of the next two proposals")
 	})
 
-	t.Run("IR change request arriving at a node that is not the next leader is dropped", func(t *testing.T) {
+	t.Run("IR change request arriving at a node that is not the next leader is kept and not forwarded", func(t *testing.T) {
 		// mimic situation where nonLeaderNode was the leader and IRCR was sent to it. However, by
 		// the time msg arrives leader has changed to cmLeader: its ingress holds the request and sends it again, so nonLeaderNode
-		// neither forwards it nor keeps it (#886 S3).
+		// does not forward it (#886 S3). It keeps it for its own next proposal.
 		cms, rootNet := createConsensusManagers(t, 2, shardNodeInfos)
 		cmLeader := cms[0]
 		nonLeaderNode := cms[1]
@@ -986,7 +986,7 @@ func Test_ConsensusManager_messages(t *testing.T) {
 			},
 		}
 		_, verifyErr := nonLeaderNode.irReqVerifier.VerifyRequest(nonLeaderNode.pacemaker.GetCurrentRound()+1, irChReqMsg.IrChangeReq)
-		require.NoError(t, verifyErr, "a request it would otherwise accept: only the leader check keeps it out of the buffer")
+		require.NoError(t, verifyErr, "a request it accepts")
 		require.NoError(t, cmLeader.safety.Sign(cmLeader.trustBase.Load().Epoch, irChReqMsg))
 		rootNet.Send(irChReqMsg, nonLeaderNode.id)
 
@@ -995,7 +995,9 @@ func Test_ConsensusManager_messages(t *testing.T) {
 		case irMsg := <-irCh:
 			t.Fatalf("a recipient that is not the next leader forwarded %v", irMsg)
 		}
-		require.False(t, nonLeaderNode.irReqBuffer.IsChangeInBuffer(partitionID, types.ShardID{}), "nor keeps it")
+		cancel()
+		<-done
+		require.True(t, nonLeaderNode.irReqBuffer.IsChangeInBuffer(partitionID, types.ShardID{}), "keeps it")
 	})
 
 	t.Run("state request triggers response", func(t *testing.T) {
