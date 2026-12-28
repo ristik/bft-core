@@ -243,10 +243,11 @@ func (s *Source) retainCut(key CutKey, cut Cut) {
 	if s.cuts == nil {
 		s.cuts = map[CutKey]Cut{}
 	}
-	if _, ok := s.cuts[key]; ok {
+	_, held := s.cuts[key]
+	s.cuts[key] = cut
+	if held {
 		return
 	}
-	s.cuts[key] = cut
 	s.cutOrder = append(s.cutOrder, key)
 	if len(s.cutOrder) > maxMirroredCuts {
 		delete(s.cuts, s.cutOrder[0])
@@ -287,6 +288,7 @@ func (s *Source) Cursor(ctx context.Context, origin observation.RootOriginV2) (r
 			}
 		} else {
 			known = false
+			verified = false
 		}
 	}
 	sources := s.candidates()
@@ -302,6 +304,9 @@ func (s *Source) Cursor(ctx context.Context, origin observation.RootOriginV2) (r
 				err = errors.Join(ErrUnavailable, err)
 			} else {
 				state, cursor, err = VerifyCut(cut, origin)
+				// The origin authenticates the tip independently of the source.
+				// A failed extension needs another suffix, not another cut.
+				known = err == nil
 			}
 		} else {
 			err = nil
@@ -314,7 +319,7 @@ func (s *Source) Cursor(ctx context.Context, origin observation.RootOriginV2) (r
 			s.history.Record(src.id, err)
 		}
 		if err == nil {
-			if !verified || !known {
+			if !verified {
 				s.retainCut(key, cut)
 			}
 			return cursor, nil

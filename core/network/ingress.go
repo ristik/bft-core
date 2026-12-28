@@ -25,7 +25,7 @@ type IngressBudget struct {
 	general     int64
 	used        int64
 	usedGeneral int64
-	// ownShare is what every peer without priority may hold in frames of its own, outside the global budget (SetOwnShare)
+	// ownShare is what every peer may hold in frames of its own, outside the global budget (SetOwnShare)
 	ownShare int64
 	ownHeld  map[peer.ID]int64
 	// own is what every peer of a shared budget (NewSharedBudget) has for itself; general is what they share
@@ -98,8 +98,8 @@ func (b *IngressBudget) SetPriority(f func(peer.ID) bool) {
 	b.priority.Store(&f)
 }
 
-// SetOwnShare gives every admitted peer without priority n bytes that no other peer can take: its frames are charged to them while they fit, and
-// to what the peers without priority have in common after that. The budget is then at most the global bytes and n for each admitted peer.
+// SetOwnShare gives every admitted peer n bytes that no other peer can take.
+// Frames that fit use this allowance first. Larger frames use the shared budget.
 func (b *IngressBudget) SetOwnShare(n int64) { b.ownShare = n }
 
 func (b *IngressBudget) prioritized(p peer.ID) bool {
@@ -115,7 +115,7 @@ func (b *IngressBudget) reserve(p peer.ID, n int64) (c ingressCharge, ok bool) {
 	general := b.general < b.global && !b.prioritized(p) // outside the lock: the priority function may take its own
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if general && n >= 0 && n <= b.ownShare-b.ownHeld[p] {
+	if n >= 0 && n <= b.ownShare-b.ownHeld[p] {
 		b.ownHeld[p] += n
 		return ingressCharge{peer: p, n: n, own: true}, true
 	}

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	libp2pNetwork "github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/peerstore"
 	"github.com/stretchr/testify/require"
@@ -23,6 +24,13 @@ type testGate struct {
 	mu       sync.Mutex
 	known    map[peer.ID]bool
 	eligible map[peer.ID]bool
+	current  map[peer.ID]bool
+}
+
+func (g *testGate) CurrentRoot(id peer.ID) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.current[id]
 }
 
 func (g *testGate) KnownRoot(id peer.ID) bool {
@@ -129,6 +137,123 @@ func TestRootProposalAdmission(t *testing.T) {
 	expectProposal(t, received, 9)
 }
 
+func TestRootProposalPacing(t *testing.T) {
+	f := newProposalIngressFixture(t)
+	f.in.streamReadTimeout = 0
+	f.in.SetRootConsensusGate(f.gate)
+	received := f.in.ReceivedChannel()
+	member, _ := f.sender(t, true, false)
+	adjacent, _ := f.sender(t, true, false)
+	_, fast := f.sender(t, true, false)
+	f.gate.mu.Lock()
+	f.gate.current = map[peer.ID]bool{member.ID(): true}
+	f.gate.mu.Unlock()
+	frame, err := serializeMsg(proposalOfSize(t, 125244))
+	require.NoError(t, err)
+	s, err := member.CreateStream(t.Context(), f.recv.ID(), ProtocolRootProposal)
+	require.NoError(t, err)
+	defer s.Reset()
+	_, err = s.Write(frame[:4096])
+	require.NoError(t, err)
+	budget := f.in.ingress[0]
+	require.Eventually(t, func() bool { return budget.Used() == 125244 }, time.Second, time.Millisecond)
+	stall(t, adjacent, f.recv.ID(), 125244)
+	require.Eventually(t, func() bool { return budget.Used() == 250488 }, time.Second, time.Millisecond)
+	p := proposalOfSize(t, 4096)
+	p.Block.Round = 3
+	require.NoError(t, fast.Send(t.Context(), p, f.recv.ID()))
+	expectProposal(t, received, 3)
+	require.Eventually(t, func() bool { return budget.Used() == 125244 }, 1300*time.Millisecond, time.Millisecond)
+	_, err = s.Write(frame[4096:])
+	require.NoError(t, err)
+	require.NoError(t, s.Close())
+	select {
+	case msg := <-received:
+		require.Equal(t, uint64(2), msg.(*abdrc.ProposalMsg).Block.Round)
+	case <-time.After(time.Second):
+		t.Fatal("incomplete proposal")
+	}
+	// the message is handed over before its bytes are released
+	require.Eventually(t, func() bool { return budget.Used() == 0 }, time.Second, time.Millisecond)
+}
+
+func TestRootProposalPacingBound(t *testing.T) {
+	f := newProposalIngressFixture(t)
+	f.in.streamReadTimeout = 0
+	f.in.SetRootConsensusGate(f.gate)
+	member, _ := f.sender(t, true, false)
+	f.gate.mu.Lock()
+	f.gate.current = map[peer.ID]bool{member.ID(): true}
+	f.gate.mu.Unlock()
+	budget := f.in.ingress[0]
+	s, err := member.CreateStream(t.Context(), f.recv.ID(), ProtocolRootProposal)
+	require.NoError(t, err)
+	defer s.Reset()
+	_, err = s.Write(binary.AppendUvarint(nil, RootProposalIngressShare))
+	require.NoError(t, err)
+	_, err = s.Write(make([]byte, 256<<10))
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return budget.Used() == RootProposalIngressShare }, time.Second, time.Millisecond)
+	time.Sleep(1100 * time.Millisecond)
+	require.EqualValues(t, RootProposalIngressShare, budget.Used())
+	require.Eventually(t, func() bool { return budget.Used() == 0 }, 1200*time.Millisecond, time.Millisecond)
+}
+
+type proposalReadProbe struct {
+	libp2pNetwork.Stream
+	deadline time.Time
+}
+
+func (s *proposalReadProbe) Conn() libp2pNetwork.Conn { return proposalReadConn{} }
+func (s *proposalReadProbe) SetReadDeadline(deadline time.Time) error {
+	s.deadline = deadline
+	return nil
+}
+func (s *proposalReadProbe) Read(p []byte) (int, error) { return len(p), nil }
+
+type proposalReadConn struct{ libp2pNetwork.Conn }
+
+func (proposalReadConn) RemotePeer() peer.ID { return "root" }
+
+func TestRootProposalPacingRechecksMembership(t *testing.T) {
+	stream := &proposalReadProbe{}
+	current := true
+	start := time.Now()
+	reader := &pacedReader{Stream: stream, start: start, grace: rootProposalGrace, rate: rootProposalMinRate,
+		limit: start.Add(rootProposalReadLimit), eligible: func(id peer.ID) bool { return current && id == "root" }}
+	buf := make([]byte, frameReadChunk)
+	_, err := reader.Read(buf)
+	require.NoError(t, err)
+	require.Equal(t, start.Add(1500*time.Millisecond), stream.deadline)
+	current = false
+	_, err = reader.Read(buf)
+	require.NoError(t, err)
+	require.Equal(t, start.Add(defaultStreamReadTimeout), stream.deadline)
+}
+
+func TestRootProposalPacedLengthLimit(t *testing.T) {
+	f := newProposalIngressFixture(t)
+	f.in.streamReadTimeout = 0
+	f.in.SetRootConsensusGate(f.gate)
+	member, _ := f.sender(t, true, false)
+	f.gate.mu.Lock()
+	f.gate.current = map[peer.ID]bool{member.ID(): true}
+	f.gate.mu.Unlock()
+	s, err := member.CreateStream(t.Context(), f.recv.ID(), ProtocolRootProposal)
+	require.NoError(t, err)
+	defer s.Reset()
+	header := binary.AppendUvarint(nil, abdrc.MaxProposalFrame+1)
+	_, err = s.Write(header[:1])
+	require.NoError(t, err)
+	time.Sleep(1100 * time.Millisecond)
+	_, err = s.Write(header[1:])
+	require.NoError(t, err)
+	require.NoError(t, s.SetReadDeadline(time.Now().Add(300*time.Millisecond)))
+	_, err = s.Read(make([]byte, 1))
+	require.ErrorIs(t, err, libp2pNetwork.ErrReset)
+	require.Zero(t, f.in.ingress[0].Used())
+}
+
 // #1113: a frame that declares more than abdrc.MaxProposalFrame is refused from its declared length, before anything is reserved or
 // allocated for it.
 func TestRootProposalOversizedFrameRefusedBeforeAllocation(t *testing.T) {
@@ -217,7 +342,7 @@ func TestRootProposalBudgetUnderConcurrentLargeFrames(t *testing.T) {
 	require.EqualValues(t, RootProposalIngressBytes, budget.Used())
 }
 
-// Every peer without priority has its own share: nobody else can take it, it ends where it is full, and Used counts it.
+// Each sender's own allowance is charged first, including for a leader.
 func TestIngressBudgetOwnShare(t *testing.T) {
 	b := NewProtectedIngressBudget(300, 200, 100)
 	b.SetOwnShare(10)
@@ -234,8 +359,11 @@ func TestIngressBudgetOwnShare(t *testing.T) {
 	require.EqualValues(t, 116, b.Used())
 	l, ok := b.reserve("l", 5)
 	require.True(t, ok)
-	require.False(t, l.own, "a leader has the protected share")
-	for _, c := range []ingressCharge{full, first, second, l} {
+	require.True(t, l.own)
+	large, ok := b.reserve("l", 6)
+	require.True(t, ok)
+	require.False(t, large.own)
+	for _, c := range []ingressCharge{full, first, second, l, large} {
 		b.release(c)
 	}
 	require.Zero(t, b.Used())

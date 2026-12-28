@@ -170,6 +170,20 @@ func (c *capturedQ3) Members() []string { return append([]string(nil), c.members
 // Identity is the activated body's identity: the name of a switch into an activation this root did not commit itself.
 func (c *capturedQ3) Identity() []byte { return append([]byte(nil), c.body...) }
 
+func (c *capturedQ3) closureWitness(ctx context.Context, epoch uint64) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	b, env, err := q3active.DecodeBundle(c.raw)
+	if err != nil {
+		return nil, err
+	}
+	if epoch != c.epoch || len(env.Links) == 0 {
+		return nil, ErrNoQ3Evidence
+	}
+	return encodeQ3ClosureWitness(env.Links[len(env.Links)-1], b.Snapshot, b.Candidate)
+}
+
 func (c *capturedQ3) Install(ctx context.Context) error {
 	b, _, err := q3active.DecodeBundle(c.raw)
 	if err != nil {
