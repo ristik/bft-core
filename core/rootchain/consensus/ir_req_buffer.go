@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 
 	"github.com/unicitynetwork/bft-core/core/logger"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
@@ -32,6 +33,9 @@ type (
 		irChgReqBuffer map[types.PartitionShardID]*irChange
 		log            *slog.Logger
 		profile        uint64
+		// choose, when set, takes the requests that wait for a later proposal out of the eligible ones and returns them. They stay in the
+		// buffer, and a timeout of their shards goes into the proposal.
+		choose func(eligible map[types.PartitionShardID]*irChange) (waiting map[types.PartitionShardID]*irChange)
 	}
 
 	// ViewResolver resolves, for the proposal target round and a purpose, the authenticated view of one shard from the committed
@@ -150,8 +154,12 @@ func (x *IrReqBuffer) GeneratePayload(timeouts []*storage.ShardInfo, eligible fu
 }
 
 // payload is the timeouts of the shards without an eligible request (progress is preferred to a timeout) and the eligible requests. It
-// clears the buffer.
+// clears the buffer, except for the requests that wait.
 func (x *IrReqBuffer) payload(timeouts []*storage.ShardInfo, eligible map[types.PartitionShardID]*irChange) *drctypes.Payload {
+	var waiting map[types.PartitionShardID]*irChange
+	if x.choose != nil {
+		waiting = x.choose(eligible)
+	}
 	payload := &drctypes.Payload{Requests: make([]*drctypes.IRChangeReq, 0, len(eligible)+len(timeouts))}
 	for _, si := range timeouts {
 		if si == nil || (x.profile == storage.ProfileHandoff && si.PartitionID == drctypes.ControlPartition) {
@@ -168,6 +176,7 @@ func (x *IrReqBuffer) payload(timeouts []*storage.ShardInfo, eligible map[types.
 		payload.Requests = append(payload.Requests, entry.Req)
 	}
 	clear(x.irChgReqBuffer)
+	maps.Copy(x.irChgReqBuffer, waiting)
 	return payload
 }
 

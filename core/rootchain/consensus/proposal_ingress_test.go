@@ -9,6 +9,7 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 )
 
@@ -26,7 +27,7 @@ func proposalOf(reqs ...*drctypes.IRChangeReq) *abdrc.ProposalMsg {
 func TestFitProposal(t *testing.T) {
 	t.Run("a proposal within the limit is unchanged", func(t *testing.T) {
 		p := proposalOf(changeReqOfProof(1, 1000), changeReqOfProof(2, 2000))
-		dropped, err := fitProposal(p, 1<<20)
+		dropped, err := fitProposal(p, 1<<20, nil)
 		require.NoError(t, err)
 		require.Empty(t, dropped)
 		require.Len(t, p.Block.Payload.Requests, 2)
@@ -35,7 +36,7 @@ func TestFitProposal(t *testing.T) {
 	t.Run("the largest requests are left out until it fits", func(t *testing.T) {
 		small, mid, big := changeReqOfProof(1, 10_000), changeReqOfProof(2, 40_000), changeReqOfProof(3, 90_000)
 		p := proposalOf(small, big, mid)
-		dropped, err := fitProposal(p, 60_000)
+		dropped, err := fitProposal(p, 60_000, nil)
 		require.NoError(t, err)
 		require.Equal(t, []*drctypes.IRChangeReq{big}, dropped)
 		require.Equal(t, []*drctypes.IRChangeReq{small, mid}, p.Block.Payload.Requests, "the others keep their order")
@@ -44,7 +45,7 @@ func TestFitProposal(t *testing.T) {
 		require.LessOrEqual(t, size, uint64(60_000))
 
 		p = proposalOf(small, big, mid)
-		dropped, err = fitProposal(p, 30_000)
+		dropped, err = fitProposal(p, 30_000, nil)
 		require.NoError(t, err)
 		require.Equal(t, []*drctypes.IRChangeReq{big, mid}, dropped)
 		require.Equal(t, []*drctypes.IRChangeReq{small}, p.Block.Payload.Requests)
@@ -52,23 +53,32 @@ func TestFitProposal(t *testing.T) {
 
 	t.Run("a request alone over the limit is left out", func(t *testing.T) {
 		p := proposalOf(changeReqOfProof(1, 100_000))
-		dropped, err := fitProposal(p, 50_000)
+		dropped, err := fitProposal(p, 50_000, nil)
 		require.NoError(t, err)
 		require.Len(t, dropped, 1)
 		require.Empty(t, p.Block.Payload.Requests)
+	})
+
+	t.Run("the timeout of a shard whose request is left out goes in", func(t *testing.T) {
+		small, big, late := changeReqOfProof(1, 1000), changeReqOfProof(2, 90_000), changeReqOfProof(3, 100_000)
+		p := proposalOf(small, big, late)
+		dropped, err := fitProposal(p, 50_000, []*storage.ShardInfo{{PartitionID: 1}, {PartitionID: 3}})
+		require.NoError(t, err)
+		require.Equal(t, []*drctypes.IRChangeReq{late, big}, dropped)
+		require.Equal(t, []*drctypes.IRChangeReq{small, {Partition: 3, CertReason: drctypes.T2Timeout}}, p.Block.Payload.Requests)
 	})
 
 	t.Run("a proposal over the limit without requests is an error", func(t *testing.T) {
 		p := proposalOf(changeReqOfProof(1, 100))
 		p.Block.Payload.HandoffRecords = [][]byte{make([]byte, 10_000)}
 		p.Block.Payload.Version = drctypes.VersionHandoff
-		_, err := fitProposal(p, 5_000)
+		_, err := fitProposal(p, 5_000, nil)
 		require.ErrorContains(t, err, "without change requests")
 	})
 
 	t.Run("the limit is the network's, less room for the signature", func(t *testing.T) {
 		p := proposalOf(changeReqOfProof(1, abdrc.MaxProposalFrame-proposalSignatureRoom), changeReqOfProof(2, 1000))
-		dropped, err := fitProposal(p, abdrc.MaxProposalFrame-proposalSignatureRoom)
+		dropped, err := fitProposal(p, abdrc.MaxProposalFrame-proposalSignatureRoom, nil)
 		require.NoError(t, err)
 		require.Len(t, dropped, 1)
 		require.Len(t, p.Block.Payload.Requests, 1)

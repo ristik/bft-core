@@ -10,6 +10,7 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 )
 
@@ -118,7 +119,7 @@ func leaderIf(ok bool, id peer.ID) peer.ID {
 // left out; their shards are certified by a later proposal (a request that arrives again, or a T2 timeout). Under sustained oversize
 // the same large-proof shard is the one left out each time: it then progresses by T2 timeouts only. The proposal is not signed yet and
 // its controls are not ordered yet: limit leaves room for both. A proposal that is too large without any change request is an error.
-func fitProposal(p *abdrc.ProposalMsg, limit uint64) ([]*drctypes.IRChangeReq, error) {
+func fitProposal(p *abdrc.ProposalMsg, limit uint64, timedOut []*storage.ShardInfo) ([]*drctypes.IRChangeReq, error) {
 	size, err := encodedSize(p)
 	if err != nil {
 		return nil, err
@@ -152,6 +153,13 @@ func fitProposal(p *abdrc.ProposalMsg, limit uint64) ([]*drctypes.IRChangeReq, e
 		size -= min(size, r.size)
 	}
 	payload.Requests = slices.DeleteFunc(payload.Requests, func(r *drctypes.IRChangeReq) bool { return slices.Contains(dropped, r) })
+	for _, r := range dropped { // its request had taken the place of the shard's timeout
+		if r.CertReason != drctypes.T2Timeout && slices.ContainsFunc(timedOut, func(si *storage.ShardInfo) bool {
+			return si != nil && si.PartitionID == r.Partition && si.ShardID.Equal(r.Shard)
+		}) {
+			payload.Requests = append(payload.Requests, &drctypes.IRChangeReq{Partition: r.Partition, Shard: r.Shard, CertReason: drctypes.T2Timeout})
+		}
+	}
 	if size, err = encodedSize(p); err != nil {
 		return nil, err
 	}
@@ -159,7 +167,7 @@ func fitProposal(p *abdrc.ProposalMsg, limit uint64) ([]*drctypes.IRChangeReq, e
 		if len(payload.Requests) == 0 {
 			return dropped, fmt.Errorf("the proposal without change requests is %d bytes, over the limit of %d", size, limit)
 		}
-		more, err := fitProposal(p, limit)
+		more, err := fitProposal(p, limit, timedOut)
 		return append(dropped, more...), err
 	}
 	return dropped, nil

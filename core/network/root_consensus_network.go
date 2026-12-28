@@ -60,6 +60,10 @@ const (
 
 const defaultRoundTimeout = drctypes.DefaultRoundTimeoutMillis * time.Millisecond
 
+// OrdinaryProposalSize is what the slowest link the roots accept (rootProposalMinRate) carries in two thirds of a round's timeout. The rest is
+// for execution and votes.
+const OrdinaryProposalSize = uint64(rootProposalMinRate * drctypes.DefaultRoundTimeoutMillis * 2 / 3 / 1000)
+
 // State answers (#1819). Only an answer of a root this node asked is read, one for each request. Every root has RootStateOwnBytes for its
 // answer that no other root can use, which is enough for nearly all of them. Beyond that they share RootStateSharedBytes (NewSharedBudget),
 // where one root has room for an answer of the maximum size. The same limits hold for the answers this node sends. Reading and decoding a
