@@ -1,7 +1,7 @@
 {
   "comment": "Testnet bridge tools source pins. dnb-tool is built from the node image bft pin in ../pins.json. The contracts and wallet commits include NB2 v1.1; a deployment records and verifies its own runtime and release limits.",
   "contracts": "edc51f19be6b8ccd86b2e3d69e67e90f559447af",
-  "native-bridge-plugins": "98a6100ec7425c5010fe9d5088310b892be11d55",
+  "native-bridge-plugins": "87c1ba362539b140207171c60152017e751328d2",
   "node": "node:22.24.0-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e",
   "go": "golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34",
   "foundry": {

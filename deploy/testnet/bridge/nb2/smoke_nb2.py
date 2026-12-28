@@ -79,7 +79,7 @@ def main():
     def issuer_profile():
         public = gen / 'bridge/nb2/public'
         native = json.loads((public / 'nb2-release.json').read_bytes())
-        calibration = HERE / 'issuer-calibration-batches-v1.json'
+        calibration = HERE / 'issuer-calibration-wide-v1.json'
         inputs = json.loads((TESTNET / 'governed-inputs.json').read_bytes())
         digest = inputs['sha256'][f'deploy/testnet/bridge/nb2/{calibration.name}']
         profile = issuer_network(gen, native, calibration.read_bytes(), digest)

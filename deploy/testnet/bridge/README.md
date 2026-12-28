@@ -105,7 +105,7 @@ commit.
 ```sh
 PUBLIC="$GENERATION/bridge/nb2/public"
 python3 deploy/testnet/bridge/nb2/publish_admission.py "$GENERATION" \
-  "$PUBLIC/nb2-release.json" deploy/testnet/bridge/nb2/issuer-calibration-v1.json "$PUBLIC/issuer-network.json" \
+  "$PUBLIC/nb2-release.json" deploy/testnet/bridge/nb2/issuer-calibration-wide-v1.json "$PUBLIC/issuer-network.json" \
   --issuer-network --calibration-sha256 "$CALIBRATION_SHA256"
 ```
 
@@ -119,18 +119,14 @@ wallet version through the authenticated operator channel.
 The issuer provides the network and token address. The wallet verifies each
 token and its factory activation from certified data.
 
-For the batch planner, use `issuer-calibration-batches-v1.json`, its reviewed
-SHA-256 and a distinct output path. The current generation can publish this
-profile if its finalized factory, execution and receipt pins match. This profile
-allows one ordinary return for a mint and burn with no sealed gaps and at most
-56,000 evidence bytes. The recovery schedule still covers 256 future seals.
-For wider histories, use `issuer-calibration-wide-v1.json` in the same command,
-with its own reviewed SHA-256 and a distinct output path. Use a wallet that
-supports planner `46c9f924cf0b133ae230dbcccfd5380e7152ddb4` before selecting
-this profile. It adds eight- and nine-operation Runs with full map openings,
-Advances through 64 segments and settlement tails through 63. It retains the
-ordinary return and all earlier Run quotes. The smoke driver uses the previous
-batch profile until the package pins a compatible wallet.
+The pinned wallet and smoke driver use the wide profile. It supports eight-
+and nine-operation Runs with full map openings, Advances through 64 segments
+and settlement tails through 63. The recovery schedule covers 256 future
+seals. A mint and burn with no sealed gaps and at most 56,000 evidence bytes
+can still use one ordinary return.
+
+For earlier wallets, publish `issuer-calibration-batches-v1.json` or
+`issuer-calibration-v1.json` with its own reviewed SHA-256 and output path.
 
 Keep the earlier profiles available with their digests for saved returns.
 Open a separate wallet against the new profile to use its quotes.
@@ -183,7 +179,7 @@ and return, then checks the second handoff and restarts at epoch 3.
 For manual setup or restore of a native v2 test-only wallet, pass
 `--release-sha256 HEX` to `init` or `resume`. Use the 64 lowercase hex
 characters published by the operator for the exact `nb2-release.json`.
-[Reference wallet guide](https://github.com/ristik/native-bridge-plugins/blob/98a6100ec7425c5010fe9d5088310b892be11d55/docs/nb2-wallet-guide.md)
+[Reference wallet guide](https://github.com/ristik/native-bridge-plugins/blob/87c1ba362539b140207171c60152017e751328d2/docs/nb2-wallet-guide.md)
 
 ## Shared files
 
