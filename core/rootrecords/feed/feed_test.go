@@ -106,6 +106,25 @@ func (f *fakeRemote) Records(_ context.Context, from uint64, max int) ([]rootrec
 	return batch, nil
 }
 
+func TestCursorReplacesAnInvalidHeldCut(t *testing.T) {
+	c := buildChain(t, 2)
+	cut, origin := c.cutOf(t, 200, 9000)
+	key := keyOf(t, origin)
+	remote := &fakeRemote{cut: cut, records: c.records}
+	src := NewSource(remote)
+	src.cuts = map[CutKey]Cut{key: {}}
+	src.cutOrder = []CutKey{key}
+	_, err := src.Cursor(t.Context(), origin)
+	require.NoError(t, err)
+	held, err := src.ControlCut(key)
+	require.NoError(t, err)
+	require.Equal(t, cut, held)
+	_, err = src.Cursor(t.Context(), origin)
+	require.NoError(t, err)
+	require.Equal(t, []CutKey{key}, remote.askedFor)
+	require.Equal(t, []CutKey{key}, src.cutOrder)
+}
+
 func TestACutIsVerifiedAgainstTheOriginsTreeRootAndYieldsTheCursor(t *testing.T) {
 	c := buildChain(t, 3)
 	cut, origin := c.cutOf(t, 110, 1_600)

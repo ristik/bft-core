@@ -25,6 +25,15 @@ type admittedRoots struct {
 	ids       map[string]struct{}
 }
 
+// CurrentRoot limits extended proposal reads to the installed committee.
+func (x *ConsensusManager) CurrentRoot(id peer.ID) bool {
+	tb := x.trustBase.Load()
+	name := id.String()
+	return tb != nil && slices.ContainsFunc(tb.RootNodes, func(n *types.NodeInfo) bool {
+		return n != nil && n.NodeID == name
+	})
+}
+
 // KnownRoot reports whether a proposal is admitted from the authenticated sender id: a root of the installed committee, of the staged
 // successor or of the committee of an adjacent epoch the trust base store holds. It is safe for concurrent use, and it is cheap: the set
 // is rebuilt only when the installed trust base, the staged successor or the trust base store changed.

@@ -83,6 +83,10 @@ type (
 		// after Grace is behind MinRate bytes per second is cut off.
 		Grace   time.Duration
 		MinRate uint64
+		// PacePeer restricts pacing to a subset of admitted peers. ReadLimit caps
+		// the entire stream, including all frames, independently of its progress.
+		PacePeer  func(peer.ID) bool
+		ReadLimit time.Duration
 		// OneFrame ends a stream after its first message, so that every message needs its own admission.
 		OneFrame bool
 	}
@@ -464,14 +468,23 @@ func atRate(n, rate uint64) time.Duration {
 // and one more chunk, have to be there.
 type pacedReader struct {
 	libp2pNetwork.Stream
-	start time.Time
-	grace time.Duration
-	rate  uint64
-	n     uint64
+	start    time.Time
+	grace    time.Duration
+	rate     uint64
+	n        uint64
+	limit    time.Time
+	eligible func(peer.ID) bool
 }
 
 func (r *pacedReader) Read(p []byte) (int, error) {
-	if err := r.SetReadDeadline(r.start.Add(r.grace + atRate(r.n+frameReadChunk, r.rate))); err != nil {
+	deadline := r.start.Add(r.grace + atRate(r.n+frameReadChunk, r.rate))
+	if !r.limit.IsZero() && deadline.After(r.limit) {
+		deadline = r.limit
+	}
+	if r.eligible != nil && !r.eligible(r.Conn().RemotePeer()) {
+		deadline = r.start.Add(defaultStreamReadTimeout)
+	}
+	if err := r.SetReadDeadline(deadline); err != nil {
 		return 0, err
 	}
 	n, err := r.Stream.Read(p)
@@ -693,16 +706,25 @@ func (n *LibP2PNetwork) streamHandlerForProtocol(p ReceiveProtocolDescription) l
 		if timeout == 0 {
 			timeout = defaultStreamReadTimeout
 		}
-		err := s.SetReadDeadline(time.Now().Add(timeout))
+		start := time.Now()
+		err := s.SetReadDeadline(start.Add(timeout))
 		if err != nil {
 			n.log.Warn(fmt.Sprintf("failed to set read deadline for stream %q", protocolID))
 			return
 		}
-		reader := bufio.NewReader(s)
-		if p.MinRate > 0 {
-			reader = bufio.NewReaderSize(&pacedReader{Stream: s, start: time.Now(), grace: p.Grace, rate: p.MinRate}, frameReadChunk)
-		}
 		remote := s.Conn().RemotePeer()
+		reader := bufio.NewReader(s)
+		if p.MinRate > 0 && (p.PacePeer == nil || p.PacePeer(remote)) {
+			paced := &pacedReader{Stream: s, start: start, grace: p.Grace, rate: p.MinRate, eligible: p.PacePeer}
+			if p.ReadLimit > 0 {
+				limit := p.ReadLimit
+				if n.streamReadTimeout != 0 {
+					limit = n.streamReadTimeout
+				}
+				paced.limit = start.Add(limit)
+			}
+			reader = bufio.NewReaderSize(paced, frameReadChunk)
+		}
 		for {
 			// admission is decided on the authenticated peer before a frame is read, and again for
 			// every later frame of a stream that survives (the stream is reset on rejection)

@@ -41,7 +41,7 @@ class GovernedInputs(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "quality-layout.txt"):
                 quality_layout.check(contracts)
 
-    def test_repin_checks_and_hashes_both_pending_issuer_scopes(self):
+    def test_repin_checks_and_hashes_all_pending_issuer_scopes(self):
         import hashlib
         import repin_governed as repin
 
