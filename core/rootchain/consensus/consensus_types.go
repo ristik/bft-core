@@ -99,7 +99,7 @@ func ShardRootBlockRate(pace certification.Pace) time.Duration {
 	if pace.EarlyEnd != 0 {
 		return 2 * pace.EarlyEnd
 	}
-	return BlockRate * time.Millisecond
+	return certification.DefaultRootBlockRate
 }
 
 func NewConsensusParams() *Parameters {

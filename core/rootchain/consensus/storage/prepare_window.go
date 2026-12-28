@@ -72,6 +72,7 @@ func networkPace(configs []*types.PartitionDescriptionRecord) (certification.Pac
 
 // CheckGenesisShards refuses a genesis shard that starts after the first round after genesis on a network that sets its timing values: the roots
 // take the values from the configurations of that round (PaceAt), so they would miss those of a later shard and never check it against them.
+// Every genesis shard must fit the values, as a shard that is added later must.
 func CheckGenesisShards(configs []*types.PartitionDescriptionRecord) error {
 	pace, err := networkPace(configs)
 	if err != nil || pace.RootRound == 0 {
@@ -81,6 +82,12 @@ func CheckGenesisShards(configs []*types.PartitionDescriptionRecord) error {
 		if conf != nil && conf.EpochStart > rctypes.GenesisRootRound+1 {
 			return fmt.Errorf("%w: genesis shard %s_%s starts in root round %d, the last possible one is %d", ErrNetworkProfile, conf.PartitionID, conf.ShardID,
 				conf.EpochStart, rctypes.GenesisRootRound+1)
+		}
+		if conf == nil {
+			continue
+		}
+		if err := (rootregistry.FoldInput{Timing: rootregistry.Timing{Current: pace, Preceding: pace}}).CheckShardTiming(conf); err != nil {
+			return fmt.Errorf("%w: genesis shard %s_%s: %w", ErrNetworkProfile, conf.PartitionID, conf.ShardID, err)
 		}
 	}
 	return nil

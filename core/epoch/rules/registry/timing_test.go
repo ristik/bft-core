@@ -217,6 +217,16 @@ func TestCheckShardTiming(t *testing.T) {
 	require.True(t, fits(long, long, &types.PartitionDescriptionRecord{T2Timeout: time.Second}), "a shard without an interval")
 	require.False(t, fits(short, short, shard("soon", time.Minute)))
 	require.True(t, fits(certification.Pace{}, certification.Pace{}, shard("1s", time.Millisecond)), "a network without a round length")
+
+	// A shard of a fast network fits its values with 2,700 ms, but its nodes start with the round length of their own configuration: 160 ms, 800 ms
+	// or the fixed rate.
+	fast := timing(t, 160, 100, 1_000, 5_000)
+	conf := shard("1s", 3*time.Second)
+	require.False(t, fits(fast, fast, conf))
+	conf.PartitionParams[certification.RootRoundLengthParam] = "800ms"
+	require.False(t, fits(fast, fast, conf))
+	conf.PartitionParams[certification.RootRoundLengthParam] = "160ms"
+	require.True(t, fits(fast, fast, conf))
 }
 
 func TestSetParametersIsAloneInItsList(t *testing.T) {

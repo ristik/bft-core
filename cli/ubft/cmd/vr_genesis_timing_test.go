@@ -10,7 +10,9 @@ import (
 	"github.com/stretchr/testify/require"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
+	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -110,4 +112,34 @@ func TestGenesisShardsStartWithTheNetwork(t *testing.T) {
 	require.ErrorIs(t, check(evm, other(3)), storage.ErrNetworkProfile)
 	require.ErrorIs(t, loadShardConfs(nil, true, []*types.PartitionDescriptionRecord{evm, other(3)}), storage.ErrNetworkProfile, "a root does not start")
 	require.NoError(t, check(timedConf(nil), other(3)), "a network without a round length starts shards as before")
+}
+
+// Every genesis shard must fit the values of the network, and an accepted one starts, also where the build interval is zero.
+func TestGenesisShardsFitTheTiming(t *testing.T) {
+	evm := timedConf(completeTiming)
+	for _, round := range []string{"", "160ms", "800ms"} {
+		for t2 := 2 * time.Second; t2 <= 6*time.Second; t2 += 100 * time.Millisecond {
+			conf := &types.PartitionDescriptionRecord{PartitionID: 9, PartitionTypeID: 9, T2Timeout: t2,
+				PartitionParams: map[string]string{certification.MinCertifiedBlockIntervalParam: "1s"}}
+			if round != "" {
+				conf.PartitionParams[certification.RootRoundLengthParam] = round
+			}
+			if round == "160ms" {
+				evm.PartitionParams = map[string]string{certification.RootRoundLengthParam: round, certification.MinCertifiedBlockIntervalParam: "6s"}
+			} else {
+				evm.PartitionParams = completeTiming
+			}
+			err := storage.CheckGenesisShards([]*types.PartitionDescriptionRecord{evm, conf})
+			require.Equal(t, round == "160ms" && t2 >= 2_500*time.Millisecond || t2 > 4_000*time.Millisecond, err == nil, "round %s, T2 %s: %v", round, t2, err)
+			if err != nil {
+				require.ErrorIs(t, loadShardConfs(nil, true, []*types.PartitionDescriptionRecord{evm, conf}), storage.ErrNetworkProfile, "a root does not start")
+				continue
+			}
+			own, err := certification.PaceOf(conf)
+			require.NoError(t, err)
+			rate := consensus.ShardRootBlockRate(own)
+			require.NoError(t, shardnode.CheckBlockInterval(time.Second, t2, rate))
+			require.NoError(t, shardnode.CheckCertifiedBlockInterval(time.Second, 0, t2, rate))
+		}
+	}
 }

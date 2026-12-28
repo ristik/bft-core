@@ -228,7 +228,8 @@ func (in FoldInput) CheckTiming(record certification.Pace) error {
 }
 
 // CheckShardTiming requires that the configuration of a new or changed shard fits the timing values in force and those before them. Otherwise the
-// shard would stand in the way of a step back. A network that sets no round length has no values to check against.
+// shard would stand in the way of a step back. Its nodes must also be able to start with it. A network that sets no round length has no values to
+// check against.
 func (in FoldInput) CheckShardTiming(conf *types.PartitionDescriptionRecord) error {
 	for _, record := range []certification.Pace{in.Timing.Current, in.Timing.Preceding} {
 		if record.EarlyEnd == 0 {
@@ -236,6 +237,9 @@ func (in FoldInput) CheckShardTiming(conf *types.PartitionDescriptionRecord) err
 		}
 		if err := checkShardTiming(record, conf); err != nil {
 			return errors.Join(ErrTiming, err)
+		}
+		if err := certification.CheckShardStart(conf); err != nil {
+			return errors.Join(ErrTiming, fmt.Errorf("the nodes of the shard can't start: %w", err))
 		}
 	}
 	return nil
