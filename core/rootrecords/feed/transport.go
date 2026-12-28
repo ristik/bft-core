@@ -334,7 +334,7 @@ func (p P2PRemote) call(ctx context.Context, req request, maxResp int) ([]byte, 
 		if ctx.Err() != nil {
 			break
 		}
-		body, err := p.callOne(ctx, root, raw, maxResp)
+		body, err := p.callOne(ctx, root, raw, req.Kind, maxResp)
 		if err == nil {
 			return body, nil
 		}
@@ -343,7 +343,7 @@ func (p P2PRemote) call(ctx context.Context, req request, maxResp int) ([]byte, 
 	return nil, errors.Join(append([]error{ErrUnavailable}, errs...)...)
 }
 
-func (p P2PRemote) callOne(ctx context.Context, root peer.ID, raw []byte, maxResp int) ([]byte, error) {
+func (p P2PRemote) callOne(ctx context.Context, root peer.ID, raw []byte, kind uint8, maxResp int) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, ClientDeadline)
 	defer cancel()
 	st, err := p.Opener.CreateStream(ctx, root, ProtocolID)
@@ -377,7 +377,7 @@ func (p P2PRemote) callOne(ctx context.Context, root peer.ID, raw []byte, maxRes
 	}
 	_ = st.Close()
 	if len(body) == 0 {
-		if maxResp == MaxCutBytes {
+		if kind == kindCut {
 			return nil, errNotHeld
 		}
 		return nil, errors.New("the root does not hold it")
@@ -429,7 +429,7 @@ func (p P2PRemote) RecordsFromSource(ctx context.Context, source int, from uint6
 	if err != nil {
 		return nil, err
 	}
-	body, err := p.callOne(ctx, root, raw, MaxBatchBytes)
+	body, err := p.callOne(ctx, root, raw, kindRecords, MaxBatchBytes)
 	if err == nil {
 		var wire []wireRecord
 		if err = types.Cbor.Unmarshal(body, &wire); err != nil {

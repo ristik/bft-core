@@ -116,6 +116,21 @@ func (o pipeOpener) CreateStream(_ context.Context, to peer.ID, protocol string)
 	return pipeStream{c}, nil
 }
 
+func TestEmptyReplyUsesRequestKind(t *testing.T) {
+	r := P2PRemote{Opener: pipeOpener{"a": NewServer(NewSource(), func(peer.ID) bool { return true })}}
+	for _, kind := range []uint8{kindCut, kindRecords} {
+		raw, err := types.Cbor.Marshal(request{Kind: kind, TreeRoot: make([]byte, 32), Max: 1})
+		require.NoError(t, err)
+		_, err = r.callOne(t.Context(), "a", raw, kind, MaxCutBytes)
+		if kind == kindCut {
+			require.ErrorIs(t, err, errNotHeld)
+		} else {
+			require.Error(t, err)
+			require.NotErrorIs(t, err, errNotHeld)
+		}
+	}
+}
+
 func TestTheClientAsksTheNextRootWhenOneHasNothingAndBoundsEveryResponse(t *testing.T) {
 	c := buildChain(t, 3)
 	cut, origin := c.cutOf(t, 200, 5_000)

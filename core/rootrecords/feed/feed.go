@@ -301,8 +301,9 @@ func (s *Source) Cursor(ctx context.Context, origin observation.RootOriginV2) (r
 			break
 		}
 		attempt, cancel := sourcebudget.Attempt(ctx, len(sources)-i, alternateDeadline)
+		var promptMiss bool
 		if !known {
-			cut, err = s.fetchCut(attempt, src, key)
+			cut, err, promptMiss = s.fetchCut(attempt, src, key)
 			if err != nil {
 				err = errors.Join(ErrUnavailable, err)
 			} else {
@@ -321,7 +322,7 @@ func (s *Source) Cursor(ctx context.Context, origin observation.RootOriginV2) (r
 			err = s.extend(attempt, src.remote, state)
 		}
 		cancel()
-		if ctx.Err() != context.Canceled && !errors.Is(err, errNotHeld) {
+		if ctx.Err() != context.Canceled && !promptMiss {
 			s.history.Record(src.id, err)
 		}
 		if err == nil {

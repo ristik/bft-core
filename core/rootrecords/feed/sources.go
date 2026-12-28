@@ -26,17 +26,15 @@ type candidate struct {
 }
 
 // A certificate can reach its shard before the paired root commits the
-// corresponding proposal. Retry a definite miss once, within the original
-// attempt. A silent or faulty source gets no extra time.
-func (s *Source) fetchCut(ctx context.Context, src candidate, key CutKey) (Cut, error) {
-	started := time.Now()
+// corresponding proposal. Only its prompt miss leaves the ordering alone.
+func (s *Source) fetchCut(ctx context.Context, src candidate, key CutKey) (Cut, error, bool) {
+	until := time.Now().Add(pairedCutBudget)
 	cut, err := src.remote.Cut(ctx, key)
-	if !src.paired || !errors.Is(err, errNotHeld) || ctx.Err() != nil {
-		return cut, err
+	if !src.paired || !errors.Is(err, errNotHeld) || time.Until(until) <= 0 {
+		return cut, err, false
 	}
-	until := started.Add(pairedCutBudget)
-	if time.Until(until) <= pairedCutPause {
-		return cut, err
+	if ctx.Err() != nil || time.Until(until) <= pairedCutPause {
+		return cut, err, true
 	}
 	retry, cancel := context.WithDeadline(ctx, until)
 	defer cancel()
@@ -44,10 +42,17 @@ func (s *Source) fetchCut(ctx context.Context, src candidate, key CutKey) (Cut, 
 	defer timer.Stop()
 	select {
 	case <-retry.Done():
-		return cut, err
+		return cut, err, true
 	case <-timer.C:
 		s.refusals.log("cut request refused", src.peer, key, err)
-		return src.remote.Cut(retry, key)
+		next, retryErr := src.remote.Cut(retry, key)
+		// Expiring our shorter window is not a failure of the original
+		// attempt. Keep the first miss even if the stream timed out before
+		// the context's deadline callback ran.
+		if retryErr != nil && ctx.Err() == nil && time.Until(until) <= 0 {
+			return cut, err, true
+		}
+		return next, retryErr, errors.Is(retryErr, errNotHeld)
 	}
 }
 
