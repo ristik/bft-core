@@ -23,6 +23,21 @@ func QualityMinBond(unit *big.Int) *big.Int {
 	return new(big.Int).Set(unit)
 }
 
+// MaxSeatVotes is the most votes one member may have. The election contract tries up to 33 rosters in a call, and the cost of a trial
+// grows with the votes of a seat, so this bounds its gas.
+const MaxSeatVotes = 20
+
+// StakeValuesValid are the relations of the minimum bond and the voting limit, at genesis and for every change: whole votes, at least ten
+// behind the minimum, a limit not below it and at most MaxSeatVotes. They do not depend on the size of the committee.
+func StakeValuesValid(minimum, limit, unit *big.Int) bool {
+	if unit.Sign() <= 0 {
+		return false
+	}
+	whole := func(x *big.Int) bool { return new(big.Int).Mod(x, unit).Sign() == 0 }
+	times := func(n int64) *big.Int { return new(big.Int).Mul(unit, big.NewInt(n)) }
+	return whole(minimum) && whole(limit) && minimum.Cmp(times(10)) >= 0 && limit.Cmp(minimum) >= 0 && limit.Cmp(times(MaxSeatVotes)) <= 0
+}
+
 func QualityGenesisVotes(principals []*big.Int, bondUnit *big.Int) (raw, votes []uint64, err error) {
 	if !uintFits(bondUnit, 128) || bondUnit.Sign() == 0 {
 		return nil, nil, fmt.Errorf("%w: genesis bond unit", ErrQualityResult)

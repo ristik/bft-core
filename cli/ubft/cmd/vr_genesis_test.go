@@ -743,6 +743,10 @@ func checkGovernedGenesisPlan(t *testing.T, voteUCT int64, votes []uint64) {
 	}
 	require.NoError(t, checkGenesisIdentities(ids, tb, v.full))
 	plan.authorQualityPin = false
+	plan.pos.BondUnit = new(big.Int).Mul(big.NewInt(20), big.NewInt(1e18)).String() // one vote behind the minimum, ten at the limit
+	_, _, err = vrPlan(plan)
+	require.ErrorContains(t, err, "do not fit a bond unit")
+	plan.pos.BondUnit = unit.String()
 	plan.pos.MinBond, plan.pos.MinTopUp = "1", "1" // rederive both from the profile
 	again, _, err := vrPlan(plan)
 	require.NoError(t, err)

@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"fmt"
+	"math/big"
 	"slices"
 	"strings"
 
@@ -418,6 +419,7 @@ func genEncoding() ([]Vector, error) {
 		{"ScheduleActivation", rootregistry.KindScheduleActivation, []any{RuleID("vr-handoff-v2"), w("release-1.2.0"), uint64(12), uint64(1_700_100_000), "release 1.2.0"}},
 		{"ForceRemove", rootregistry.KindForceRemove, []any{uint64(3)}},
 		{"SetParameters", rootregistry.KindSetParameters, []any{uint64(1), uint64(800), uint64(500), uint64(10_000), uint64(18_000)}},
+		{"SetStakeValues", rootregistry.KindSetStakeValues, []any{fxUCT(150), fxUCT(200)}},
 	}
 	var sm []byte
 	for _, p := range payloads {
@@ -435,6 +437,7 @@ func genEncoding() ([]Vector, error) {
 	lim := mustChange(rootregistry.KindCommitteeLimits, uint64(4), uint64(5), uint64(7))
 	sched := mustChange(rootregistry.KindScheduleActivation, RuleID("r"), w("rel"), uint64(12), uint64(5000), "ok")
 	params := mustChange(rootregistry.KindSetParameters, uint64(1), uint64(800), uint64(500), uint64(10_000), uint64(18_000))
+	stakes := mustChange(rootregistry.KindSetStakeValues, fxUCT(150), fxUCT(200))
 	badUTF := mustChange(rootregistry.KindScheduleActivation, RuleID("r"), w("rel"), uint64(12), uint64(5000), "ab")
 	badUTF[len(badUTF)-32] = 0xff
 	for _, bad := range []struct {
@@ -452,7 +455,9 @@ func genEncoding() ([]Vector, error) {
 		{"payload 16385 bytes", rootregistry.KindSetModule, mustOversize()},
 		{"SetParameters version above uint32", rootregistry.KindSetParameters, mutate(params, 27, 1)},
 		{"SetParameters with a sixth word", rootregistry.KindSetParameters, append(append([]byte{}, params...), make([]byte, 32)...)},
-		{"unknown kind 12", 12, lim},
+		{"SetStakeValues minimum above uint128", rootregistry.KindSetStakeValues, mutate(stakes, 15, 1)},
+		{"SetStakeValues with a third word", rootregistry.KindSetStakeValues, append(append([]byte{}, stakes...), make([]byte, 32)...)},
+		{"unknown kind 13", 13, lim},
 	} {
 		_, err := rootregistry.DecodeChangePayload(bad.kind, bad.data)
 		if err == nil {
@@ -466,7 +471,7 @@ func genEncoding() ([]Vector, error) {
 	}
 	b.add("ScheduleActivation label of non-UTF-8 bytes is canonical", "change.canonicality", map[string]any{"kind": rootregistry.KindScheduleActivation, "payload": Hexb(badUTF)},
 		map[string]any{"ok": true, "note": "byte canonicality only; no UTF-8 or length rule beyond the 16 KiB payload bound"})
-	env := QueueEnv{KnownRootEpoch: 4, UCTime: 10_000, Pending: 3, ParamsVersion: ParametersVersion, PendingForce: 1, Committee: []uint64{1, 2, 3, 4, 5}, MaxGas: 30_000_000, SystemGas: 2_000_000}
+	env := QueueEnv{KnownRootEpoch: 4, UCTime: 10_000, Pending: 3, ParamsVersion: ParametersVersion, BondUnit: fxUCT(10), PendingForce: 1, Committee: []uint64{1, 2, 3, 4, 5}, MaxGas: 30_000_000, SystemGas: 2_000_000}
 	queue := []struct {
 		name string
 		kind uint8
@@ -507,6 +512,17 @@ func genEncoding() ([]Vector, error) {
 		{"parameters version 2", rootregistry.KindSetParameters, []any{uint64(2), uint64(800), uint64(500), uint64(10_000), uint64(18_000)}, nil},
 		{"parameters with a T2 too short", rootregistry.KindSetParameters, []any{uint64(1), uint64(800), uint64(500), uint64(10_000), uint64(15_999)}, nil},
 		{"parameters without a genesis record", rootregistry.KindSetParameters, []any{uint64(1), uint64(800), uint64(500), uint64(10_000), uint64(18_000)}, func(e QueueEnv) QueueEnv { e.ParamsVersion = 0; return e }},
+		{"stake values", rootregistry.KindSetStakeValues, []any{fxUCT(150), fxUCT(200)}, nil},
+		{"stake values: lowest minimum, equal limit", rootregistry.KindSetStakeValues, []any{fxUCT(100), fxUCT(100)}, nil},
+		{"stake values: nine votes", rootregistry.KindSetStakeValues, []any{fxUCT(90), fxUCT(200)}, nil},
+		{"stake values: minimum of 10.5 votes", rootregistry.KindSetStakeValues, []any{fxUCT(105), fxUCT(200)}, nil},
+		{"stake values: limit of 19.5 votes", rootregistry.KindSetStakeValues, []any{fxUCT(100), fxUCT(195)}, nil},
+		{"stake values: limit below the minimum", rootregistry.KindSetStakeValues, []any{fxUCT(150), fxUCT(140)}, nil},
+		{"stake values: highest limit", rootregistry.KindSetStakeValues, []any{fxUCT(100), fxUCT(200)}, nil},
+		{"stake values: limit too high", rootregistry.KindSetStakeValues, []any{fxUCT(100), fxUCT(210)}, nil},
+		{"stake values: another one is pending", rootregistry.KindSetStakeValues, []any{fxUCT(150), fxUCT(200)}, func(e QueueEnv) QueueEnv { e.PendingStakes = true; return e }},
+		{"stake values: thirty-first change", rootregistry.KindSetStakeValues, []any{fxUCT(150), fxUCT(200)}, func(e QueueEnv) QueueEnv { e.Pending = 30; return e }},
+		{"stake values: fixed by the genesis", rootregistry.KindSetStakeValues, []any{fxUCT(150), fxUCT(200)}, func(e QueueEnv) QueueEnv { e.BondUnit = new(big.Int); return e }},
 		{"set module zero code hash", rootregistry.KindSetModule, []any{fxModule, vrword.Word{}, []byte{}}, nil},
 	}
 	for _, q := range queue {
@@ -517,8 +533,19 @@ func genEncoding() ([]Vector, error) {
 		p := mustChange(q.kind, q.vals...)
 		err := QueueCheck(q.kind, p, e)
 		b.add("queue "+q.name, "change.queue", map[string]any{"kind": q.kind, "payload": Hexb(p), "knownRootEpoch": e.KnownRootEpoch, "ucTime": e.UCTime,
-			"pending": e.Pending, "pendingParameters": e.PendingParams, "parametersVersion": e.ParamsVersion, "pendingForceRemove": e.PendingForce, "removalPending": e.RemovalPending, "committee": e.Committee, "maxGas": e.MaxGas, "systemGas": e.SystemGas},
+			"pending": e.Pending, "pendingParameters": e.PendingParams, "parametersVersion": e.ParamsVersion, "stakeValuesPending": e.PendingStakes, "bondUnit": e.BondUnit.String(), "pendingForceRemove": e.PendingForce, "removalPending": e.RemovalPending, "committee": e.Committee, "maxGas": e.MaxGas, "systemGas": e.SystemGas},
 			map[string]any{"ok": err == nil, "error": errName(err)})
+	}
+	// The genesis and the queue apply the same relations: minimum and limit in UCT, the bond unit in UCT.
+	for _, c := range [][3]int64{{100, 100, 10}, {100, 150, 10}, {100, 200, 10}, {200, 200, 10}, {100, 210, 10}, {100, 4_000, 10}, {90, 200, 10}, {105, 200, 10}, {100, 195, 10}, {150, 140, 10},
+		{210, 210, 10}, {10, 20, 1}, {10, 21, 1}, {100, 200, 1}, {100, 200, 100}, {1_000, 2_000, 100}, {100, 200, 0}} {
+		m, l, u := fxUCT(c[0]), fxUCT(c[1]), fxUCT(c[2])
+		b.add(fmt.Sprintf("minimum %d, limit %d, unit %d UCT", c[0], c[1], c[2]), "change.stakeValues", map[string]any{"minimum": m.String(), "limit": l.String(), "unit": u.String()},
+			map[string]any{"ok": assignment.StakeValuesValid(m, l, u)})
+	}
+	for _, c := range [][3]int{{4, 0, 4}, {4, 1, 4}, {5, 1, 4}, {7, 1, 4}, {7, 2, 4}, {8, 2, 4}, {8, 3, 4}, {8, 2, 7}, {9, 2, 7}, {16, 4, 12}, {16, 4, 13}, {16, 5, 4}} {
+		b.add(fmt.Sprintf("%d of %d below the minimum, smallest committee %d", c[1], c[0], c[2]), "change.minimum", map[string]any{"members": c[0], "below": c[1], "nMin": c[2]},
+			map[string]any{"ok": rootregistry.MinimumHeld(c[0], c[1], c[2])})
 	}
 
 	// --- VR-mode controls ---
@@ -618,6 +645,11 @@ func regJSON(r vrregistration.Registration) map[string]any {
 		"payee": hexa(r.Payee), "nonce": r.Nonce}
 }
 
+// fxUCT is n UCT in base units.
+func fxUCT(n int64) *big.Int {
+	return new(big.Int).Mul(big.NewInt(n), new(big.Int).Exp(big.NewInt(10), big.NewInt(18), nil))
+}
+
 func abiJSON(vals []any) []any {
 	out := make([]any, len(vals))
 	for i, v := range vals {
@@ -630,6 +662,8 @@ func abiJSON(vals []any) []any {
 			out[i] = Hexb(x)
 		case uint64:
 			out[i] = Dec(x)
+		case *big.Int:
+			out[i] = x.String()
 		default:
 			out[i] = x
 		}

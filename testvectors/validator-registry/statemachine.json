@@ -1281,6 +1281,35 @@
    }
   },
   {
+   "name": "SetStakeValues binds with other changes",
+   "op": "change.binding",
+   "input": {
+    "scheduled": [
+     {
+      "id": 1,
+      "kind": 12,
+      "payloadSize": 64,
+      "performed": false,
+      "scope": ""
+     },
+     {
+      "id": 2,
+      "kind": 5,
+      "payloadSize": 96,
+      "performed": false,
+      "scope": "kind:5"
+     }
+    ]
+   },
+   "expect": {
+    "bound": [
+     1,
+     2
+    ],
+    "deferred": null
+   }
+  },
+  {
    "name": "bytes: 64 KiB total",
    "op": "change.binding",
    "input": {
@@ -2158,6 +2187,405 @@
    }
   },
   {
+   "name": "SetStakeValues: closed, bound again, refused by the roots",
+   "op": "change.lifecycle",
+   "input": {
+    "steps": 11
+   },
+   "expect": {
+    "trace": [
+     {
+      "actor": "vr",
+      "args": {
+       "id": 1,
+       "kind": 12
+      },
+      "effects": [
+       "Queued(1)",
+       "Scheduled(1)"
+      ],
+      "error": "",
+      "op": "queue+execute",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {},
+       "changes": {
+        "1": "Scheduled released=0"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 0
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "bind": [
+        1
+       ],
+       "result": "R"
+      },
+      "effects": [
+       "Reserved(750a13c5)"
+      ],
+      "error": "",
+      "op": "reserve",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "R": "Reserved"
+       },
+       "changes": {
+        "1": "Bound released=0"
+       },
+       "openOutput": "R",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 0
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "result": "R"
+      },
+      "effects": [
+       "Published(750a13c5)"
+      ],
+      "error": "",
+      "op": "publish",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "R": "Published"
+       },
+       "changes": {
+        "1": "Bound released=0"
+       },
+       "openOutput": "R",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 0
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "apply": 1,
+       "imported": [
+        7
+       ],
+       "recovered": false,
+       "rejectedBitmap": 0,
+       "result": "R"
+      },
+      "effects": [
+       "Rejected(750a13c5)"
+      ],
+      "error": "",
+      "op": "applyRootRecords",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "R": "Rejected"
+       },
+       "changes": {
+        "1": "Bound released=0"
+       },
+       "openOutput": "R",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 1
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "apply": 1,
+       "imported": [
+        1
+       ],
+       "recovered": false,
+       "rejectedBitmap": 0,
+       "result": "R"
+      },
+      "effects": [
+       "Closed(750a13c5)",
+       "onResolved(750a13c5,3)"
+      ],
+      "error": "",
+      "op": "applyRootRecords",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "R": "Closed"
+       },
+       "changes": {
+        "1": "Scheduled released=1"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 2
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "kind": 12
+      },
+      "effects": null,
+      "error": "TooManyPending",
+      "op": "queue",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "R": "Closed"
+       },
+       "changes": {
+        "1": "Scheduled released=1"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 2
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "bind": [
+        1
+       ],
+       "result": "R2"
+      },
+      "effects": [
+       "Reserved(361af94f)"
+      ],
+      "error": "",
+      "op": "reserve",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "R": "Closed",
+        "R2": "Reserved"
+       },
+       "changes": {
+        "1": "Bound released=1"
+       },
+       "openOutput": "R2",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 2
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "result": "R2"
+      },
+      "effects": [
+       "Published(361af94f)"
+      ],
+      "error": "",
+      "op": "publish",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "R": "Closed",
+        "R2": "Published"
+       },
+       "changes": {
+        "1": "Bound released=1"
+       },
+       "openOutput": "R2",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 2
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "apply": 1,
+       "imported": [
+        2
+       ],
+       "recovered": false,
+       "rejectedBitmap": 0,
+       "result": "R2"
+      },
+      "effects": [
+       "PairStaged(361af94f)"
+      ],
+      "error": "",
+      "op": "applyRootRecords",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "R": "Closed",
+        "R2": "Published"
+       },
+       "changes": {
+        "1": "Bound released=1"
+       },
+       "openOutput": "R2",
+       "pendingPair": "R2",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 3
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "apply": 1,
+       "imported": [
+        6
+       ],
+       "recovered": false,
+       "rejectedBitmap": 1,
+       "result": "R2"
+      },
+      "effects": [
+       "Acknowledged(361af94f)",
+       "onResolved(361af94f,1)"
+      ],
+      "error": "",
+      "op": "applyRootRecords",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "R": "Closed",
+        "R2": "Acknowledged"
+       },
+       "changes": {
+        "1": "Rejected(Conflict) released=2"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "R2",
+       "health": 0,
+       "cursor": 4
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "kind": 12
+      },
+      "effects": [
+       "Queued(2)"
+      ],
+      "error": "",
+      "op": "queue",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "R": "Closed",
+        "R2": "Acknowledged"
+       },
+       "changes": {
+        "1": "Rejected(Conflict) released=2",
+        "2": "Queued released=0"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "R2",
+       "health": 0,
+       "cursor": 4
+      }
+     }
+    ]
+   }
+  },
+  {
    "name": "a closed output releases its changes once and they bind again",
    "op": "change.lifecycle",
    "input": {
@@ -2932,6 +3360,75 @@
        "lastAcked": "GENESIS_RESULT",
        "health": 0,
        "cursor": 2
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "one SetStakeValues at a time, until the roots have judged it",
+   "op": "change.lifecycle",
+   "input": {
+    "steps": 2
+   },
+   "expect": {
+    "trace": [
+     {
+      "actor": "vr",
+      "args": {
+       "kind": 12
+      },
+      "effects": [
+       "Queued(1)"
+      ],
+      "error": "",
+      "op": "queue",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {},
+       "changes": {
+        "1": "Queued released=0"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 0
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "kind": 12
+      },
+      "effects": null,
+      "error": "TooManyPending",
+      "op": "queue",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {},
+       "changes": {
+        "1": "Queued released=0"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 0
       }
      }
     ]
