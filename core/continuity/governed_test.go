@@ -206,6 +206,22 @@ func TestSingleSwapUsesServiceState(t *testing.T) {
 	require.Error(t, CheckGoverned(old, rebound, d))
 }
 
+func TestRebindingPreservesUncertaintyReserve(t *testing.T) {
+	weights := []uint64{12, 11, 10, 10, 9, 9, 9}
+	old := make([]Member, len(weights))
+	for i, weight := range weights {
+		old[i].ID[31] = byte(i + 1)
+		old[i].Weight = weight
+	}
+	next := append([]Member(nil), old...)
+	d := Decision{Authority: ServicePoS, Mode: Routine, Reasons: make([]Departure, len(old))}
+	d.Classes = Classes{Healthy: 124, Poor: 3, PoorEVM: 3}
+	require.NoError(t, CheckGoverned(old, next, d))
+	next[0].RootNodeID = "new"
+	d.Reasons[0] = AuthorizedRebinding
+	require.ErrorContains(t, CheckGoverned(old, next, d), "uncertainty reserve")
+}
+
 func TestPhasedEvidenceDepartureUsesCertifiedPoorSwapOnly(t *testing.T) {
 	old := make([]Member, 7)
 	for i := range old {
