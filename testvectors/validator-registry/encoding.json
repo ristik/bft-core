@@ -559,12 +559,12 @@
     ],
     "values": [
      "150000000000000000000",
-     "400000000000000000000"
+     "200000000000000000000"
     ]
    },
    "expect": {
-    "payload": "0x00000000000000000000000000000000000000000000000821ab0d4414980000000000000000000000000000000000000000000000000015af1d78b58c400000",
-    "payloadHash": "0x6ac3a10521698ccec99da867b44d7e5ac223252dc463f6ecb9a305bef69c4030",
+    "payload": "0x00000000000000000000000000000000000000000000000821ab0d441498000000000000000000000000000000000000000000000000000ad78ebc5ac6200000",
+    "payloadHash": "0x7c4f80286ec10fc56750e3ede2ac29d7a909fe4f641a470ecb2fb8c7fdf99ee2",
     "size": 64
    }
   },
@@ -573,7 +573,7 @@
    "op": "change.payload",
    "input": {
     "kind": 12,
-    "payload": "0x00000000000000000000000000000001000000000000000821ab0d4414980000000000000000000000000000000000000000000000000015af1d78b58c400000"
+    "payload": "0x00000000000000000000000000000001000000000000000821ab0d441498000000000000000000000000000000000000000000000000000ad78ebc5ac6200000"
    },
    "expect": {
     "error": "vrschema: non-canonical narrow field (nonzero high bytes)",
@@ -585,7 +585,7 @@
    "op": "change.payload",
    "input": {
     "kind": 12,
-    "payload": "0x00000000000000000000000000000000000000000000000821ab0d4414980000000000000000000000000000000000000000000000000015af1d78b58c4000000000000000000000000000000000000000000000000000000000000000000000"
+    "payload": "0x00000000000000000000000000000000000000000000000821ab0d441498000000000000000000000000000000000000000000000000000ad78ebc5ac62000000000000000000000000000000000000000000000000000000000000000000000"
    },
    "expect": {
     "error": "vrschema: wrong length",
@@ -1502,7 +1502,7 @@
     "knownRootEpoch": 4,
     "maxGas": 30000000,
     "parametersVersion": 1,
-    "payload": "0x00000000000000000000000000000000000000000000000821ab0d4414980000000000000000000000000000000000000000000000000015af1d78b58c400000",
+    "payload": "0x00000000000000000000000000000000000000000000000821ab0d441498000000000000000000000000000000000000000000000000000ad78ebc5ac6200000",
     "pending": 3,
     "pendingForceRemove": 1,
     "pendingParameters": 0,
@@ -1532,7 +1532,7 @@
     "knownRootEpoch": 4,
     "maxGas": 30000000,
     "parametersVersion": 1,
-    "payload": "0x00000000000000000000000000000000000000000000000821ab0d4414980000000000000000000000000000000000000000000000000015af1d78b58c400000",
+    "payload": "0x00000000000000000000000000000000000000000000000821ab0d441498000000000000000000000000000000000000000000000000000ad78ebc5ac6200000",
     "pending": 3,
     "pendingForceRemove": 1,
     "pendingParameters": 0,
@@ -1562,7 +1562,7 @@
     "knownRootEpoch": 4,
     "maxGas": 30000000,
     "parametersVersion": 1,
-    "payload": "0x00000000000000000000000000000000000000000000000821ab0d4414980000000000000000000000000000000000000000000000000015af1d78b58c400000",
+    "payload": "0x00000000000000000000000000000000000000000000000821ab0d441498000000000000000000000000000000000000000000000000000ad78ebc5ac6200000",
     "pending": 3,
     "pendingForceRemove": 1,
     "pendingParameters": 0,
@@ -1592,7 +1592,7 @@
     "knownRootEpoch": 4,
     "maxGas": 30000000,
     "parametersVersion": 1,
-    "payload": "0x0000000000000000000000000000000000000000000000056bc75e2d631000000000000000000000000000000000000000000000000008ac7230489e80000000",
+    "payload": "0x0000000000000000000000000000000000000000000000056bc75e2d6310000000000000000000000000000000000000000000000000000ad78ebc5ac6200000",
     "pending": 3,
     "pendingForceRemove": 1,
     "pendingParameters": 0,
@@ -1637,7 +1637,7 @@
    }
   },
   {
-   "name": "queue stake values: limit of 20.5 votes",
+   "name": "queue stake values: limit of 19.5 votes",
    "op": "change.queue",
    "input": {
     "bondUnit": "10000000000000000000",
@@ -1652,7 +1652,7 @@
     "knownRootEpoch": 4,
     "maxGas": 30000000,
     "parametersVersion": 1,
-    "payload": "0x0000000000000000000000000000000000000000000000056bc75e2d6310000000000000000000000000000000000000000000000000000b1cf24ddd0b140000",
+    "payload": "0x0000000000000000000000000000000000000000000000056bc75e2d6310000000000000000000000000000000000000000000000000000a922b2ad8812c0000",
     "pending": 3,
     "pendingForceRemove": 1,
     "pendingParameters": 0,
@@ -1682,7 +1682,7 @@
     "knownRootEpoch": 4,
     "maxGas": 30000000,
     "parametersVersion": 1,
-    "payload": "0x0000000000000000000000000000000000000000000000056bc75e2d631000000000000000000000000000000000000000000000000008acfcf76ba309e80000",
+    "payload": "0x0000000000000000000000000000000000000000000000056bc75e2d6310000000000000000000000000000000000000000000000000000b6255df5f50080000",
     "pending": 3,
     "pendingForceRemove": 1,
     "pendingParameters": 0,
@@ -1742,7 +1742,7 @@
     "knownRootEpoch": 4,
     "maxGas": 30000000,
     "parametersVersion": 1,
-    "payload": "0x000000000000000000000000000000000000000000000005b12aefafa8040000000000000000000000000000000000000000000000000015af1d78b58c400000",
+    "payload": "0x000000000000000000000000000000000000000000000005b12aefafa804000000000000000000000000000000000000000000000000000ad78ebc5ac6200000",
     "pending": 3,
     "pendingForceRemove": 1,
     "pendingParameters": 0,
@@ -1772,7 +1772,7 @@
     "knownRootEpoch": 4,
     "maxGas": 30000000,
     "parametersVersion": 1,
-    "payload": "0x000000000000000000000000000000000000000000000004e1003b28d9280000000000000000000000000000000000000000000000000015af1d78b58c400000",
+    "payload": "0x000000000000000000000000000000000000000000000004e1003b28d928000000000000000000000000000000000000000000000000000ad78ebc5ac6200000",
     "pending": 3,
     "pendingForceRemove": 1,
     "pendingParameters": 0,
@@ -1802,7 +1802,7 @@
     "knownRootEpoch": 4,
     "maxGas": 30000000,
     "parametersVersion": 1,
-    "payload": "0x00000000000000000000000000000000000000000000000821ab0d4414980000000000000000000000000000000000000000000000000015af1d78b58c400000",
+    "payload": "0x00000000000000000000000000000000000000000000000821ab0d441498000000000000000000000000000000000000000000000000000ad78ebc5ac6200000",
     "pending": 30,
     "pendingForceRemove": 1,
     "pendingParameters": 0,
@@ -1933,6 +1933,210 @@
    },
    "expect": {
     "error": "TooManyPending",
+    "ok": false
+   }
+  },
+  {
+   "name": "minimum 10, limit 20, unit 1 UCT",
+   "op": "change.stakeValues",
+   "input": {
+    "limit": "20000000000000000000",
+    "minimum": "10000000000000000000",
+    "unit": "1000000000000000000"
+   },
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "name": "minimum 10, limit 21, unit 1 UCT",
+   "op": "change.stakeValues",
+   "input": {
+    "limit": "21000000000000000000",
+    "minimum": "10000000000000000000",
+    "unit": "1000000000000000000"
+   },
+   "expect": {
+    "ok": false
+   }
+  },
+  {
+   "name": "minimum 100, limit 100, unit 10 UCT",
+   "op": "change.stakeValues",
+   "input": {
+    "limit": "100000000000000000000",
+    "minimum": "100000000000000000000",
+    "unit": "10000000000000000000"
+   },
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "name": "minimum 100, limit 150, unit 10 UCT",
+   "op": "change.stakeValues",
+   "input": {
+    "limit": "150000000000000000000",
+    "minimum": "100000000000000000000",
+    "unit": "10000000000000000000"
+   },
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "name": "minimum 100, limit 195, unit 10 UCT",
+   "op": "change.stakeValues",
+   "input": {
+    "limit": "195000000000000000000",
+    "minimum": "100000000000000000000",
+    "unit": "10000000000000000000"
+   },
+   "expect": {
+    "ok": false
+   }
+  },
+  {
+   "name": "minimum 100, limit 200, unit 0 UCT",
+   "op": "change.stakeValues",
+   "input": {
+    "limit": "200000000000000000000",
+    "minimum": "100000000000000000000",
+    "unit": "0"
+   },
+   "expect": {
+    "ok": false
+   }
+  },
+  {
+   "name": "minimum 100, limit 200, unit 1 UCT",
+   "op": "change.stakeValues",
+   "input": {
+    "limit": "200000000000000000000",
+    "minimum": "100000000000000000000",
+    "unit": "1000000000000000000"
+   },
+   "expect": {
+    "ok": false
+   }
+  },
+  {
+   "name": "minimum 100, limit 200, unit 10 UCT",
+   "op": "change.stakeValues",
+   "input": {
+    "limit": "200000000000000000000",
+    "minimum": "100000000000000000000",
+    "unit": "10000000000000000000"
+   },
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "name": "minimum 100, limit 200, unit 100 UCT",
+   "op": "change.stakeValues",
+   "input": {
+    "limit": "200000000000000000000",
+    "minimum": "100000000000000000000",
+    "unit": "100000000000000000000"
+   },
+   "expect": {
+    "ok": false
+   }
+  },
+  {
+   "name": "minimum 100, limit 210, unit 10 UCT",
+   "op": "change.stakeValues",
+   "input": {
+    "limit": "210000000000000000000",
+    "minimum": "100000000000000000000",
+    "unit": "10000000000000000000"
+   },
+   "expect": {
+    "ok": false
+   }
+  },
+  {
+   "name": "minimum 100, limit 4000, unit 10 UCT",
+   "op": "change.stakeValues",
+   "input": {
+    "limit": "4000000000000000000000",
+    "minimum": "100000000000000000000",
+    "unit": "10000000000000000000"
+   },
+   "expect": {
+    "ok": false
+   }
+  },
+  {
+   "name": "minimum 1000, limit 2000, unit 100 UCT",
+   "op": "change.stakeValues",
+   "input": {
+    "limit": "2000000000000000000000",
+    "minimum": "1000000000000000000000",
+    "unit": "100000000000000000000"
+   },
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "name": "minimum 105, limit 200, unit 10 UCT",
+   "op": "change.stakeValues",
+   "input": {
+    "limit": "200000000000000000000",
+    "minimum": "105000000000000000000",
+    "unit": "10000000000000000000"
+   },
+   "expect": {
+    "ok": false
+   }
+  },
+  {
+   "name": "minimum 150, limit 140, unit 10 UCT",
+   "op": "change.stakeValues",
+   "input": {
+    "limit": "140000000000000000000",
+    "minimum": "150000000000000000000",
+    "unit": "10000000000000000000"
+   },
+   "expect": {
+    "ok": false
+   }
+  },
+  {
+   "name": "minimum 200, limit 200, unit 10 UCT",
+   "op": "change.stakeValues",
+   "input": {
+    "limit": "200000000000000000000",
+    "minimum": "200000000000000000000",
+    "unit": "10000000000000000000"
+   },
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "name": "minimum 210, limit 210, unit 10 UCT",
+   "op": "change.stakeValues",
+   "input": {
+    "limit": "210000000000000000000",
+    "minimum": "210000000000000000000",
+    "unit": "10000000000000000000"
+   },
+   "expect": {
+    "ok": false
+   }
+  },
+  {
+   "name": "minimum 90, limit 200, unit 10 UCT",
+   "op": "change.stakeValues",
+   "input": {
+    "limit": "200000000000000000000",
+    "minimum": "90000000000000000000",
+    "unit": "10000000000000000000"
+   },
+   "expect": {
     "ok": false
    }
   },

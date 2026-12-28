@@ -718,8 +718,9 @@ change is Scheduled again. Vectors: `pace.*`, `storage.*`.
 ### 12.2 Stake values
 
 The minimum bond `m` and the voting limit `l` of a member, with `u` the bond unit of the genesis (the stake behind one vote). Relations: `m` and `l`
-are multiples of `u`, `m ≥ 10·u`, `l ≥ m` and `16·l ≤ 65536·u`, so that votes are never scaled, whatever the size of the committee. A generation
-without stake or without a voting limit refuses the change (`NoStakeValues`).
+are multiples of `u`, `m ≥ 10·u`, `l ≥ m` and `l ≤ 20·u`. The last one bounds the gas of an election, whose rule on groups costs more with every
+vote of a seat. It is measured for 16 members and applies to a committee of any size. A genesis with a voting limit follows the same relations. A
+generation without stake or without a voting limit refuses the change (`NoStakeValues`).
 
 **Rule for a new minimum:** of `n` members with `b` of them below `m`, `4·b ≤ n` and `n − b ≥ nMin`. The registry reads it from the sitting committee
 when the change is to be scheduled; if it does not hold, `execute` reverts and the change stays Queued. The roots decide it for the primary and the
@@ -727,7 +728,7 @@ recovery committee of the result that carries the change (verdict `Invalid`). Th
 
 **In force:** the word at quality namespace + 33, `minimumBond u128 @0 · votingLimit u128 @16`. The Boundary that makes the change Active writes it, also
 after a recovery. The result that carries the change is still made with the values before it; the next one has the new values in its policy. The
-sitting committee and its votes stay as they are until then. After a closure the change is Scheduled again. Vectors: `change.minimum`, `change.queue`,
+sitting committee and its votes stay as they are until then. After a closure the change is Scheduled again. Vectors: `change.stakeValues`, `change.minimum`, `change.queue`,
 `change.lifecycle`.
 
 ---

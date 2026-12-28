@@ -419,7 +419,7 @@ func genEncoding() ([]Vector, error) {
 		{"ScheduleActivation", rootregistry.KindScheduleActivation, []any{RuleID("vr-handoff-v2"), w("release-1.2.0"), uint64(12), uint64(1_700_100_000), "release 1.2.0"}},
 		{"ForceRemove", rootregistry.KindForceRemove, []any{uint64(3)}},
 		{"SetParameters", rootregistry.KindSetParameters, []any{uint64(1), uint64(800), uint64(500), uint64(10_000), uint64(18_000)}},
-		{"SetStakeValues", rootregistry.KindSetStakeValues, []any{fxUCT(150), fxUCT(400)}},
+		{"SetStakeValues", rootregistry.KindSetStakeValues, []any{fxUCT(150), fxUCT(200)}},
 	}
 	var sm []byte
 	for _, p := range payloads {
@@ -437,7 +437,7 @@ func genEncoding() ([]Vector, error) {
 	lim := mustChange(rootregistry.KindCommitteeLimits, uint64(4), uint64(5), uint64(7))
 	sched := mustChange(rootregistry.KindScheduleActivation, RuleID("r"), w("rel"), uint64(12), uint64(5000), "ok")
 	params := mustChange(rootregistry.KindSetParameters, uint64(1), uint64(800), uint64(500), uint64(10_000), uint64(18_000))
-	stakes := mustChange(rootregistry.KindSetStakeValues, fxUCT(150), fxUCT(400))
+	stakes := mustChange(rootregistry.KindSetStakeValues, fxUCT(150), fxUCT(200))
 	badUTF := mustChange(rootregistry.KindScheduleActivation, RuleID("r"), w("rel"), uint64(12), uint64(5000), "ab")
 	badUTF[len(badUTF)-32] = 0xff
 	for _, bad := range []struct {
@@ -512,17 +512,17 @@ func genEncoding() ([]Vector, error) {
 		{"parameters version 2", rootregistry.KindSetParameters, []any{uint64(2), uint64(800), uint64(500), uint64(10_000), uint64(18_000)}, nil},
 		{"parameters with a T2 too short", rootregistry.KindSetParameters, []any{uint64(1), uint64(800), uint64(500), uint64(10_000), uint64(15_999)}, nil},
 		{"parameters without a genesis record", rootregistry.KindSetParameters, []any{uint64(1), uint64(800), uint64(500), uint64(10_000), uint64(18_000)}, func(e QueueEnv) QueueEnv { e.ParamsVersion = 0; return e }},
-		{"stake values", rootregistry.KindSetStakeValues, []any{fxUCT(150), fxUCT(400)}, nil},
+		{"stake values", rootregistry.KindSetStakeValues, []any{fxUCT(150), fxUCT(200)}, nil},
 		{"stake values: lowest minimum, equal limit", rootregistry.KindSetStakeValues, []any{fxUCT(100), fxUCT(100)}, nil},
-		{"stake values: nine votes", rootregistry.KindSetStakeValues, []any{fxUCT(90), fxUCT(400)}, nil},
-		{"stake values: minimum of 10.5 votes", rootregistry.KindSetStakeValues, []any{fxUCT(105), fxUCT(400)}, nil},
-		{"stake values: limit of 20.5 votes", rootregistry.KindSetStakeValues, []any{fxUCT(100), fxUCT(205)}, nil},
+		{"stake values: nine votes", rootregistry.KindSetStakeValues, []any{fxUCT(90), fxUCT(200)}, nil},
+		{"stake values: minimum of 10.5 votes", rootregistry.KindSetStakeValues, []any{fxUCT(105), fxUCT(200)}, nil},
+		{"stake values: limit of 19.5 votes", rootregistry.KindSetStakeValues, []any{fxUCT(100), fxUCT(195)}, nil},
 		{"stake values: limit below the minimum", rootregistry.KindSetStakeValues, []any{fxUCT(150), fxUCT(140)}, nil},
-		{"stake values: highest limit", rootregistry.KindSetStakeValues, []any{fxUCT(100), fxUCT(40_960)}, nil},
-		{"stake values: limit too high", rootregistry.KindSetStakeValues, []any{fxUCT(100), fxUCT(40_970)}, nil},
-		{"stake values: another one is pending", rootregistry.KindSetStakeValues, []any{fxUCT(150), fxUCT(400)}, func(e QueueEnv) QueueEnv { e.PendingStakes = true; return e }},
-		{"stake values: thirty-first change", rootregistry.KindSetStakeValues, []any{fxUCT(150), fxUCT(400)}, func(e QueueEnv) QueueEnv { e.Pending = 30; return e }},
-		{"stake values: fixed by the genesis", rootregistry.KindSetStakeValues, []any{fxUCT(150), fxUCT(400)}, func(e QueueEnv) QueueEnv { e.BondUnit = new(big.Int); return e }},
+		{"stake values: highest limit", rootregistry.KindSetStakeValues, []any{fxUCT(100), fxUCT(200)}, nil},
+		{"stake values: limit too high", rootregistry.KindSetStakeValues, []any{fxUCT(100), fxUCT(210)}, nil},
+		{"stake values: another one is pending", rootregistry.KindSetStakeValues, []any{fxUCT(150), fxUCT(200)}, func(e QueueEnv) QueueEnv { e.PendingStakes = true; return e }},
+		{"stake values: thirty-first change", rootregistry.KindSetStakeValues, []any{fxUCT(150), fxUCT(200)}, func(e QueueEnv) QueueEnv { e.Pending = 30; return e }},
+		{"stake values: fixed by the genesis", rootregistry.KindSetStakeValues, []any{fxUCT(150), fxUCT(200)}, func(e QueueEnv) QueueEnv { e.BondUnit = new(big.Int); return e }},
 		{"set module zero code hash", rootregistry.KindSetModule, []any{fxModule, vrword.Word{}, []byte{}}, nil},
 	}
 	for _, q := range queue {
@@ -535,6 +535,13 @@ func genEncoding() ([]Vector, error) {
 		b.add("queue "+q.name, "change.queue", map[string]any{"kind": q.kind, "payload": Hexb(p), "knownRootEpoch": e.KnownRootEpoch, "ucTime": e.UCTime,
 			"pending": e.Pending, "pendingParameters": e.PendingParams, "parametersVersion": e.ParamsVersion, "stakeValuesPending": e.PendingStakes, "bondUnit": e.BondUnit.String(), "pendingForceRemove": e.PendingForce, "removalPending": e.RemovalPending, "committee": e.Committee, "maxGas": e.MaxGas, "systemGas": e.SystemGas},
 			map[string]any{"ok": err == nil, "error": errName(err)})
+	}
+	// The genesis and the queue apply the same relations: minimum and limit in UCT, the bond unit in UCT.
+	for _, c := range [][3]int64{{100, 100, 10}, {100, 150, 10}, {100, 200, 10}, {200, 200, 10}, {100, 210, 10}, {100, 4_000, 10}, {90, 200, 10}, {105, 200, 10}, {100, 195, 10}, {150, 140, 10},
+		{210, 210, 10}, {10, 20, 1}, {10, 21, 1}, {100, 200, 1}, {100, 200, 100}, {1_000, 2_000, 100}, {100, 200, 0}} {
+		m, l, u := fxUCT(c[0]), fxUCT(c[1]), fxUCT(c[2])
+		b.add(fmt.Sprintf("minimum %d, limit %d, unit %d UCT", c[0], c[1], c[2]), "change.stakeValues", map[string]any{"minimum": m.String(), "limit": l.String(), "unit": u.String()},
+			map[string]any{"ok": assignment.StakeValuesValid(m, l, u)})
 	}
 	for _, c := range [][3]int{{4, 0, 4}, {4, 1, 4}, {5, 1, 4}, {7, 1, 4}, {7, 2, 4}, {8, 2, 4}, {8, 3, 4}, {8, 2, 7}, {9, 2, 7}, {16, 4, 12}, {16, 4, 13}, {16, 5, 4}} {
 		b.add(fmt.Sprintf("%d of %d below the minimum, smallest committee %d", c[1], c[0], c[2]), "change.minimum", map[string]any{"members": c[0], "below": c[1], "nMin": c[2]},

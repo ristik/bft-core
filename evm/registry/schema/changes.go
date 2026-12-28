@@ -6,6 +6,7 @@ import (
 
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
+	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 )
 
@@ -129,7 +130,7 @@ func QueueCheck(kind uint8, payload []byte, env QueueEnv) error {
 		if env.BondUnit == nil || env.BondUnit.Sign() == 0 {
 			return fmt.Errorf("NoStakeValues")
 		}
-		if !StakeValuesValid(v[0].(*big.Int), v[1].(*big.Int), env.BondUnit) {
+		if !assignment.StakeValuesValid(v[0].(*big.Int), v[1].(*big.Int), env.BondUnit) {
 			return fmt.Errorf("StakeValues")
 		}
 		// One at a time, so that nobody can put an earlier one in force after a later one.
@@ -138,13 +139,4 @@ func QueueCheck(kind uint8, payload []byte, env QueueEnv) error {
 		}
 	}
 	return nil
-}
-
-// StakeValuesValid are the relations of the two stake values: whole votes, at least ten votes behind the minimum bond, a limit not below
-// it, and a vote total of at most 65,536 with the largest committee, so that votes never need scaling.
-func StakeValuesValid(minimum, limit, unit *big.Int) bool {
-	whole := func(x *big.Int) bool { return new(big.Int).Mod(x, unit).Sign() == 0 }
-	times := func(n int64) *big.Int { return new(big.Int).Mul(unit, big.NewInt(n)) }
-	return whole(minimum) && whole(limit) && minimum.Cmp(times(10)) >= 0 && limit.Cmp(minimum) >= 0 &&
-		limit.Cmp(times(65_536/16)) <= 0
 }
