@@ -10,13 +10,6 @@ REPO = HERE.parents[1]
 PIN_FILE = HERE / 'pins.json'
 CORPUS = ('cases.json', 'manifest.json', 'vectors.json')
 VR_FIXTURES = ('vr-hook.json', 'vr-hook-pos.json', 'vr-hook-pos-standing.json')
-# This node's fixture table predates the genesis artifact export. The paired
-# contracts revision changes only the wrapper and the reverse fixture pin.
-GENESIS_ARTIFACT_PAIR = (
-    '623217adca7f170ebadd64021eaee1151ad8e9df',
-    '7479f3d947995ce047017ea89dcdde716d8b80e8',
-    'fec4c39d20943ce490b0df66c97ad3ab90861ed3',
-)
 CALIBRATIONS = ('bridge/nb2/issuer-calibration-v1.json', 'bridge/nb2/issuer-calibration-batches-v1.json',
                 'bridge/nb2/issuer-calibration-wide-v1.json')
 
@@ -59,8 +52,7 @@ def release(bft, contracts, ureth):
         rows = fixtures['fixtures']
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise ValueError(f'cannot read pinned fixture table {table}') from error
-    pair = (commits['bft'], commit, commits['vr-contracts'])
-    if commit != commits['vr-contracts'] and pair != GENESIS_ARTIFACT_PAIR:
+    if commit != commits['vr-contracts']:
         raise ValueError(f'{table} names contracts {commit}, expected vr-contracts {commits["vr-contracts"]}')
     for row in rows:
         shared.extend((bft / name, contracts / row['contracts']) for name in row['bftCore'])
