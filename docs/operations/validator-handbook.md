@@ -12,7 +12,11 @@ Use disposable test keys and test UCT only. Confirm the pins below against the o
 
 ## Quick start with the validator container
 
-Use a Linux amd64 Docker host with Bash, Python 3.11 or later, curl, jq and GNU coreutils. Forward the root and shard P2P ports (TCP 27652 and 29252) if the host is behind a router. Keep the operator, execution and Engine API listeners on loopback. The image uses the host network. Check that the ports are free before starting.
+Use a Linux amd64 Docker host with Bash, Python 3.11 or later, curl, jq and GNU coreutils. The image uses the host network. Check that the ports are free before starting. Keep the operator, execution and Engine API listeners on loopback.
+
+We recommend a hosted server with a public address. If you run behind a router, forward TCP 27652 for the root and TCP 29252 for the shard. Check both ports from outside your network. Budget upload bandwidth for a separate copy of each proposal to every other root when you lead.
+
+On a testnet, a home root without port forwarding can join, vote and lead over connections it opens to reachable roots. Other home nodes behind routers may be unreachable directly. Check that your shard can reach its archive sources and that fresh certificates arrive after a restart.
 
 The minimum supported CPU for a portable release is **x86-64-v2** (for example, Intel Nehalem or Ivy Bridge). ADX, BMI2 and AVX2 are optional. The launcher warns and continues if `/proc/cpuinfo` omits the flags or lacks x86-64-v2 features. It refuses to start if any CPU exposes ADX without BMI2. The older Regen12 image pinned below still needs ADX and BMI2 for its bundled `unicity-reth` and predates the operator build options.
 
