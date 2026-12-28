@@ -1383,6 +1383,8 @@ type votingFollower struct {
 	source       *flakySource
 	acks         func() []storage.ObservationID
 	holdAfterCut func(uint64)
+	// beforeRelease is called with the jump count of the cut off root, just before it is reachable again
+	beforeRelease func(jumps uint64)
 	// stopObserver ends the stand-in for the registry's observer, for a test that decides itself when duties are derived
 	stopObserver func()
 }
@@ -1470,6 +1472,9 @@ func (v *votingFollower) cutAndRelease(t *testing.T) (uint64, uint64) {
 	// Any install from an already queued response belongs to the pre-release state.
 	jumps := fresh.cm.CheckpointStatus().RecoveryJumps
 	_, at := fresh.cm.blockStore().CommittedPosition()
+	if v.beforeRelease != nil {
+		v.beforeRelease(jumps)
+	}
 	v.rc.cut.Store(false)
 	return jumps, at
 }

@@ -809,7 +809,7 @@ func TestInProcessSwitchAccountsForEveryManagerField(t *testing.T) {
 		"autoRecoveryAfter", "autoRecoveryEvery", "autoRecoveryBeforeInstall"} // T_ack is the process's configuration; the other two are test seams
 	// activity is reset too, and then takes over what this root heard from the members who stay (carryLeaderActivity)
 	reset := []string{"pacemaker", "voteBuffer", "voteVariants", "links", "recovery", "lockCerts", "irReqBuffer", "retained", "leaderCheckedRound", "activity", "switchCheckedRound", "posQueue", "refused",
-		"missedRun", "lastTimeoutRound", "primaryCache", "v3Planned", "q3Staged", "q3StagedEVM", "residence", "deferred", "heldBack", "proposers", "handoffReady", "autoRecovery"}
+		"missedRun", "lastTimeoutRound", "primaryCache", "v3Planned", "q3Staged", "q3StagedEVM", "residence", "deferred", "heldBack", "proposers", "handoffReady", "autoRecovery", "closure"}
 	installed := []string{"leaderSelector", "trustBase", "irReqVerifier", "t2Timeouts", "epochAnchor", "handoffPlans", "handoffIntent", "handoffAborts"}
 	known := map[string]bool{}
 	for _, set := range [][]string{kept, reset, installed} {

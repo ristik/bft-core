@@ -7,6 +7,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 )
 
 const (
@@ -43,9 +44,15 @@ const (
 	RootProposalIngressPerPeer   = abdrc.MaxProposalFrame
 	RootProposalIngressProtected = 2 * abdrc.MaxProposalFrame
 	RootProposalIngressBytes     = RootProposalIngressProtected + abdrc.MaxProposalFrame
-	// RootProposalIngressShare is each other root's own, on top of these bytes: a proposal of ordinary size that a member passes on (#1828)
+	// RootProposalIngressShare is each root's own, on top of these bytes: a proposal of ordinary size that a member passes on (#1828)
 	// arrives whatever the others hold.
 	RootProposalIngressShare = 4 << 20
+	// The first 64 KiB get 1.5 s. Later reads advance the deadline with
+	// progress, up to two thirds of the initial round timeout. The measured
+	// 125 KB frames took up to 1.684 s. The cap leaves time to execute and vote.
+	rootProposalGrace     = time.Second
+	rootProposalMinRate   = 128 << 10
+	rootProposalReadLimit = drctypes.DefaultRoundTimeoutMillis * time.Millisecond * 2 / 3
 )
 
 // State answers (#1819). Only an answer of a root this node asked is read, one for each request. Every root has RootStateOwnBytes for its
@@ -70,6 +77,7 @@ const (
 // up. All must be cheap and safe for concurrent use. Until a gate is set, no proposal and no state answer is admitted.
 type RootConsensusGate interface {
 	KnownRoot(id peer.ID) bool
+	CurrentRoot(id peer.ID) bool
 	EligibleProposer(id peer.ID) bool
 	AwaitsState(id peer.ID) bool
 }
@@ -81,6 +89,11 @@ type rootGate struct {
 func (g *rootGate) knownRoot(id peer.ID) bool {
 	p := g.gate.Load()
 	return p != nil && (*p).KnownRoot(id)
+}
+
+func (g *rootGate) currentRoot(id peer.ID) bool {
+	p := g.gate.Load()
+	return p != nil && (*p).CurrentRoot(id)
 }
 
 func (g *rootGate) eligibleProposer(id peer.ID) bool {
@@ -149,6 +162,10 @@ func NewLibP2RootConsensusNetwork(self *Peer, capacity uint, sendTimeout time.Du
 			RevalidatePeer: n.rootGate.knownRoot,
 			MaxFrameSize:   abdrc.MaxProposalFrame,
 			Ingress:        proposalIngress,
+			PacePeer:       n.rootGate.currentRoot,
+			Grace:          rootProposalGrace,
+			MinRate:        rootProposalMinRate,
+			ReadLimit:      rootProposalReadLimit,
 		},
 		{
 			ProtocolID:   ProtocolRootVote,

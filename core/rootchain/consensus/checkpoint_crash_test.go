@@ -252,10 +252,15 @@ func TestAllRootsStopAtOnceAfterJumps(t *testing.T) {
 			cc := newCrashCluster(t, test.started, crashTimeout)
 			filter := cc.net.getFilter()
 			for i, r := range cc.roots[4-test.jumps:] {
-				cc.started[r].jump(t)
 				if i < test.jumps-1 {
+					cc.started[r].jump(t)
 					cc.allVote(t) // the next one needs its vote
+					continue
 				}
+				cc.jumpAndCutOff(t, r)
+				// there is something to lose
+				require.Eventually(t, func() bool { return r.cm.blockStore().SuffixBackfill().Complete() }, replayWait, 20*time.Millisecond,
+					"the last one has fetched the rounds it jumped over")
 			}
 			image := cc.stopHard(t)
 			cc.restart(t, image, filter, image.roots[:test.gone]...)
@@ -265,6 +270,21 @@ func TestAllRootsStopAtOnceAfterJumps(t *testing.T) {
 			cc.recovers(t, image.highest)
 		})
 	}
+}
+
+// jumpAndCutOff is jump for a root that is to lose what it fetches: from the moment it has taken over the head nothing reaches it, and it asks
+// nobody. Another state of a peer, even of the next round only, would be written to disk, and everything fetched until then with it.
+func (cc *crashCluster) jumpAndCutOff(t *testing.T, r *rulesRoot) {
+	v, id, filter := cc.started[r], r.node.PeerConf.ID, cc.net.getFilter()
+	v.beforeRelease = func(jumps uint64) {
+		cc.net.setFilter(func(from, to peer.ID, msg any) bool {
+			drop := filter(from, to, msg) // it also lifts the cut and records what is signed
+			gap := r.cm.blockStore().CheckpointReplayGap()
+			return drop || (from == id || to == id) && gap != nil && gap.Gaps > jumps
+		})
+	}
+	defer func() { v.beforeRelease = nil }()
+	v.jump(t)
 }
 
 func (cc *crashCluster) recovers(t *testing.T, highest uint64) {
