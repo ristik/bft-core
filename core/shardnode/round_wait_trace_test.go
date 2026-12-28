@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -20,6 +21,10 @@ func (d waitTraceDisseminator) Await(ctx context.Context, _ uint64, _ string) (B
 }
 
 func TestFollowerWaitTraceIsEmittedAfterAwaitAndLatePoll(t *testing.T) {
+	synctest.Test(t, testFollowerWaitTrace)
+}
+
+func testFollowerWaitTrace(t *testing.T) {
 	logs := &capturingHandler{}
 	var firstAwait time.Time
 	var awaits int
@@ -32,10 +37,14 @@ func TestFollowerWaitTraceIsEmittedAfterAwaitAndLatePoll(t *testing.T) {
 			require.Empty(t, logs.records, "the log sink must not run before either Await")
 			awaits++
 			if awaits == 1 {
+				// slog.Time drops the monotonic reading used by time.Since.
+				// Advance the fake clock so the wait has a measurable duration.
+				time.Sleep(time.Millisecond)
 				firstAwait = time.Now()
 				require.ErrorIs(t, context.Cause(ctx), errAwaitSuperseded)
 				return Block{}, ctx.Err()
 			}
+			time.Sleep(time.Millisecond) // The late poll must not count toward waited.
 			return lateBlock, nil
 		}},
 		watchSupersession: func(_ *types.UnicityCertificate, cut func()) func() {
@@ -66,5 +75,6 @@ func TestFollowerWaitTraceIsEmittedAfterAwaitAndLatePoll(t *testing.T) {
 	require.Equal(t, "follower wait end", end["action"].String())
 	require.Equal(t, "superseded", end["outcome"].String())
 	require.ErrorIs(t, end["error"].Any().(error), context.Canceled)
-	require.GreaterOrEqual(t, end["waited"].Duration(), firstAwait.Sub(start["startedAt"].Time()))
+	require.Equal(t, time.Millisecond, firstAwait.Sub(start["startedAt"].Time()))
+	require.Equal(t, time.Millisecond, end["waited"].Duration())
 }
