@@ -2749,12 +2749,13 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 		endTrial()
 	}
 	var leftOut []*drctypes.IRChangeReq
+	ordinary := false // a turn that request_misses.go counts
 	if len(handoffRecords) == 0 && !oldSuffix {
-		var ok bool
-		if payload, ok = x.ordinaryPayload(ctx, round, parents, timedOutShards, resolver, profile, parentQC); !ok {
+		var ok, frozen bool
+		if payload, frozen, ok = x.ordinaryPayload(ctx, round, parents, timedOutShards, resolver, profile, parentQC); !ok {
 			return
 		}
-		leftOut = x.irReqBuffer.Waiting()
+		leftOut, ordinary = x.irReqBuffer.Waiting(), !frozen
 		payload.PosControls = append(slices.Clone(closures), payload.PosControls...)
 		block.Payload = payload
 	}
@@ -2820,23 +2821,25 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 	} else {
 		x.noteProposal() // signed and sent (unicity_root_proposals_total)
 	}
-	x.noteRequests(time.Now(), x.certifiedShardRound, proposalMsg.Block.Payload.Requests, append(leftOut, dropped...))
+	if ordinary {
+		x.noteRequests(time.Now(), x.certifiedShardRound, proposalMsg.Block.Payload.Requests, append(leftOut, dropped...))
+	}
 	for _, cr := range proposalMsg.Block.Payload.Requests {
 		x.proposedCR.Add(ctx, 1, observability.Shard(cr.Partition, cr.Shard, attribute.String("reason", cr.CertReason.String())))
 	}
 }
 
 // ordinaryPayload is the payload of a proposal that orders no handoff record: the buffered change requests and the T2 timeouts, without
-// the stale ones and, while the EVM is frozen, without the EVM shard's. False when it cannot be built (logged).
+// the stale ones and, while the EVM is frozen, without the EVM shard's. ok is false when it cannot be built (logged).
 func (x *ConsensusManager) ordinaryPayload(ctx context.Context, round uint64, parents *storage.RequestParents, timedOutShards []*storage.ShardInfo,
-	resolver ViewResolver, profile uint64, parentQC *drctypes.QuorumCert) (*drctypes.Payload, bool) {
+	resolver ViewResolver, profile uint64, parentQC *drctypes.QuorumCert) (_ *drctypes.Payload, evmFrozen, ok bool) {
 	var payload *drctypes.Payload
 	x.irReqBuffer.choose = x.requestChoice(round, parentQC)
 	if resolver != nil {
 		var perr error
 		if payload, perr = x.irReqBuffer.GeneratePayloadView(round, timedOutShards, resolver, x.irReqVerifier); perr != nil {
 			x.log.WarnContext(ctx, "cannot resolve the request views of the proposal", logger.Error(perr))
-			return nil, false
+			return nil, false, false
 		}
 	} else {
 		// buffered requests were verified against the state at the time they arrived, a commit since then can have made them
@@ -2849,8 +2852,9 @@ func (x *ConsensusManager) ordinaryPayload(ctx context.Context, round uint64, pa
 			frozen, active, err := x.blockStore().FrozenShardForBlock(parentQC.GetRound(), round)
 			if err != nil {
 				x.log.WarnContext(ctx, "cannot establish frozen EVM shard", logger.Error(err))
-				return nil, false
+				return nil, false, false
 			}
+			evmFrozen = active
 			if active {
 				kept := payload.Requests[:0]
 				for _, req := range payload.Requests {
@@ -2863,7 +2867,7 @@ func (x *ConsensusManager) ordinaryPayload(ctx context.Context, round uint64, pa
 			}
 		}
 	}
-	return payload, true
+	return payload, evmFrozen, true
 }
 
 func (x *ConsensusManager) onStateReq(ctx context.Context, req *abdrc.StateRequestMsg) error {

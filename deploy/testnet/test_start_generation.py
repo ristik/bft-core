@@ -50,8 +50,11 @@ class StartClock(unittest.TestCase):
 
     @patch('start_generation.compose_guard')
     def test_warns_without_bbr_and_starts(self, compose):
+        compose.Refused = compose_guard.Refused
         failed = subprocess.CalledProcessError(1, 'docker')
-        for value, warning in (('bbr\n', ''), ('cubic\n', "'cubic', not bbr"), (failed, 'cannot read')):
+        unreadable = compose_guard.Refused('compose.yaml is not readable')
+        for value, warning in (('bbr\n', ''), ('cubic\n', "'cubic', not bbr"), (failed, 'cannot read'),
+                               (unreadable, 'cannot read')):
             compose.output.side_effect = ['pod1 root1', value]
             with self.subTest(value=value), contextlib.redirect_stderr(io.StringIO()) as err:
                 start_generation.start_generation(self.gen)

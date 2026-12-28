@@ -2,6 +2,7 @@ package consensus
 
 import (
 	"bytes"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-go-base/types"
 
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/monitoring"
 )
@@ -109,8 +111,43 @@ func TestRequestMisses(t *testing.T) {
 	turn(nil, nil)
 	require.Empty(t, x.requestMisses.shards)
 
+	// a replacement of another size confirms the third miss: the warning and the gauge have the size of the missed request
+	now = now.Add(time.Hour)
+	out.Reset()
 	turn(nil, reqs(large))
+	turn(nil, reqs(large))
+	turn(reqs(large), nil)
+	require.Zero(t, warnings())
+	turn(reqs(sizedRequest(1, 100)), nil)
+	require.Equal(t, 1, warnings())
+	size, err := encodedSize(large.Req)
+	require.NoError(t, err)
+	require.Contains(t, out.String(), fmt.Sprintf(" bytes=%d ", size))
+	require.Equal(t, float64(size), counterValue(t, x.requestMissBytes.WithLabelValues("1", "")))
+
+	// the next epoch counts anew, but does not warn sooner
 	x.resetRequestMisses()
 	require.Empty(t, x.requestMisses.shards)
 	require.Zero(t, sizes())
+	for range 5 {
+		turn(nil, reqs(large))
+	}
+	require.Equal(t, 1, warnings())
+}
+
+func TestOrdinaryPayloadReportsAFrozenShard(t *testing.T) {
+	for _, freeze := range []bool{false, true} {
+		cm, _, key, _ := frozenRetentionFixture(t)
+		cm.forwardRetained(t.Context())
+		require.NotEmpty(t, cm.irReqBuffer.Waiting())
+		if freeze {
+			freezeShardAtHighQC(t, cm, key)
+		}
+		qc := cm.blockStore().GetHighQc()
+		parents, err := cm.blockStore().RequestParents(qc.GetRound(), qc)
+		require.NoError(t, err)
+		_, frozen, ok := cm.ordinaryPayload(t.Context(), qc.GetRound()+1, parents, nil, cm.resolver().ForParent(ProposalParents(parents)), storage.ProfileHandoff, qc)
+		require.True(t, ok)
+		require.Equal(t, freeze, frozen)
+	}
 }

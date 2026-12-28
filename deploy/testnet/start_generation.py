@@ -30,7 +30,7 @@ def check_congestion_control(gen, *, public=False):
     try:
         found = compose_guard.output(gen, 'exec', '-T', 'pod1', 'cat', '/proc/sys/net/ipv4/tcp_congestion_control',
                                      public=public, require_root=public, timeout=30).strip()
-    except (OSError, subprocess.SubprocessError) as error:
+    except (OSError, subprocess.SubprocessError, compose_guard.Refused) as error:
         print(f'WARNING: cannot read the TCP congestion control in validator 1: {error}', file=sys.stderr)
         return
     if found != 'bbr':

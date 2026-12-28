@@ -23,7 +23,8 @@ const (
 
 // requestMisses counts, for the operator, the turns of this root as leader that did not get a shard's waiting request certified: it left the
 // request out, or proposed it and the shard came back with a request on the same certified round. A certificate of a new shard round ends the
-// count, the repeat certificate of a timeout does not. Nothing here influences a proposal. Owned by the manager loop.
+// count, the repeat certificate of a timeout does not. Only ordinary turns count: a proposal with a handoff record, one of the closing epoch's
+// last rounds, and one while a shard is frozen leave requests out by design. Nothing here influences a proposal. Owned by the manager loop.
 type requestMisses struct {
 	shards map[types.PartitionShardID]*requestMiss
 	warned time.Time
@@ -34,6 +35,7 @@ type requestMiss struct {
 	shard        types.ShardID
 	certified    uint64 // the shard's certified round while the count runs
 	bytes        uint64 // the size of the latest request
+	missed       uint64 // the size of the latest one that was missed
 	leftOut      int
 	notCertified int
 	proposed     bool // the latest request was proposed, its outcome is not known
@@ -48,7 +50,7 @@ func (m *requestMiss) labels(more ...string) []string {
 // shardRound returns the certified round of a shard, false for a shard the root does not hold.
 type shardRound func(types.PartitionID, types.ShardID) (uint64, bool)
 
-// noteRequests records what this root did as the leader of a round with the requests it had: proposed and left out.
+// noteRequests records what this root did as the leader of an ordinary round with the requests it had: proposed and left out.
 func (x *ConsensusManager) noteRequests(now time.Time, certified shardRound, proposed, leftOut []*drctypes.IRChangeReq) {
 	for key, m := range x.requestMisses.shards {
 		if round, ok := certified(m.partition, m.shard); !ok || round != m.certified {
@@ -109,9 +111,10 @@ func (x *ConsensusManager) certifiedShardRound(partition types.PartitionID, shar
 }
 
 func (x *ConsensusManager) countMiss(m *requestMiss, reason string) {
+	m.missed = m.bytes
 	if x.requestMissCnt != nil {
 		x.requestMissCnt.WithLabelValues(m.labels(reason)...).Inc()
-		x.requestMissBytes.WithLabelValues(m.labels()...).Set(float64(m.bytes))
+		x.requestMissBytes.WithLabelValues(m.labels()...).Set(float64(m.missed))
 	}
 }
 
@@ -131,7 +134,7 @@ func (x *ConsensusManager) warnOfMisses(now time.Time) {
 			continue
 		}
 		shards++
-		if worst == nil || m.total() > worst.total() || m.total() == worst.total() && m.bytes > worst.bytes {
+		if worst == nil || m.total() > worst.total() || m.total() == worst.total() && m.missed > worst.missed {
 			worst = m
 		}
 	}
@@ -140,14 +143,14 @@ func (x *ConsensusManager) warnOfMisses(now time.Time) {
 	}
 	x.requestMisses.warned = now
 	x.log.Warn("a shard's request is repeatedly not certified in this root's turns as leader", logger.Shard(worst.partition, worst.shard),
-		slog.Uint64("bytes", worst.bytes), slog.Int("leftOut", worst.leftOut), slog.Int("proposedNotCertified", worst.notCertified),
+		slog.Uint64("bytes", worst.missed), slog.Int("leftOut", worst.leftOut), slog.Int("proposedNotCertified", worst.notCertified),
 		slog.Int("otherShards", shards-1), monitoring.Event(monitoring.EvRootRequestMissed))
 }
 
-// resetRequestMisses starts the counts anew for the next epoch.
+// resetRequestMisses starts the counts anew for the next epoch. The time of the last warning stays.
 func (x *ConsensusManager) resetRequestMisses() {
 	for key, m := range x.requestMisses.shards {
 		x.forgetMisses(key, m)
 	}
-	x.requestMisses = requestMisses{}
+	x.requestMisses.shards = nil
 }
