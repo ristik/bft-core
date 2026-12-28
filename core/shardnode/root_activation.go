@@ -38,14 +38,6 @@ func (g *RootActivationGate) Current() RootActivation {
 	return g.current
 }
 
-// Lifetime returns the cancellation scope of an installed activation. It ends
-// at Begin, before a successor can replace the assignment.
-func (g *RootActivationGate) Lifetime(epoch uint64) (context.Context, bool) {
-	g.mu.RLock()
-	defer g.mu.RUnlock()
-	return g.lifetime, g.current.Epoch == epoch && g.pending.Epoch == 0
-}
-
 // Begin closes speculative work once the successor is verified. It does not
 // admit the successor while its durable handoff and execution context install.
 func (g *RootActivationGate) Begin(next RootActivation) error {

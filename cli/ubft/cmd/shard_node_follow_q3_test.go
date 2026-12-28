@@ -45,23 +45,6 @@ func (a *oneEpochActivator) Activate(context.Context, q3active.Bundle) error { a
 func (a *oneEpochActivator) ActiveEpoch() uint64                             { return a.active }
 func (a *oneEpochActivator) Activated(uint64) (q3format.Entry, bool)         { return q3format.Entry{}, false }
 
-func TestPrepareOnlyAfterActiveAssignment(t *testing.T) {
-	rt := &oneEpochActivator{active: 1}
-	role := newShardRole(1, true, rt.ActiveEpoch)
-	var prepared []uint64
-	a := notifyingActivator{Q3Activator: rt, role: role, prepare: func(epoch uint64, _ q3active.Bundle) {
-		prepared = append(prepared, epoch)
-	}}
-	role.activationCompleted(2, true)
-	require.NoError(t, a.Activate(t.Context(), q3active.Bundle{}))
-	role.activationCompleted(3, false)
-	require.NoError(t, a.Activate(t.Context(), q3active.Bundle{}))
-	role.activationCompleted(4, true)
-	role.setFollowOnly()
-	require.NoError(t, a.Activate(t.Context(), q3active.Bundle{}))
-	require.Equal(t, []uint64{2}, prepared)
-}
-
 // The generated joiner (joiner.py): its bootnodes are every root and every incumbent shard node, its genesis shard configuration names the
 // incumbents, and the root committee is authenticated by the trust base. The activation follower it builds asks an incumbent shard for
 // the activation (Fetch is reached on it) and never a root.

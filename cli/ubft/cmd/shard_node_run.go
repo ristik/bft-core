@@ -1902,24 +1902,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			mirror.WithLogger(operatorLog).Register(peer)
 			mirrorPeers := q3MirrorPeers(activePeers, append(followSourceIDs(followSources), archiveReplicas...))
 			// a node whose published role is not active is a non-active party: mirrors only
-			activator := notifyingActivator{Q3Activator: q3rt, role: role}
-			if verifierContext.B1 != nil {
-				if records, ok := verifierContext.B1.Records.(*recordsfeed.Source); ok {
-					activator.prepare = func(epoch uint64, b q3active.Bundle) {
-						lifetime, ok := q3Trust.RootActivationGate().Lifetime(epoch)
-						if !ok {
-							return
-						}
-						for _, info := range b.Snapshot.ShardInfo {
-							if info.Partition == shardConf.PartitionID && info.Shard.Equal(shardConf.ShardID) {
-								records.PrepareEpoch(lifetime, epoch, info.IR.BlockHash)
-								return
-							}
-						}
-					}
-				}
-			}
-			q3Follower = shardQ3Follower(activator, trustBases[0].GetEpoch(), currentRoots, mirrorPeers,
+			q3Follower = shardQ3Follower(notifyingActivator{Q3Activator: q3rt, role: role}, trustBases[0].GetEpoch(), currentRoots, mirrorPeers,
 				func() bool { return !role.active() },
 				knownRoots(trustBases[0].GetEpoch(), q3rt.ActiveEpoch, q3Trust.Verified().GetByEpoch),
 				q3delivery.NewFetcher(peer, operatorLog))

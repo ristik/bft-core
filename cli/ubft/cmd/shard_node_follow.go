@@ -305,19 +305,12 @@ func (r *shardRole) subscribe(f func()) {
 // active epoch the role waits for), the role is re-published so that a promotion takes effect at once.
 type notifyingActivator struct {
 	q3shard.Q3Activator
-	role    *shardRole
-	prepare func(uint64, q3active.Bundle)
+	role *shardRole
 }
 
 func (a notifyingActivator) Activate(ctx context.Context, b q3active.Bundle) error {
-	before := a.ActiveEpoch()
 	err := a.Q3Activator.Activate(ctx, b)
 	a.role.notify()
-	if err == nil && a.prepare != nil {
-		if epoch, active := a.role.published(); active && epoch > before && epoch == a.ActiveEpoch() {
-			a.prepare(epoch, b)
-		}
-	}
 	return err
 }
 

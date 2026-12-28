@@ -150,8 +150,7 @@ type Source struct {
 	persistErr   error
 	onPersistErr func(error)
 	// prefetch holds the cuts fetched ahead of their use (Prefetch, prefetch.go); unverified until Cursor verifies one.
-	prefetch    prefetcher
-	preparation epochPreparation
+	prefetch prefetcher
 }
 
 // CutStore durably retains verified cuts and the verified record log.
@@ -273,10 +272,6 @@ func (s *Source) Cursor(ctx context.Context, origin observation.RootOriginV2) (r
 	if err != nil {
 		return rootrecords.Cursor{}, err
 	}
-	page := s.takeEpoch(origin)
-	if page != nil {
-		defer page.cancel()
-	}
 	cut, verified, known := s.knownCut(ctx, key)
 	var state rootrecords.State
 	var cursor rootrecords.Cursor
@@ -306,9 +301,6 @@ func (s *Source) Cursor(ctx context.Context, origin observation.RootOriginV2) (r
 		}
 		attempt, cancel := sourcebudget.Attempt(ctx, len(sources)-i, alternateDeadline)
 		if !known {
-			if page != nil {
-				page = s.overlap(attempt, page, src.remote)
-			}
 			cut, err = src.remote.Cut(attempt, key)
 			if err != nil {
 				err = errors.Join(ErrUnavailable, err)
@@ -322,14 +314,9 @@ func (s *Source) Cursor(ctx context.Context, origin observation.RootOriginV2) (r
 			err = nil
 		}
 		if err == nil {
-			var prepared []rootrecords.Record
-			if page != nil {
-				prepared = s.prepared(attempt, page, state)
-			}
-			err = s.extend(attempt, src.remote, state, prepared)
+			err = s.extend(attempt, src.remote, state)
 		}
 		cancel()
-		page = nil
 		if ctx.Err() != context.Canceled {
 			s.history.Record(src.id, err)
 		}
@@ -378,7 +365,7 @@ func (s *Source) extendLocal(state rootrecords.State) error {
 	if !covered {
 		return errNeedsRecords
 	}
-	return s.extend(context.Background(), nil, state, nil) // covered: extend asks no remote
+	return s.extend(context.Background(), nil, state) // covered: extend asks no remote
 }
 
 // Record returns a record of the verified log; a record that has not been verified is unavailable.
@@ -392,7 +379,7 @@ func (s *Source) Record(index uint64) (rootrecords.Record, error) {
 }
 
 // extend verifies the records up to the state's length against its tip and retains them.
-func (s *Source) extend(ctx context.Context, remote Remote, state rootrecords.State, prepared []rootrecords.Record) error {
+func (s *Source) extend(ctx context.Context, remote Remote, state rootrecords.State) error {
 	// A retention failure is recorded under the lock, with the extension published atomically; the external hook runs after the unlock
 	// (the deferred calls run in reverse: unlock first, then the report).
 	var report error
@@ -427,16 +414,7 @@ func (s *Source) extend(ctx context.Context, remote Remote, state rootrecords.St
 		prev = &s.log[n-1]
 	}
 	var staged []rootrecords.Record
-	// A speculative page can replace a fetch only if it covers the entire
-	// missing range and passes the same checks against the final cut. A bad
-	// guess leaves the normal source and its failure history untouched.
-	next := uint64(len(s.log))
-	if uint64(len(prepared)) == state.Count-next && prepared[len(prepared)-1].ID == state.Tip &&
-		verifyBatch(prev, prepared, state) == nil {
-		staged = prepared
-		next = state.Count
-	}
-	for next < state.Count {
+	for next := uint64(len(s.log)); next < state.Count; {
 		want := min(state.Count-next, MaxBatch)
 		batch, err := remote.Records(ctx, next, int(want))
 		if err != nil {
@@ -445,8 +423,13 @@ func (s *Source) extend(ctx context.Context, remote Remote, state rootrecords.St
 		if uint64(len(batch)) == 0 || uint64(len(batch)) > want {
 			return fmt.Errorf("%w: %d records for a request of %d", ErrUnavailable, len(batch), want)
 		}
-		if err := verifyBatch(prev, batch, state); err != nil {
-			return err
+		if err := rootrecords.VerifyAfter(prev, batch); err != nil {
+			return errors.Join(ErrAuth, err)
+		}
+		for i := range batch {
+			if err := authenticateClosedEpoch(batch[i], state); err != nil {
+				return err
+			}
 		}
 		staged = append(staged, batch...)
 		prev = &staged[len(staged)-1]
@@ -466,18 +449,6 @@ func (s *Source) extend(ctx context.Context, remote Remote, state rootrecords.St
 	}
 	s.log = append(s.log, staged...)
 	s.checked = len(s.log)
-	return nil
-}
-
-func verifyBatch(prev *rootrecords.Record, batch []rootrecords.Record, state rootrecords.State) error {
-	if err := rootrecords.VerifyAfter(prev, batch); err != nil {
-		return errors.Join(ErrAuth, err)
-	}
-	for i := range batch {
-		if err := authenticateClosedEpoch(batch[i], state); err != nil {
-			return err
-		}
-	}
 	return nil
 }
 
