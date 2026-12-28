@@ -710,6 +710,13 @@ changeId u64 @4 · firstBlock u64 @12`. Version 0 means that the genesis has no 
 Boundary of an acknowledged result replaces it in block `B`; the state after `B` applies to `B + 1 = firstBlock`. After a recovery or a closure the
 change is Scheduled again. Vectors: `pace.*`, `storage.*`.
 
+**The record at the roots** is in the registry root state, version 4 of its encoding: `["UNICITY_VR_ROOT_STATE", 4, state bstr, inForce, preceding,
+accepted, prepareSeconds]`. `state` is the version 2 or 3 encoding, a record is `[R, E, I, T2]` or `[]`, and `prepareSeconds` is the window in certified
+seconds that the open Prepare was ordered with. Version 4 is used only if one of these is set, so the state of a network without a change keeps its
+bytes. The first accepted record also writes the genesis values as `inForce`. The primary acknowledgement in root block `N` moves `inForce` to
+`preceding` and `accepted` to `inForce`; a RecoveryAck drops `accepted`. Block `N` is judged by the old record in all its checks, block `N + 1` by the
+new one. The fold gives Invalid to a record that breaks relations 1 to 7 or is outside the range of the release.
+
 ---
 
 ## 13. HolderRetirement witness
