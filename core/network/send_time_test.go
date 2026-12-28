@@ -266,6 +266,49 @@ func TestALateOlderMessageIsNotSent(t *testing.T) {
 	require.Empty(t, sends, "nothing is under way, but the newer one was sent")
 }
 
+// Closing the network and the start of a send are decided one after the other: a repeat that started before goes on, and later none does.
+func TestNoSendStartsAfterClose(t *testing.T) {
+	data := []byte("request")
+	begin := func(t *testing.T) (*latestSend, *pendingSend) {
+		l := &latestSend{}
+		first, _, ok := l.begin(t.Context(), "a", data)
+		require.True(t, ok)
+		_, _, ok = l.begin(t.Context(), "a", data)
+		require.False(t, ok, "it waits")
+		return l, first
+	}
+	t.Run("closed before the first copy fails", func(t *testing.T) {
+		l, first := begin(t)
+		l.close()
+		_, ok := l.end("a", first, true)
+		require.False(t, ok)
+		require.Empty(t, l.now)
+	})
+	t.Run("closed after the repeat has started", func(t *testing.T) {
+		l, first := begin(t)
+		repeat, ok := l.end("a", first, true)
+		require.True(t, ok)
+		l.close()
+		require.NoError(t, repeat.Err())
+		_, _, ok = l.begin(t.Context(), "a", data)
+		require.False(t, ok)
+		_, ok = l.end("a", first, true)
+		require.False(t, ok, "and it is the last")
+	})
+	t.Run("a new message", func(t *testing.T) {
+		n, err := NewShardNetwork(createPeer(t), observability.NOPObservability(), DefaultShardNetworkOptions)
+		require.NoError(t, err)
+		sent := make(chan peer.ID, 10)
+		n.sendData = func(_ context.Context, _ *Peer, _ string, _ []byte, to peer.ID) error { sent <- to; return nil }
+		require.NoError(t, n.Send(t.Context(), requestWithProof(1000), "a"))
+		require.Equal(t, peer.ID("a"), <-sent)
+		n.Close()
+		require.NoError(t, n.Send(t.Context(), requestWithProof(2000), "a", "b"))
+		time.Sleep(50 * time.Millisecond)
+		require.Empty(t, sent)
+	})
+}
+
 // A repeat of a request is not sent beside the first copy while that is under way, and a new request ends the old one. If the first copy
 // fails, the repeat goes out at once.
 func TestOneRequestAtATimeToEachRoot(t *testing.T) {

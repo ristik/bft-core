@@ -280,7 +280,8 @@ type attemptSend struct {
 func (s *attemptSend) SendStarted() func(cancelled bool) {
 	s.c.mu.Lock()
 	defer s.c.mu.Unlock()
-	if !s.c.currentLocked(s.o) || s.c.roleEndedLocked(s.o) || s.resend && !s.countLocked() {
+	ended := s.c.roleEndedLocked(s.o) || !s.o.bound && s.c.isFollower()
+	if ended || !s.c.currentLocked(s.o) || s.resend && !s.countLocked() {
 		return nil
 	}
 	return func(bool) {}

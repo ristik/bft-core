@@ -211,3 +211,41 @@ func TestAWaitingResendEnds(t *testing.T) {
 		})
 	}
 }
+
+// A request submitted without a role token is judged by whether the node is a follower when a copy starts, one that waited included.
+func TestAWaitingResendWithoutATokenEndsWithTheRole(t *testing.T) {
+	for name, follower := range map[string]bool{"demoted": true, "still active": false} {
+		t.Run(name, func(t *testing.T) {
+			f, c, _, role, _ := roleClient(t, BFTClientOptions{MaxResubmits: 1})
+			roots := newTwoRoots(t)
+			c.net = roots
+			require.NoError(t, c.Submit(t.Context(), pendingRequest(f)))
+			a, b := roots.copyTo(t, "a"), roots.copyTo(t, "b")
+			c.resendStale(t.Context(), due2(c))
+			role.active.Store(!follower)
+			a <- errors.New("lost")
+			if !follower {
+				a = roots.copyTo(t, "a")
+				a <- nil
+			}
+			roots.requireNoMore(t)
+			b <- nil
+		})
+	}
+}
+
+// After Close no re-send starts, also to a root to which nothing is under way.
+func TestNoResendAfterClose(t *testing.T) {
+	f, c, _, _ := timedClient(t, BFTClientOptions{MaxResubmits: 2})
+	roots := newTwoRoots(t)
+	c.net = roots
+	require.NoError(t, c.Submit(t.Context(), pendingRequest(f)))
+	a, b := roots.copyTo(t, "a"), roots.copyTo(t, "b")
+	a <- nil
+	time.Sleep(50 * time.Millisecond) // nothing is under way to a any more
+	roots.Close()
+	c.resendStale(t.Context(), due(c))
+	b <- errors.New("lost")
+	roots.requireNoMore(t)
+	require.Zero(t, resent(c))
+}

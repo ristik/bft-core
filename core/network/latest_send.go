@@ -10,9 +10,10 @@ import (
 
 // latestSend keeps at most one message of a protocol under way to each receiver. A repeat of that message is not sent beside it: it would
 // only take bandwidth from the first. It waits, and goes out at once if the first fails. A different message replaces both, unless it is older
-// (WithSendOrder): that one is not sent.
+// (WithSendOrder): that one is not sent. Once the network is closed, none starts.
 type latestSend struct {
 	mu     sync.Mutex
+	closed bool
 	now    map[peer.ID]*pendingSend
 	newest map[peer.ID]uint64 // the highest order taken for each receiver
 }
@@ -32,10 +33,13 @@ type pendingSend struct {
 }
 
 // begin takes data to send to the receiver. It returns the context to send it with, or false if the same data is under way, and ctx
-// waits as the repeat, or if a newer message was taken before.
+// waits as the repeat, if a newer message was taken before, or after close.
 func (l *latestSend) begin(ctx context.Context, to peer.ID, data []byte) (*pendingSend, context.Context, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.closed {
+		return nil, nil, false
+	}
 	if order, ok := ctx.Value(sendOrderKey{}).(uint64); ok {
 		if order < l.newest[to] {
 			return nil, nil, false
@@ -70,11 +74,18 @@ func (l *latestSend) end(to peer.ID, p *pendingSend, failed bool) (context.Conte
 	if l.now[to] != p {
 		return nil, false // replaced
 	}
-	if repeat := p.repeat; failed && repeat != nil && repeat.Err() == nil {
+	if repeat := p.repeat; failed && !l.closed && repeat != nil && repeat.Err() == nil {
 		p.repeat = nil
 		repeat, p.stop = context.WithCancel(repeat)
 		return repeat, true
 	}
 	delete(l.now, to)
 	return nil, false
+}
+
+// close lets nothing start any more, neither a new message nor a repeat that waits. What has started before goes on.
+func (l *latestSend) close() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.closed = true
 }
