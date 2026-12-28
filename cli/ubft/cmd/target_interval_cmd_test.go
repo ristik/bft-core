@@ -9,13 +9,20 @@ import (
 
 // TestRootNodeRunChecksTheTargetBlockIntervalAtEntry (review #1172, sol 3): the command refuses an explicit 0 and anything under 100 ms
 // or at LocalTimeout/2 before anything else runs (the bad operator source below would otherwise be the first refusal), and leaves the
-// network's round length alone without the flag.
+// network's round length alone without the flag. A binary without test hooks refuses the flag with every value.
 func TestRootNodeRunChecksTheTargetBlockIntervalAtEntry(t *testing.T) {
 	run := func(args ...string) error {
 		cmd := rootNodeRunCmd(&baseFlags{})
 		cmd.SetArgs(append(args, "--operator-allowed-sources=banana"))
 		cmd.SilenceUsage, cmd.SilenceErrors = true, true
 		return cmd.Execute()
+	}
+	if !testBuild {
+		for _, v := range []string{"0", "450ms", "5s"} {
+			require.ErrorIs(t, run("--target-block-interval="+v), errTargetBlockInterval, v)
+		}
+		require.ErrorContains(t, run(), "operator-allowed-sources", "without the flag the next entry check refuses")
+		return
 	}
 	for _, v := range []string{"0", "0s", "99ms", "1500ms", "5s"} {
 		err := run("--target-block-interval=" + v)
