@@ -12,6 +12,7 @@ import (
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	vrschema "github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -403,4 +404,81 @@ func TestGovernedGenesisAndFullWidthPrincipal(t *testing.T) {
 	result, err := assignment.DecodeQualityResult(w.cand.Quality)
 	require.NoError(t, err)
 	require.Equal(t, q.Primary[3].Principal, result.Primary[3].Principal)
+}
+
+// The registry's own result for a timing record keeps the committee, whatever the state of the election. The limits on size and turnover don't
+// judge it, so it passes when the committee is out of its range and when a backing principal became smaller.
+func TestParameterResultKeepsTheCommittee(t *testing.T) {
+	pace, err := certification.PaceOfMillis(800, 500, 1_000, 5_000)
+	require.NoError(t, err)
+	parameterWorld := func(t *testing.T, change func(w *world, q *assignment.QualityResult)) Admission {
+		w, q := governedWorld(t)
+		for i := range w.k {
+			w.k[i].Principal = big.NewInt(9)
+		}
+		w.j = append([]assignment.Identity(nil), w.k...)
+		w.jRoot = w.roots(w.j)
+		var err error
+		w.succ, err = epochtrust.NewSuccessor(w.current, w.current.Validators)
+		require.NoError(t, err)
+		w.native = true
+		w.j[1].Principal = big.NewInt(3)
+		w.build()
+		w.q3.RootThreshold = uint64(2*len(w.j)/3 + 1)
+		w.state.Limits = vrschema.CommitteeLimits{NMin: 6, NTarget: 6, NMax: 7} // four sit
+		payload, err := rootregistry.EncodeChange(rootregistry.KindSetParameters, uint64(1), uint64(900), uint64(500), uint64(1_000), uint64(6_000))
+		require.NoError(t, err)
+		w.cand.RegistryChanges = []rootregistry.RegistryChange{{ID: 4, Kind: uint64(rootregistry.KindSetParameters), Payload: payload}}
+		q.Policy.MinSeats, q.Policy.MaxSeats = 6, 7
+		q.PolicyDigest, err = q.Policy.Digest()
+		require.NoError(t, err)
+		q.Authority, q.Mode = uint8(continuity.Native), uint8(continuity.Routine)
+		q.Classes = assignment.QualityClasses{}
+		q.StatHash, q.EvidenceDigest, q.QueueDigest, q.BaseSnapshot = vrword.Word{}, vrword.Word{}, vrword.Word{}, vrword.Word{}
+		q.Excluded, q.DoubleSigned = 0b0101, 0b0001 // the truth of the moment, nobody leaves
+		q.Departures = make([]uint8, len(w.k))
+		q.Primary, q.Recovery = qualitySeats(t, w.j), qualitySeats(t, w.k)
+		if change != nil {
+			change(w, &q)
+		}
+		q.BaseChanges, err = vrschema.ChangesDigestOf(w.cand.RegistryChanges)
+		require.NoError(t, err)
+		publishQuality(t, w, q)
+		a := w.admission()
+		a.Fold.Timing = rootregistry.Timing{Current: pace, Preceding: pace}
+		return a
+	}
+	check := func(t *testing.T, a Admission) error {
+		rules := rootregistry.VerifyCandidateRules(a.Candidate, a.Verify, a.Lifecycle)
+		_, err := VerifyRegistryOutput(a)
+		require.Equal(t, rules == nil, err == nil, "the check before the Prepare and the Freeze agree: %v, %v", rules, err)
+		return err
+	}
+
+	a := parameterWorld(t, nil)
+	require.NoError(t, check(t, a))
+	raw, err := a.Candidate.Encode()
+	require.NoError(t, err)
+	c, err := assignment.DecodeCommittedCandidate(raw)
+	require.NoError(t, err)
+	require.True(t, c.Parameters)
+	require.EqualValues(t, 3, c.Identities[1].Principal.Uint64())
+
+	for name, change := range map[string]func(w *world, q *assignment.QualityResult){
+		"another change with the same seats": func(w *world, _ *assignment.QualityResult) {
+			payload, err := rootregistry.EncodeChange(rootregistry.KindCommitteeLimits, uint64(6), uint64(6), uint64(7))
+			require.NoError(t, err)
+			w.cand.RegistryChanges = []rootregistry.RegistryChange{{ID: 4, Kind: uint64(rootregistry.KindCommitteeLimits), Payload: payload}}
+		},
+		"a larger principal": func(w *world, q *assignment.QualityResult) {
+			q.Primary[1].Principal, w.cand.Identities[1].Principal = big.NewInt(10), big.NewInt(10)
+		},
+		"a departure":             func(_ *world, q *assignment.QualityResult) { q.Departures[1] = uint8(continuity.VoluntaryExit) },
+		"double signing unproven": func(_ *world, q *assignment.QualityResult) { q.DoubleSigned = 0b0010 },
+		"an exclusion of nobody":  func(_ *world, q *assignment.QualityResult) { q.Excluded |= 1 << 9 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.Error(t, check(t, parameterWorld(t, change)))
+		})
+	}
 }

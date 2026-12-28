@@ -117,6 +117,15 @@ func (s Summary) ValidateAssignment(a *Assignment) error {
 	return s.validateCounted(a)
 }
 
+// Carry is the first summary of the epoch that a parameter result starts: the last one of the closing epoch with its observation round.
+func (s Summary) Carry(rootEpoch, shardEpoch uint64, a *Assignment) (Summary, error) {
+	if rootEpoch <= s.RootEpoch || shardEpoch <= s.ShardEpoch {
+		return Summary{}, ErrBounds
+	}
+	s.RootEpoch, s.ShardEpoch = rootEpoch, shardEpoch
+	return s, s.ValidateAssignment(a)
+}
+
 func (s Summary) Encode() ([]byte, error) {
 	if err := s.validate(); err != nil {
 		return nil, err
@@ -286,6 +295,20 @@ func (p *Pair) ResetSummary(next Summary) (*Pair, error) {
 	if next.RootEpoch <= prior.RootEpoch || next.ShardEpoch < prior.ShardEpoch || next.ObservationRound != 0 || !next.empty() {
 		return nil, ErrBounds
 	}
+	return p.rotate(next)
+}
+
+// CarrySummary is ResetSummary for the epoch that a parameter result starts: the counters begin anew and the summary goes on.
+func (p *Pair) CarrySummary(rootEpoch, shardEpoch uint64, a *Assignment) (*Pair, error) {
+	next, err := p.Current().Summary.Carry(rootEpoch, shardEpoch, a)
+	if err != nil {
+		return nil, err
+	}
+	return p.rotate(next)
+}
+
+func (p *Pair) rotate(next Summary) (*Pair, error) {
+	prior := p.current.Summary
 	previous := p.raw[2:p.previousEnd]
 	current := Record{Counters: p.current.Counters, Summary: next}
 	if next.ShardEpoch != prior.ShardEpoch {

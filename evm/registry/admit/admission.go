@@ -244,7 +244,8 @@ func VerifyRegistryOutput(a Admission) (Verified, error) {
 	if n < 1 || n > backoff.MaxCommittee {
 		return out, fmt.Errorf("%w: %d members under %+v from %d", ErrLimits, n, s.Limits, len(auth.K))
 	}
-	if (profile != 0 || !o.Native) && !LimitsSatisfied(s.Limits, len(auth.K), n) {
+	// the committee of a parameter result is compared member by member in (5), whatever its size
+	if !(o.Native && c.IsParameters()) && (profile != 0 || !o.Native) && !LimitsSatisfied(s.Limits, len(auth.K), n) {
 		if !o.Native {
 			return out, fmt.Errorf("%w: %d members under %+v from %d", ErrLimits, n, s.Limits, len(auth.K))
 		}

@@ -114,3 +114,38 @@ func TestQualityIssuanceRequiresExactRotationAndReset(t *testing.T) {
 		})
 	}
 }
+
+// After a parameter result the first record of the epoch has the closing summary, whose observation round lies before the epoch.
+func TestQualityIssuanceAcceptsOnlyTheExactCarriedSummary(t *testing.T) {
+	f := q3fixture.New(t, q3fixture.Options{Assignment: true})
+	for i := range f.Incumbent {
+		id := make([]byte, 32)
+		binary.BigEndian.PutUint64(id[24:], uint64(i+1))
+		f.Incumbent[i].StakingID = id
+	}
+	a, err := qualityAssignment(f.Incumbent)
+	require.NoError(t, err)
+	state, err := quality.NewState(quality.TestProfile, 1, a)
+	require.NoError(t, err)
+	raw, err := quality.EncodePair(quality.Record{Summary: state.Summary(1, 0)}, quality.Record{Counters: [7]uint64{9}, Summary: state.Summary(1, 17)})
+	require.NoError(t, err)
+	closing, err := quality.DecodePair(raw)
+	require.NoError(t, err)
+	carried, err := closing.CarrySummary(2, 2, a)
+	require.NoError(t, err)
+
+	first, later := bytes.Repeat([]byte{2}, 32), bytes.Repeat([]byte{3}, 32)
+	issuance := qualityIssuance{previous: carried.PreviousBytes(), reset: carried.CurrentBytes(), resetTR: first, round: 17, start: 21}
+	require.NoError(t, issuance.check(carried, first, false))
+	require.ErrorIs(t, issuance.check(carried, later, false), quality.ErrMismatch, "only the first authorization has it")
+	for observed, accepted := range map[uint64]bool{0: false, 16: false, 17: false, 18: false, 20: false, 21: true, 30: true} {
+		current := carried.Current()
+		current.Counters[0], current.Summary.ObservationRound = 1, observed
+		raw, err := quality.EncodePair(carried.Previous(), current)
+		require.NoError(t, err)
+		pair, err := quality.DecodePair(raw)
+		require.NoError(t, err)
+		require.Equal(t, accepted, issuance.check(pair, later, false) == nil, "observation round %d", observed)
+		require.Error(t, issuance.check(pair, first, false))
+	}
+}

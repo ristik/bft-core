@@ -242,6 +242,13 @@ func startQuality(parent *ExecutedBlock, block *rctypes.BlockData, next *ShardSt
 			return nil, err
 		}
 	}
+	// The epoch of a parameter result has a new shard epoch and the same assignment. Its observations go on.
+	carried := false
+	if bootstrap && prior.TR.Epoch != next.States[key].TR.Epoch {
+		if carried, err = parameterEpoch(orchestration, configs[key]); err != nil {
+			return nil, err
+		}
+	}
 	step := &qualityStep{qualityContext: ctx, key: key, reset: reset}
 	a, root := ctx.assignment, ctx.root
 	var ring *rctypes.LeaderState
@@ -262,7 +269,7 @@ func startQuality(parent *ExecutedBlock, block *rctypes.BlockData, next *ShardSt
 		if genesis {
 			step.state, err = quality.NewState(p, block.Epoch, a)
 		} else {
-			step.state, err = succeedingQuality(oldRing, prior, next.States[key], p, block.Epoch, a, orchestration, configs[key])
+			step.state, err = succeedingQuality(oldRing, prior, next.States[key], p, block.Epoch, a, carried, orchestration, configs[key])
 		}
 	} else {
 		if oldRing == nil || oldRing.Service == nil {
@@ -292,7 +299,12 @@ func startQuality(parent *ExecutedBlock, block *rctypes.BlockData, next *ShardSt
 	}
 	if reset {
 		shard := next.States[key]
-		if err = step.snapshot(shard, 0); err != nil {
+		if carried {
+			err = carrySummary(prior, shard, block.Epoch, a)
+		} else {
+			err = step.snapshot(shard, 0)
+		}
+		if err != nil {
 			return nil, err
 		}
 		if genesis {
@@ -365,9 +377,39 @@ func startQuality(parent *ExecutedBlock, block *rctypes.BlockData, next *ShardSt
 	return step, nil
 }
 
+// parameterHistory tells from the committed candidate whether a shard epoch was started by a parameter result.
+type parameterHistory interface {
+	ParameterEpoch(partition types.PartitionID, shard types.ShardID, epoch uint64) (bool, error)
+}
+
+// parameterEpoch is false for an orchestration without such a history. Were that wrong, the technical record of the first block would
+// differ from the one that the committed handoff names.
+func parameterEpoch(orchestration Orchestration, conf *types.PartitionDescriptionRecord) (bool, error) {
+	history, ok := orchestration.(parameterHistory)
+	if !ok {
+		return false, nil
+	}
+	return history.ParameterEpoch(conf.PartitionID, conf.ShardID, conf.Epoch)
+}
+
+// carrySummary makes the last summary of the closing epoch the first one of its successor, as successorTechnicalRecord does for the handoff.
+func carrySummary(prior, shard *ShardInfo, epoch uint64, a *quality.Assignment) error {
+	old, err := quality.DecodeSummary(prior.Stat.Summary)
+	if err != nil {
+		return err
+	}
+	first, err := old.Carry(epoch, shard.TR.Epoch, a)
+	if err != nil {
+		return err
+	}
+	shard.Stat.Summary, err = first.Encode()
+	return err
+}
+
 // succeedingQuality opens the windows of a new root epoch. What the closing
-// state knows about faulty members carries over to those that stay.
-func succeedingQuality(closing *rctypes.LeaderState, prior, next *ShardInfo, p quality.Profile, epoch uint64, a *quality.Assignment, orchestration Orchestration, conf *types.PartitionDescriptionRecord) (*quality.State, error) {
+// state knows about faulty members carries over to those that stay. After a
+// parameter result (carried) the windows go on as well.
+func succeedingQuality(closing *rctypes.LeaderState, prior, next *ShardInfo, p quality.Profile, epoch uint64, a *quality.Assignment, carried bool, orchestration Orchestration, conf *types.PartitionDescriptionRecord) (*quality.State, error) {
 	if closing == nil || closing.Service == nil {
 		return nil, quality.ErrMissing
 	}
@@ -392,6 +434,9 @@ func succeedingQuality(closing *rctypes.LeaderState, prior, next *ShardInfo, p q
 	state, err := quality.DecodeState(closing.Service, p, closing.Epoch, old)
 	if err != nil {
 		return nil, fmt.Errorf("closing quality state: %w", err)
+	}
+	if carried {
+		return state.Continue(epoch, a)
 	}
 	return state.Reset(p, epoch, a, same)
 }

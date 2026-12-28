@@ -651,6 +651,12 @@ type mockOrchestration struct {
 	identities func() ([]assignment.Identity, [32]byte)
 	// past, when set, is the configuration and committee of an earlier shard epoch.
 	past func(epoch uint64) (*types.PartitionDescriptionRecord, []assignment.Identity)
+	// parameters, when set, tells which shard epochs a parameter result started.
+	parameters func(epoch uint64) bool
+}
+
+func (mo mockOrchestration) ParameterEpoch(_ types.PartitionID, _ types.ShardID, epoch uint64) (bool, error) {
+	return mo.parameters != nil && mo.parameters(epoch), nil
 }
 
 func (mo mockOrchestration) AcknowledgedIdentities(_ types.PartitionID, _ types.ShardID, epoch uint64) ([]assignment.Identity, [32]byte, error) {

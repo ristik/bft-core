@@ -633,7 +633,7 @@ func validateCommittedAssignment(orchestration Orchestration, hashAlg crypto.Has
 	if err := assignment.VerifyLifecycle(c, lctx); err != nil {
 		return nil, nil, errors.Join(ErrAssignmentHistory, err)
 	}
-	tr, err := successorTechnicalRecord(si, pdr, hashAlg, c.Identities)
+	tr, err := candidateTechnicalRecord(si, pdr, hashAlg, c)
 	if err != nil {
 		return nil, nil, err
 	}

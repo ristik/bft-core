@@ -241,6 +241,51 @@ func AcknowledgedQualityDigest(ids []Identity) vrword.Word {
 // VerifyQualityResult checks the frozen seats and certified continuity decision.
 // Evidence and queue contents were judged by execution and are commitments here.
 func VerifyQualityResult(raw []byte, primary, incumbent []Identity) (QualityResult, error) {
+	r, err := verifyQualitySeats(raw, primary, incumbent)
+	if err != nil {
+		return r, err
+	}
+	return r, r.checkLimits(Members(incumbent), Members(primary))
+}
+
+// VerifyParameterResult checks the registry's own result for a timing record. It takes no service decision and comes in every state of
+// the election, so instead of the limits on size, turnover and uncertainty there is one rule: the committee is the acknowledged one.
+func VerifyParameterResult(raw []byte, primary, incumbent []Identity) (QualityResult, error) {
+	r, err := verifyQualitySeats(raw, primary, incumbent)
+	if err != nil {
+		return r, err
+	}
+	n := len(r.Recovery)
+	if r.Authority != uint8(continuity.Native) || r.Mode != uint8(continuity.Routine) || r.Classes != (QualityClasses{}) ||
+		uint32(r.Excluded)>>n != 0 || r.DoubleSigned&^r.Excluded != 0 {
+		return r, fmt.Errorf("%w: header of a parameter result", ErrQualityResult)
+	}
+	for _, reason := range r.Departures {
+		if reason != uint8(continuity.Retained) {
+			return r, fmt.Errorf("%w: a parameter result removes a member", ErrQualityResult)
+		}
+	}
+	return r, keepsCommittee(incumbent, primary)
+}
+
+// keepsCommittee compares everything about two committees but the exposures and the backing, which a new reservation reads afresh. The
+// backing can only have become smaller.
+func keepsCommittee(old, next []Identity) error {
+	if len(old) != len(next) {
+		return fmt.Errorf("%w: a parameter result changes the committee size", ErrQualityResult)
+	}
+	for i, o := range old {
+		n := next[i]
+		if !bytes.Equal(o.StakingID, n.StakingID) || o.Generation != n.Generation || o.RootNodeID != n.RootNodeID || !bytes.Equal(o.RootKey, n.RootKey) ||
+			o.EVMNodeID != n.EVMNodeID || !bytes.Equal(o.EVMKey, n.EVMKey) || !bytes.Equal(o.OperatorPayee, n.OperatorPayee) ||
+			o.Weight != n.Weight || o.RawWeight != n.RawWeight || (o.Principal != nil && n.Principal != nil && n.Principal.Cmp(o.Principal) > 0) {
+			return fmt.Errorf("%w: a parameter result changes member %d", ErrQualityResult, i)
+		}
+	}
+	return nil
+}
+
+func verifyQualitySeats(raw []byte, primary, incumbent []Identity) (QualityResult, error) {
 	r, err := DecodeQualityResult(raw)
 	if err != nil {
 		return r, err
@@ -256,7 +301,7 @@ func VerifyQualityResult(raw []byte, primary, incumbent []Identity) (QualityResu
 			return r, fmt.Errorf("%w: incumbent principal", ErrQualityResult)
 		}
 	}
-	return r, r.checkLimits(Members(incumbent), Members(primary))
+	return r, nil
 }
 
 // NativeRangeRepair reports the narrow size-range exception for a native

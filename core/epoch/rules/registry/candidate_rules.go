@@ -23,7 +23,13 @@ func V5Of(c CandidateV6) assignment.Candidate {
 	}
 	return assignment.Candidate{Quality: c.Quality, Version: version, Kind: c.Kind, Network: c.Network, Predecessor: c.Predecessor, Attempt: c.Attempt,
 		RootMembers: c.RootMembers, OldShardEpoch: c.OldShardEpoch, OldActiveHash: c.OldActiveHash, Assignment: c.Assignment, PoPs: c.PoPs,
-		Supersedes: c.Supersedes, Bindings: c.Bindings, Identities: c.Identities, Authorization: c.Authorization, ReplacedAssignment: c.ReplacedAssignment}
+		Supersedes: c.Supersedes, Bindings: c.Bindings, Identities: c.Identities, Authorization: c.Authorization, ReplacedAssignment: c.ReplacedAssignment,
+		Parameters: c.IsParameters()}
+}
+
+// IsParameters tells whether c is the registry's own result for a timing record.
+func (c CandidateV6) IsParameters() bool {
+	return len(c.RegistryChanges) == 1 && c.RegistryChanges[0].Kind == uint64(KindSetParameters)
 }
 
 // VerifyCandidateRules is item (5) of registry-mode admission (VerifyRegistryOutput calls it, so the two cannot drift): the supersession

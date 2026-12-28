@@ -132,7 +132,7 @@ func decodeLegacyStandingCandidate(data []byte) (StandingCandidate, error) {
 			Version: CandidateVersion, Kind: KindPrimary, Network: w.Network, Predecessor: w.Predecessor,
 			Attempt: w.Attempt, RootMembers: w.RootMembers, OldShardEpoch: w.OldShardEpoch, OldActiveHash: w.OldActiveHash,
 			Assignment: w.Assignment, Supersedes: w.Supersedes, Bindings: w.Bindings, Identities: w.Identities,
-			Authorization: w.Authorization,
+			Authorization: w.Authorization, Parameters: parametersOnly(w.RegistryChanges),
 		},
 		SourceRef: w.SourceRef, RegistryChanges: w.RegistryChanges, References: w.References,
 	}
