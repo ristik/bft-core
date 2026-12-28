@@ -601,9 +601,13 @@ func vrPosCustodyExpected(in vrGenesisInput, d vrDeploymentFile, network []byte,
 	// bondUnit low, minBond high.
 	var bw vrword.Word
 	put128(&bw, 0, bondUnit)
-	minBond, ok := new(big.Int).SetString(in.Pos.MinBond, 10)
-	if !ok || minBond.Sign() <= 0 || minBond.BitLen() > 128 {
-		return nil, fmt.Errorf("%w: the plan's minimum bond is not a positive decimal", ErrVRGenesis)
+	minBond := bondUnit // of an ungoverned committee
+	if in.QualityProfile != 0 {
+		stakes, err := in.Pos.stakeValues()
+		if err != nil {
+			return nil, err
+		}
+		minBond = stakes.MinBond
 	}
 	put128(&bw, 16, minBond)
 	e.set(U(10), bw)
