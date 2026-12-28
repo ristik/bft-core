@@ -53,6 +53,31 @@ class Departures(unittest.TestCase):
             old = decision.seats
 
 
+class Rewards(unittest.TestCase):
+    def test_the_first_interval_ending_after_admission_must_withhold_a_real_share(self):
+        rewards = stage.governed_rehearsal.rewards_check
+        segments = [('G', 0, None)]
+        members = [rewards.Member(1, 'a', 1, 1001), rewards.Member(3, 'b', 2)]
+        events = [dict(kind='close', segment=0, start=0, end=1000, budget=100),
+                  dict(kind='close', segment=0, start=1000, end=2000, budget=100)]
+        stops = {1: ('G', 1000)}
+        checked = rewards.check_stops(events, segments, lambda _: members, stops)
+        self.assertEqual(checked[1], dict(progress=1000, start=1000, end=2000, unpaid=25))
+        for closes in (events[:1], [events[0], dict(events[1], budget=0)]):
+            with self.assertRaises(rewards.ReplayError):
+                rewards.check_stops(closes, segments, lambda _: members, stops)
+        with self.assertRaises(rewards.ReplayError):
+            rewards.check_stops(events, segments, lambda _: members, {1: ('G', 999)})
+
+    def test_books_include_the_genesis_allocation_and_claims(self):
+        events = [dict(kind='fund', amount=3), dict(kind='claim', amount=4)]
+        state = dict(credits={'a': 2, 'b': 3}, totalCredits=5, available=4)
+        books = stage.governed_rehearsal.check_books(events, state, 9, initial_funding=10)
+        self.assertEqual(books, dict(funding=13, paid=4, outstanding=5, balance=9))
+        with self.assertRaises(ValueError):
+            stage.governed_rehearsal.check_books(events, state, 10, initial_funding=10)
+
+
 class Progress(unittest.TestCase):
     def test_the_longest_gap_counts_missing_answers_and_the_tail(self):
         self.assertEqual((4, 6), stage.longest_gap([(0, 5), (1, 6), (2, 6), (3, None), (5, 7), (6, 6)]))
