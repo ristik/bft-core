@@ -14,7 +14,11 @@ import (
 func TestLostMembers(t *testing.T) {
 	data, err := os.ReadFile("testdata/lost-members.json")
 	require.NoError(t, err)
-	var cases struct{ Rows [][9]int }
+	var cases struct {
+		Rows          [][9]int
+		Replacements  [][6]int
+		ReducedAwards [][9]int
+	}
 	require.NoError(t, json.Unmarshal(data, &cases))
 	require.NotEmpty(t, cases.Rows)
 	for i, row := range cases.Rows {
@@ -53,6 +57,44 @@ func TestLostMembers(t *testing.T) {
 		}
 		err := CheckGoverned(old, next, d)
 		require.Equal(t, expected == 1, err == nil, "row %d %v: %v", i, row, err)
+	}
+	// Size, votes, poor members, heavy last seat, award, accepted.
+	for _, row := range cases.Replacements {
+		n, votes, poor, heavy, award, expected := row[0], row[1], row[2], row[3], row[4], row[5]
+		old := make([]Member, n)
+		for i := range old {
+			old[i].ID[31] = byte(i + 1)
+			old[i].Weight = uint64(votes)
+		}
+		if heavy != 0 {
+			old[n-1].Weight = 20
+		}
+		next := append([]Member(nil), old[1:]...)
+		next = append(next, Member{Weight: uint64(award)})
+		next[n-1].ID[31] = byte(n + 1)
+		mask := uint16(1<<poor) - 1
+		d := Decision{Authority: ServicePoS, Mode: Routine, Reasons: make([]Departure, n)}
+		d.Classes = Classes{Healthy: uint16(1<<n) - 1 - mask, Poor: mask, PoorEVM: mask}
+		d.Reasons[0] = PoorService
+		err := CheckGoverned(old, next, d)
+		require.Equal(t, expected == 1, err == nil, "replacement %v: %v", row, err)
+	}
+	for _, row := range cases.ReducedAwards {
+		old := make([]Member, 7)
+		for i := range old {
+			old[i].ID[31] = byte(i + 1)
+			old[i].Weight = uint64(row[i])
+		}
+		next := append([]Member(nil), old[1:]...)
+		next = append(next, Member{Weight: 10})
+		next[6].ID[31] = 8
+		d := Decision{Authority: ServicePoS, Mode: Routine, Reasons: []Departure{PoorService, 0, 0, 0, 0, 0, 0}}
+		d.Classes = Classes{Healthy: 124, Poor: 3, PoorEVM: 3}
+		if row[7]/10 > 10 {
+			d.Capped = 1 << 6
+		}
+		err := CheckGoverned(old, next, d)
+		require.Equal(t, row[8] == 1, err == nil, "reduced award %v: %v", row, err)
 	}
 }
 

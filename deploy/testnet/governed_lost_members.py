@@ -130,12 +130,22 @@ def check_measurement(before, after, data, stakes, *, silent=None, leaving=None,
         raise ValueError('the evaluated queue differs from the incumbents and their requests')
     rows = evidence[-1]
     classes = list(map(int, a[-2]))
+    # The first leader after genesis has no fresh root receipt yet and passes on
+    # its round. With under eight turns in the first election that one round
+    # leaves it neither healthy nor poor.
+    first_round = 0
+    if last['attempt'] == 1:
+        first_round = sum(1 << j for j, row in enumerate(rows) if j < len(ids) and not mask >> j & 1
+                          and int(row[8]) < before['turns'] and int(row[8]) - int(row[9]) == 1)
+        if first_round.bit_count() > 1:
+            raise ValueError('more than one live voter missed a turn in the first election')
     if (last['mode'] != 'Routine' or int(a[8]) != 1
             or int(evidence[9]) != len(ids) or int(evidence[10]) != len(ids) * before['turns']
             or len(rows) != len(ids)
             or 2 * int(evidence[11]) <= sum(old.values()) or int(evidence[12])
             or any(int(row[8]) < before['turns'] // 2 for row in rows)
-            or classes[:4] != [((1 << len(ids)) - 1) ^ mask, mask, 0, mask]):
+            or classes[0] | first_round != ((1 << len(ids)) - 1) ^ mask or classes[0] & first_round
+            or classes[1:4] != [mask, 0, mask]):
         raise ValueError(f'incomplete or unexpected service measurement: {classes}')
     if silent is not None:
         row = rows[ids.index(silent)]

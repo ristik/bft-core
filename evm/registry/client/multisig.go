@@ -391,6 +391,8 @@ func QueueRefusal(code int) string {
 		return "too many ForceRemove changes pending"
 	case 18:
 		return "the partition configuration is not readable"
+	case 19:
+		return "a removal of this member is already pending"
 	case 20, 21, 22:
 		return "the module's code, code hash or metadata is not acceptable"
 	case 23:

@@ -603,8 +603,8 @@ def check_intervals(events):
         raise ValueError('a claim preceded the third close')
 
 
-def check_books(events, state, balance):
-    funding = sum(e['amount'] for e in events if e['kind'] == 'fund')
+def check_books(events, state, balance, initial_funding=0):
+    funding = initial_funding + sum(e['amount'] for e in events if e['kind'] == 'fund')
     paid = sum(e['amount'] for e in events if e['kind'] == 'claim')
     outstanding = sum(state['credits'].values())
     if (outstanding != state['totalCredits'] or balance != funding - paid
@@ -653,7 +653,7 @@ def check_repeat_claim(r, payee, pool, credit, recipient, receipt, balance):
              'the refused claim moved nothing')
 
 
-def replay_rewards(rec, receipt, funding, *, label='replay'):
+def replay_rewards(rec, receipt, funding, *, label='replay', stops=None):
     """Run the existing event replay against one canonical execution block."""
     r, d = rec.r, rec.deployment
     r.wait_receipt_block(receipt)
@@ -663,19 +663,26 @@ def replay_rewards(rec, receipt, funding, *, label='replay'):
     class Chain:
         def raw(self, address, signature, *args):
             data = r.cast_run('calldata', signature, *map(str, args))
-            return rewards_check.words(r.ureth(1, 'eth_call', [{'to': address, 'data': data}, at]))
+            params = [{'to': address, 'data': data}, at]
+            if signature == 'excludedFrom(uint64)':
+                reply = r.inner_reply('http://ureth1:8545', 'eth_call', params)
+                error = reply.get('error', {})
+                if error.get('message') == 'execution reverted' and error.get('data') in (None, '0x'):
+                    return []
+                return rewards_check.words(reply['result'])
+            return rewards_check.words(r.ureth(1, 'eth_call', params))
 
     args = SimpleNamespace(block=int(block, 16), cast=r.cast, pool=d['rewardPool'], custody=d['custody'],
                            policy=d['policy'], genesis_assignment=r.manifest['pos']['genesis_assignment'],
                            initial_funding=funding, min_paid=1, require_exhaustion=funding == 0,
                            require_refill=funding == 0)
     logs = r.ureth(1, 'eth_getLogs', [{'address': args.pool, 'fromBlock': '0x0', 'toBlock': block}])
-    state = rewards_check.replay_check(args, Chain(), logs, compact=True)
+    state = rewards_check.replay_check(args, Chain(), logs, compact=True, stops=stops)
     result = dict(block=block, state=state)
-    if funding == 0:
+    if funding == 0 or stops:
         events = rewards_check.fetch_events(args, None, logs)
         balance = int(r.ureth(1, 'eth_getBalance', [args.pool, at]), 16)
-        result.update(events=events, books=check_books(events, state, balance))
+        result.update(events=events, books=check_books(events, state, balance, funding))
         r.say(f"  reward events {events}, books {result['books']}")
     (r.evh() / f'reward-{label}.json').write_text(json.dumps(result, indent=2))
     r.say(f"  reward events, balances and credits agree with replay: {state['stats']}")

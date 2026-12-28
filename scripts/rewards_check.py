@@ -13,13 +13,37 @@ import argparse
 import json
 import subprocess
 import sys
+from functools import lru_cache
+from typing import NamedTuple
 
 GRID = 1000
 RATE_UNITS = 1000
 
 
+class Member(NamedTuple):
+    weight: int
+    payee: str
+    identity: int = 0
+    excluded_from: int = 0
+
+
+def shares_at(members, budget, end):
+    """Keep excluded weight in the denominator and distinguish its share from dust."""
+    members = [Member(*m) for m in members]
+    total = sum(m.weight for m in members)
+    need(total > 0, "zero total weight")
+    shares, unpaid = [], 0
+    for m in members:
+        share = budget * m.weight // total
+        if m.excluded_from and end >= m.excluded_from:
+            unpaid += share
+            share = 0
+        shares.append((m.payee, share))
+    return shares, unpaid
+
+
 def model(segments, progress, open_reserved_at, start, rate, available, members_of):
-    """segments: [(assignment, start, end|None)] in order; members_of(assignment) -> [(weight, payee)]. Returns (credits, next_start, available, intervals).
+    """segments: [(assignment, start, end|None)] in order; members_of(assignment) -> [Member] or legacy [(weight, payee)]. Returns (credits, next_start, available, intervals).
     Intervals are half-open [a, b), b the earliest of the owner's end and the next grid point, closed only up to `progress`. The tail (no end) is limited as
     RewardPool's advance limits it (src/p85/RewardPool.sol): an open election result's Ack lands above the progress it was reserved at, so with one open
     (open_reserved_at not None) the tail closes up to min(progress, reservedAt), not nowhere: an open result does not stop a tail interval that ends below it."""
@@ -45,16 +69,11 @@ def model(segments, progress, open_reserved_at, start, rate, available, members_
         nominal = rate * (b - a) // RATE_UNITS
         budget = min(nominal, available)
         available -= budget
-        members = members_of(owner)
-        total = sum(w for w, _ in members)
-        distributed = 0
         if budget:
-            need(total > 0, "zero total weight")
-            for w, payee in members:
-                share = budget * w // total
+            shares, _ = shares_at(members_of(owner), budget, b)
+            for payee, share in shares:
                 credits[payee] = credits.get(payee, 0) + share
-                distributed += share
-        available += budget - distributed
+            available += budget - sum(share for _, share in shares)
         a = b
         intervals += 1
     return credits, a, available, intervals
@@ -78,7 +97,7 @@ def replay(events, segments, members_of, start, snapshots, genesis_funding):
     final state and counters; raises ReplayError at the first disagreement."""
     available, total, credits = genesis_funding, 0, {}
     nxt, seg, cursor, count = start, 0, 1, len(snapshots) - 1   # policy ids start at 1: the pool's rateCursor is 1 at construction
-    stats = {"intervals": 0, "zeroBudget": 0, "paid": 0, "fundings": 0, "claims": 0, "exhaustedAt": None, "refilledAfterExhaustion": False, "dust": 0}
+    stats = {"intervals": 0, "zeroBudget": 0, "paid": 0, "fundings": 0, "claims": 0, "exhaustedAt": None, "refilledAfterExhaustion": False, "dust": 0, "unpaid": 0}
     for ev in events:
         if ev["kind"] == "fund":
             available += ev["amount"]
@@ -112,9 +131,7 @@ def replay(events, segments, members_of, start, snapshots, genesis_funding):
             nominal = rate * (end - nxt) // RATE_UNITS
             budget = min(nominal, available)
             members = members_of(owner)
-            tw = sum(w for w, _ in members)
-            need(tw > 0, f"assignment {owner} has no voting weight")
-            shares = [(payee, budget * w // tw) for w, payee in members] if budget else []
+            shares, unpaid = shares_at(members, budget, end)
             distributed = sum(s for _, s in shares)
             if ev["budget"] != budget or ev["distributed"] != distributed:
                 raise ReplayError(f"interval [{nxt}, {end}): budget {ev['budget']} distributed {ev['distributed']}, the model with {available} available has {budget} / {distributed}")
@@ -122,7 +139,8 @@ def replay(events, segments, members_of, start, snapshots, genesis_funding):
             for payee, s in shares:
                 credits[payee] = credits.get(payee, 0) + s
             total += distributed
-            stats["dust"] += budget - distributed
+            stats["unpaid"] += unpaid
+            stats["dust"] += budget - distributed - unpaid
             stats["intervals"] += 1
             if budget == 0:
                 stats["zeroBudget"] += 1
@@ -152,6 +170,9 @@ class Chain:
         out = subprocess.run([self.cast, "call", "--rpc-url", self.rpc, "--block", str(self.block), to, sig, *map(str, args)],
                              text=True, capture_output=True)
         if out.returncode:
+            # Old Evidence reverts without data for an unknown selector.
+            if sig == "excludedFrom(uint64)" and out.stderr.strip().endswith(("execution reverted", "execution reverted, data: 0x")):
+                return "0x"
             raise SystemExit(f"cast call {to} {sig} failed: {out.stderr.strip()}")
         return out.stdout.strip()
 
@@ -162,6 +183,41 @@ class Chain:
 
 def addr_of(word):
     return "0x" + format(word, "064x")[24:]
+
+
+def member_reader(c, custody, *, compact=False):
+    """Read each identity's first exclusion once at the same block as the pool."""
+    evidence = addr_of(c.raw(custody, "evidence()")[0])
+    supported = None
+
+    @lru_cache(maxsize=None)
+    def threshold(identity):
+        nonlocal supported
+        if supported is False:
+            return 0
+        result = c.raw(evidence, "excludedFrom(uint64)", identity)
+        if not result and supported is None:
+            supported = False
+            return 0
+        need(len(result) == 1 and result[0] < 2**64, f"invalid excludedFrom for identity {identity}")
+        supported = True
+        return result[0]
+
+    @lru_cache(maxsize=None)
+    def members_of(assignment):
+        if compact:
+            count = c.raw(custody, "assignmentSeatCount(bytes32)", assignment)[0]
+            need(count > 0, f"no seats for assignment {assignment}")
+            seats = [c.raw(custody, "assignmentSeat(bytes32,uint256)", assignment, i) for i in range(count)]
+            return [Member(seat[7], addr_of(seat[6]), seat[0], threshold(seat[0])) for seat in seats]
+        ids = c.raw(custody, "assignmentExposures(bytes32)", assignment)
+        members = []
+        for k in range(ids[1]):
+            e = c.raw(custody, "exposures(bytes32)", "0x" + format(ids[2 + k], "064x"))
+            members.append(Member(e[3], addr_of(e[7]), e[1], threshold(e[1])))
+        return members
+
+    return members_of
 
 
 def check(a):
@@ -186,14 +242,7 @@ def check(a):
         need(segments[i][2] is not None, f"segment {i} is not the last yet has no end")
         need(segments[i][2] == segments[i + 1][1], f"segment {i} ends at {segments[i][2]}, segment {i + 1} starts at {segments[i + 1][1]}")
 
-    def members_of(assignment):
-        ids = c.raw(a.custody, "assignmentExposures(bytes32)", assignment)
-        count = ids[1]
-        out = []
-        for k in range(count):
-            e = c.raw(a.custody, "exposures(bytes32)", "0x" + format(ids[2 + k], "064x"))
-            out.append((e[3], addr_of(e[7])))
-        return out
+    members_of = member_reader(c, a.custody, compact=getattr(a, "compact", False))
 
     progress = c.raw(a.registry, "progress()")[0]
     open_result = c.raw(a.election, "openResult()")[0]
@@ -249,7 +298,25 @@ def fetch_events(a, c, logs=None):
     return events
 
 
-def replay_check(a, chain=None, logs=None, *, compact=False):
+def check_stops(events, segments, members_of, stops):
+    """Require a real foregone share at the first close crossing each admission."""
+    checked = {}
+    for identity, (assignment, progress) in stops.items():
+        first = next((e for e in events if e["kind"] == "close" and e["end"] > progress), None)
+        need(first is not None, f"no interval ended after proof at {progress} for identity {identity}")
+        owner = segments[first["segment"]][0]
+        need(owner == assignment, f"identity {identity}: first interval after proof belongs to {owner}, expected {assignment}")
+        members = members_of(owner)
+        member = next((m for m in members if m.identity == identity), None)
+        need(member is not None and member.excluded_from == progress + 1,
+             f"identity {identity}: missing exclusion at progress {progress}")
+        share = first["budget"] * member.weight // sum(m.weight for m in members)
+        need(share > 0, f"identity {identity}: no positive share to withhold at {first['end']}")
+        checked[identity] = dict(progress=progress, start=first["start"], end=first["end"], unpaid=share)
+    return checked
+
+
+def replay_check(a, chain=None, logs=None, *, compact=False, stops=None):
     block = a.block
     if block is None:
         block = int(subprocess.run([a.cast, "block-number", "--rpc-url", a.rpc], text=True, capture_output=True, check=True).stdout.strip())
@@ -261,16 +328,7 @@ def replay_check(a, chain=None, logs=None, *, compact=False):
         segments.append(("0x" + format(w[0], "064x"), w[1], w[2] if w[3] else None))
     need(segments[0][0] == a.genesis_assignment.lower(), "segment 0 is not the genesis assignment")
 
-    def members_of(assignment):
-        if compact:
-            count = c.raw(a.custody, "assignmentSeatCount(bytes32)", assignment)[0]
-            need(count > 0, f"no seats for assignment {assignment}")
-            seats = [c.raw(a.custody, "assignmentSeat(bytes32,uint256)", assignment, i) for i in range(count)]
-            # AssignmentSeat begins with the seven-word binding ending in payee, then weight.
-            return [(seat[7], addr_of(seat[6])) for seat in seats]
-        ids = c.raw(a.custody, "assignmentExposures(bytes32)", assignment)
-        return [(c.raw(a.custody, "exposures(bytes32)", "0x" + format(ids[2 + k], "064x"))[3],
-                 addr_of(c.raw(a.custody, "exposures(bytes32)", "0x" + format(ids[2 + k], "064x"))[7])) for k in range(ids[1])]
+    members_of = member_reader(c, a.custody, compact=compact)
 
     count = c.raw(a.policy, "currentPolicyID()")[0]
     snaps = [(0, 0)]   # index 0 unused
@@ -288,6 +346,8 @@ def replay_check(a, chain=None, logs=None, *, compact=False):
     for payee, want in sorted(state["credits"].items()):
         have = c.raw(a.pool, "credits(address)", payee)[0]
         need(have == want, f"credit of {payee}: {have}, replayed {want}")
+    if stops:
+        state["stops"] = check_stops(events, segments, members_of, stops)
     s = state["stats"]
     if a.min_paid is not None:
         need(s["paid"] >= a.min_paid, f"{s['paid']} paid intervals, {a.min_paid} required")
@@ -311,6 +371,7 @@ def main():
     c.add_argument("--initial-funding", type=int, required=True)
     c.add_argument("--extra-funding", type=int, default=0)
     c.add_argument("--block", type=int)
+    c.add_argument("--compact", action="store_true", help="read governed custody assignment seats")
     r = sub.add_parser("replay")
     for name in ("rpc", "cast", "pool", "custody", "registry", "election", "policy", "genesis-assignment"):
         r.add_argument("--" + name, required=True)

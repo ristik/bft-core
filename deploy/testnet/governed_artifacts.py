@@ -39,11 +39,13 @@ def read(path):
     return json.loads(path.read_bytes())
 
 
-def layout(contracts, name):
+def layout(artifacts, name):
     # solc AST numbers vary with the compilation unit. Resolve type IDs
     # to their actual recursive storage shapes before hashing.
-    artifact, = (contracts / 'out').glob(f'*.sol/{name}.json')
-    schema = read(artifact)['storageLayout']
+    matches = list(artifacts.glob(f'*.sol/{name}.json'))
+    if len(matches) != 1:
+        raise ValueError(f'expected one genesis artifact for {name} in {artifacts}, found {len(matches)}')
+    schema = read(matches[0])['storageLayout']
 
     def field(entry):
         return [entry['label'], entry['slot'], entry['offset'], shape(entry['type'])]
@@ -75,7 +77,7 @@ def checked_inputs(pins):
     return inputs
 
 
-def manifest(network, contracts, pins, genesis_hash, files):
+def manifest(network, contracts, artifacts, pins, genesis_hash, files):
     inputs = checked_inputs(pins)
     deployment = read(network / 'deployment.json')
     plan = read(network / 'vr-input.json')
@@ -91,7 +93,7 @@ def manifest(network, contracts, pins, genesis_hash, files):
     gas = {key: profile[key] for key in ('electGas', 'hRecords', 'hookRecordGas', 'systemGas',
                                          'forcedGas', 'ordinaryCapacity', 'maxGas', 'maxEpochsPerUpdate')}
     stack = {role: {'address': deployment[role], 'codeHash': deployment[role + 'CodeHash'],
-                    'layoutSha256': layout(contracts, name)} for role, name in ROLES.items()}
+                    'layoutSha256': layout(artifacts, name)} for role, name in ROLES.items()}
     stack['sealRegistry'] = {'address': seal['registryAddress'], 'codeHash': seal['codeHash'],
                              'layoutSha256': digest(canonical({k: seal[k] for k in ('slotKeys', 'b1Layout', 'recordsLayout')}))}
     # Fixed-slot delegatecall namespaces are absent from solc storageLayout.

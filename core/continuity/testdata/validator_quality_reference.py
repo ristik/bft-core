@@ -103,6 +103,7 @@ class Classes:
     silent: frozenset[int]
     unmeasured: frozenset[int]
     poor_duties: dict[int, int]
+    poor_votes: frozenset[int] = frozenset()
 
 
 class Mode(str, Enum):
@@ -189,7 +190,7 @@ def classify(seats: tuple[Seat, ...], evidence: Evidence,
     full = evidence.samples == len(seats) * p.window
     majority = 2 * evidence.qualifying_weight > w
     h, poor, silent, unknown = set(), set(), set(), set()
-    duties = {}
+    duties, poor_votes = {}, set()
     for i, row in evidence.rows.items():
         if not (0 <= row.included <= evidence.samples and 0 <= row.lower <= row.upper <= 1
                 and row.lower.denominator <= max(1, evidence.samples)
@@ -203,6 +204,8 @@ def classify(seats: tuple[Seat, ...], evidence: Evidence,
             raise ValueError("unqualified collector bounds")
         vote_h = full and row.lower >= p.healthy
         vote_p = full and row.upper <= p.poor
+        if vote_p:
+            poor_votes.add(i)
         root_h = row.root_attempts >= p.turn_min and row.root_successes >= p.healthy * row.root_attempts
         evm_h = row.evm_attempts >= p.turn_min and row.evm_successes >= p.healthy * row.evm_attempts
         root_p = (row.root_attempts - row.root_successes >= p.turn_min
@@ -224,7 +227,7 @@ def classify(seats: tuple[Seat, ...], evidence: Evidence,
     if weight(seats, silent) > f:
         raise ValueError("silent weight exceeds QC omission allowance")
     return Classes(frozenset(h), frozenset(poor), frozenset(silent),
-                   frozenset(unknown), duties)
+                   frozenset(unknown), duties, frozenset(poor_votes))
 
 
 def mode(seats: tuple[Seat, ...], classes: Classes) -> Mode:
@@ -370,10 +373,12 @@ def limits(old: tuple[Seat, ...], new: tuple[Seat, ...], classes: Classes,
             # Only the ordinary reserve may yield, for one certified service
             # swap. A rebind of the same identity is not a new applicant.
             prior = weight(old, classes.poor | classes.unmeasured)
+            old_min = min(s.weight for s in old)
+            spent = prior > old_min and prior + old_min > f
             if not (m == Mode.ROUTINE and d == a == 1
                     and removed <= classes.poor
                     and arriving.isdisjoint(s.identity for s in old)
-                    and (prior >= f or removed <= double_signed) and uncertain <= nf
+                    and (spent or removed <= double_signed) and uncertain <= nf
                     and (nf - uncertain) * total(old) >= (f - prior) * total(new)):
                 errors.append("uncertain-weight")
     # All surviving stable identities, including rebindings. Build the
@@ -557,7 +562,7 @@ def select(old: tuple[Seat, ...], classes: Classes, offers: tuple[Offer, ...],
     if m == Mode.ROUTINE:
         accepted = 0
         for i in sorted(classes.poor - classes.silent - required - mature,
-                        key=lambda i: (-classes.poor_duties[i], i)):
+                        key=lambda i: (-classes.poor_duties[i], i not in classes.poor_votes, i)):
             if accepted >= p.non_silent_removals:
                 break
             if depart(i, "service"):
