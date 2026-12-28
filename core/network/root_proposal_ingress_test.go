@@ -173,7 +173,8 @@ func TestRootProposalPacing(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("incomplete proposal")
 	}
-	require.Zero(t, budget.Used())
+	// the message is handed over before its bytes are released
+	require.Eventually(t, func() bool { return budget.Used() == 0 }, time.Second, time.Millisecond)
 }
 
 func TestRootProposalPacingBound(t *testing.T) {
