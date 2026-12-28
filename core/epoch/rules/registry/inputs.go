@@ -3,6 +3,7 @@ package registry
 import (
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -36,6 +37,13 @@ type FoldInput struct {
 	ReservedPartitions []uint32 // 0xFFFFFFFF, 0xFFFFFFFE, 0xFFFFFFFD, the EVM partition, the control partition
 	PartitionCeiling   uint32   // 64
 	Schedule           []epochrules.Activation
+	Timing             Timing
+}
+
+// Timing holds the timing values a new record is judged against: those in force and those before them, which are the same until a first record
+// is acknowledged.
+type Timing struct {
+	Current, Preceding certification.Pace
 }
 
 // FoldContext is the committed root state the verdicts read; it changes only at a committed handoff (design section 3.5.4), so the
@@ -47,6 +55,7 @@ type FoldContext struct {
 	EVMPartition       types.PartitionID
 	ControlPartition   types.PartitionID
 	Schedule           []epochrules.Activation
+	Timing             Timing
 }
 
 // Input is the vrschema FoldInput of the committed state: the installed configurations keyed by (partition, ShardID.Bytes()), the
@@ -54,7 +63,7 @@ type FoldContext struct {
 func (f FoldContext) Input() FoldInput {
 	in := FoldInput{Network: f.Network, SuccessorRootEpoch: f.SuccessorRootEpoch, Installed: map[ShardKey]*types.PartitionDescriptionRecord{},
 		ReservedPartitions: []uint32{0xFFFFFFFF, 0xFFFFFFFE, 0xFFFFFFFD, uint32(f.EVMPartition), uint32(f.ControlPartition)},
-		PartitionCeiling:   PartitionCeiling, Schedule: append([]epochrules.Activation(nil), f.Schedule...)}
+		PartitionCeiling:   PartitionCeiling, Schedule: append([]epochrules.Activation(nil), f.Schedule...), Timing: f.Timing}
 	for _, pdr := range f.Installed {
 		if pdr == nil {
 			continue

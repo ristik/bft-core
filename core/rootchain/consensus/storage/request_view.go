@@ -328,7 +328,8 @@ type RequestRoundView struct {
 	start      uint64
 	trDigest   []byte
 	t2         time.Duration
-	collection bool // resolved before its activation round, collection only
+	rootRound  time.Duration // zero while the genesis values hold
+	collection bool          // resolved before its activation round, collection only
 	// continuedAt is the root epoch of the root-only activation (a continuation) whose interval authorises the target round, zero when
 	// the interval is the assignment's own. A request of such an interval must be built on a certificate of that root epoch (#1036).
 	continuedAt uint64
@@ -440,6 +441,9 @@ func (v *RequestRoundView) HasPendingChange() bool { return v.ref.Inherited }
 // T2Timeout is the active duration for both round age and certified time.
 func (v *RequestRoundView) T2Timeout() time.Duration { return v.t2 }
 
+// T2 is T2Timeout with the length of the root rounds it is counted in, as ShardInfo.T2 gives them.
+func (v *RequestRoundView) T2() (timeout, rootRound time.Duration) { return v.t2, v.rootRound }
+
 // CollectionOnly is true when the view was resolved before its activation round: requests may be collected under it, but
 // nothing is certified, executed or timed out under it.
 func (v *RequestRoundView) CollectionOnly() bool { return v.collection }
@@ -501,9 +505,10 @@ func ResolveRequestContext(q RequestQuery, snap *RequestSnapshot) (*RequestRound
 	if err != nil {
 		return nil, errors.Join(ErrAssignmentHistory, err)
 	}
+	t2, rootRound := t2Under(snap.frozen.timing, isEVM(act.pdr), act.pdr.T2Timeout)
 	v := &RequestRoundView{ctx: act.ctx, pdr: pdr, expectedTR: tr, prevHash: bytes.Clone(snap.parent.rootHash), prevIR: prevIR,
 		ref: snap.parent.ref, refDigest: bytes.Clone(snap.parent.refDigest), target: q, version: act.version, start: act.start,
-		trDigest: bytes.Clone(act.trHash), t2: act.pdr.T2Timeout, collection: collection, assignKey: assignmentKey(act, snap.hashAlg)}
+		trDigest: bytes.Clone(act.trHash), t2: t2, rootRound: rootRound, collection: collection, assignKey: assignmentKey(act, snap.hashAlg)}
 	if snap.base[idx] != idx {
 		v.continuedAt = act.rootEpoch
 	}

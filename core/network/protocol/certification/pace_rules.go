@@ -84,6 +84,15 @@ func PaceOfMillis(rootRound, earlyEnd, blockInterval, t2 uint64) (Pace, error) {
 	return Pace{RootRound: ms(rootRound), EarlyEnd: ms(earlyEnd), T2: ms(t2), BlockInterval: ms(blockInterval), PrepareWindow: prepareWindowBlocks * ms(blockInterval)}, nil
 }
 
+// Millis are the values in the order that PaceOfMillis takes them. They are exact for a pace that passes Check.
+func (p Pace) Millis() []uint64 {
+	out := make([]uint64, 0, 4)
+	for _, v := range []time.Duration{p.RootRound, p.EarlyEnd, p.BlockInterval, p.T2} {
+		out = append(out, uint64(v/time.Millisecond)) // #nosec G115 -- never negative
+	}
+	return out
+}
+
 // Check requires relations 1 to 5 of a complete set of timing values, in this order.
 func (p Pace) Check() error {
 	for _, v := range []time.Duration{p.RootRound, p.EarlyEnd, p.BlockInterval, p.T2} {

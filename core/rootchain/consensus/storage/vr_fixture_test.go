@@ -89,6 +89,7 @@ type vxFixture struct {
 	// extraChanges are bound after the CommitteeLimits change; extraShards are non-EVM shards installed and acknowledged next to the EVM
 	// shard (the live partition configuration tests, VT-06d/e).
 	extraChanges []rootregistry.RegistryChange
+	timing       *rootregistry.RegistryChange // the only change of the result, in place of all others
 	extraShards  []*types.PartitionDescriptionRecord
 
 	auth       *storage.TestVRAuthority
@@ -229,6 +230,9 @@ func (f *vxFixture) build() {
 	f.cand = rootregistry.CandidateV6{Version: rootregistry.CandidateV6Version, Kind: handoffassign.KindPrimary, Network: vxNetwork, Predecessor: f.body[:], Attempt: f.attempt,
 		RootMembers: vxRoots(f.j), OldShardEpoch: f.current.Epoch, OldActiveHash: old[:], Assignment: assignment, PoPs: pops, Bindings: bindings,
 		Identities: f.j, Authorization: auth, SourceRef: f.r[:], RegistryChanges: append([]rootregistry.RegistryChange{{ID: 4, Kind: uint64(rootregistry.KindCommitteeLimits), Payload: limits}}, f.extraChanges...)}
+	if f.timing != nil {
+		f.cand.RegistryChanges = []rootregistry.RegistryChange{*f.timing}
+	}
 	f.candRaw, err = f.cand.Encode()
 	require.NoError(t, err)
 	f.verdicts = make(map[uint64]uint64, len(f.cand.RegistryChanges))
@@ -316,6 +320,15 @@ func (a vxAuthority) VerifyOutput(freeze handoffview.FreezeV5, root [32]byte, ev
 			continue
 		}
 		switch uint8(change.Kind) {
+		case rootregistry.KindSetParameters:
+			record, err := rootregistry.TimingRecord(change.Payload)
+			if err == nil {
+				err = facts.Fold.CheckTiming(record)
+			}
+			if err != nil {
+				return verified, errors.Join(storage.ErrHandoffRecord, err)
+			}
+			verified.Timing = &record
 		case rootregistry.KindReplaceAggregator, rootregistry.KindUpdatePartition:
 			v, err := rootregistry.DecodeChangePayload(uint8(change.Kind), change.Payload)
 			if err != nil {

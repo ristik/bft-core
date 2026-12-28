@@ -17,6 +17,7 @@ import (
 	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
@@ -82,6 +83,7 @@ type VerifiedVRFreeze struct {
 	RejectedBitmap    uint16
 	Support, KSupport rulesupport.SupportTable
 	Schedule          []rules.Activation
+	Timing            *certification.Pace // the accepted timing record, nil if the result has none
 	StageError        error
 	Receipts, V5      []byte
 	RetentionError    error
@@ -188,8 +190,12 @@ func vrRootFacts(state ShardStates, confs map[types.PartitionShardID]*types.Part
 		if err != nil {
 			return f, errors.Join(ErrVRUnavailable, err)
 		}
+		timing, err := timingAt(orchestration, state.Control)
+		if err != nil {
+			return f, errors.Join(ErrVRUnavailable, err)
+		}
 		f.Fold = rootregistry.FoldContext{Network: network, SuccessorRootEpoch: epoch + 1, Installed: confs, EVMPartition: key.PartitionID,
-			ControlPartition: handoffstate.D4ControlPartition, Schedule: schedule}.Input()
+			ControlPartition: handoffstate.D4ControlPartition, Schedule: schedule, Timing: timing}.Input()
 		if authority != nil {
 			f.Predecessor = bytes.Clone(authority.Predecessor())
 		}
@@ -388,6 +394,9 @@ func (v *vrStep) prepare(epoch, attempt, ucTime uint64) error {
 	if err != nil {
 		return errors.Join(ErrHandoffRecord, ErrVRMode, err)
 	}
+	if next.Timing != nil {
+		next.PrepareSeconds = PrepareWindowSeconds(*next.Timing)
+	}
 	v.set(next)
 	return nil
 }
@@ -568,6 +577,10 @@ func (x *ExecutedBlock) judgeV5(v *vrStep, pos *posStep, svc *VRServices, r hand
 	}
 	var root [32]byte
 	copy(root[:], frozen.IR.Hash)
+	timing, err := timingAt(orchestration, x.ShardState.Control)
+	if err != nil {
+		return refuse(errors.Join(ErrHandoffRecord, err))
+	}
 	verified, err := svc.State.VerifyOutput(*fv, root, frozen.TR.Epoch == frozen.IR.Epoch, func(result vrword.Word) (VRFreezeFacts, error) {
 		lctx, err := LifecycleFor(orchestration, frozen.PartitionID, frozen.ShardID, frozen.IR.Epoch, installed)
 		if err != nil {
@@ -606,7 +619,7 @@ func (x *ExecutedBlock) judgeV5(v *vrStep, pos *posStep, svc *VRServices, r hand
 				return acknowledgedVRCustody(orchestration, frozen, lctx.IncumbentAssignment)
 			},
 			Fold: rootregistry.FoldContext{Network: r.Network, SuccessorRootEpoch: r.Epoch + 1, Installed: confs, EVMPartition: epochKey.PartitionID,
-				ControlPartition: handoffstate.D4ControlPartition, Schedule: schedule}.Input(),
+				ControlPartition: handoffstate.D4ControlPartition, Schedule: schedule, Timing: timing}.Input(),
 			Acked: acked, EVMAcked: frozen.TR.Epoch == frozen.IR.Epoch, PrepareUCTime: v.state.PrepareUCTime,
 			Support: v.state.Support, Intent: *in, CommittedView: committedView, Incumbents: incumbents, Readiness: roster,
 		}, nil
@@ -631,7 +644,7 @@ func (x *ExecutedBlock) judgeV5(v *vrStep, pos *posStep, svc *VRServices, r hand
 	next.StagedResult, next.StagedBitmap, next.StagedSupport = verified.Result, verified.RejectedBitmap, verified.Support
 	next.StagedKSupport = verified.KSupport
 	next.StagedSchedule = verified.Schedule
-	return next, verified, nil
+	return next.StageTiming(verified.Timing, timing.Current), verified, nil
 }
 
 // vrH3Context is the H3 context of registry-mode admission item (5) for a candidate of the attempt over the successor body: its PoP
@@ -698,6 +711,7 @@ func (x *ExecutedBlock) VRCandidateCheck(orchestration Orchestration, authority 
 
 // ackVR projects the acknowledgement of the pending handoffs of a VR generation: Ack or RecoveryAck immediately followed by the result's
 // Boundary (design sections 4.1 and 4.3). The Boundary's rejectedBitmap is the staged primary's, and the acknowledged result moves to it.
+// An accepted timing record comes into force on a primary acknowledgement. The rest of this block still applies the record of its parent.
 // The support table materializes J's commitments on a primary acknowledgement and keeps K's bindings on a recovered one (section 7.3).
 func (p *posStep) ackVR(v *vrStep, candidates candidateSource, round, timestamp, evmEpoch uint64) error {
 	if !p.pendingAck() {
@@ -753,7 +767,7 @@ func (p *posStep) ackVR(v *vrStep, candidates candidateSource, round, timestamp,
 	}
 	s.Acknowledged = result
 	s.StagedBody, s.StagedResult, s.StagedBitmap, s.StagedSupport, s.StagedKSupport, s.StagedSchedule = [32]byte{}, vrword.Word{}, 0, rulesupport.SupportTable{}, rulesupport.SupportTable{}, nil
-	v.set(s)
+	v.set(s.ResolveTiming(recovered))
 	return nil
 }
 

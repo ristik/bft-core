@@ -29,6 +29,8 @@ type Pacemaker struct {
 	// shortRoundLen, when set, is the minimum duration of a round in which there is a shard request to serve (ShortenRound)
 	shortRoundLen time.Duration
 	shorten       chan struct{} // of the current round
+	// roundLengths, when set, gives both for the round that starts (zero: keep them)
+	roundLengths func() (length, short time.Duration)
 	// Initial deadline. Only a round advanced by a TC counts towards backoff.
 	maxRoundLen   time.Duration
 	timeoutStreak int
@@ -327,6 +329,11 @@ func (x *Pacemaker) startNewRound(ctx context.Context, round uint64) {
 	x.pendingVotes.Reset()
 	x.currentRound.Store(round)
 
+	if x.roundLengths != nil {
+		if length, short := x.roundLengths(); length > 0 {
+			x.minRoundLen, x.shortRoundLen = length, short
+		}
+	}
 	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx)) // #nosec G118 cancel is called via x.stopRoundClock closure
 	x.shorten = make(chan struct{}, 1)
 	stopped := x.startRoundClock(ctx, x.minRoundLen, x.roundTimeout())
