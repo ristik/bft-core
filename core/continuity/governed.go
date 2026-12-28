@@ -181,9 +181,10 @@ func CheckGoverned(old, next []Member, decision Decision) error {
 	f, nf := (w-1)/3, (v-1)/3
 	var d, a, otherPoor int
 	var oo, no, distance, silent, silentNext, priorRisk, risk, lost uint64
-	var mu = v
+	oldMin, mu := w, v
 	var poorDeparture, doubleSignSwap, rebind bool
 	for i, o := range old {
+		oldMin = min(oldMin, o.Weight)
 		bit := uint16(1) << i
 		if c.Silent&bit != 0 {
 			silent += o.Weight
@@ -304,7 +305,9 @@ func CheckGoverned(old, next []Member, decision Decision) error {
 			return ErrWeightDistance
 		}
 		if service && (d != 0 || a != 0 || distance != 0) && risk > max(mu, nf-mu) {
-			if !(((poorDeparture && priorRisk >= f) || doubleSignSwap) && !rebind && d == 1 && a == 1 && risk <= nf && w*nf+v*priorRisk >= w*risk+v*f) {
+			// The installed roster must already fail the ordinary reserve.
+			spent := priorRisk > oldMin && priorRisk+oldMin > f
+			if !(((poorDeparture && spent) || doubleSignSwap) && !rebind && d == 1 && a == 1 && risk <= nf && w*nf+v*priorRisk >= w*risk+v*f) {
 				return fmt.Errorf("%w: uncertainty reserve", ErrGoverned)
 			}
 		}

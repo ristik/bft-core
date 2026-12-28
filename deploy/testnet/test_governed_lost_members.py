@@ -100,6 +100,32 @@ class Measurements(unittest.TestCase):
         self.assertEqual(before['rootEpoch'], 4)
         self.assertEqual(before['lastAssessment']['attempt'], 6)
 
+    def test_the_first_round_may_leave_one_voter_unmarked(self):
+        before = status(FIRST, GENESIS)
+
+        def missed(turns, *rows, attempt=None):
+            b = deepcopy(before)
+            if attempt:
+                b['lastAssessment'] = dict(attempt=attempt)
+            after, data = measurement(b, FIRST, GENESIS, silent=12)
+            for j in rows:
+                data[2][-1][j][8:] = [turns, turns - 1]
+                data[1][-2][0] &= ~(1 << j)
+            return b, after, data
+
+        live = [j for j, i in enumerate(sorted(FIRST)) if i != 12]
+        b, after, data = missed(6, live[-1])
+        self.assertEqual(stage.check_measurement(b, after, data, GENESIS, silent=12), FIRST)
+        for label, case in (('later election', missed(6, live[-1], attempt=1)),
+                            ('two voters', missed(6, live[0], live[-1])),
+                            ('all eight turns', missed(8, live[-1]))):
+            with self.subTest(label=label), self.assertRaises(ValueError):
+                stage.check_measurement(case[0], case[1], case[2], GENESIS, silent=12)
+        b, after, data = missed(6, live[-1])
+        data[2][-1][live[-1]][9] = 4
+        with self.assertRaises(ValueError):
+            stage.check_measurement(b, after, data, GENESIS, silent=12)
+
     def test_refusal_is_an_actual_decision(self):
         before = status(THIRD, FIVE, 3)
         after, data = measurement(before, THIRD, FIVE, leaving=7)

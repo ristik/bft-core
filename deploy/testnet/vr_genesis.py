@@ -149,6 +149,8 @@ URETH_FREEZE_COMMIT_EXPIRY = frozenset({
     'e4ed4a2a9b7fe2a7d5c57964b1f12a7e225b4c82',
     '9137a57125fc2982d33683fa57711be46d75df36',  # ureth #159 checks counted members in the service evidence, Freeze and Commit are unchanged
     '95eba8b6f0d3a1c7248ab8f68c62a6725a9a0616',  # ureth #160 adds the block-hash history and the fresh flag, Freeze and Commit are unchanged
+    'f7344e86ef5e0aa69929a49a041374c697b60a57',  # Ureth #167 changes only the registry hook fixtures and tests.
+    '0051cf6c2acaebda27e3e806ffa01eae99211c94',  # Ureth #167 refreshes those fixtures for one pending removal per member.
 })
 
 

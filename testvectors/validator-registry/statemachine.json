@@ -1709,6 +1709,242 @@
    }
   },
   {
+   "name": "A removal returns to Scheduled after recovery and binds again",
+   "op": "change.lifecycle",
+   "input": {
+    "steps": 6
+   },
+   "expect": {
+    "trace": [
+     {
+      "actor": "vr",
+      "args": {
+       "id": 1,
+       "kind": 10
+      },
+      "effects": [
+       "Queued(1)",
+       "Scheduled(1)"
+      ],
+      "error": "",
+      "op": "queue+execute",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {},
+       "changes": {
+        "1": "Scheduled released=0"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 0
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "bind": [
+        1
+       ],
+       "ready": true,
+       "result": "R"
+      },
+      "effects": [
+       "Reserved(750a13c5)",
+       "Published(750a13c5)"
+      ],
+      "error": "",
+      "op": "reserve",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "R": "Published"
+       },
+       "changes": {
+        "1": "Bound released=0"
+       },
+       "openOutput": "R",
+       "pendingPair": "",
+       "lastAcked": "GENESIS_RESULT",
+       "health": 0,
+       "cursor": 0
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "apply": 2,
+       "imported": [
+        3,
+        6
+       ],
+       "result": "R"
+      },
+      "effects": [
+       "PairStaged(750a13c5)",
+       "Recovered(750a13c5)",
+       "onResolved(750a13c5,2)"
+      ],
+      "error": "",
+      "op": "applyRootRecords",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "R": "Recovered"
+       },
+       "changes": {
+        "1": "Scheduled released=1"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "R",
+       "health": 0,
+       "cursor": 2
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "bind": [
+        1
+       ],
+       "ready": true,
+       "result": "R2"
+      },
+      "effects": [
+       "Reserved(361af94f)",
+       "Published(361af94f)"
+      ],
+      "error": "",
+      "op": "reserve",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "R": "Recovered",
+        "R2": "Published"
+       },
+       "changes": {
+        "1": "Bound released=1"
+       },
+       "openOutput": "R2",
+       "pendingPair": "",
+       "lastAcked": "R",
+       "health": 0,
+       "cursor": 2
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "apply": 1,
+       "imported": [
+        2
+       ],
+       "recovered": false,
+       "rejectedBitmap": 0,
+       "result": "R2"
+      },
+      "effects": [
+       "PairStaged(361af94f)"
+      ],
+      "error": "",
+      "op": "applyRootRecords",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "R": "Recovered",
+        "R2": "Published"
+       },
+       "changes": {
+        "1": "Bound released=1"
+       },
+       "openOutput": "R2",
+       "pendingPair": "R2",
+       "lastAcked": "R",
+       "health": 0,
+       "cursor": 3
+      }
+     },
+     {
+      "actor": "vr",
+      "args": {
+       "apply": 1,
+       "imported": [
+        6
+       ],
+       "recovered": false,
+       "rejectedBitmap": 0,
+       "result": "R2"
+      },
+      "effects": [
+       "Acknowledged(361af94f)",
+       "onResolved(361af94f,1)"
+      ],
+      "error": "",
+      "op": "applyRootRecords",
+      "root": {
+       "control": {
+        "kind": 0,
+        "attempt": 0,
+        "orderedRound": 0
+       },
+       "records": 0
+      },
+      "state": {
+       "outputs": {
+        "R": "Recovered",
+        "R2": "Acknowledged"
+       },
+       "changes": {
+        "1": "Active released=2"
+       },
+       "openOutput": "",
+       "pendingPair": "",
+       "lastAcked": "R2",
+       "health": 0,
+       "cursor": 4
+      }
+     }
+    ]
+   }
+  },
+  {
    "name": "ModuleAction executes into the active module only",
    "op": "change.lifecycle",
    "input": {

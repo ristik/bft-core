@@ -402,7 +402,10 @@ for a compressed private trial. The genesis planner reports whether each validat
 removed on its own if silent, assuming healthy peers and no applicants. Warnings are advisory.
 
 The release includes `network/governed-genesis.json` with source pins, contract code and
-layout hashes, gas reservations, protocol, clocks and public file digests. The enclosing
+layout hashes, gas reservations, protocol, clocks and public file digests. The PoS genesis
+script exports the deployed contracts' compiler artifacts beside the allocation. The ceremony
+reads the layouts there, while the rehearsal ABI check builds separately for SealRegistry.
+The enclosing
 manifest pins its SHA-256. Offline validation repeats deterministic generation with the
 same signed inputs. Fresh ceremonies always obtain new keys. Pass `--offline-ureth /path/to/unicity-reth`
 to compare the independently initialized block hash without starting a node.

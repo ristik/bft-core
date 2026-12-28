@@ -49,7 +49,7 @@ def run(*args):
         output = result.stdout + result.stderr
         if args[0] == 'list' and ('unknown flag: --json' in output or 'unknown command' in output):
             raise ValueError(UBFT_REQUIRED)
-        reason = next((name for name in ('TooManyPending', 'NotInCommittee', 'TooManyForceRemoves',
+        reason = next((name for name in ('TooManyPending', 'NotInCommittee', 'TooManyForceRemoves', 'RemovalPending',
                       'DelayNotElapsed', 'NotCancellable', 'StaleNonce', 'propose again',
                       'insufficient funds', 'nonce too low', '429', 'timed out', 'timeout')
                        if name.lower() in output.lower()), 'check the chain, proposal and saved files')

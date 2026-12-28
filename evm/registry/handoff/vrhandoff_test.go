@@ -13,6 +13,7 @@ import (
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
+	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
@@ -269,5 +270,61 @@ func resign(t *testing.T, seed byte, _ []byte, in vrhandoff.Intent, f *fixture) 
 				return cand
 			}
 		}
+	}
+}
+
+// The root refuses a result that lists two removals of one member: the fold makes the second a Duplicate, and a removal must be Accepted.
+// No proven admission failure rejects such a result, so it stays open until it expires; then both removals are scheduled again and the
+// next election binds both. VR therefore accepts only one pending removal per member (vrschema.QueueCheck).
+func TestTwoRemovalsOfOneMemberAreNoCandidate(t *testing.T) {
+	removal, err := rootregistry.EncodeChange(rootregistry.KindForceRemove, uint64(4))
+	require.NoError(t, err)
+	one := []rootregistry.RegistryChange{{ID: 1, Kind: uint64(rootregistry.KindForceRemove), Payload: removal}}
+	two := append(one, rootregistry.RegistryChange{ID: 2, Kind: uint64(rootregistry.KindForceRemove), Payload: removal})
+	list := func(changes []rootregistry.RegistryChange) (*fixture, error) {
+		f := newFixture(t)
+		f.out = f.output(f.j, changes)
+		f.src.OutputCommit = bytes.Clone(f.out.State.Output.OutputCommit[:])
+		_, _, err := vrhandoff.NewIntent(f.rc, f.src, f.out)
+		return f, err
+	}
+	_, err = list(one)
+	require.NoError(t, err)
+	f, err := list(two)
+	require.ErrorIs(t, err, vrhandoff.ErrIntent)
+	require.ErrorContains(t, err, "kind 10 must be Accepted")
+
+	out := f.out.State.Output
+	fails := vradmit.AdmissionFailsAtP(f.out.State, f.dep, out.Predecessor, out.KDigest)
+	require.False(t, fails)
+	_, due := vrschema.RejectDue(out.State, out.ExpiresAtProgress-1, out.ExpiresAtProgress, fails)
+	require.False(t, due)
+	reason, due := vrschema.RejectDue(out.State, out.ExpiresAtProgress, out.ExpiresAtProgress, fails)
+	require.True(t, due)
+	require.Equal(t, recordcodec.RejExpired, reason)
+
+	m := vrschema.NewVRModel(out.SourceModule)
+	ids := []uint64{1, 2}
+	for range ids {
+		_, err := m.Queue(rootregistry.KindForceRemove, len(removal))
+		require.NoError(t, err)
+	}
+	m.Progress, m.UCTime = m.Progress+vrschema.DelayRounds, m.UCTime+vrschema.DelaySeconds
+	for _, id := range ids {
+		require.NoError(t, m.Execute(id, out.SourceModule, vrschema.StepOK))
+	}
+	for _, r := range []vrword.Word{{1}, {2}} {
+		var cands []vrschema.BindCandidate
+		for _, id := range ids {
+			require.Equal(t, vrschema.ChScheduled, m.Changes[id].State)
+			cands = append(cands, vrschema.BindCandidate{ID: id, Kind: rootregistry.KindForceRemove, PayloadSize: len(removal), Performed: true})
+		}
+		bound, _ := vrschema.SelectBinding(cands)
+		require.Equal(t, ids, bound)
+		require.NoError(t, m.Reserve(r, out.SourceModule, false, bound, uint64(len(m.Log)), vrschema.MinEpochGap))
+		_, err := m.Publish(r)
+		require.NoError(t, err)
+		m.Import(vrschema.LogRecord{Kind: recordcodec.RecOutputRejected, ResultID: r}, vrschema.LogRecord{Kind: recordcodec.RecSessionClosed, ResultID: r})
+		require.Equal(t, 2, m.Apply(2))
 	}
 }

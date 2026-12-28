@@ -415,6 +415,7 @@ func localQueueCheck(ctx context.Context, gc *govChain, data []byte) error {
 	if err != nil {
 		return err
 	}
+	kind, payload := call.Args[0].Value.(uint8), call.Args[1].Value.([]byte)
 	env := vrschema.QueueEnv{KnownRootEpoch: gc.cfg.KnownRootEpoch, Pending: len(pending), MaxGas: gc.cfg.MaxGas, SystemGas: gc.cfg.SystemGas}
 	for _, id := range pending {
 		ch, err := gc.vr.Change(ctx, id)
@@ -423,6 +424,7 @@ func localQueueCheck(ctx context.Context, gc *govChain, data []byte) error {
 		}
 		if ch.Kind == vrclient.KindForceRemove {
 			env.PendingForce++
+			env.RemovalPending = env.RemovalPending || kind == vrclient.KindForceRemove && bytes.Equal(ch.Payload, payload)
 		}
 	}
 	members, err := gc.vr.Committee(ctx)
@@ -437,7 +439,7 @@ func localQueueCheck(ctx context.Context, gc *govChain, data []byte) error {
 		return err
 	}
 	env.UCTime = clk.UcTime
-	if err := vrschema.QueueCheck(call.Args[0].Value.(uint8), call.Args[1].Value.([]byte), env); err != nil {
+	if err := vrschema.QueueCheck(kind, payload, env); err != nil {
 		return fmt.Errorf("%w: the frozen queue check refuses the change: %w", ErrGovernance, err)
 	}
 	return nil
@@ -1441,6 +1443,9 @@ func listChanges(cmd *cobra.Command, gc *govChain, only uint64) error {
 			fmt.Fprintf(w, "      scheduled at progress %d; it is bound into the next election's output\n      expiry: none while Scheduled\n", ch.ScheduledAt)
 		case vrclient.ChangeBound:
 			fmt.Fprintf(w, "      bound to output %x\n", ch.BoundTo)
+			if ch.Kind == vrclient.KindForceRemove {
+				fmt.Fprintln(w, "      an exact return also sends this removal back to Scheduled")
+			}
 			if out, err := gc.vr.Output(ctx, ch.BoundTo); err == nil {
 				fmt.Fprintf(w, "      expiry: the output expires at progress %d (%s); if it expires the change returns to Scheduled\n", out.ExpiresAtProgress,
 					remaining(out.ExpiresAtProgress, clk.Progress, "progress units"))

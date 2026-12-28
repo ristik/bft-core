@@ -1,5 +1,5 @@
 {
-  "boundary": 20271551,
+  "boundary": 20272861,
   "caps": {
     "adopt": 1000000,
     "attach": 3000000,
@@ -22,25 +22,25 @@
     {
       "name": "mixed-first",
       "records": 16,
-      "reservation": 60256077
+      "reservation": 60257387
     },
     {
       "name": "mixed-middle",
       "records": 16,
-      "reservation": 59687234
+      "reservation": 59688544
     },
     {
       "name": "mixed-last",
       "records": 16,
-      "reservation": 59166713
+      "reservation": 59168023
     }
   ],
   "elect": 21686093,
   "h": 16,
   "invariant": "vr-v1-single-live-output",
   "moduleCodeHash": "0xb71347140923caa2174ef394f62d4d2873f6728f9205105486c3767469176bf0",
-  "records": 43632889,
+  "records": 43632895,
   "registry": "0xff00000000000000000000000000000000000003",
-  "registryCodeHash": "0x699398e39dde8128d83c0e3e84dd31a59359e936da63f6f508ae2e4d9d07b605",
-  "source": "ureth tests/vr_hook.rs over testdata/vr-hook-pos.json sha256 0x996d02ae43b6e586b4b7d920e3da7b14a27b0ebc5ee56868d3a5e5b600e676a2 (unicity-pos-contracts 5c88f257952ba7cf3e18f5a6f0f621a378f2ba50 (fine voting, PoS, H = 16)); module code hash 0xb71347140923caa2174ef394f62d4d2873f6728f9205105486c3767469176bf0 supplied by VR_HOOK_MODULE_CODE_HASH (cap-bounded module paths)"
+  "registryCodeHash": "0x24822a7670c732de7261d611f0f4cd55a6d1e7810ce672da0746b1d85f7d9c44",
+  "source": "ureth tests/vr_hook.rs over testdata/vr-hook-pos.json sha256 0xb0e08112649c3e58dc95f16404a542a091a9ceba2ea715c46c982ccaade3a44a (unicity-pos-contracts caac919c131605ee985bb60b2caea84fb63dee25 (one pending removal per member, PoS, H = 16)); module code hash 0xb71347140923caa2174ef394f62d4d2873f6728f9205105486c3767469176bf0 supplied by VR_HOOK_MODULE_CODE_HASH (cap-bounded module paths)"
 }

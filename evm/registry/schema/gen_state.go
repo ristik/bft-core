@@ -312,6 +312,34 @@ func genS2a(b *vb) {
 
 func genChangeLifecycle(b *vb) {
 	{
+		s := newScript(b, "A removal returns to Scheduled after recovery and binds again")
+		id := s.schedule(rootregistry.KindForceRemove)
+		// A ready output binds the performed removal and publishes in the same call.
+		ready := func(name string) vrword.Word {
+			r := s.id(name)
+			bind := []uint64{id}
+			err := s.vr.Reserve(r, fxModule, false, bind, uint64(len(s.vr.Log)), MinEpochGap)
+			if err == nil {
+				_, err = s.vr.Publish(r)
+			}
+			s.step("vr", "reserve", map[string]any{"result": name, "bind": bind, "ready": true}, err, "")
+			return r
+		}
+		r := ready("R")
+		s.vr.Import(LogRecord{Kind: recordcodec.RecRecoveryAck, ResultID: r},
+			LogRecord{Kind: recordcodec.RecBoundary, ResultID: r, Recovered: true})
+		s.vr.Apply(2)
+		s.step("vr", "applyRootRecords", map[string]any{"result": "R", "imported": []int{
+			int(recordcodec.RecRecoveryAck), int(recordcodec.RecBoundary)}, "apply": 2}, nil, "")
+		if c := s.vr.Changes[id]; c.State != ChScheduled || c.BoundTo != (vrword.Word{}) {
+			b.fail("recovered removal did not return to the queue")
+		}
+		again := ready("R2")
+		s.record(LogRecord{Kind: recordcodec.RecAck, ResultID: again}, 1)
+		s.record(LogRecord{Kind: recordcodec.RecBoundary, ResultID: again}, 1)
+		s.done("change.lifecycle")
+	}
+	{
 		s := newScript(b, "delays, cancel and binding races")
 		s.vr.Progress, s.vr.UCTime = 0, 0
 		id, err := s.vr.Queue(rootregistry.KindCommitteeLimits, 96)

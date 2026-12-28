@@ -64,6 +64,9 @@ RULE_URETH_RELEASES = {
     '9137a57125fc2982d33683fa57711be46d75df36': '422dafcc14962a93e918b63239657ad86d8ca3d338721e6dfb6b7368c4c0722b',
     # Ureth #160 keeps the block-hash history and knows the fresh flag of CERT_BATCH_V2. The receipt rule is unchanged, Cargo.lock names one more dependency of the execution crate.
     '95eba8b6f0d3a1c7248ab8f68c62a6725a9a0616': '171ed3c478c883967fe7f26b4378802b4821109717513d83d36a78114345163a',
+    # Ureth #167 updates the registry hook tests. The execution code and Cargo.lock are unchanged.
+    'f7344e86ef5e0aa69929a49a041374c697b60a57': '171ed3c478c883967fe7f26b4378802b4821109717513d83d36a78114345163a',
+    '0051cf6c2acaebda27e3e806ffa01eae99211c94': '171ed3c478c883967fe7f26b4378802b4821109717513d83d36a78114345163a',
 }
 
 VR = '0xff00000000000000000000000000000000000003'

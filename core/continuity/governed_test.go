@@ -27,9 +27,9 @@ func TestGovernedDifferential(t *testing.T) {
 		}
 	}
 	require.NoError(t, json.Unmarshal(data, &corpus))
-	require.Equal(t, "bae28e8f96aff804281ed1d15957e236e376ebc8", corpus.Model)
+	require.Equal(t, "b46cfad88e12fa9bd29b07bcef674ff2a3c159ae", corpus.Model)
 	require.Equal(t, "15fb75af17f59215acd8f78d987dfa3ab29195fd", corpus.Shared)
-	require.Len(t, corpus.Cases, 13*26+6)
+	require.Len(t, corpus.Cases, 13*26+6+4)
 	decode := func(rows [][]json.RawMessage) []Member {
 		units := make([]uint64, len(rows))
 		raw, votes := make([]uint64, len(rows)), make([]uint64, len(rows))
@@ -176,6 +176,49 @@ func TestRegistryFeasibility(t *testing.T) {
 		}
 		err := CheckGoverned(old, old, d)
 		require.Equal(t, row.Reserved, row.Boundary && err == nil, "%+v: %v", row, err)
+	}
+}
+
+func TestSingleSwapAtTenVotes(t *testing.T) {
+	for _, tc := range []struct {
+		size, poor int
+		mixed      bool
+	}{{7, 2, false}, {10, 3, false}, {7, 2, true}} {
+		old := make([]Member, tc.size)
+		for i := range old {
+			old[i].ID[31] = byte(i + 1)
+			old[i].Weight = 10
+		}
+		if tc.mixed {
+			old[tc.size-1].Weight = 20
+		}
+		poor := uint16(1<<tc.poor) - 1
+		d := Decision{Authority: ServicePoS, Mode: Routine, Reasons: make([]Departure, tc.size)}
+		d.Classes = Classes{Healthy: uint16(1<<tc.size) - 1 - poor, Poor: poor, PoorEVM: poor}
+		next := append([]Member(nil), old[1:]...)
+		next = append(next, Member{Weight: 10})
+		next[tc.size-1].ID[31] = byte(tc.size + 1)
+		d.Reasons[0] = PoorService
+		require.NoError(t, CheckGoverned(old, next, d))
+		require.Error(t, CheckGoverned(old, old[1:], d))
+
+		d.Reasons[0] = AuthorizedRebinding
+		rebound := append([]Member(nil), old...)
+		rebound[0].RootNodeID = "new"
+		require.ErrorContains(t, CheckGoverned(old, rebound, d), "uncertainty reserve")
+		d.Reasons[0] = GovernanceRemoval
+		d.Classes.Poor, d.Classes.PoorEVM, d.Classes.Unmeasured = poor-1, poor-1, 1
+		require.ErrorContains(t, CheckGoverned(old, next, d), "uncertainty reserve")
+		d.Classes.Poor, d.Classes.PoorEVM, d.Classes.Unmeasured = poor, poor, 0
+		next[tc.size-1].Weight = 20
+		require.ErrorContains(t, CheckGoverned(old, next, d), "retained exclusions and uncertainty")
+
+		if tc.size == 10 {
+			d.Reasons[1] = GovernanceRemoval
+			next[tc.size-1].Weight = 10
+			next[0].ID[31] = byte(tc.size + 2)
+			require.ErrorContains(t, CheckGoverned(old, next, d), "uncertainty reserve")
+		}
 	}
 }
 
