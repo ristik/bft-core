@@ -261,12 +261,17 @@ func TestSignedFrontierCancellationAndSignerVerification(t *testing.T) {
 }
 
 func TestSignedFrontierRefusesBeforeSigner(t *testing.T) {
-	var counter *frontierCountingSigner
-	h := newFrontierHarnessWithSigner(t, func(s abcrypto.Signer) abcrypto.Signer {
-		counter = &frontierCountingSigner{Signer: s}
-		return counter
-	}, true)
-	h.start(t)
+	start := func(t *testing.T) (*frontierHarness, *frontierCountingSigner) {
+		t.Helper()
+		var counter *frontierCountingSigner
+		h := newFrontierHarnessWithSigner(t, func(s abcrypto.Signer) abcrypto.Signer {
+			counter = &frontierCountingSigner{Signer: s}
+			return counter
+		}, true)
+		h.start(t)
+		return h, counter
+	}
+	h, counter := start(t)
 	_, err := h.cm.SampleSignedFrontier(context.Background(), signedRequest(t, h, 0x51))
 	require.ErrorIs(t, err, ErrFrontierUnavailable, "genesis-only covering QC must refuse")
 	require.Zero(t, counter.frontierCalls.Load())
@@ -279,17 +284,27 @@ func TestSignedFrontierRefusesBeforeSigner(t *testing.T) {
 	bad.RootEpoch++
 	_, err = h.cm.SampleSignedFrontier(context.Background(), bad)
 	require.ErrorIs(t, err, ErrFrontierUnavailable)
-	sample, err := h.cm.SampleFrontier(context.Background(), h.request(t))
-	require.NoError(t, err)
-	_, err = h.cm.recovery.Set(sample.View.CommitQC)
-	require.NoError(t, err)
-	_, err = h.cm.SampleSignedFrontier(context.Background(), signedRequest(t, h, 0x53))
-	require.ErrorIs(t, err, ErrFrontierUnavailable)
-	h.cm.recovery.Clear()
 	h.cm.frontier.latchFault(errors.New("test"))
 	_, err = h.cm.SampleSignedFrontier(context.Background(), signedRequest(t, h, 0x54))
 	require.ErrorIs(t, err, ErrFrontierUnavailable)
 	require.Zero(t, counter.frontierCalls.Load())
+	h.stop(t)
+
+	t.Run("recovery", func(t *testing.T) {
+		h, counter := start(t)
+		h.commitRoundTwo(t)
+		sample, err := h.cm.SampleFrontier(t.Context(), h.request(t))
+		require.NoError(t, err)
+		started, err := h.cm.recovery.Set(sample.View.CommitQC)
+		require.NoError(t, err)
+		require.True(t, started)
+		_, err = h.cm.SampleSignedFrontier(t.Context(), signedRequest(t, h, 0x53))
+		require.ErrorIs(t, err, ErrFrontierUnavailable)
+		require.Zero(t, counter.frontierCalls.Load())
+		// The loop owns the pending answer and clears it on exit.
+		h.stop(t)
+		require.False(t, h.cm.recovery.InRecovery())
+	})
 }
 
 func TestSignedAndUnsignedFrontierShareAdmissionBudget(t *testing.T) {
