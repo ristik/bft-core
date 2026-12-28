@@ -1045,19 +1045,25 @@ class Rehearsal:
 
         def reloaded(label, held):
             def ready():
+                # Read the logs after the snapshot. A restart can finish between the two calls.
+                status, body = self.utb_page(f'from=1&maxEntries=64&snapshotEnd={tip}&snapshotEntryId={entry}')
+                if status != 200 or not body:
+                    return None
                 lines = []
                 for line in self.compose('logs', '--no-color', 'aggregator').splitlines():
                     if 'trust-base' in line and '{' in line:
                         lines.append(json.loads(line[line.index('{'):]))
-                # The container keeps the log of its earlier starts. Only lines after the latest start count.
+                # The container keeps the log of its earlier starts. Only the latest load counts.
                 starts = [i for i, row in enumerate(lines) if row.get('msg') == 'Signed trust-base history loaded']
-                lines = lines[starts[-1]:] if starts else []
-                if not lines or (held < tip and not any(row.get('msg') == 'trust-base catch-up finished' for row in lines)):
+                if not starts or lines[starts[-1]]['tipEpoch'] != held:
                     return None
-                status, body = self.utb_page(f'from=1&maxEntries=64&snapshotEnd={tip}&snapshotEntryId={entry}')
-                return lines if status == 200 and body else None
+                lines = lines[starts[-1]:]
+                if held < tip and not any(row.get('msg') == 'trust-base catch-up finished'
+                                          and row.get('tip') == tip for row in lines):
+                    return None
+                return lines
 
-            logs = self.wait('the aggregator serves the original snapshot after restart', ready, 180)
+            logs = self.wait('the aggregator serves the original snapshot and logs this restart', ready, 180)
             self.expect(logs[0]['tipEpoch'] == held, f'{label} opened at the expected epoch', str(held))
             _, _, restored = self.utb_history(label, pin, (tip, entry))
             self.expect(restored.read_bytes() == original.read_bytes(), f'{label} serves identical history bytes')
@@ -1067,23 +1073,16 @@ class Rehearsal:
 
         self.compose('restart', 'aggregator')
         reloaded('retained', tip)
-        for attempt in range(1, 5):
-            label = f'empty-{attempt}'
-            saved = db.with_name(label + '.db')
-            self.expect(not saved.exists(), 'a fresh history fault')
-            self.compose('stop', 'aggregator')
-            db.rename(saved)
-            self.compose('start', 'aggregator')
-            log = reloaded(label, self.utb_genesis_epoch())
-            verdict = subprocess.run([sys.executable, '-I', checker, log, log.with_suffix('.txt')],
-                                     capture_output=True, text=True, timeout=30)
-            if verdict.returncode == 0:
-                self.say('  ' + log.with_suffix('.txt').read_text().splitlines()[0])
-                return
-            # Only a response winning the race with a root page warrants another empty start.
-            self.expect('no successful catch-up raised the tip' in verdict.stderr
-                        and 'trust-base entries appended from certification response' in log.read_text()
-                        and attempt < 4, 'the roots repaired the missing history', verdict.stderr.strip())
+        saved = db.with_name('empty-1.db')
+        self.expect(not saved.exists(), 'a fresh history fault')
+        self.compose('stop', 'aggregator')
+        db.rename(saved)
+        self.compose('start', 'aggregator')
+        log = reloaded('empty-1', self.utb_genesis_epoch())
+        verdict = subprocess.run([sys.executable, '-I', checker, log, log.with_suffix('.txt')],
+                                 capture_output=True, text=True, timeout=30)
+        self.expect(verdict.returncode == 0, 'the roots repaired the missing history', verdict.stderr.strip())
+        self.say('  ' + log.with_suffix('.txt').read_text().splitlines()[0])
 
     def observe(self):
         """The observation sampler (observe.py) as a smoke: four samples five seconds apart (two block intervals on a paced package) on the running generation. It must exit 0 (no alert), write four samples
