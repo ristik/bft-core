@@ -3,6 +3,8 @@
 import argparse
 import json
 from pathlib import Path
+import subprocess
+import sys
 import time
 
 import compose_guard
@@ -23,6 +25,20 @@ def check_start(gen):
                          "(Unix seconds): check the genesis generator clock and this host's clock")
 
 
+def check_congestion_control(gen, *, public=False):
+    """Warn if the validators send with another TCP congestion control than BBR. Never refuses: not every host has it."""
+    try:
+        found = compose_guard.output(gen, 'exec', '-T', 'pod1', 'cat', '/proc/sys/net/ipv4/tcp_congestion_control',
+                                     public=public, require_root=public, timeout=30).strip()
+    except (OSError, subprocess.SubprocessError, compose_guard.Refused) as error:
+        print(f'WARNING: cannot read the TCP congestion control in validator 1: {error}', file=sys.stderr)
+        return
+    if found != 'bbr':
+        print(f'WARNING: the validators use the TCP congestion control {found!r}, not bbr: large messages are slow on links with '
+              'packet loss. Set bbr on the host before generate.py (deploy/testnet/README.md, "Host network setting"). '
+              'The network namespaces of a running generation keep the value they were created with.', file=sys.stderr)
+
+
 def start_generation(gen, *, public=False, skip_signer=False):
     check_start(gen)
     services = compose_guard.output(gen, 'config', '--services', public=public, require_root=public).split()
@@ -31,6 +47,7 @@ def start_generation(gen, *, public=False, skip_signer=False):
     if not start:
         raise ValueError('no services to start')
     compose_guard.run(gen, 'up', '-d', '--no-deps', *start, capture_output=False, public=public, require_root=public)
+    check_congestion_control(gen, public=public)
 
 
 if __name__ == '__main__':

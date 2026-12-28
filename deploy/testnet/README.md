@@ -179,6 +179,25 @@ qualified the default integration aggregator at the #24 merge. Replacing the
 exception requires a merged upstream-facing build and rehearsal evidence for
 that variant. [Release evidence](evidence/release-manifest.md)
 
+## Host network setting
+
+Set BBR as the host's TCP congestion control before `generate.py`. The first
+containers it starts create the validators' network namespaces, and each namespace
+copies the host's value at that moment. Restarting a node does not change it.
+
+```sh
+echo tcp_bbr | sudo tee /etc/modules-load.d/bbr.conf
+echo 'net.ipv4.tcp_congestion_control = bbr' | sudo tee /etc/sysctl.d/90-bbr.conf
+sudo modprobe tcp_bbr
+sudo sysctl -p /etc/sysctl.d/90-bbr.conf
+cat /proc/sys/net/ipv4/tcp_congestion_control   # bbr
+```
+
+The two files keep the setting over a reboot. It applies to all new connections
+of the host. `start_generation.py` reads the value in validator 1's namespace and
+warns if it is not `bbr`; the network starts anyway. See the
+[validator handbook](../../docs/operations/validator-handbook.md#tcp-congestion-control).
+
 ## Generate and deploy (second operator)
 
 Run with Bash `set -eo pipefail`. Use a dedicated private state parent outside the
@@ -188,6 +207,7 @@ the lock releases on exit. Do not remove a live lock or run alongside its owner.
 
 ```sh
 umask 077
+cat /proc/sys/net/ipv4/tcp_congestion_control   # bbr, see "Host network setting"
 sudo -E python3 deploy/testnet/generate.py --out /srv/testnet/tn-20261007 \
   --validators 4 --chain-id 31337 --first-generation \
   --ubft /srv/src/bft-pinned/build/ubft \

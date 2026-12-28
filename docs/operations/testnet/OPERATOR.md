@@ -457,6 +457,7 @@ Nothing at the roots replays a shard request after every root that held it (the 
 **What the shard reports** (in memory, reset by a restart; thresholds are operational, not a T2 deadline; set `PendingWarnAfter` negative to silence the warning):
 - `shardnode.request.outstanding_age` (s): time since the first submission of the pending request on the certificate the shard still holds; zero when none is pending. A re-send does not restart it; a certificate that advances the round, or a repeat, retires it.
 - `shardnode.uc.consecutive_repeats`: repeats accepted since the last non-repeat certificate.
+- `shardnode.request.size`: size in bytes of the pending request, or of the latest one while the shard rebuilds after a repeat.
 - `shardnode.certification.no_progress_age` (s): time since the last non-repeat certificate while work remains. Rebuilt attempts do not reset it.
 - A warning `certification work has not progressed` (once per minute) when either age passes 60 s or 3 repeats follow each other.
 

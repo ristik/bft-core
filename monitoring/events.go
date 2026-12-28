@@ -40,6 +40,7 @@ const (
 	EvExitRetirementDone  = "exit.retirement.complete"
 	EvRootRoundTimeout    = "root.round.timeout"          // a late round: the local round timer fired
 	EvRootVoteMissed      = "root.vote.missed"            // a member ended rounds without a vote
+	EvRootRequestMissed   = "root.request.missed"         // behind: a shard's request is repeatedly not certified in this leader's turns
 	EvRootRecovery        = "root.recovery.triggered"     // behind: a QC the local state does not match
 	EvShardNoProgress     = "shard.certification.stalled" // behind: submitted work is not being certified
 	EvNodePeersLow        = "node.peers.low"
@@ -102,6 +103,7 @@ var Events = []EventInfo{
 	{EvExitRetirementDone, "retirement request complete", "evm/pos/retire/posretire.go", ""},
 	{EvRootRoundTimeout, "local timeout", "core/rootchain/consensus/consensus_manager.go", ""},
 	{EvRootVoteMissed, "this root ended rounds without a vote", "core/rootchain/consensus/unicity_metrics.go", ""},
+	{EvRootRequestMissed, "a shard's request is repeatedly not certified in this root's turns as leader", "core/rootchain/consensus/request_misses.go", ""},
 	{EvRootRecovery, "failure to process QC triggers recovery", "core/rootchain/consensus/consensus_manager.go", ""},
 	{EvShardNoProgress, "certification work has not progressed", "core/shardnode/bftclient.go", ""},
 	{EvNodePeersLow, "connected peers are below the committee", "monitoring/peers.go", ""},

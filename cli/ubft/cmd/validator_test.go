@@ -493,6 +493,15 @@ func TestValidatorDoctor(t *testing.T) {
 	chain.Mu.Unlock()
 	out, err := run(host)
 	require.NoError(t, err, out)
+	require.NotContains(t, out, "congestion control", "unknown on this system")
+	for cc, hint := range map[string]bool{"bbr": false, "cubic": true} {
+		h := host
+		h.CongestionControl = cc
+		tcp, err := run(h)
+		require.NoError(t, err, tcp)
+		require.Contains(t, tcp, "[PASS] tcp              congestion control "+cc)
+		require.Equal(t, hint, strings.Contains(tcp, "hint: bbr"), tcp)
+	}
 	for _, want := range []string{"[PASS] cpu              6 cores, 12 threads", "[PASS] memory           66 GB", "[PASS] nvme             2 NVMe devices",
 		"[WARN] port 30303", "[PASS] port 8000", "[PASS] key separation", "[PASS] public RPC", "[PASS] clock skew", "[PASS] VR",
 		"[WARN] operator funds", "fix: fund the operator account"} {

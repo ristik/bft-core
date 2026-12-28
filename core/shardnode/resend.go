@@ -147,6 +147,7 @@ func (c *BFTClient) beginAttemptLocked(req *certification.BlockCertificationRequ
 	c.attempts++
 	o.order = c.attempts
 	c.outstanding = o
+	c.requestBytes = len(wire)
 	return o, nil
 }
 

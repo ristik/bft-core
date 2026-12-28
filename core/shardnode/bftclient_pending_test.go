@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -71,6 +72,7 @@ func TestAnAdvancingCertificateRetiresThePendingAgeAndTheCounters(t *testing.T) 
 	require.Zero(t, d.OutstandingAge)
 	require.Zero(t, d.ConsecutiveRepeats)
 	require.Zero(t, d.NoProgressAge, "no work remains")
+	require.Zero(t, d.RequestBytes)
 }
 
 func TestRepeatsAreCountedAndRebuiltAttemptsDoNotResetTheNoProgressAge(t *testing.T) {
@@ -83,6 +85,7 @@ func TestRepeatsAreCountedAndRebuiltAttemptsDoNotResetTheNoProgressAge(t *testin
 	d := w.c.pendingDiagnostics(progress.Add(20 * time.Second))
 	require.Equal(t, 1, d.ConsecutiveRepeats)
 	require.False(t, d.Pending, "the repeat superseded the request's authorization")
+	require.NotZero(t, d.RequestBytes, "the size of the request the repeat answered")
 	require.Equal(t, 20*time.Second, d.NoProgressAge, "work remains (a repeat is being rebuilt after) and the clock runs from the last progress")
 
 	require.NoError(t, w.c.Submit(context.Background(), pendingRequest(w.f))) // the rebuilt attempt
@@ -138,6 +141,7 @@ func TestThePendingWarningIsOperationalAndRateLimited(t *testing.T) {
 	time.Sleep(5 * time.Millisecond)
 	w.c.reportPending(ctx)
 	require.Equal(t, 1, rec.warnings(), "a request pending past the threshold warns")
+	require.Contains(t, rec.lines[0], fmt.Sprintf("requestBytes=%d ", len(w.c.outstanding.wire)))
 	w.c.reportPending(ctx)
 	w.c.reportPending(ctx)
 	require.Equal(t, 1, rec.warnings(), "once per PendingWarnEvery")
