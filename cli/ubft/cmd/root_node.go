@@ -1566,7 +1566,8 @@ type recordsSource struct{ cm *consensus.ConsensusManager }
 func (s recordsSource) ControlCut(key recordsfeed.CutKey) (recordsfeed.Cut, error) {
 	cut, err := s.cm.ControlCut(storage.CutKey{Network: key.Network, Epoch: key.Epoch, Round: key.Round, TreeRoot: key.TreeRoot})
 	if err != nil {
-		return recordsfeed.Cut{}, err
+		epoch, round := s.cm.CommittedPosition()
+		return recordsfeed.Cut{}, fmt.Errorf("%w (committed epoch %d round %d)", err, epoch, round)
 	}
 	return recordsfeed.Cut{Control: cut.Control, Path: cut.Path}, nil
 }
@@ -1638,7 +1639,7 @@ func serveRootRecords(log *slog.Logger, host *network.Peer, cm *consensus.Consen
 	}
 	// The other roots of the trust base are served too: a root that installs an epoch checkpoint without the source log it commits
 	// fetches the missing prefix from them (storage.BlockStore.SetRecordFetcher), verifying every record against the checkpoint.
-	server := recordsfeed.NewServer(recordsSource{cm}, recordsServerAllowed(allowed, shardConfs, cm))
+	server := recordsfeed.NewServer(recordsSource{cm}, recordsServerAllowed(allowed, shardConfs, cm)).WithLogger(log)
 	if publicReads {
 		// record reads (never cuts) of any other peer, under their own bounded budget: a root behind that no committee member authorizes
 		// any more completes its checkpoints' prefixes from them, verifying every record (bft-core#1048)

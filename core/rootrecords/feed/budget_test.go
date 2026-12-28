@@ -1,9 +1,13 @@
 package recordsfeed
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"io"
+	"log/slog"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -48,6 +52,127 @@ func TestPairedRootFollowsTheAssignmentAndYieldsAfterFailure(t *testing.T) {
 	require.Equal(t, []peer.ID{"c", "a", "b"}, order())
 	src.history.Record(src.candidates()[0].id, ErrUnavailable)
 	require.Equal(t, []peer.ID{"a", "b", "c"}, order())
+}
+
+type delayedCut struct {
+	serverFake
+	queries atomic.Int32
+}
+
+func (d *delayedCut) ControlCut(key CutKey) (Cut, error) {
+	if d.queries.Add(1) == 1 {
+		return Cut{}, errors.New("waiting for commit")
+	}
+	return d.serverFake.ControlCut(key)
+}
+
+func TestPairedRootRetriesOnlyAnExplicitMiss(t *testing.T) {
+	c := buildChain(t, 1)
+	cut, origin := c.cutOf(t, 200, 9000)
+	next, later := c.cutOf(t, 201, 9001)
+	wrong, _ := buildChain(t, 2).cutOf(t, 200, 9000)
+	full := serverFake{cuts: map[CutKey]Cut{keyOf(t, origin): cut, keyOf(t, later): next}, records: c.records}
+	serve := func(s ServerSource) *Server { return NewServer(s, func(peer.ID) bool { return true }) }
+	for _, tc := range []struct {
+		name  string
+		first *Server
+		calls []peer.ID
+		next  peer.ID
+	}{
+		{"late", serve(&delayedCut{serverFake: full}), []peer.ID{"a", "a", "a"}, "a"},
+		{"absent", serve(serverFake{}), []peer.ID{"a", "a", "b", "b"}, "a"},
+		{"wrong", serve(serverFake{cuts: map[CutKey]Cut{keyOf(t, origin): wrong}}), []peer.ID{"a", "b", "b"}, "b"},
+		{"silence", nil, []peer.ID{"a", "b", "b"}, "b"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := &budgetOpener{servers: pipeOpener{"a": tc.first, "b": serve(full)}}
+			s := NewSource(P2PRemote{Opener: o, Roots: []peer.ID{"b", "a"}})
+			s.PreferRoot(func() peer.ID { return "a" })
+			ctx, cancel := context.WithTimeout(t.Context(), 2500*time.Millisecond)
+			defer cancel()
+			start := time.Now()
+			cur, err := s.Cursor(ctx, origin)
+			require.NoError(t, err)
+			require.Equal(t, c.state.Tip, cur.TargetTip)
+			require.Equal(t, tc.calls, o.calls)
+			if tc.name == "late" {
+				require.GreaterOrEqual(t, time.Since(start), pairedCutPause)
+			}
+			if tc.name == "silence" {
+				require.Less(t, time.Since(start), 1400*time.Millisecond)
+			}
+			o.calls = nil
+			_, err = s.Cursor(ctx, later)
+			require.NoError(t, err)
+			require.Equal(t, tc.next, o.calls[0])
+		})
+	}
+}
+
+func TestPairedRootRetrySharesTheDeadline(t *testing.T) {
+	c := buildChain(t, 1)
+	_, origin := c.cutOf(t, 200, 9000)
+	o := &budgetOpener{servers: pipeOpener{"a": NewServer(serverFake{}, func(peer.ID) bool { return true })}}
+	s := NewSource(P2PRemote{Opener: o, Roots: []peer.ID{"a", "b"}})
+	s.PreferRoot(func() peer.ID { return "a" })
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+	defer cancel()
+	_, err := s.Cursor(ctx, origin)
+	require.ErrorIs(t, err, ErrUnavailable)
+	require.Equal(t, []peer.ID{"a"}, o.calls)
+	require.Equal(t, "a", string(s.candidates()[0].peer))
+}
+
+type silentRetry struct {
+	Remote
+	calls int
+}
+
+func (s *silentRetry) Cut(ctx context.Context, _ CutKey) (Cut, error) {
+	s.calls++
+	if s.calls == 1 {
+		return Cut{}, errNotHeld
+	}
+	<-ctx.Done()
+	return Cut{}, ctx.Err()
+}
+
+func TestPairedRootRetryHasItsOwnCap(t *testing.T) {
+	remote := &silentRetry{}
+	s := NewSource(remote)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	start := time.Now()
+	_, err := s.fetchCut(ctx, candidate{paired: true, remote: remote}, CutKey{})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.NoError(t, ctx.Err())
+	require.Equal(t, 2, remote.calls)
+	require.Less(t, time.Since(start), 600*time.Millisecond)
+}
+
+func TestCutRefusalsAreBoundedDebugLogs(t *testing.T) {
+	c := buildChain(t, 1)
+	_, origin := c.cutOf(t, 200, 9000)
+	var serverLog, clientLog bytes.Buffer
+	logger := func(out *bytes.Buffer) *slog.Logger {
+		return slog.New(slog.NewTextHandler(out, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	}
+	server := NewServer(serverFake{}, func(peer.ID) bool { return true }).WithLogger(logger(&serverLog))
+	s := NewSource(P2PRemote{Opener: pipeOpener{"root": server}, Roots: []peer.ID{"root"}}).WithLogger(logger(&clientLog))
+	for range 20 {
+		_, err := s.Cursor(t.Context(), origin)
+		require.ErrorIs(t, err, ErrUnavailable)
+		require.ErrorIs(t, err, errNotHeld)
+	}
+	for _, out := range []*bytes.Buffer{&serverLog, &clientLog} {
+		require.Contains(t, out.String(), "level=DEBUG")
+		require.Contains(t, out.String(), "round=200")
+		require.Less(t, bytes.Count(out.Bytes(), []byte("level=DEBUG")), 20)
+	}
+	require.Contains(t, serverLog.String(), peer.ID("shard").String())
+	require.Contains(t, serverLog.String(), "pruned")
+	require.Contains(t, clientLog.String(), peer.ID("root").String())
+	require.Contains(t, clientLog.String(), "does not hold the cut")
 }
 
 func TestCursorSharesBindingTime(t *testing.T) {

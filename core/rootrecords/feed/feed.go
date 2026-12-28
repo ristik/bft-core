@@ -131,6 +131,7 @@ func VerifyCut(cut Cut, origin observation.RootOriginV2) (rootrecords.State, roo
 type Source struct {
 	remotes   []Remote
 	preferred func() peer.ID // routing hint only, among the peers allowed by the current role
+	refusals  refusalLog
 
 	mu      sync.Mutex
 	history sourcebudget.History[string]
@@ -301,7 +302,7 @@ func (s *Source) Cursor(ctx context.Context, origin observation.RootOriginV2) (r
 		}
 		attempt, cancel := sourcebudget.Attempt(ctx, len(sources)-i, alternateDeadline)
 		if !known {
-			cut, err = src.remote.Cut(attempt, key)
+			cut, err = s.fetchCut(attempt, src, key)
 			if err != nil {
 				err = errors.Join(ErrUnavailable, err)
 			} else {
@@ -310,6 +311,9 @@ func (s *Source) Cursor(ctx context.Context, origin observation.RootOriginV2) (r
 				// A failed extension needs another suffix, not another cut.
 				known = err == nil
 			}
+			if err != nil {
+				s.refusals.log("cut request refused", src.peer, key, err)
+			}
 		} else {
 			err = nil
 		}
@@ -317,7 +321,7 @@ func (s *Source) Cursor(ctx context.Context, origin observation.RootOriginV2) (r
 			err = s.extend(attempt, src.remote, state)
 		}
 		cancel()
-		if ctx.Err() != context.Canceled {
+		if ctx.Err() != context.Canceled && !errors.Is(err, errNotHeld) {
 			s.history.Record(src.id, err)
 		}
 		if err == nil {

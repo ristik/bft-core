@@ -119,9 +119,10 @@ func (o libp2pOpener) CreateStream(ctx context.Context, to peer.ID, protocol str
 // Server answers cut and record requests from the peers it allows (the validators of the shards this root serves, the other roots), and,
 // with SetPublicRecords, record reads of any other peer under a separate bounded budget (public.go: the per-operation boundary).
 type Server struct {
-	source  ServerSource
-	allowed func(peer.ID) bool
-	public  *publicBudget
+	source   ServerSource
+	allowed  func(peer.ID) bool
+	public   *publicBudget
+	refusals refusalLog
 
 	mu      sync.Mutex
 	pending int
@@ -170,6 +171,7 @@ func (s *Server) Serve(from peer.ID, st Stream) {
 	switch {
 	case authorized:
 		if !s.admit(from) {
+			s.refusals.log("record feed refused", from, CutKey{}, errors.New("stream limit or role changed"))
 			_ = st.Reset()
 			return
 		}
@@ -190,6 +192,7 @@ func (s *Server) Serve(from peer.ID, st Stream) {
 			return
 		}
 	default:
+		s.refusals.log("record feed refused", from, CutKey{}, errors.New("peer not authorized"))
 		_ = st.Reset()
 		return
 	}
@@ -204,6 +207,7 @@ func (s *Server) Serve(from peer.ID, st Stream) {
 		return
 	}
 	if !operationAllowed(req.Kind, authorized, public) {
+		s.refusals.log("record feed refused", from, CutKey{Epoch: req.Epoch, Round: req.Round}, errors.New("operation not authorized"))
 		_ = st.Reset()
 		return
 	}
@@ -241,6 +245,9 @@ func (s *Server) Serve(from peer.ID, st Stream) {
 		err = ErrWire
 	}
 	if err != nil || len(body) == 0 {
+		if req.Kind == kindCut {
+			s.refusals.log("cut refused", from, CutKey{Epoch: req.Epoch, Round: req.Round}, err)
+		}
 		body = nil // "not held": a zero-length response
 	}
 	if public && len(body) > 0 && !s.public.spend(from, len(body)) {
@@ -313,6 +320,10 @@ type P2PRemote struct {
 	Roots  []peer.ID
 }
 
+// A complete zero-length cut reply is different from a reset, timeout or
+// malformed response. The wire protocol is unchanged.
+var errNotHeld = errors.New("the root does not hold the cut")
+
 func (p P2PRemote) call(ctx context.Context, req request, maxResp int) ([]byte, error) {
 	raw, err := types.Cbor.Marshal(req)
 	if err != nil {
@@ -366,6 +377,9 @@ func (p P2PRemote) callOne(ctx context.Context, root peer.ID, raw []byte, maxRes
 	}
 	_ = st.Close()
 	if len(body) == 0 {
+		if maxResp == MaxCutBytes {
+			return nil, errNotHeld
+		}
 		return nil, errors.New("the root does not hold it")
 	}
 	return body, nil
