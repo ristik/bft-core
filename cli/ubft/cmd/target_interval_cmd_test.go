@@ -8,8 +8,8 @@ import (
 )
 
 // TestRootNodeRunChecksTheTargetBlockIntervalAtEntry (review #1172, sol 3): the command refuses an explicit 0 and anything under 100 ms
-// or at LocalTimeout/2 before anything else runs (the bad operator source below would otherwise be the first refusal), and passes the
-// 450 ms default on.
+// or at LocalTimeout/2 before anything else runs (the bad operator source below would otherwise be the first refusal), and leaves the
+// network's round length alone without the flag.
 func TestRootNodeRunChecksTheTargetBlockIntervalAtEntry(t *testing.T) {
 	run := func(args ...string) error {
 		cmd := rootNodeRunCmd(&baseFlags{})
@@ -27,7 +27,7 @@ func TestRootNodeRunChecksTheTargetBlockIntervalAtEntry(t *testing.T) {
 		require.NotErrorIs(t, err, consensus.ErrTargetBlockInterval, args)
 		require.ErrorContains(t, err, "operator-allowed-sources", "the next entry check refuses: the target passed")
 	}
-	require.Equal(t, "450ms", rootNodeRunCmd(&baseFlags{}).Flags().Lookup("target-block-interval").DefValue)
+	require.Equal(t, "0s", rootNodeRunCmd(&baseFlags{}).Flags().Lookup("target-block-interval").DefValue)
 }
 
 // TestTheB1RegistryFlagIsAcceptedAndHasNoEffect: deployments still pass it. The registry's member ceiling follows from the chain's EVM shard

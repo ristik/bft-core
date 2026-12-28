@@ -257,7 +257,7 @@ def vr_reject(r):
             last = time.monotonic()
             r.say(f'  progress {p} of {o["expires"]} (state {cur["state"]}, root epoch {epoch_now()})')
         return p if p >= o['expires'] else None
-    at = r.wait('the output reaches its expiry with no handoff', expired, 4 * 3600, every=30)
+    at = r.wait('the output reaches its expiry with no handoff', expired, 5 * 3600, every=30)
     times['expired'] = vr_recover.utc()
     r.expect(not premature, 'no rejection before the expiry', '; '.join(premature))
     r.expect(epoch_now() == epoch, 'no handoff happened while the joiner\'s PoP was missing', str(epoch_now()))

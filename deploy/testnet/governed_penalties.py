@@ -360,7 +360,7 @@ class Penalties:
         log = r.wait('the evidence is admitted', accepted, 120, every=1)
         off.case = log['topics'][1]
         at = {'blockHash': log['blockHash'], 'requireCanonical': True}
-        off.progress, = self.read(SEAL_REGISTRY, 'progress()', at=at)
+        off.accepted, = self.read(SEAL_REGISTRY, 'ucTime()', at=at)
         tx = r.ureth(1, 'eth_getTransactionByHash', [log['transactionHash']])
         receipt = r.ureth(1, 'eth_getTransactionReceipt', [log['transactionHash']])
         signature, *args = self.seat_call(off, a, b)
@@ -515,7 +515,7 @@ class Penalties:
             payee = self.seats[1]['payee']
             r.wait_receipt_block(r.funder_send(payee, 10 ** 18))
             receipt = governed_rehearsal.claim_rewards(self.rec, self.rec.home(1, 'reward-operator'), payee)
-            stops = {case.seat['ident']: (case.assignment, case.progress) for case in (off, other)}
+            stops = {case.seat['ident']: (case.assignment, case.accepted) for case in (off, other)}
             replay = governed_rehearsal.replay_rewards(self.rec, receipt, self.funding, stops=stops)
             for case in (off, other):
                 case.summary['rewardStop'] = replay['state']['stops'][case.seat['ident']]

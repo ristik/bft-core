@@ -88,13 +88,38 @@ type ControlState struct {
 	Attempt             uint64      `json:"attempt"`      // k
 	OrderedRound        uint64      `json:"orderedRound"` // the Prepare's ordered round (Prepared, Frozen)
 	PrepareFreezeRounds uint64      `json:"prepareFreezeRounds,omitempty"`
+	// OrderedTime is the block time of the Prepare (Prepared). Zero where the chain does not record it, and once the next attempt has
+	// opened: rounds alone count then.
+	OrderedTime uint64 `json:"orderedTime,omitempty"`
+}
+
+// Moment is what the window of a Prepare is judged by in one block: the block's round, the certified time of its parent, and the window in
+// certified seconds. A proposer has no say in the time its own block is judged by.
+type Moment struct {
+	Round, ParentTime, WindowSeconds uint64
+}
+
+// Undecided is the window of a caller that does not know the installed one. A Prepare with a recorded time then counts as live until the
+// next attempt opens.
+const Undecided = ^uint64(0)
+
+// StateMoment judges a Prepare at round by the control state alone (Undecided).
+func StateMoment(round uint64) Moment { return Moment{Round: round, WindowSeconds: Undecided} }
+
+// SecondsPassed is the time half of the window: at least n windows of certified time since the Prepare.
+func (c ControlState) SecondsPassed(m Moment, n uint64) bool {
+	if c.OrderedTime == 0 {
+		return true
+	}
+	// divide rather than multiply: the window may be Undecided
+	return m.ParentTime >= c.OrderedTime && (m.ParentTime-c.OrderedTime)/n >= m.WindowSeconds
 }
 
 // ErrHandoffApproval is the checked refusal at k = 2^64 - 1: no next attempt exists.
 var ErrHandoffApproval = errors.New("ErrHandoffApproval")
 
 // PlannableAttempt is the design section 5.5.2 identity table. ok is false where it is undefined.
-func PlannableAttempt(c ControlState, round uint64) (uint64, bool, error) {
+func PlannableAttempt(c ControlState, m Moment) (uint64, bool, error) {
 	switch c.Kind {
 	case CtlIdle:
 		return 0, true, nil
@@ -104,7 +129,7 @@ func PlannableAttempt(c ControlState, round uint64) (uint64, bool, error) {
 		}
 		return c.Attempt + 1, true, nil
 	case CtlPrepared:
-		if !PrepareDeadAfterCooldown(c.OrderedRound, round, c.PrepareFreezeRounds) {
+		if !c.PrepareDeadAfterCooldown(m) {
 			return 0, false, nil
 		}
 		if c.Attempt == ^uint64(0) {
@@ -117,14 +142,15 @@ func PlannableAttempt(c ControlState, round uint64) (uint64, bool, error) {
 
 // PrepareDeadAfterCooldown is the shared boundary for admitting another Prepare
 // or RejectResult and for opening the next VR attempt. The cooldown equals the
-// freeze window. Taking differences avoids overflowing the round number.
-func PrepareDeadAfterCooldown(orderedRound, round, window uint64) bool {
-	if round <= orderedRound {
+// freeze window, in rounds and in certified time, so that the EVM gets its turn
+// however the window ended. Taking differences avoids overflowing the round number.
+func (c ControlState) PrepareDeadAfterCooldown(m Moment) bool {
+	if m.Round <= c.OrderedRound {
 		return false
 	}
-	window = max(PrepareLapse, window)
-	elapsed := round - orderedRound
-	return elapsed > window && elapsed-window > window
+	window := max(PrepareLapse, c.PrepareFreezeRounds)
+	elapsed := m.Round - c.OrderedRound
+	return elapsed > window && elapsed-window > window && c.SecondsPassed(m, 2)
 }
 
 // FreezeInTime is the lapse rule for a reference-model Prepare with the default window.
@@ -132,7 +158,7 @@ func FreezeInTime(orderedRound, blockRound uint64) bool {
 	return ControlState{OrderedRound: orderedRound}.FreezeInTime(blockRound)
 }
 
-// FreezeInTime checks the inclusive end of the Prepare's window.
+// FreezeInTime checks the inclusive end of the Prepare's window in rounds.
 func (c ControlState) FreezeInTime(blockRound uint64) bool {
 	window := max(PrepareLapse, c.PrepareFreezeRounds)
 	return c.OrderedRound <= ^uint64(0)-window && blockRound <= c.OrderedRound+window
@@ -189,6 +215,9 @@ type Block struct {
 	Events        []BackoffEvent `json:"events"`
 	ControlAfter  ControlState   `json:"controlAfter"`
 	CommitteeSize uint32         `json:"committeeSize"`
+	// ParentTime and WindowSeconds complete the Moment of the block.
+	ParentTime    uint64 `json:"parentTime,omitempty"`
+	WindowSeconds uint64 `json:"windowSeconds,omitempty"`
 }
 
 // ErrBackoffEvent refuses a control the stored state does not admit (the block is invalid).
@@ -236,7 +265,7 @@ func ApplyBlock(b HandoffBackoff, blk Block) (HandoffBackoff, error) {
 		}
 	}
 	// Undefined (including attempt exhaustion, which planning reports as ErrHandoffApproval) is a no-op here.
-	k, ok, _ := PlannableAttempt(blk.ControlAfter, blk.Round)
+	k, ok, _ := PlannableAttempt(blk.ControlAfter, Moment{Round: blk.Round, ParentTime: blk.ParentTime, WindowSeconds: blk.WindowSeconds})
 	if !ok {
 		return b, nil
 	}

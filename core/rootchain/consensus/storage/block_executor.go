@@ -11,6 +11,7 @@ import (
 	"math"
 	"sort"
 
+	"github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
@@ -354,6 +355,11 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 	if err := pos.block(newBlock.Epoch, newBlock.Round); err != nil {
 		return nil, err
 	}
+	// one judgment of a Prepare's window for the whole block, by the time of the block it extends
+	now, err := prepareMoment(orchestration, nextShardState.Control, newBlock.Round, x.BlockData.Timestamp)
+	if err != nil {
+		return nil, fmt.Errorf("determining the Prepare window: %w", err)
+	}
 	vr, err := loadVR(nextShardState.Control)
 	if err != nil {
 		return nil, err
@@ -397,7 +403,7 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 						LatestEVMRoot: latestRoot, LatestEVMBlock: latestBlock, LatestEVMOK: latestEVMOK,
 						Root: vrRootFacts(nextShardState, shardConfs, orchestration, services.Registry, nextShardState.Control.Network, newBlock.Epoch, authority)}}
 			}
-			control, err := applyHandoffRecordWithWindow(nextShardState.Control, newBlock.Payload.HandoffRecords[0], uint64(orchestration.NetworkID()), newBlock.Epoch, newBlock.Round, recordAuthority, companion, func() (uint64, error) {
+			control, err := applyHandoffRecordWithWindow(nextShardState.Control, newBlock.Payload.HandoffRecords[0], uint64(orchestration.NetworkID()), newBlock.Epoch, now, recordAuthority, companion, func() (uint64, error) {
 				return x.prepareFreezeWindow(orchestration)
 			})
 			if err != nil {
@@ -549,7 +555,7 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 			return nil, ErrHandoffRecord
 		}
 		shardKey := types.PartitionShardID{PartitionID: irChReq.Partition, ShardID: irChReq.Shard.Key()}
-		if frozen, active, err := frozenShardOf(nextShardState, shardConfs, nextShardState.Control, newBlock.Round); err != nil {
+		if frozen, active, err := frozenShardOf(nextShardState, shardConfs, nextShardState.Control, now); err != nil {
 			return nil, err
 		} else if active && shardKey == frozen {
 			return nil, ErrHandoffFrozen
@@ -681,7 +687,7 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 		}
 	}
 	// the P85 controls follow the certifications, in payload order
-	env := posEnv{Control: nextShardState.Control, LatestEVMRoot: latestRoot, LatestEVMBlock: latestBlock, LatestEVMOK: latestEVMOK,
+	env := posEnv{Control: nextShardState.Control, now: now, LatestEVMRoot: latestRoot, LatestEVMBlock: latestBlock, LatestEVMOK: latestEVMOK,
 		InFlight: handoffInFlight(pos, nextShardState.Control)}
 	if vr.on {
 		env.vr = &vrEnv{step: &vr, svc: services.Registry, committee: vrCommittee(nextShardState, shardConfs, orchestration),
@@ -704,7 +710,7 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 	if nextShardState.Control != nil {
 		pos.store(nextShardState.Control) // an acknowledgement or a control changes the state the control digest commits
 		// the backoff's Open step, once at the end of the block, after all records and controls (design section 5.5.2)
-		if err := vr.endBlock(newBlock.Epoch, newBlock.Round, newBlock.Timestamp, nextShardState.Control, authority); err != nil {
+		if err := vr.endBlock(newBlock.Epoch, now, newBlock.Timestamp, nextShardState.Control, authority); err != nil {
 			return nil, err
 		}
 		if err := vr.store(nextShardState.Control); err != nil {
@@ -1096,15 +1102,15 @@ func frozenEVMShard(state ShardStates, configs map[types.PartitionShardID]*types
 // frozenShardOf is the shard whose certification the control state currently refuses: from Prepare the designated EVM shard,
 // from Freeze the shard the bound frozen parent identifies (the same shard; the EVM IR cannot move in between). Abort returns the
 // control to "aborted", which freezes nothing: one transition lifts the Prepare-time and the Freeze-time freeze alike. A Prepare-time
-// freeze also lapses by itself at the end of the window fixed at Prepare.
-func frozenShardOf(state ShardStates, configs map[types.PartitionShardID]*types.PartitionDescriptionRecord, control *handoffstate.ControlState, round uint64) (types.PartitionShardID, bool, error) {
+// freeze also lapses by itself at the end of the Prepare window.
+func frozenShardOf(state ShardStates, configs map[types.PartitionShardID]*types.PartitionDescriptionRecord, control *handoffstate.ControlState, now backoff.Moment) (types.PartitionShardID, bool, error) {
 	var zero types.PartitionShardID
 	if control == nil {
 		return zero, false, nil
 	}
 	switch control.Phase {
 	case "prepared":
-		if PrepareLapsed(control, round) {
+		if PrepareLapsed(control, now) {
 			return zero, false, nil // no Freeze followed within the Prepare window
 		}
 		return frozenEVMShard(state, configs)

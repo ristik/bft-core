@@ -116,7 +116,7 @@ DEFAULT_SUBNETS = {'faucet': '172.30.88.0/24', 'edge': '172.30.89.0/24'}
 # The install restart recreates a root from compose.yaml (compose.install-epoch-N.json sets no limits), so the quota holds across handoffs.
 ROOT_CPUS = 2.0
 # Trial value (to be settled by measurement): the VR generations' T_ack, `ubft root-node run --vr-recovery-after`, in canonical root progress units
-# (about one per root round, about 2 rounds/s: ~2 minutes; the mainnet trial value is 1200). One value per generation: every compose root gets it here and the release
+# (about one per root round, so 2 to 3 minutes; the mainnet trial value is 1200). One value per generation: every compose root gets it here and the release
 # manifest ('vr_recovery_after') carries the same constant to the off-host validator container (consensus.TestnetVRRecoveryAfter).
 TESTNET_VR_RECOVERY_AFTER = 240
 # Preserve the legacy build target outside governed genesis. Revision 5
@@ -125,8 +125,8 @@ BLOCK_INTERVAL_MS = 10000
 GOVERNED_BLOCK_INTERVAL_MS = {1: 1000, 2: 8000}
 # The T2 of a shard without a block interval: what every lane and earlier generation used.
 BASE_T2_MS = 5000
-ROOT_BLOCK_RATE_MS = 900   # the roots' --block-rate default (consensus.BlockRate); the package does not change it
-# Election thresholds are independent of --block-rate and shard pacing.
+ROOT_BLOCK_RATE_MS = 1000  # consensus.ShardRootBlockRate with root rounds of 800 ms, which a governed genesis has; 900 without a configured length
+# Election thresholds are independent of the root round length and shard pacing.
 VR_POS_CADENCE_ROUNDS, VR_POS_CADENCE_SECONDS = vr_genesis.POS_CADENCE
 FOLLOWER_AWAIT_CAP_MS = 5000   # shardnode.DefaultAwaitTimeout, the cap of a follower's wait for its leader's block
 

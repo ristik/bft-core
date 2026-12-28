@@ -31,7 +31,7 @@ then asks the roots for the exact recovery (the plan request `ubft root handoff 
 identities, superseding J, no proofs, no readiness), the recovery epoch activates and acknowledges, custody's positions are unchanged, the election and VR show J's result
 as Recovered, and the recovery's UTB entry opens with `ubft trust-base checkpoint-export` / `checkpoint-open`. Run time after `up`: see the PR that added it. Evidence:
 `<evidence>/exactk/`. The generation must run the automatic exact recovery off (`--vr-recovery-after 0`, written to every root and to the release manifest; the
-stage refuses otherwise): at the observed 2 rounds/s the packaged 240-unit deadline would fire inside the stall window and spend the one recovery before the stage asks.
+stage refuses otherwise): with root rounds of 500 to 800 ms the packaged 240-unit deadline (2 to 3.2 minutes) can fire inside the stall window and spend the one recovery before the stage asks.
 
 `--stages up,vr-exactk-member` (`deploy/testnet/vr_exactk_member.py`) is the same stall on a primary whose members differ from K's -- the case `vr-exactk-recover`
 cannot have, since there J and K share their members, so the stops that deny J also take K's own quorum away. On its own fresh generation it binds a joiner into
@@ -42,7 +42,7 @@ chosen from the weights of K's installed shard configuration (both installed com
 re-reads the shard services that run and states both sides -- J below its request threshold, K at or above its own -- so an EVM that stays flat because K lost its
 quorum cannot pass for the handoff. The recovery must then restore exactly K -- the retiring member still seated (retention) -- and the same assertions as above follow. Manual for the
 same reasons, and it needs a fresh generation of its own, made with `--vr-recovery-after 0` as the stage above: its stall window is longer than the packaged
-automatic-recovery deadline (240 units, about 120 s at the observed rate), so an automatic recovery would fire inside it; the stage refuses a generation whose
+automatic-recovery deadline (240 units, 2 to 3.2 minutes), so an automatic recovery would fire inside it; the stage refuses a generation whose
 manifest does not say `vr_recovery_after: 0`. Evidence: `<evidence>/exactk-member/`.
 
 `--stages up,vr-exactk-auto` (`deploy/testnet/vr_exactk_auto.py`) is the same stall with **no operator command**: it requires a generation that leaves the automatic

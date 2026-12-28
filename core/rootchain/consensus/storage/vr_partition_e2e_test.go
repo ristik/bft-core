@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto"
 	"crypto/sha256"
+	"maps"
 	"path/filepath"
 	"testing"
 	"time"
@@ -54,7 +55,12 @@ func vxNodeInfo(t *testing.T, seed byte, id string) *types.NodeInfo {
 // aggregator shard of partition 9 installed and acknowledged next to it, and the two partition changes bound after CommitteeLimits.
 // mutate edits the update's successor before it is encoded; stale makes the update name a configuration that is not the installed one.
 func newVXPartitions(t *testing.T, mutate func(*types.PartitionDescriptionRecord), stale bool) *vxPartitions {
-	f := &vxPartitions{vxFixture: newVXFixture(t)}
+	return newVXPartitionsWith(t, nil, nil, mutate, stale)
+}
+
+// newVXPartitionsWith is newVXPartitions with further parameters of the EVM shard.
+func newVXPartitionsWith(t *testing.T, params, aggParams map[string]string, mutate func(*types.PartitionDescriptionRecord), stale bool) *vxPartitions {
+	f := &vxPartitions{vxFixture: newVXFixtureWith(t, params)}
 	f.current.Epoch, f.current.EpochStart = 0, 1
 	succ, err := epochtrust.NewSuccessor(f.current, f.succ.Validators)
 	require.NoError(t, err)
@@ -67,6 +73,7 @@ func newVXPartitions(t *testing.T, mutate func(*types.PartitionDescriptionRecord
 	f.agg = &types.PartitionDescriptionRecord{Version: 1, NetworkID: vxNetwork, PartitionID: 9, PartitionTypeID: 9, TypeIDLen: 8, UnitIDLen: 256,
 		T2Timeout: 2500 * time.Millisecond, Epoch: 0, EpochStart: 1, PartitionParams: map[string]string{"proof_type": "aggregator_rsmt_v1"},
 		Validators: []*types.NodeInfo{vxNodeInfo(t, 40, "agg-1")}}
+	maps.Copy(f.agg.PartitionParams, aggParams)
 	f.aggNext, err = epochtrust.NewSuccessor(f.agg, f.agg.Validators)
 	require.NoError(t, err)
 	f.aggNext.T2Timeout = 7 * time.Second
@@ -195,10 +202,10 @@ func (f *vxPartitions) closure(t *testing.T, record handoffstate.OrderedHandoffR
 	data := storage.ClosureData{AssignmentID: asg, HRound: record.OrderedRound, HRecordID: hRec, TerminalRoot: tRoot, ExposureDigest: ed, KeyHistoryDigest: kd}.Encode()
 	bundle := []byte("bundle")
 	f.witnesses[sha256.Sum256(bundle)] = bundle
-	f.svc.Authority = vxClosures{facts: storage.ClosureFacts{ClosedEpoch: 1, BundleID: [32]byte{0xb0}, HRecordID: hRec, HRound: record.OrderedRound,
+	f.svc.Authority = vxClosures{facts: storage.ClosureFacts{ClosedEpoch: record.Epoch, BundleID: [32]byte{0xb0}, HRecordID: hRec, HRound: record.OrderedRound,
 		TerminalRoot: tRoot, AssignmentID: asg, Closed: ids, ExposureDigest: ed, KeyHistoryDigest: kd}}
-	return rctypes.PosControl{Registry: true, Network: vxNetwork, ChainID: f.dep.ChainID, Custody: f.dep.Registry, OrderingEpoch: 2, OrderingRound: record.ActivationRound,
-		Op: rctypes.OpCloseLiability, Close: &rctypes.CloseContext{ClosedEpoch: 1, BundleSemanticID: [32]byte{0xb0}}, Data: data, WitnessHash: sha256.Sum256(bundle)}
+	return rctypes.PosControl{Registry: true, Network: vxNetwork, ChainID: f.dep.ChainID, Custody: f.dep.Registry, OrderingEpoch: record.Epoch + 1, OrderingRound: record.ActivationRound,
+		Op: rctypes.OpCloseLiability, Close: &rctypes.CloseContext{ClosedEpoch: record.Epoch, BundleSemanticID: [32]byte{0xb0}}, Data: data, WitnessHash: sha256.Sum256(bundle)}
 }
 
 func confHash(t *testing.T, p *types.PartitionDescriptionRecord) []byte {

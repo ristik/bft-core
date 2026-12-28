@@ -154,7 +154,10 @@ func vxRoots(ids []handoffassign.Identity) []trust.RootMember {
 	return out
 }
 
-func newVXFixture(t *testing.T) *vxFixture {
+func newVXFixture(t *testing.T) *vxFixture { return newVXFixtureWith(t, nil) }
+
+// newVXFixtureWith is the fixture with further parameters of the EVM shard.
+func newVXFixtureWith(t *testing.T, params map[string]string) *vxFixture {
 	f := &vxFixture{t: t, members: map[uint64]vxMember{}, body: [32]byte{1}, parentEV: bytes.Repeat([]byte{0xe7}, 32), progress: 500}
 	f.dep = rootregistry.Deployment{RootNetwork: vxNetwork, NetworkWord: vrword.Keccak([]byte("net")), ChainID: vrword.U64(3), Registry: [20]byte{0xff, 19: 3},
 		RegistryCode: vxVRCode}
@@ -170,6 +173,9 @@ func newVXFixture(t *testing.T) *vxFixture {
 	f.current = &types.PartitionDescriptionRecord{Version: 1, NetworkID: vxNetwork, PartitionID: vxEVM, PartitionTypeID: trust.EVMPartitionTypeID,
 		TypeIDLen: 8, UnitIDLen: 256, T2Timeout: 5 * time.Second, Epoch: 3, EpochStart: 11,
 		PartitionParams: map[string]string{"chain": "1", storage.ParamContinuityMaxDist: "1/2"}, Validators: infos}
+	for k, v := range params {
+		f.current.PartitionParams[k] = v
+	}
 	f.kRoot = vxRoots(f.k)
 	kd, err := handoffassign.IdentitiesDigest(f.k)
 	require.NoError(t, err)

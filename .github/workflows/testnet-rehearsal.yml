@@ -411,7 +411,7 @@ jobs:
     if: needs.plan.outputs.profiles != '[]'
     # ubuntu-22.04 as the build job: the same runtime as before the split (one profile per runner, after the same image build).
     runs-on: ubuntu-22.04
-    timeout-minutes: ${{ matrix.profile == 'outages' && 44 || matrix.profile == 'governed' && 60 || 45 }}
+    timeout-minutes: ${{ matrix.profile == 'outages' && 44 || (matrix.profile == 'governed' || matrix.profile == 'raise') && 60 || 45 }}
     steps:
       - uses: actions/checkout@v4
         with:

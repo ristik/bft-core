@@ -618,9 +618,10 @@ def claim_after_three(rec, home, payee, receipt):
     recipient = pos_owner.DEAD
     payee = payee.lower()
     before = replay_rewards(rec, receipt, 0, label='before-claim')
-    # A fast restart can finish before the next grid point. Only the relayer
-    # decides when a close is due. Keep the claim behind the third close.
-    deadline = time.monotonic() + 600
+    # Grid points are 1,000 certified seconds apart, and the third close can
+    # need two of them. Only the relayer decides when a close is due.
+    # Keep the claim behind the third close.
+    deadline = time.monotonic() + 2100
     while before['state']['stats']['intervals'] < 3 and time.monotonic() < deadline:
         time.sleep(10)
         output = reward(rec, home, 'settle', '--max-steps', '64')
@@ -673,7 +674,8 @@ def replay_rewards(rec, receipt, funding, *, label='replay', stops=None):
             return rewards_check.words(r.ureth(1, 'eth_call', params))
 
     args = SimpleNamespace(block=int(block, 16), cast=r.cast, pool=d['rewardPool'], custody=d['custody'],
-                           policy=d['policy'], genesis_assignment=r.manifest['pos']['genesis_assignment'],
+                           registry=SEAL_REGISTRY, policy=d['policy'], genesis_assignment=r.manifest['pos']['genesis_assignment'],
+                           genesis_time=r.manifest['genesis_uc_time'],
                            initial_funding=funding, min_paid=1, require_exhaustion=funding == 0,
                            require_refill=funding == 0)
     logs = r.ureth(1, 'eth_getLogs', [{'address': args.pool, 'fromBlock': '0x0', 'toBlock': block}])

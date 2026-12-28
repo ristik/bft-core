@@ -202,9 +202,9 @@ func genS2a(b *vb) {
 			s.step("vr", "applyRootRecords", map[string]any{"imported": []int{int(recordcodec.RecOutputRejected)}, "note": "a split batch: SessionClosed not yet imported"}, nil, "")
 		}
 		s.step("root", "freeze", map[string]any{"round": 125}, s.root.Freeze(125, true), "PrepareLapsed")
-		k, ok, _ := backoff.PlannableAttempt(s.root.Control, 148)
+		k, ok, _ := backoff.PlannableAttempt(s.root.Control, backoff.Moment{Round: 148})
 		s.step("root", "plannable", map[string]any{"round": 148, "attempt": k, "defined": ok}, nil, "")
-		k, ok, _ = backoff.PlannableAttempt(s.root.Control, 149)
+		k, ok, _ = backoff.PlannableAttempt(s.root.Control, backoff.Moment{Round: 149})
 		s.step("root", "plannable", map[string]any{"round": 149, "attempt": k, "defined": ok}, nil, "")
 		err := s.vr.Reserve(s.id("R2"), fxModule, false, nil, uint64(len(s.vr.Log)), MinEpochGap)
 		s.step("vr", "reserve", map[string]any{"result": "R2", "note": "no replacement reservation while R is open"}, err, "OutputOpen")
@@ -762,7 +762,7 @@ func genBackoff(b *vb) {
 	}{{"idle", backoff.ControlState{}, 5}, {"aborted at 3", backoff.ControlState{Kind: backoff.CtlAborted, Attempt: 3}, 5}, {"prepared p+48", backoff.ControlState{Kind: backoff.CtlPrepared, Attempt: 3, OrderedRound: 100}, 148},
 		{"prepared p+49", backoff.ControlState{Kind: backoff.CtlPrepared, Attempt: 3, OrderedRound: 100}, 149}, {"frozen", backoff.ControlState{Kind: backoff.CtlFrozen, Attempt: 3, OrderedRound: 100}, 400},
 		{"aborted at 2^64-1 (exhaustion)", backoff.ControlState{Kind: backoff.CtlAborted, Attempt: ^uint64(0)}, 5}} {
-		k, ok, err := backoff.PlannableAttempt(c.cs, c.r)
+		k, ok, err := backoff.PlannableAttempt(c.cs, backoff.Moment{Round: c.r})
 		b.add(c.name, "backoff.plannable", map[string]any{"control": c.cs, "round": c.r}, map[string]any{"attempt": Dec(k), "defined": ok, "error": errName(err)})
 	}
 	for _, r := range []uint64{124, 125} {
@@ -1076,7 +1076,7 @@ func genReviewBoundaries(b *vb) {
 		r := s.reserve("R", []uint64{c}, "")
 		s.root.Abort(false)
 		s.step("root", "abort", map[string]any{"note": "an unrelated attempt ends; no Prepare exists against an unpublished R"}, nil, "")
-		k, ok, _ := backoff.PlannableAttempt(s.root.Control, 10)
+		k, ok, _ := backoff.PlannableAttempt(s.root.Control, backoff.Moment{Round: 10})
 		s.step("root", "plannable", map[string]any{"attempt": k, "defined": ok}, nil, "")
 		_, due := RejectDue(OutReserved, 10_000+Lifetime-1, 10_000+Lifetime, false)
 		s.step("root", "reject", map[string]any{"result": "R", "progress": 10_000 + Lifetime - 1}, s.root.Reject(r, 20, due), "NotDue")

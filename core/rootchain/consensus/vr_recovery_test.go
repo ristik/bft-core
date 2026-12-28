@@ -10,6 +10,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
 	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
@@ -17,6 +18,7 @@ import (
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
@@ -216,8 +218,54 @@ func TestVRRecoveryRouteFollowsTheCommittedPrepare(t *testing.T) {
 	x.setHandoffIntent(recoveryPlanOf(w, 1, 5))
 	lapsedAt := uint64(10) + storage.PrepareFreezeLapseRounds + 1000
 	prepared.VR = vrBytes(t, 2, 1)
-	require.True(t, storage.PrepareLapsed(prepared, lapsedAt), "premise")
+	require.True(t, storage.PrepareLapsed(prepared, backoff.Moment{Round: lapsedAt}), "premise")
 	require.True(t, x.vrRecoveryRoute(w.block, prepared, lapsedAt))
+}
+
+// The leader and the endorsers judge the committed Prepare as block execution does: by the time of the parent, not by rounds alone.
+func TestVRRecoveryKeepsAPrepareUntilItsCertifiedTimeHasPassed(t *testing.T) {
+	const ordered, start, window = 10, 1_000, 24
+	f := q3fixture.New(t, q3fixture.Options{Assignment: true, Params: map[string]string{certification.MinCertifiedBlockIntervalParam: "8s"}})
+	w := newRecoveryWorldAs(t, f, 0)
+	x := w.r.manager
+	x.vr = &vrProposalState{recoveryEligible: func(*storage.ExecutedBlock, assignment.Candidate) error { return nil }}
+	body := [32]byte{0x77}
+	prepare := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 2, OrderedRound: ordered, ActivationRound: 200, PredecessorBodyID: bytes.Repeat([]byte{1}, 32),
+		NextBodyID: body[:], FrozenID: make([]byte, 32), SuccessorTRHash: make([]byte, 32), Kind: "prepare"}
+	st, err := rootregistry.GenesisRootState(2, 4).ApplyPrepare(2, 0, start)
+	require.NoError(t, err)
+	vr, err := st.Encode()
+	require.NoError(t, err)
+	prepared := &handoffstate.ControlState{Epoch: 2, Phase: "prepared", OrderedRound: ordered, RecordBytes: prepare.Bytes(), VR: vr}
+	plan := recoveryPlanOf(w, 0, 9)
+	x.handoffPlans = map[[32]byte]*pendingHandoff{body: {plan: plan, body: planBody{id: body}}}
+
+	const pastRounds = ordered + storage.PrepareFreezeLapseRounds + 1
+	at := func(parentTime uint64) *storage.ExecutedBlock {
+		parent, data := *w.block, *w.block.BlockData
+		data.Timestamp = parentTime
+		parent.BlockData = &data
+		return &parent
+	}
+	require.True(t, x.vrRecoveryRoute(at(start+window-1), prepared, pastRounds), "the rounds are over, the time is not: the leader still orders the Freeze")
+	require.False(t, x.vrRecoveryRoute(at(start+window), prepared, pastRounds), "both are over")
+	require.True(t, x.vrRecoveryRoute(at(start+window), prepared, pastRounds-1), "the time is over, the rounds are not")
+
+	endorse := func(headTime uint64) error {
+		state := w.committedAt(t, prepared, bytes.Repeat([]byte{0x31}, 32))
+		state.CommittedHead.Block.Round, state.CommittedHead.Block.Timestamp = pastRounds, headTime
+		return x.endorseHandoffAtState(context.Background(), plan, state)
+	}
+	require.NotErrorIs(t, endorse(start+window-1), ErrPrepareLapsed)
+	require.ErrorIs(t, endorse(start+window), ErrPrepareLapsed)
+
+	// after the pause the recovery plans its next attempt, once the state has opened it
+	st.Backoff.Attempt, st.PrepareUCTime = 1, 0
+	prepared.VR, err = st.Encode()
+	require.NoError(t, err)
+	x.setHandoffIntent(recoveryPlanOf(w, 1, 5))
+	require.False(t, x.vrRecoveryRoute(at(start+2*window), prepared, ordered+2*storage.PrepareFreezeLapseRounds))
+	require.True(t, x.vrRecoveryRoute(at(start+2*window), prepared, ordered+2*storage.PrepareFreezeLapseRounds+1))
 }
 
 // parentOf is the stored block 7 (the primary pending on frozen parent P) made the parent of the leader's round: an idle VR control state,

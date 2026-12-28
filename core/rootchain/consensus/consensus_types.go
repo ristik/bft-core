@@ -12,6 +12,7 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootevidence"
@@ -20,7 +21,10 @@ import (
 )
 
 const (
+	// BlockRate is two root rounds in milliseconds on a network whose genesis configuration sets no round length.
 	BlockRate = 900
+	// NewNetworkRootRound is the root round length the tools write into the genesis configuration of a new network.
+	NewNetworkRootRound = 800 * time.Millisecond
 	// LocalTimeout is the initial pacemaker deadline in milliseconds for every root profile.
 	LocalTimeout  = drctypes.DefaultRoundTimeoutMillis
 	HashAlgorithm = crypto.SHA256
@@ -32,7 +36,8 @@ type (
 	// Parameters configure a root manager. The pacemaker deadline is local to the build.
 	// Neither the signed genesis nor block validation carries a wall-clock timeout.
 	Parameters struct {
-		BlockRate             time.Duration // also known as T3
+		// BlockRate is two root rounds. The manager takes it from the pace of the network (storage.PaceAt) when that sets the round length.
+		BlockRate             time.Duration
 		LocalTimeout          time.Duration
 		ConsensusThreshold    uint32
 		HashAlgorithm         crypto.Hash
@@ -60,7 +65,7 @@ type (
 		EpochSwitch EpochSwitch
 		// TargetBlockInterval is this node's local, non-consensus target round length (VR design section 5.7, --target-block-interval).
 		// It feeds only the pacemaker's minRoundLen: a round that would otherwise be faster waits for it, a slower round gets nothing
-		// added. Unset (no WithTargetBlockInterval) keeps the configured BlockRate/2; a set value, zero included, is validated.
+		// added. Unset (no WithTargetBlockInterval) keeps the network's round length; a set value, zero included, is validated.
 		// Validity, voting, timeouts and replay never read it.
 		TargetBlockInterval    time.Duration
 		TargetBlockIntervalSet bool
@@ -80,6 +85,22 @@ type (
 
 	Option func(c *Optional)
 )
+
+// ValidateRootRoundLength checks a root round length that a configuration sets, as a root does when it starts: a network can't run with another.
+func ValidateRootRoundLength(length, localTimeout time.Duration) error {
+	if err := ValidateTargetBlockInterval(length, localTimeout); err != nil {
+		return fmt.Errorf("root round length of the genesis configuration: %w", err)
+	}
+	return nil
+}
+
+// ShardRootBlockRate is the root cadence the shard-side checks of T2 reserve time with: two rounds in which a shard request waits.
+func ShardRootBlockRate(pace certification.Pace) time.Duration {
+	if pace.EarlyEnd != 0 {
+		return 2 * pace.EarlyEnd
+	}
+	return BlockRate * time.Millisecond
+}
 
 func NewConsensusParams() *Parameters {
 	return &Parameters{
@@ -105,8 +126,7 @@ func (x *ConsensusManager) witnessFetchBudget() time.Duration {
 
 // Target block interval bounds (VR design section 5.7): at least 100 ms, and strictly below LocalTimeout/2.
 const (
-	DefaultTargetBlockInterval = 450 * time.Millisecond
-	MinTargetBlockInterval     = 100 * time.Millisecond
+	MinTargetBlockInterval = 100 * time.Millisecond
 )
 
 // ErrTargetBlockInterval refuses a target block interval outside its bounds, before any pacemaker is built.
@@ -126,7 +146,8 @@ func WithTargetBlockInterval(target time.Duration) Option {
 }
 
 // Trial values of T_ack (design exactk-auto-recovery v2.1 section 6), to be settled from measured healthy H-to-acknowledgement progress:
-// DefaultVRRecoveryAfter (about 10 minutes at 2 rounds/s) for 10 s EVM blocks, TestnetVRRecoveryAfter (about 2 minutes) for 1 s EVM blocks.
+// DefaultVRRecoveryAfter (10 to 16 minutes with root rounds of 500 to 800 ms) for 10 s EVM blocks, TestnetVRRecoveryAfter (2 to 3 minutes) for
+// 1 s EVM blocks.
 const (
 	DefaultVRRecoveryAfter uint64 = 1200
 	TestnetVRRecoveryAfter uint64 = 240

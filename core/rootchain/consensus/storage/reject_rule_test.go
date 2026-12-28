@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
@@ -73,7 +74,7 @@ func TestRejectOfAYoungResultNeedsItsProvenLoss(t *testing.T) {
 func rejectOver(t *testing.T, ctl *handoffstate.ControlState, round, attempt uint64) (*evmfxResult, error) {
 	t.Helper()
 	f := newEVMFx(t, rctypes.OpRejectResult)
-	f.env.Control = ctl
+	f.env.Control, f.env.now = ctl, backoff.Moment{Round: round}
 	f.block.Round, f.ctl.OrderingRound, f.ctl.Reject.Attempt = round, round, attempt
 	replaced, err := f.run()
 	return &evmfxResult{f: f, replaced: replaced}, err
@@ -130,14 +131,14 @@ func TestPrepareDeadAfterCooldownDoesNotWrap(t *testing.T) {
 	// ordered+48 wraps to 37 here: an additive form would call this Prepare dead at round 100 (rev on #858)
 	nearTop := preparedAt(math.MaxUint64-10, 0)
 	require.Less(t, nearTop.OrderedRound+gap, uint64(100), "premise: the sum wraps below the round")
-	require.False(t, PrepareDeadAfterCooldown(nearTop, 100))
-	require.False(t, PrepareDeadAfterCooldown(preparedAt(100, 0), 100+gap))
-	require.True(t, PrepareDeadAfterCooldown(preparedAt(100, 0), 100+gap+1))
-	require.True(t, PrepareMayFollowLapse(preparedAt(100, 0), 100+gap+1), "the fresh-Prepare rule shares the predicate")
+	require.False(t, PrepareDeadAfterCooldown(nearTop, backoff.Moment{Round: 100}))
+	require.False(t, PrepareDeadAfterCooldown(preparedAt(100, 0), backoff.Moment{Round: 100 + gap}))
+	require.True(t, PrepareDeadAfterCooldown(preparedAt(100, 0), backoff.Moment{Round: 100 + gap + 1}))
+	require.True(t, PrepareMayFollowLapse(preparedAt(100, 0), backoff.Moment{Round: 100 + gap + 1}), "the fresh-Prepare rule shares the predicate")
 	for _, phase := range []string{"idle", "aborted", "endorsed", "committed"} {
 		c := preparedAt(100, 0)
 		c.Phase = phase
-		require.False(t, PrepareDeadAfterCooldown(c, 1<<40), phase)
+		require.False(t, PrepareDeadAfterCooldown(c, backoff.Moment{Round: 1 << 40}), phase)
 	}
 }
 
