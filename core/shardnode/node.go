@@ -42,6 +42,9 @@ type Node struct {
 	journalRecovery JournalRecovery
 	log             *slog.Logger
 	metrics         *Metrics
+
+	// setInterval is the interval of SetBlockInterval until a timing record replaces it.
+	setInterval time.Duration
 }
 
 // runnable is implemented by Disseminators with their own background
@@ -231,6 +234,7 @@ func (n *Node) SetAwaitTimeout(d time.Duration) {
 func (n *Node) SetBlockInterval(d time.Duration) {
 	n.round.SetBlockInterval(d)
 	n.client.blockInterval.Store(int64(max(d, 0)))
+	n.setInterval = d
 }
 
 // SetPaceSource makes the node take the block interval, T2 and the waits that follow from them from the timing record of the chain, for each
@@ -249,6 +253,10 @@ func (n *Node) usePace(p certification.Pace) {
 	n.client.blockInterval.Store(int64(p.BlockInterval))
 	if n.log == nil {
 		return
+	}
+	if n.setInterval > 0 {
+		n.log.Info("--target-block-interval has no effect: the registry has a timing record, which sets the interval", slog.Duration("flag", n.setInterval))
+		n.setInterval = 0
 	}
 	n.log.Info("timing values of the chain", slog.Duration("blockInterval", p.BlockInterval), slog.Duration("t2Timeout", p.T2),
 		slog.Duration("rootRound", p.RootRound), slog.Duration("earlyEnd", p.EarlyEnd), slog.Duration("leaderAwaitTimeout", AwaitTimeoutForT2(p.T2)))

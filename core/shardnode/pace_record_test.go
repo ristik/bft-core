@@ -1,10 +1,13 @@
 package shardnode
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"strconv"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -281,12 +284,17 @@ func TestRecordBoundsTheWaitForTheSigningAuthority(t *testing.T) {
 // The relay and the check of the subscription follow the record too.
 func TestClientFollowsTheRecord(t *testing.T) {
 	client := &BFTClient{relay: &ucRelayClient{after: time.Second}}
-	n := &Node{client: client, round: &Round{}}
+	var log bytes.Buffer
+	n := &Node{client: client, round: &Round{}, log: slog.New(slog.NewTextHandler(&log, nil))}
 	n.SetBlockInterval(2 * time.Second)
 	require.Equal(t, 3*time.Second, client.relayAfter())
 	n.SetPaceSource((&recordChain{}).read)
 	require.NotNil(t, client.observeCertification)
+	require.Empty(t, log.String())
+	n.round.onPace(paceOf(t, 800, 500, 9_000, 18_000))
 	n.round.onPace(paceOf(t, 800, 500, 10_000, 18_000))
+	require.Equal(t, 2, strings.Count(log.String(), "timing values of the chain"))
+	require.Equal(t, 1, strings.Count(log.String(), "--target-block-interval has no effect"), "once, at the first record")
 	require.Equal(t, 11*time.Second, client.relayAfter())
 	require.Equal(t, 11*time.Second/4, client.relayCheckEvery())
 	require.Equal(t, int64(18*time.Second), client.recordedT2.Load())
