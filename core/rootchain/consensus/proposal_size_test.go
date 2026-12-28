@@ -576,6 +576,14 @@ func rootsGoOnWhileALargeRequestWaits(t *testing.T, round, short, timeout, wait 
 	}, wait, 50*time.Millisecond, "the large request is certified once it arrives")
 	t.Logf("large %+v, other %+v, %d proposals", at[large.partition], at[other.partition], len(proposals))
 	c.stopAll()
+	misses := func(s liveShard, reason string) (n float64) {
+		for _, name := range online {
+			n += counterValue(t, c.nodes[c.idx(name)].r.manager.requestMissCnt.WithLabelValues((&requestMiss{partition: s.partition, shard: s.shard}).labels(reason)...))
+		}
+		return n
+	}
+	require.NotZero(t, misses(large, missLeftOut))
+	require.NotZero(t, misses(large, missNotCertified))
 
 	mu.Lock()
 	defer mu.Unlock()

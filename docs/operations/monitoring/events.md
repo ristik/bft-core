@@ -53,6 +53,7 @@ Severity is the level the line is logged at.
 | `exit.retirement.complete` | info | root | retirement request complete | the generation is retired in the registry |
 | `root.round.timeout` | info | root | local timeout | a late round: the local round timer fired |
 | `root.vote.missed` | warn | root | this root ended rounds without a vote | a committee member ended three rounds in a row without a vote |
+| `root.request.missed` | warn | root | a shard's request is repeatedly not certified in this root's turns as leader | behind: at least three turns of this leader since the shard's last new certified round left its request out (`leftOut`) or proposed it in vain (`proposedNotCertified`); `bytes` is its size, `otherShards` how many more shards are affected. At most once a minute |
 | `root.recovery.triggered` | warn | root | failure to process QC triggers recovery | behind: a QC the local state does not match |
 | `shard.certification.stalled` | warn | shard | certification work has not progressed | behind: submitted work is not being certified |
 | `node.peers.low` | warn | root, shard | connected peers are below the committee | fewer peers connected than expected for 30 s |

@@ -537,6 +537,7 @@ func (x *ConsensusManager) resetVolatile() {
 	x.activity = nil
 	x.switchCheckedRound = 0
 	x.missedRun, x.lastTimeoutRound = 0, 0 // the successor counts its own streaks, as after a restart
+	x.resetRequestMisses()
 	x.posQueue.reset()
 	x.refused.reset() // the refusals of the old epoch's intents (#1306)
 	x.primaryCache.dropParked()

@@ -180,6 +180,10 @@ type (
 		votesMissed  *prometheus.CounterVec
 		proposals    prometheus.Counter
 		roundTimeout prometheus.Counter
+		// requestMissCnt and requestMissBytes show the shards whose requests this root did not get certified as leader (request_misses.go)
+		requestMissCnt   *prometheus.CounterVec
+		requestMissBytes *prometheus.GaugeVec
+		requestMisses    requestMisses
 		// handoffRefusedCnt counts the leader rounds that left out a refused handoff record (unicity_root_handoff_refused_total, #1306)
 		handoffRefusedCnt *prometheus.CounterVec
 		// handoffStallCnt counts the stall phases of an opted-in endorsed handoff (unicity_root_handoff_stall_total)
@@ -2744,11 +2748,13 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 		}
 		endTrial()
 	}
+	var leftOut []*drctypes.IRChangeReq
 	if len(handoffRecords) == 0 && !oldSuffix {
 		var ok bool
 		if payload, ok = x.ordinaryPayload(ctx, round, parents, timedOutShards, resolver, profile, parentQC); !ok {
 			return
 		}
+		leftOut = x.irReqBuffer.Waiting()
 		payload.PosControls = append(slices.Clone(closures), payload.PosControls...)
 		block.Payload = payload
 	}
@@ -2814,6 +2820,7 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 	} else {
 		x.noteProposal() // signed and sent (unicity_root_proposals_total)
 	}
+	x.noteRequests(time.Now(), x.certifiedShardRound, proposalMsg.Block.Payload.Requests, append(leftOut, dropped...))
 	for _, cr := range proposalMsg.Block.Payload.Requests {
 		x.proposedCR.Add(ctx, 1, observability.Shard(cr.Partition, cr.Shard, attribute.String("reason", cr.CertReason.String())))
 	}

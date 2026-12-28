@@ -41,6 +41,10 @@ func (x *ConsensusManager) initUnicityMetrics() {
 		return 0
 	})
 	x.roundTimeout = m.Counter("unicity_root_round_timeouts_total", "Rounds in which this root's round timer fired (counted once per round; no QC or TC ended the round in time). A follower root also times out every round.")
+	x.requestMissCnt = m.CounterVec("unicity_root_request_misses_total",
+		"Rounds led by this root that did not get a shard's waiting request certified: left_out (it was not in the proposal) or not_certified (it was, and the shard came back with a request on the same certified round).", "partition", "shard", "reason")
+	x.requestMissBytes = m.GaugeVec("unicity_root_request_missed_bytes",
+		"Size of the shard's latest missed request. Absent once the shard has a certificate of a new round, seen at this root's next turn as leader.", "partition", "shard")
 	x.unheard = m.Gauge("unicity_root_members_unheard", "Members of the epoch's committee whose messages do not reach this root directly: there is no connection, or nothing came over it for 12 s. A member that is down counts too. 0 on a follower.")
 	m.GaugeFunc("unicity_root_round", "The root round this node is in.", func() float64 { return float64(x.pacemaker.GetCurrentRound()) })
 	m.GaugeFunc("unicity_root_committed_round", "The round of the latest committed root block.", func() float64 {

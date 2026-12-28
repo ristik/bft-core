@@ -13,6 +13,7 @@ root.epoch.switch
 root.epoch.switch_failed
 root.handoff.outcome
 root.recovery.triggered
+root.request.missed
 root.round.timeout
 root.vote.missed
 shard.certification.stalled

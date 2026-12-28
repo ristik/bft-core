@@ -351,6 +351,32 @@ Use a synchronized clock and persistent SSD storage. Allow inbound root and shar
 
 A local NVMe SSD stays inside the warning values, even while busy. Network volumes and spinning disks often do not. A validator on a slower disk starts slowly and can fall behind the network. These are floors for the check, not a promise that a disk just inside them keeps up.
 
+### TCP congestion control
+
+Recommended on Linux: use BBR for outgoing TCP connections. With the usual default, `cubic`, a few lost packets on a long link slow a connection down so much that a large proposal arrives too late. BBR is much less affected. A host's setting acts on what the host sends, so it helps the other validators receive this validator's messages.
+
+Run on the host:
+
+```bash
+echo tcp_bbr | sudo tee /etc/modules-load.d/bbr.conf
+echo 'net.ipv4.tcp_congestion_control = bbr' | sudo tee /etc/sysctl.d/90-bbr.conf
+sudo modprobe tcp_bbr
+sudo sysctl -p /etc/sysctl.d/90-bbr.conf
+```
+
+Then restart the node, since open connections keep the old setting: `docker restart --time 60 unicity-node` with the validator container. Restart only the node and keep the authority running, see [Authority loss](#authority-loss).
+
+With `--network host`, as in the quick start, a container uses the host's value. A container with its own network copies it when it starts. To set it for such a container only, load the module on the host and create the container with `--sysctl net.ipv4.tcp_congestion_control=bbr`.
+
+Check the value where the node runs:
+
+```bash
+cat /proc/sys/net/ipv4/tcp_congestion_control
+docker exec unicity-node cat /proc/sys/net/ipv4/tcp_congestion_control
+```
+
+`validator doctor` shows the same value (`tcp`) and gives a hint if it is not `bbr`. BBR can take more than an equal share of a link used together with other connections. To go back, remove the two files, run `sudo sysctl -w net.ipv4.tcp_congestion_control=cubic` and restart the node.
+
 Install the matching Linux amd64 `ubft` and `unicity-reth` from the release's checksum manifest. These examples use Bash, curl, jq, GnuPG and the GNU core utilities. Run them from a fresh login shell. Keep the same values when supervising services or starting another shell.
 
 The values below pin the current public release (check them against the [public manifest](https://pos.staging.unicity.network/release/manifest.json) and its `SHA256SUMS`). For another generation or a rehearsal, replace the URLs, genesis EntryID and `SHA256SUMS` digest with the values from its authenticated release announcement.
