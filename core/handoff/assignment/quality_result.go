@@ -248,28 +248,46 @@ func VerifyQualityResult(raw []byte, primary, incumbent []Identity) (QualityResu
 	return r, r.checkLimits(Members(incumbent), Members(primary))
 }
 
-// VerifyParameterResult checks the registry's own result for a timing record. It takes no service decision and comes in every state of
-// the election, so instead of the limits on size, turnover and uncertainty there is one rule: the committee is the acknowledged one.
+// VerifyParameterResult checks the registry's own result for a timing record.
 func VerifyParameterResult(raw []byte, primary, incumbent []Identity) (QualityResult, error) {
 	r, err := verifyQualitySeats(raw, primary, incumbent)
 	if err != nil {
 		return r, err
 	}
+	return r, r.checkParameters()
+}
+
+// checkParameters is the rule for the seats of a parameter result, at its admission and wherever a committed result is read again. The result
+// takes no service decision and comes in every state of the election, so instead of the limits on size, turnover and uncertainty there is one
+// rule: the committee is the acknowledged one. Only the exposures can differ, and a principal can be smaller, since a new reservation reads both
+// afresh.
+func (r QualityResult) checkParameters() error {
 	n := len(r.Recovery)
 	if r.Authority != uint8(continuity.Native) || r.Mode != uint8(continuity.Routine) || r.Classes != (QualityClasses{}) ||
 		uint32(r.Excluded)>>n != 0 || r.DoubleSigned&^r.Excluded != 0 {
-		return r, fmt.Errorf("%w: header of a parameter result", ErrQualityResult)
+		return fmt.Errorf("%w: header of a parameter result", ErrQualityResult)
 	}
-	for _, reason := range r.Departures {
-		if reason != uint8(continuity.Retained) {
-			return r, fmt.Errorf("%w: a parameter result removes a member", ErrQualityResult)
+	if len(r.Primary) != n || len(r.Departures) != n {
+		return fmt.Errorf("%w: a parameter result changes the committee size", ErrQualityResult)
+	}
+	for i, old := range r.Recovery {
+		next := r.Primary[i]
+		if r.Departures[i] != uint8(continuity.Retained) {
+			return fmt.Errorf("%w: a parameter result removes member %d", ErrQualityResult, i)
+		}
+		if old.Principal == nil || next.Principal == nil || next.Principal.Cmp(old.Principal) > 0 {
+			return fmt.Errorf("%w: a parameter result raises the principal of member %d", ErrQualityResult, i)
+		}
+		old.Principal, next.Principal = nil, nil
+		old.ExposureDigest, next.ExposureDigest = vrword.Word{}, vrword.Word{}
+		if old != next {
+			return fmt.Errorf("%w: a parameter result changes member %d", ErrQualityResult, i)
 		}
 	}
-	return r, keepsCommittee(incumbent, primary)
+	return nil
 }
 
-// keepsCommittee compares everything about two committees but the exposures and the backing, which a new reservation reads afresh. The
-// backing can only have become smaller.
+// keepsCommittee is the rule of checkParameters for a candidate without a governed result.
 func keepsCommittee(old, next []Identity) error {
 	if len(old) != len(next) {
 		return fmt.Errorf("%w: a parameter result changes the committee size", ErrQualityResult)
@@ -401,6 +419,14 @@ func verifyCommittedQuality(c Candidate) error {
 	}
 	if err = errors.Join(r.verifySeatWeights(r.Primary), r.verifySeatWeights(r.Recovery)); err != nil {
 		return err
+	}
+	if c.Parameters {
+		return r.checkParameters()
+	}
+	// A recovery carries the result of the primary that it replaces, but not its changes. The admission of that primary has applied the rule of
+	// its kind, and the recovery installs exactly the Recovery seats, so either rule will do here.
+	if c.Kind == KindRecovery && r.checkParameters() == nil {
+		return nil
 	}
 	return r.checkLimits(qualityMembers(r.Recovery), qualityMembers(r.Primary))
 }

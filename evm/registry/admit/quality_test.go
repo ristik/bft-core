@@ -2,6 +2,7 @@ package vradmit
 
 import (
 	"bytes"
+	"fmt"
 	"math/big"
 	"testing"
 
@@ -411,7 +412,7 @@ func TestGovernedGenesisAndFullWidthPrincipal(t *testing.T) {
 func TestParameterResultKeepsTheCommittee(t *testing.T) {
 	pace, err := certification.PaceOfMillis(800, 500, 1_000, 5_000)
 	require.NoError(t, err)
-	parameterWorld := func(t *testing.T, change func(w *world, q *assignment.QualityResult)) Admission {
+	parameterWorld := func(t *testing.T, change func(w *world, q *assignment.QualityResult)) (*world, Admission) {
 		w, q := governedWorld(t)
 		for i := range w.k {
 			w.k[i].Principal = big.NewInt(9)
@@ -446,7 +447,7 @@ func TestParameterResultKeepsTheCommittee(t *testing.T) {
 		publishQuality(t, w, q)
 		a := w.admission()
 		a.Fold.Timing = rootregistry.Timing{Current: pace, Preceding: pace}
-		return a
+		return w, a
 	}
 	check := func(t *testing.T, a Admission) error {
 		rules := rootregistry.VerifyCandidateRules(a.Candidate, a.Verify, a.Lifecycle)
@@ -455,7 +456,7 @@ func TestParameterResultKeepsTheCommittee(t *testing.T) {
 		return err
 	}
 
-	a := parameterWorld(t, nil)
+	w, a := parameterWorld(t, nil)
 	require.NoError(t, check(t, a))
 	raw, err := a.Candidate.Encode()
 	require.NoError(t, err)
@@ -478,7 +479,46 @@ func TestParameterResultKeepsTheCommittee(t *testing.T) {
 		"an exclusion of nobody":  func(_ *world, q *assignment.QualityResult) { q.Excluded |= 1 << 9 },
 	} {
 		t.Run(name, func(t *testing.T) {
-			require.Error(t, check(t, parameterWorld(t, change)))
+			_, a := parameterWorld(t, change)
+			require.Error(t, check(t, a))
+		})
+	}
+
+	// The committed result is read again where the next epoch starts, and in its return, which installs K with the principals that it had.
+	installed, err := epochtrust.Activate(w.succ, 40)
+	require.NoError(t, err)
+	for _, standing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("committed, standing consent %v", standing), func(t *testing.T) {
+			c := a.Candidate
+			if standing {
+				c.Version, c.PoPs = assignment.QualityStandingVersion, nil
+				for i := range c.Identities {
+					c.Standing = append(c.Standing, assignment.StandingReference{Version: 1, Digest: vrword.U64(uint64(i + 1))})
+				}
+			}
+			raw, err := c.Encode()
+			require.NoError(t, err)
+			head, err := assignment.DecodeCommittedCandidate(raw)
+			require.NoError(t, err)
+			require.NoError(t, assignment.VerifyCommittedKind(raw, head, w.succ, standing))
+
+			lc, succ, roots, bindings, err := assignment.DeriveRecovery(assignment.Head{Candidate: head, Successor: w.succ}, installed)
+			require.NoError(t, err)
+			supersedes := &assignment.Supersession{SupersededH: bytes.Repeat([]byte{1}, 32), BaseRootEpoch: 1, BaseShardEpoch: 3,
+				BaseActiveHash: bytes.Repeat([]byte{2}, 32), ChainLen: 1, ChainCommitment: bytes.Repeat([]byte{3}, 32)}
+			back, err := assignment.NewCandidateWith(epochtrust.UnitRules, assignment.PoPContext{Network: fxNetwork, Attempt: 1, Predecessor: [32]byte{9}},
+				roots, installed, succ, nil, supersedes, bindings, lc, nil)
+			require.NoError(t, err)
+			ctx := a.Lifecycle
+			ctx.Pending, ctx.Head = 1, &assignment.Head{Candidate: head, Successor: w.succ}
+			require.NoError(t, assignment.VerifyLifecycle(back, ctx))
+			raw, err = back.Encode()
+			require.NoError(t, err)
+			back, err = assignment.DecodeCommittedCandidate(raw)
+			require.NoError(t, err)
+			require.False(t, back.Parameters)
+			require.NoError(t, assignment.VerifyCommittedKind(raw, back, succ, standing))
+			require.EqualValues(t, 9, back.Identities[1].Principal.Uint64())
 		})
 	}
 }

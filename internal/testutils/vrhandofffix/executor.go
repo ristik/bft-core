@@ -51,6 +51,9 @@ func (f *Fixture) root(stateRoot [32]byte, timestamp uint64, prepare func(*stora
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, orch.Close()) })
 	orch.EnableHandoffProfile()
+	if pdr.PartitionParams[assignment.QualityProfileParam] != "" {
+		orch.EnableGovernedGenesis()
+	}
 	require.NoError(t, orch.InitGenesisShardConfigs(&pdr))
 	require.NoError(t, orch.SetGenesisIdentities(pdr.PartitionID, pdr.ShardID, f.K))
 	if a := f.Acknowledged; a != nil {
