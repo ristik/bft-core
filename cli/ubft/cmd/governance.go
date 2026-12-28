@@ -1441,6 +1441,9 @@ func listChanges(cmd *cobra.Command, gc *govChain, only uint64) error {
 			fmt.Fprintf(w, "      scheduled at progress %d; it is bound into the next election's output\n      expiry: none while Scheduled\n", ch.ScheduledAt)
 		case vrclient.ChangeBound:
 			fmt.Fprintf(w, "      bound to output %x\n", ch.BoundTo)
+			if ch.Kind == vrclient.KindForceRemove {
+				fmt.Fprintln(w, "      an exact return also sends this removal back to Scheduled")
+			}
 			if out, err := gc.vr.Output(ctx, ch.BoundTo); err == nil {
 				fmt.Fprintf(w, "      expiry: the output expires at progress %d (%s); if it expires the change returns to Scheduled\n", out.ExpiresAtProgress,
 					remaining(out.ExpiresAtProgress, clk.Progress, "progress units"))

@@ -276,7 +276,7 @@ func (m *VRModel) release(r vrword.Word, o *ModelOutput, resolution uint8, bitma
 		c := m.Changes[id]
 		c.Released++
 		switch {
-		case resolution == ResClosed:
+		case resolution == ResClosed || (resolution == ResRecovered && c.Kind == rootregistry.KindForceRemove):
 			c.State, c.BoundTo = ChScheduled, vrword.Word{}
 		case bitmap&(1<<uint(i)) != 0:
 			c.State, c.RejectReason = ChRejected, rootregistry.VerdictConflict // the Boundary carries only the bitmap: Conflict is the generic root-rejection marker (schema 3.3)
