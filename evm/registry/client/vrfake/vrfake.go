@@ -82,12 +82,14 @@ type Chain struct {
 	Committee []uint64
 	Config    vrclient.ConfigView
 	Timing    vrclient.ParametersView // version 0: the genesis has no timing record
-	Health    uint8
-	Changes   map[uint64]vrclient.ChangeView
-	Pending   []uint64
-	Open      [32]byte
-	Outputs   map[[32]byte]vrclient.OutputView
-	Pair      [32]byte
+	// EarlierTiming are the timing records at blocks before the one that put Timing in force, by number. The state of any other such block is missing.
+	EarlierTiming map[uint64]vrclient.ParametersView
+	Health        uint8
+	Changes       map[uint64]vrclient.ChangeView
+	Pending       []uint64
+	Open          [32]byte
+	Outputs       map[[32]byte]vrclient.OutputView
+	Pair          [32]byte
 
 	Progress, UcTime, RecordCount, RecordCursor uint64
 
@@ -479,6 +481,16 @@ func (c *Chain) dispatch(req request) (any, *rpcError) {
 		}
 		if len(req.Params) > 1 && string(bytes.TrimSpace(req.Params[1])) == `"0x0"` {
 			return c.genesisCall(a)
+		}
+		if len(req.Params) > 1 && a.To == c.Registry && bytes.Equal(a.Data, vrclient.ParametersABI.Methods["parameters"].ID) {
+			var number hexutil.Uint64
+			if json.Unmarshal(req.Params[1], &number) == nil && uint64(number)+1 < c.Timing.FirstBlock {
+				old, ok := c.EarlierTiming[uint64(number)]
+				if !ok {
+					return nil, &rpcError{Code: -32000, Message: "missing trie node"}
+				}
+				return hexutil.Bytes(pack(vrclient.ParametersABI, "parameters", old.Timing, old.Version, old.ChangeId, old.FirstBlock)), nil
+			}
 		}
 		c.atFinalized = c.FinalizedDelegations != nil && blockHash == finalizedHash
 		var ret []byte

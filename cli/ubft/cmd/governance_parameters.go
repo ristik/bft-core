@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"sort"
 	"text/tabwriter"
 	"time"
 
@@ -33,18 +34,20 @@ func govParametersCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "parameters", Short: "Change the timing values: root round, early end, EVM block interval, T2 of the EVM",
 		Long: `Builds SetParameters (kind 11) with all four values. A value without a flag stays as it is. The command shows the values in force, the
 proposed ones and what each of them could become alone, and makes the checks of the roots: the relations between the values, the step
-from the values in force, and with --shard-conf also the configurations of the other shards. A change that is too large for one step
-needs several. The values apply after the delays of governance and the next epoch boundary of their own.`,
+from the values in force, and with --shard-conf also the configurations of the other shards. For a change that is too large for one
+step it prints the steps. The values apply after the delays of governance and the next epoch boundary of their own.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			gc, err := f.dial(cmd.Context())
 			if err != nil {
 				return err
 			}
 			defer gc.close()
-			current, err := timingInForce(cmd.Context(), gc)
+			w := cmd.ErrOrStderr()
+			in, err := timingInput(cmd.Context(), w, gc, shardConfs)
 			if err != nil {
 				return err
 			}
+			current := in.Timing.Current
 			next := current.Millis()
 			for i, field := range timingFields {
 				if !cmd.Flags().Changed(field.flag) {
@@ -59,26 +62,20 @@ needs several. The values apply after the delays of governance and the next epoc
 			if err != nil {
 				return fmt.Errorf("%w: %w", ErrGovernance, err)
 			}
-			if err := printTiming(cmd.ErrOrStderr(), current, proposed); err != nil {
+			if err := printTiming(w, in, proposed); err != nil {
 				return err
 			}
 			if proposed == current {
 				return fmt.Errorf("%w: these are the values in force", ErrGovernance)
 			}
-			in := rootregistry.FoldInput{Timing: rootregistry.Timing{Current: current, Preceding: current},
-				Installed: map[rootregistry.ShardKey]*types.PartitionDescriptionRecord{}}
-			for _, path := range shardConfs {
-				conf, err := readShardConf(path)
-				if err != nil {
-					return err
-				}
-				in.Installed[rootregistry.ShardKey{Partition: uint32(conf.PartitionID), Shard: string(conf.ShardID.Bytes())}] = conf
-			}
 			if err := in.CheckTiming(proposed); err != nil {
+				if proposed.Check() == nil {
+					printSteps(w, timingSteps(in, proposed))
+				}
 				return fmt.Errorf("%w: the roots would refuse the change: %w", ErrGovernance, err)
 			}
 			if len(shardConfs) == 0 && proposed.EarlyEnd > current.EarlyEnd {
-				fmt.Fprintln(cmd.ErrOrStderr(), "not checked: the other shards. A longer early end needs a longer T2 in each of them that sets a block interval; pass their --shard-conf")
+				fmt.Fprintln(w, "not checked: the other shards. A longer early end needs a longer T2 in each of them that sets a block interval; pass their --shard-conf")
 			}
 			payload, err := vrclient.SetParametersPayload(proposed)
 			if err != nil {
@@ -98,24 +95,43 @@ needs several. The values apply after the delays of governance and the next epoc
 	return cmd
 }
 
-func timingInForce(ctx context.Context, gc *govChain) (certification.Pace, error) {
+// timingInput is what the roots judge a timing record by: the record in force, the one before it, and the other installed shards.
+func timingInput(ctx context.Context, w io.Writer, gc *govChain, shardConfs []string) (rootregistry.FoldInput, error) {
+	in := rootregistry.FoldInput{Installed: map[rootregistry.ShardKey]*types.PartitionDescriptionRecord{}}
 	v, err := gc.vr.Parameters(ctx)
 	if err != nil {
-		return certification.Pace{}, fmt.Errorf("%w: reading the timing values (does this registry have them?): %w", ErrGovernance, err)
+		return in, fmt.Errorf("%w: reading the timing values (does this registry have them?): %w", ErrGovernance, err)
 	}
 	if v.Version != rootregistry.ParametersVersion {
-		return certification.Pace{}, fmt.Errorf("%w: the registry has a timing record of version %d, want %d (0: its genesis has none and it accepts no change)",
+		return in, fmt.Errorf("%w: the registry has a timing record of version %d, want %d (0: its genesis has none and it accepts no change)",
 			ErrGovernance, v.Version, rootregistry.ParametersVersion)
 	}
-	pace, err := v.Timing.Pace()
-	if err == nil {
-		err = pace.Check()
+	if in.Timing.Current, err = v.Timing.Pace(); err != nil {
+		return in, err
 	}
-	return pace, err
+	if err := in.Timing.Current.Check(); err != nil {
+		return in, err
+	}
+	old, err := gc.vr.PrecedingParameters(ctx, v)
+	if err == nil {
+		in.Timing.Preceding, err = old.Timing.Pace()
+	}
+	if err != nil { // only a return to a preceding T2 above the limit depends on it
+		in.Timing.Preceding = in.Timing.Current
+		fmt.Fprintf(w, "the values before those in force are not known: %v\n", err)
+	}
+	for _, path := range shardConfs {
+		conf, err := readShardConf(path)
+		if err != nil {
+			return in, err
+		}
+		in.Installed[rootregistry.ShardKey{Partition: uint32(conf.PartitionID), Shard: string(conf.ShardID.Bytes())}] = conf
+	}
+	return in, nil
 }
 
-func printTiming(w io.Writer, current, proposed certification.Pace) error {
-	now, next := current.Millis(), proposed.Millis()
+func printTiming(w io.Writer, in rootregistry.FoldInput, proposed certification.Pace) error {
+	now, next := in.Timing.Current.Millis(), proposed.Millis()
 	t := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(t, "milliseconds\tin force\tproposed\tcould become alone")
 	for i, field := range timingFields {
@@ -123,21 +139,17 @@ func printTiming(w io.Writer, current, proposed certification.Pace) error {
 		if now[i] != next[i] {
 			mark = " *"
 		}
-		least, most := permittedAlone(current, i)
-		fmt.Fprintf(t, "%s\t%d\t%d%s\t%d to %d\n", field.name, now[i], next[i], mark, least, most)
+		fmt.Fprintf(t, "%s\t%d\t%d%s\t%s\n", field.name, now[i], next[i], mark, permittedAlone(in, i))
 	}
 	return t.Flush()
 }
 
-// permittedAlone is the range in which the roots accept value i while the other three stay as they are.
-func permittedAlone(current certification.Pace, i int) (least, most uint64) {
-	in := rootregistry.FoldInput{Timing: rootregistry.Timing{Current: current, Preceding: current}}
+// permittedAlone is the range in which the roots accept value i while the other three stay as they are. The preceding value can lie above it.
+func permittedAlone(in rootregistry.FoldInput, i int) string {
 	field := timingFields[i]
+	var least, most uint64
 	for v := field.first; v <= field.last; v += field.unit {
-		m := current.Millis()
-		m[i] = v
-		p, err := certification.PaceOfMillis(m[0], m[1], m[2], m[3])
-		if err != nil || in.CheckTiming(p) != nil {
+		if _, ok := withValue(in, in.Timing.Current, i, v); !ok {
 			continue
 		}
 		if least == 0 {
@@ -145,5 +157,87 @@ func permittedAlone(current certification.Pace, i int) (least, most uint64) {
 		}
 		most = v
 	}
-	return least, most
+	alone := "nothing else"
+	if least != 0 {
+		alone = fmt.Sprintf("%d to %d", least, most)
+	}
+	if old := in.Timing.Preceding.Millis()[i]; old > field.last {
+		if _, ok := withValue(in, in.Timing.Current, i, old); ok {
+			alone += fmt.Sprintf(" or %d", old)
+		}
+	}
+	return alone
+}
+
+// withValue is the pace p with v as its value i, and whether the roots accept it.
+func withValue(in rootregistry.FoldInput, p certification.Pace, i int, v uint64) (certification.Pace, bool) {
+	m := p.Millis()
+	m[i] = v
+	p, err := certification.PaceOfMillis(m[0], m[1], m[2], m[3])
+	return p, err == nil && in.CheckTiming(p) == nil
+}
+
+// maxTimingSteps bounds the search for a sequence of changes. The longest useful one is shorter by far.
+const maxTimingSteps = 20
+
+// timingSteps are the changes that lead to target, or nil if none are found. Each takes every value as far as the roots accept it. T2 goes first
+// if it becomes longer, because the others need its room, and otherwise last.
+func timingSteps(in rootregistry.FoldInput, target certification.Pace) []certification.Pace {
+	order := []int{0, 1, 2, 3}
+	if target.T2 > in.Timing.Current.T2 {
+		order = []int{3, 0, 1, 2}
+	}
+	var steps []certification.Pace
+	for len(steps) < maxTimingSteps {
+		next := in.Timing.Current
+		for moved := true; moved; {
+			moved = false
+			for _, i := range order {
+				p := towards(in, next, target, i)
+				moved = moved || p != next
+				next = p
+			}
+		}
+		if next == in.Timing.Current {
+			return nil
+		}
+		steps = append(steps, next)
+		if next == target {
+			return steps
+		}
+		in.Timing = rootregistry.Timing{Current: next, Preceding: in.Timing.Current}
+	}
+	return nil
+}
+
+// towards moves value i of p as far to that of target as the roots accept. Every relation is monotone in each value, so a bisection finds it.
+func towards(in rootregistry.FoldInput, p, target certification.Pace, i int) certification.Pace {
+	from, to, unit := p.Millis()[i], target.Millis()[i], timingFields[i].unit
+	at := func(n uint64) uint64 {
+		if to < from {
+			return from - n*unit
+		}
+		return from + n*unit
+	}
+	distance := (max(from, to) - min(from, to)) / unit
+	n := sort.Search(int(distance), func(n int) bool { // #nosec G115 -- below 2^31
+		_, ok := withValue(in, p, i, at(uint64(n)+1)) // #nosec G115 -- never negative
+		return !ok
+	})
+	if moved, ok := withValue(in, p, i, at(uint64(n))); ok { // #nosec G115 -- never negative
+		return moved
+	}
+	return p
+}
+
+func printSteps(w io.Writer, steps []certification.Pace) {
+	if len(steps) == 0 {
+		fmt.Fprintln(w, "no sequence of steps found: try it over a shorter block interval")
+		return
+	}
+	fmt.Fprintf(w, "%d steps lead there. Propose each when the one before it is in force:\n", len(steps))
+	for i, p := range steps {
+		m := p.Millis()
+		fmt.Fprintf(w, "  %d: --root-round %dms --early-end %dms --block-interval %dms --t2 %dms\n", i+1, m[0], m[1], m[2], m[3])
+	}
 }

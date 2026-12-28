@@ -2,7 +2,9 @@ package vrclient
 
 import (
 	"context"
+	"fmt"
 
+	"github.com/ethereum/go-ethereum/common/hexutil"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 )
@@ -29,6 +31,23 @@ type ParametersView struct {
 func (c *Client) Parameters(ctx context.Context) (ParametersView, error) {
 	var v ParametersView
 	return v, c.CallPosMulti(ctx, c.Registry, ParametersABI, "parameters", &v)
+}
+
+// PrecedingParameters is the record that v replaced, from the state before the block that put v in force. The genesis record precedes itself.
+func (c *Client) PrecedingParameters(ctx context.Context, v ParametersView) (ParametersView, error) {
+	if v.ChangeId == 0 {
+		return v, nil
+	}
+	if v.FirstBlock < 2 {
+		return ParametersView{}, fmt.Errorf("%w: timing change %d applies from block %d", ErrVR, v.ChangeId, v.FirstBlock)
+	}
+	before := *c
+	before.Block, before.BlockHash, before.Canonical = hexutil.EncodeUint64(v.FirstBlock-2), "", false
+	old, err := before.Parameters(ctx)
+	if err == nil && (old.Version == 0 || old.ChangeId == v.ChangeId) {
+		err = fmt.Errorf("%w: block %d has no record before timing change %d", ErrVR, v.FirstBlock-2, v.ChangeId)
+	}
+	return old, err
 }
 
 // Pace is the record as the values that the relations are checked on.
