@@ -22,7 +22,7 @@ import (
 const (
 	BlockRate = 900
 	// LocalTimeout is the initial pacemaker deadline in milliseconds for every root profile.
-	LocalTimeout  = 3000
+	LocalTimeout  = drctypes.DefaultRoundTimeoutMillis
 	HashAlgorithm = crypto.SHA256
 	// MaxClockSkew is the live-voting tolerance for UC seal time.
 	MaxClockSkew = drctypes.MaxClockSkewSeconds * time.Second

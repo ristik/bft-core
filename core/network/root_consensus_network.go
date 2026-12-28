@@ -7,6 +7,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 )
 
 const (
@@ -43,14 +44,15 @@ const (
 	RootProposalIngressPerPeer   = abdrc.MaxProposalFrame
 	RootProposalIngressProtected = 2 * abdrc.MaxProposalFrame
 	RootProposalIngressBytes     = RootProposalIngressProtected + abdrc.MaxProposalFrame
-	// RootProposalIngressShare is each other root's own, on top of these bytes: a proposal of ordinary size that a member passes on (#1828)
+	// RootProposalIngressShare is each root's own, on top of these bytes: a proposal of ordinary size that a member passes on (#1828)
 	// arrives whatever the others hold.
 	RootProposalIngressShare = 4 << 20
-	// A 125 KB proposal can require several flights at regional RTTs.
-	// Give it about 1.95 s, with a hard cap one second before the round timeout.
+	// The first 64 KiB get 1.5 s. Later reads advance the deadline with
+	// progress, up to two thirds of the initial round timeout. The measured
+	// 125 KB frames took up to 1.684 s. The cap leaves time to execute and vote.
 	rootProposalGrace     = time.Second
 	rootProposalMinRate   = 128 << 10
-	rootProposalReadLimit = 2 * time.Second
+	rootProposalReadLimit = drctypes.DefaultRoundTimeoutMillis * time.Millisecond * 2 / 3
 )
 
 // State answers (#1819). Only an answer of a root this node asked is read, one for each request. Every root has RootStateOwnBytes for its

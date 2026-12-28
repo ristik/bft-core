@@ -822,6 +822,7 @@ func (f *originInner) TakeOrigin(msg any) (peer.ID, uint64, bool) {
 type testRootGate struct{}
 
 func (*testRootGate) KnownRoot(peer.ID) bool        { return true }
+func (*testRootGate) CurrentRoot(peer.ID) bool      { return true }
 func (*testRootGate) EligibleProposer(peer.ID) bool { return true }
 func (*testRootGate) AwaitsState(peer.ID) bool      { return true }
 
