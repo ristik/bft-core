@@ -20,6 +20,8 @@ func TestPaceOf(t *testing.T) {
 		"nothing set":         {"", "", Pace{T2: t2}, ""},
 		"both set":            {"800ms", "8s", Pace{800 * time.Millisecond, 500 * time.Millisecond, t2, 8 * time.Second, 24 * time.Second}, ""},
 		"no interval":         {"1s", "0s", Pace{time.Second, 625 * time.Millisecond, t2, 0, 0}, ""},
+		"no whole number":     {"450ms", "1s", Pace{450 * time.Millisecond, 281 * time.Millisecond, t2, time.Second, 3 * time.Second}, ""},
+		"shortest early end":  {"100ms", "1s", Pace{100 * time.Millisecond, 100 * time.Millisecond, t2, time.Second, 3 * time.Second}, ""},
 		"longest interval":    {"", longest.String(), Pace{T2: t2, BlockInterval: longest, PrepareWindow: prepareWindowBlocks * longest}, ""},
 		"interval too long":   {"", (longest + 1).String(), Pace{}, MinCertifiedBlockIntervalParam},
 		"negative interval":   {"", "-1s", Pace{}, MinCertifiedBlockIntervalParam},

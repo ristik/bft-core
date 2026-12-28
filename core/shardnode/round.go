@@ -183,7 +183,7 @@ type Round struct {
 
 // DefaultAwaitTimeout is the fallback when nothing better is known about the shard — see
 // Round.awaitTimeout and AwaitTimeoutForT2, which is what production actually uses.
-const DefaultAwaitTimeout = 5 * time.Second
+const DefaultAwaitTimeout = certification.MaxFollowerWait
 
 /*
 completedRound is one round this node has already built, signed and attempted to send, keyed by the
@@ -254,7 +254,7 @@ func (a *attemptedRound) answers(uc *types.UnicityCertificate, exp Expectation) 
 // MinAwaitTimeout floors the derived budget. A shard with a very short T2 still has to allow the
 // leader time to build, seal and publish a block over the local network; below this the follower
 // would abstain from rounds nobody was late for.
-const MinAwaitTimeout = 200 * time.Millisecond
+const MinAwaitTimeout = certification.MinFollowerWait
 
 // redeliveryPoll is the wait for the leader's block on a re-delivery of an authorization this node already abstained from after the full budget.
 const redeliveryPoll = 20 * time.Millisecond
@@ -288,19 +288,7 @@ Half of T2 is deliberate rather than tuned: it leaves the node the other half to
 and be ready for the next certificate, and it makes the relationship to T2 visible instead of
 encoding a constant that happens to work at one configuration.
 */
-func AwaitTimeoutForT2(t2 time.Duration) time.Duration {
-	if t2 <= 0 {
-		return DefaultAwaitTimeout
-	}
-	d := t2 / 2
-	if d < MinAwaitTimeout {
-		d = MinAwaitTimeout
-	}
-	if d > DefaultAwaitTimeout {
-		d = DefaultAwaitTimeout
-	}
-	return d
-}
+func AwaitTimeoutForT2(t2 time.Duration) time.Duration { return certification.FollowerWait(t2) }
 
 type pendingSubmission struct {
 	round uint64

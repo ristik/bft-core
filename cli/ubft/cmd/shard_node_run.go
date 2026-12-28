@@ -830,6 +830,9 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 	if err := shardnode.CheckBlockInterval(flags.BlockInterval, pace.T2, rootBlockRate); err != nil {
 		return fmt.Errorf("--target-block-interval: %w (regenerate the shard conf with a larger --t2-timeout, or lower the interval)", err)
 	}
+	if err := checkEVMPace(shardConf, pace); err != nil {
+		return err
+	}
 	if err := shardnode.CheckInactivityMargin(flags.BlockInterval, pace.T2, rootBlockRate, flags.InactivityTimeout); err != nil {
 		flags.observe.Logger().Warn("--target-block-interval is close to --inactivity-timeout", "reason", err.Error())
 	}

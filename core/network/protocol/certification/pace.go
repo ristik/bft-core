@@ -55,11 +55,19 @@ func PaceOf(conf *types.PartitionDescriptionRecord) (Pace, error) {
 	}
 	return Pace{
 		RootRound:     length,
-		EarlyEnd:      length * 5 / 8,
+		EarlyEnd:      earlyEndOf(length),
 		T2:            conf.T2Timeout,
 		BlockInterval: interval,
 		PrepareWindow: prepareWindowBlocks * interval,
 	}, nil
+}
+
+// earlyEndOf is the early end that goes with the round length of a genesis configuration, in whole milliseconds and not below the least one.
+func earlyEndOf(length time.Duration) time.Duration {
+	if length == 0 {
+		return 0
+	}
+	return max((length * 5 / 8).Truncate(time.Millisecond), minEarlyEnd)
 }
 
 func duration(conf *types.PartitionDescriptionRecord, key string) (time.Duration, bool, error) {

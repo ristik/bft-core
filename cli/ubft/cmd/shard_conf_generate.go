@@ -71,6 +71,18 @@ func shardConfGenerateCmd(baseFlags *baseFlags) *cobra.Command {
 	return cmd
 }
 
+// checkEVMPace requires all relations of the timing values that a governed change can replace later. They are rules of the EVM shard: another
+// shard may have an interval that is not a whole number of seconds.
+func checkEVMPace(conf *types.PartitionDescriptionRecord, pace certification.Pace) error {
+	if conf.PartitionTypeID != epochtrust.EVMPartitionTypeID || pace.RootRound == 0 || pace.BlockInterval == 0 {
+		return nil
+	}
+	if err := pace.Check(); err != nil {
+		return fmt.Errorf("invalid shard configuration: %w", err)
+	}
+	return nil
+}
+
 func shardConfGenerate(flags *ShardConfGenerateFlags) error {
 	if err := os.MkdirAll(flags.HomeDir, 0700); err != nil { // -rwx------
 		return fmt.Errorf("failed to create output directory: %w", err)
@@ -147,6 +159,9 @@ func shardConfGenerate(flags *ShardConfGenerateFlags) error {
 	}
 	if err := shardnode.CheckBlockInterval(interval, pace.T2, rootBlockRate); err != nil {
 		return fmt.Errorf("invalid shard configuration: %w", err)
+	}
+	if err := checkEVMPace(shardConf, pace); err != nil {
+		return err
 	}
 	profile, err := assignment.QualityProfile(shardConf)
 	if err != nil {

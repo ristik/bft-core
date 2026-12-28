@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/internal/testutils/observability"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -88,6 +89,39 @@ func TestLocalPaceDoesNotChangeT2(t *testing.T) {
 		require.EqualValues(t, 800*time.Millisecond, cm.t2Timeouts.blockRate)
 	}
 	require.Equal(t, map[time.Duration]time.Duration{200 * time.Millisecond: 0, 400 * time.Millisecond: 250 * time.Millisecond}, paces)
+}
+
+// The timing relations have the bounds a root starts with.
+func TestPaceRulesBoundTheRoundAsTheRootDoes(t *testing.T) {
+	local := NewConsensusParams().LocalTimeout
+	for _, length := range []time.Duration{MinTargetBlockInterval - time.Millisecond, MinTargetBlockInterval, local/2 - time.Millisecond, local / 2} {
+		pace := certification.Pace{RootRound: length, EarlyEnd: length, BlockInterval: time.Second, T2: 18 * time.Second}
+		require.Equal(t, ValidateRootRoundLength(length, local) == nil, pace.Check() == nil, length)
+	}
+}
+
+func TestNetworkParametersOfAnEVMShard(t *testing.T) {
+	network := func(interval string, t2 time.Duration) Orchestration {
+		conf := &types.PartitionDescriptionRecord{PartitionID: 8, PartitionTypeID: storage.EVMPartitionTypeID, T2Timeout: t2,
+			PartitionParams: map[string]string{certification.RootRoundLengthParam: "800ms", certification.MinCertifiedBlockIntervalParam: interval}}
+		return evmPaceOrchestration{conf: conf}
+	}
+	_, short, err := networkParameters(*NewConsensusParams(), network("10s", 16*time.Second))
+	require.NoError(t, err)
+	require.Equal(t, 500*time.Millisecond, short)
+	_, _, err = networkParameters(*NewConsensusParams(), network("10s", 16*time.Second-time.Millisecond))
+	require.Equal(t, certification.PaceFollower, certification.BrokenPaceRule(err))
+	_, _, err = networkParameters(*NewConsensusParams(), network("0s", time.Second))
+	require.NoError(t, err, "without an interval there is no EVM pace to judge")
+}
+
+type evmPaceOrchestration struct {
+	Orchestration
+	conf *types.PartitionDescriptionRecord
+}
+
+func (o evmPaceOrchestration) ShardConfigs(uint64) (map[types.PartitionShardID]*types.PartitionDescriptionRecord, error) {
+	return map[types.PartitionShardID]*types.PartitionDescriptionRecord{{PartitionID: o.conf.PartitionID, ShardID: o.conf.ShardID.Key()}: o.conf}, nil
 }
 
 func TestShardRootBlockRate(t *testing.T) {

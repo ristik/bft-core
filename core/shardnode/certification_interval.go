@@ -3,7 +3,6 @@ package shardnode
 import (
 	"context"
 	"fmt"
-	"math"
 	"sync"
 	"time"
 
@@ -27,19 +26,10 @@ func MinCertifiedBlockInterval(conf *types.PartitionDescriptionRecord) (time.Dur
 }
 
 func certificationWait(interval, t2 time.Duration) (time.Duration, error) {
-	// Allow a fast monotonic clock by the same 100 ppm premise as the root VR residence rule.
-	const rateDenominator = 10_000
-	if interval < 0 {
-		return 0, fmt.Errorf("%s must be nonnegative", MinCertifiedBlockIntervalParam)
+	wait, err := certification.SigningWait(interval)
+	if err != nil {
+		return 0, err
 	}
-	margin := interval / rateDenominator
-	if interval%rateDenominator != 0 {
-		margin++
-	}
-	if interval > math.MaxInt64-margin {
-		return 0, fmt.Errorf("%s is too large", MinCertifiedBlockIntervalParam)
-	}
-	wait := interval + margin
 	if t2 > 0 && wait >= t2 {
 		return 0, fmt.Errorf("%s with clock margin (%s) must be shorter than shard T2 (%s)", MinCertifiedBlockIntervalParam, wait, t2)
 	}
@@ -58,14 +48,13 @@ func CheckCertifiedBlockInterval(interval, buildInterval, t2, rootBlockRate time
 	if err != nil {
 		return err
 	}
-	const deliveryAndCollection = time.Second
-	if rootBlockRate <= 0 || rootBlockRate > (math.MaxInt64-deliveryAndCollection)/2 {
-		return fmt.Errorf("%s requires a valid root block rate, got %s", MinCertifiedBlockIntervalParam, rootBlockRate)
+	need, err := certification.SigningT2(interval, buildInterval, rootBlockRate)
+	if err != nil {
+		return err
 	}
-	headroom := 2*rootBlockRate + deliveryAndCollection
-	if t2 < headroom || max(wait, buildInterval) > t2-headroom {
+	if t2 < need {
 		return fmt.Errorf("%s: shard T2 %s cannot cover the signing wait %s and build pacing %s with %s reserved for root rounds, delivery and request collection",
-			MinCertifiedBlockIntervalParam, t2, wait, buildInterval, headroom)
+			MinCertifiedBlockIntervalParam, t2, wait, buildInterval, need-max(wait, buildInterval))
 	}
 	return nil
 }

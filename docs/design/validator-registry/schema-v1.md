@@ -681,6 +681,26 @@ Vectors: `activation.*`, `fold.verdicts`.
 
 Vectors: `fee.validate`, `fee.nextBaseFee`, `fee.transition`.
 
+### 12.1 Timing values
+
+Four values in whole milliseconds, each below 2^31: root round `R`, early end `E`, EVM block interval `I`, timeout `T2` of the EVM shard. Two sets
+of values are written `ρ` (in force at the roots) and `σ` (in force at the shard). `A(T2) = min(max(T2/2, 200), 5000)`, where half of an odd `T2` is
+not rounded down.
+
+| Nr. | Relation |
+|---|---|
+| 1 | `100 ≤ E ≤ R` and `2·R < 3000` |
+| 2 | `I ≥ 1000` and a multiple of 1000 |
+| 3 | `I + ⌈I/10000⌉ + 4·E + 1000 ≤ T2` |
+| 4 | `I + A(T2) + 2·E ≤ T2` |
+| 5 | `⌈3·I/R⌉ ≤ 120` |
+| 6 | 3 and 4 with `E` for every other shard that sets an interval, with its own `I` and `T2`. Checked by the roots alone |
+| 7 | For a change, with `ρ` and `σ` each the old or the new set: `I_σ + ⌈I_σ/10000⌉ + 4·E_ρ + 1000 ≤ T2_ρ`, `I_σ + A(T2_σ) + 2·E_ρ ≤ T2_ρ` and `I_σ ≤ 3·I_ρ` |
+
+A set is judged by the range first (number 8 in the vectors) and then by the relations in this order. A change is judged by both sets and then by
+relation 7, so a change and its reverse are permitted or refused together. The implementations are `certification.Pace` (Go) and
+`src/vr/Pace.sol` (unicity-pos-contracts).
+
 ---
 
 ## 13. HolderRetirement witness
@@ -768,6 +788,7 @@ Exactly three accounts at P; the verdict refuses, in this order: a handoff in fl
 | `encoding.json` | `domain`, `codec`, `digest`, `record`, `change`, `control`, `handoff` |
 | `statemachine.json` | `output`, `s2a`, `root`, `change`, `fold`, `backoff`, `view`, `reject`, `switch`, `activation`, `retirement` |
 | `arithmetic.json` | `arith`, `fee` |
+| `pace.json` | `pace`: the relations between the timing values that a governed change can replace |
 | `storage.json`, `storage-flat.json` | §2.8 (Go) |
 | `storage-forge.json` | §2.8 written by forge (unicity-pos-contracts `test/vr/fixtures/`) |
 | `MANIFEST.sha256` | `sha256sum` lines over every file above |
