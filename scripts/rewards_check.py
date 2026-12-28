@@ -328,7 +328,7 @@ def replay_check(a, chain=None, logs=None, *, compact=False, stops=None):
         segments.append(("0x" + format(w[0], "064x"), w[1], w[2] if w[3] else None))
     need(segments[0][0] == a.genesis_assignment.lower(), "segment 0 is not the genesis assignment")
 
-    members_of = member_reader(c, a.custody, compact=a.compact)
+    members_of = member_reader(c, a.custody, compact=compact)
 
     count = c.raw(a.policy, "currentPolicyID()")[0]
     snaps = [(0, 0)]   # index 0 unused

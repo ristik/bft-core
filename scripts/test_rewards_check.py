@@ -293,6 +293,33 @@ class ReplayAgainstTheChain(unittest.TestCase):
     """The glue of `rewards_check.py replay`: logs fetched with cast, decoded, replayed and compared with the chain's own views (a shim stands in for cast)."""
     PAYEES = ["0x%040x" % (0xA0 + i) for i in range(4)]
 
+    def test_the_rehearsal_selects_compact_seats_without_cli_flags(self):
+        args = SimpleNamespace(block=1, pool="pool", custody="custody", policy="policy",
+                               genesis_assignment=GA, initial_funding=100, min_paid=1,
+                               require_exhaustion=False, require_refill=False)
+        views = {
+            "segmentCount()": [1], "segmentAt(uint256)": [int(GA, 16), 0, 0, 0],
+            "evidence()": [42], "assignmentSeatCount(bytes32)": [2],
+            "currentPolicyID()": [1], "snapshotAt(uint32)": [0] * 10 + [100, 0, 0, 0],
+            "START()": [0], "available()": [50], "totalCredits()": [50], "nextStart()": [1000],
+        }
+
+        def raw(address, sig, *params):
+            if sig == "assignmentSeat(bytes32,uint256)":
+                i = params[1]
+                return [i + 1] + [0] * 5 + [int(self.PAYEES[i], 16), 1]
+            if sig == "excludedFrom(uint64)":
+                return [1000 if params[0] == 1 else 0]
+            if sig == "credits(address)":
+                return [0 if params[0] == self.PAYEES[0] else 50]
+            return views[sig]
+
+        close = dict(kind="close", segment=0, start=0, end=1000, rate=100, budget=100, distributed=50)
+        with patch.object(rc, "fetch_events", return_value=[close]):
+            state = rc.replay_check(args, SimpleNamespace(raw=raw), [], compact=True, stops={1: (GA, 999)})
+        self.assertEqual(state["credits"], {self.PAYEES[0]: 0, self.PAYEES[1]: 50})
+        self.assertEqual(state["stops"][1]["unpaid"], 50)
+
     def world(self, tamper=None):
         sys.path.insert(0, str(Path(__file__).resolve().parent / "shadow"))
         from keccak import keccak256
