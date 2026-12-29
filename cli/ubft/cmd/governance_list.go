@@ -94,6 +94,10 @@ func listGovernanceJSON(cmd *cobra.Command, gc *govChain, only uint64, proposal 
 			kind, payload = call.Args[0].Value.(uint8), call.Args[1].Value.([]byte)
 		}
 	}
+	timing, err := vr.Parameters(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: reading the timing record: %w", ErrGovernance, err)
+	}
 	changes := []governanceChange{}
 	wanted := []uint64{only}
 	if only == 0 {
@@ -121,7 +125,7 @@ func listGovernanceJSON(cmd *cobra.Command, gc *govChain, only uint64, proposal 
 		"chainId": gc.chainID.Uint64(), "registry": vr.Registry, "block": vr.Block,
 		"config": gc.cfg, "clock": clock, "nonce": nonce, "signers": signers,
 		"nextSigners": next, "signerProgress": progress, "signerTime": ucTime,
-		"committee": ids, "activations": activations, "changes": changes, "reward": reward, "rewardStatus": rewardStatus,
+		"committee": ids, "activations": activations, "changes": changes, "reward": reward, "rewardStatus": rewardStatus, "timing": timing,
 	})
 }
 

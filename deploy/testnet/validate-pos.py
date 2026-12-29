@@ -42,6 +42,7 @@ def validate_vr(generation, ubft, manifest):
     conf = json.loads((net / 'full-shard-conf.json').read_text())
     evm = manifest['evm_block']
     assert conf['t2timeout'] == evm['t2_ms'] * 1_000_000
+    assert manifest['timing'] == plan['timing'] and plan['timing']['t2'] == evm['t2_ms']
     assert (generation / 'vr-owner-keys/keys.json').stat().st_mode & 0o077 == 0
     compose = json.loads((generation / 'compose.yaml').read_text())
     for i in range(1, manifest['validators'] + 1):
@@ -51,9 +52,7 @@ def validate_vr(generation, ubft, manifest):
         for service in (root, shard):
             entry = service['entrypoint']
             assert entry[entry.index('--rpc-server-address') + 1].startswith('127.')
-        if evm['interval_ms']:
-            entry = shard['entrypoint']
-            assert entry[entry.index('--target-block-interval') + 1] == f"{evm['interval_ms']}ms"
+        assert '--target-block-interval' not in shard['entrypoint'], 'the timing record sets the interval'
         assert '--vr-deployment' in root['entrypoint'] and '--pos-deployment' not in root['entrypoint']
         assert f'./validator{i}/auth/pop:/pop:ro' in root['volumes']
         assert not any(':/authority' in item for item in root['volumes'])

@@ -1041,6 +1041,15 @@ maturity. Finally, the disposable run starts the old identity with an empty
 store. It must report a signing conflict while the other roots keep certifying.
 See `testnet-rehearsal-raise-evidence`.
 
+**Governed timing change** (`governed-parameters`) runs by hand on its own generation: five equal voters,
+`--block-interval-ms 2000`, election clocks of 300 rounds and 600 certified seconds, and the signers of a
+disposable `foundation.py init` directory passed with `--governor-signers`. Start `validator_rpc.py` on the
+private gateway, then run `rehearse.py --stages up,governed-parameters` with `--foundation-dir` and
+`--foundation-rpc`. The stage queues a change of all four timing values and the way back together, stops one
+validator over the first switch and requires it to catch up. After each switch it checks the record in every
+validator's state and the block interval over 60 blocks. The registry's governance delay is one certified
+hour, so allow 80 minutes. The result is `timing-change.json`.
+
 **Governed join** starts with four equal voters and runs the participant command from the rehearsal.
 The first bidder joins with 100 UCT. With root 2 stopped, a new certified block
 and a committed quorum certificate must show the fifth root signing. Removing

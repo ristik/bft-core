@@ -62,6 +62,44 @@ func TestVRGenesisTimingIsTheShardConfigurations(t *testing.T) {
 	require.ErrorIs(t, err, ErrVRGenesis, "a configuration without a round length")
 }
 
+func TestVRPlanTakesTheTimingOfTheShardConfiguration(t *testing.T) {
+	timing, err := vrPlanTiming(timedConf(completeTiming), true)
+	require.NoError(t, err)
+	require.Equal(t, &vrTiming{RootRound: 800, EarlyEnd: 500, BlockInterval: 10_000, T2: 18_000}, timing)
+	raw, err := json.Marshal(vrGenesisInput{Timing: timing})
+	require.NoError(t, err)
+	require.Contains(t, string(raw), `"timing":{"rootRound":800,"earlyEnd":500,"blockInterval":10000,"t2":18000}`, "the names the contracts read")
+
+	for name, params := range map[string]map[string]string{
+		"nothing": nil, "no interval": {certification.RootRoundLengthParam: "800ms"}, "no round": {certification.MinCertifiedBlockIntervalParam: "10s"},
+	} {
+		_, err = vrPlanTiming(timedConf(params), true)
+		require.ErrorIs(t, err, ErrVRGenesis, "a governed genesis has a record: %s", name)
+		timing, err = vrPlanTiming(timedConf(params), false)
+		require.NoError(t, err, name)
+		require.Nil(t, timing, name)
+	}
+	_, err = vrPlanTiming(timedConf(map[string]string{certification.RootRoundLengthParam: "800ms", certification.MinCertifiedBlockIntervalParam: "18s"}), true)
+	require.ErrorIs(t, err, ErrVRGenesis, "values the registry would refuse")
+}
+
+// Contracts that ignore the timing of the input leave the registry without a record.
+func TestVRGenesisTimingIsTheInputs(t *testing.T) {
+	record := vrTiming{RootRound: 800, EarlyEnd: 500, BlockInterval: 10_000, T2: 18_000}
+	other := record
+	other.T2++
+	require.NoError(t, checkPlannedTiming(nil, nil))
+	require.NoError(t, checkPlannedTiming(&record, &vrTiming{RootRound: 800, EarlyEnd: 500, BlockInterval: 10_000, T2: 18_000}))
+	require.ErrorContains(t, checkPlannedTiming(&record, nil), "has no timing record")
+	require.ErrorContains(t, checkPlannedTiming(nil, &record), "the input has none")
+	require.ErrorIs(t, checkPlannedTiming(&record, &other), ErrVRGenesis)
+
+	v := vrFixtureInput(t)
+	v.input.Timing = &record
+	_, err := vrVerify(v)
+	require.ErrorContains(t, err, "not the plan", "an input with values that the configuration does not have")
+}
+
 func TestVRVerifyRefusesAnotherTimingRecord(t *testing.T) {
 	v := vrFixtureInput(t)
 	var genesis map[string]any

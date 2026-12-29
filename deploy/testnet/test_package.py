@@ -1412,6 +1412,36 @@ class GovernedRaise(unittest.TestCase):
         self.assertIn(('governed-join', 'governed_join'), rehearse.VR_STAGES)
 
 
+class GovernedParameters(unittest.TestCase):
+    def test_the_stage_reads_the_record_and_judges_the_pace(self):
+        import governed_parameters as stage
+        import rehearse
+        self.assertTrue(callable(rehearse.Rehearsal.governed_parameters))
+        want = dict(values=stage.START, version=1, change=0, first=0)
+        for decoded in ({'data': ['(800,500,2000,8000)', '1', '0', '0']}, [[800, 500, 2000, 8000], 1, 0, 0]):
+            self.assertEqual(stage.parse_record(decoded), want)
+        fast, slow = stage.CHANGED[2], stage.START[2]
+        self.assertTrue(stage.check_pace(3080, slow) and stage.check_pace(1900, fast, (slow, 3080)) and stage.check_pace(3000, slow, (fast, 1900)))
+        self.assertFalse(stage.check_pace(3070, fast, (slow, 3080)), 'the old interval still sets the pace')
+        self.assertFalse(stage.check_pace(2100, slow, (fast, 2090)), 'the shorter interval still sets the pace')
+        self.assertFalse(stage.check_pace(1900, slow), 'faster than the interval in force')
+        text = '1 Queued SetParameters(version=1) remaining progress and seconds 7 19\n2 Queued x remaining progress and seconds 9 40'
+        self.assertEqual((stage.left(text, 1), stage.left(text, 2)), (19, 40))
+        with self.assertRaises(ValueError):
+            stage.left(text, 3)
+
+    def test_the_average_root_round_is_reported_within_one_epoch(self):
+        import governed_parameters as stage
+        info = [dict(roundNumber='100', epochNumber='2'), dict(roundNumber='150', epochNumber='2')]
+        for answers, want in ((info, 800), ([info[0], dict(info[1], epochNumber='3')], None), ([None, info[1]], None), ([info[0]] * 2, None)):
+            with patch.object(stage.time, 'sleep'), patch.object(stage.time, 'monotonic', side_effect=(10, 50)):
+                self.assertEqual(stage.root_rounds(Mock(round_info=Mock(side_effect=answers))), want)
+
+    def test_the_start_values_are_what_the_generator_derives(self):
+        import governed_parameters as stage
+        self.assertEqual(generate.t2_for_block_interval(stage.START[2]), stage.START[3])
+
+
 class GovernedRaiseBoundary(unittest.TestCase):
     def test_a_weight_that_changes_before_the_boundary_fails_the_stage(self):
         import governed_rehearsal as stage

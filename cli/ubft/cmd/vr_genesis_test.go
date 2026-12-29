@@ -3,6 +3,7 @@ package cmd
 import (
 	"crypto"
 	"encoding/json"
+	"maps"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
@@ -700,6 +702,8 @@ func checkGovernedGenesisPlan(t *testing.T, voteUCT int64, votes []uint64) {
 	}
 	v.full.Validators = shardInfo
 	v.full.PartitionParams[qualityProfileParam] = "1"
+	v.full.T2Timeout = 18 * time.Second
+	maps.Copy(v.full.PartitionParams, completeTiming)
 	v.full.PartitionParams[assignment.QualityGenesisBondUnitParam] = unit.String()
 	tb, err := quorumweight.NewTrustBase(v.full.NetworkID, rootInfo, types.WithEpochStart(1))
 	require.NoError(t, err)
@@ -722,6 +726,7 @@ func checkGovernedGenesisPlan(t *testing.T, voteUCT int64, votes []uint64) {
 	input, ids, err := vrPlan(plan)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, input.QualityProfile)
+	require.Equal(t, &vrTiming{RootRound: 800, EarlyEnd: 500, BlockInterval: 10_000, T2: 18_000}, input.Timing)
 	require.Equal(t, minimum.String(), input.Pos.MinBond)
 	require.Equal(t, "1000000000000000000", input.Pos.MinTopUp)
 	require.EqualValues(t, 600, input.Pos.EmergencyRounds)

@@ -1141,7 +1141,9 @@ def main():
                 network_id=network_id,utb=utb_pin,utb_aggregator=a.utb_aggregator,payout=a.faucet_payout,subnets=subnets,
                 utb_protocol_pin=protocol_pin,vr_standing=vr_standing,governed_genesis=governed,
                 require_certified_block_interval=bool(certified_interval_flags),
-                root_cpus=a.root_cpus,port_offset=check_port_offset(a.port_offset),block_interval_ms=a.block_interval_ms,
+                root_cpus=a.root_cpus,port_offset=check_port_offset(a.port_offset),
+                # the nodes of a governed genesis take the interval from the registry's timing record
+                block_interval_ms=0 if governed else a.block_interval_ms,
                 vr_pos=a.vr_pos,vr_recovery_after=a.vr_recovery_after,vr_authority_follow=vr_authority_follow,vr_paired_activation=vr_paired_activation,captcha_secret_file=secret,public_p2p_ip=a.public_p2p_ip)
             boot=immutable(topology(out,a.validators,{'root':roots,'evm':evms},records['images'],a.captcha_sitekey,**topology_options))
             utb_protocol.check_compose(boot, protocol_pin, a.validators)
@@ -1369,6 +1371,8 @@ def main():
             'bridge_receipts':({k:v for k,v in bridge.items() if k!='alloc'} if bridge else None),
             'faucet':{**faucet['network'],'genesis_balance_wei':str(faucet['balance_wei'])},'funder':{'genesis_balance_wei':str(funder_wei),'keys':'funder-secrets'},'networks':subnets,'root_cpus':a.root_cpus,
             'evm_block':{'interval_ms':a.block_interval_ms,'t2_ms':shard_t2_ms},
+            # the registry's first timing record; a change replaces it on the running network
+            **({'timing':json.loads((out/'network/vr-input.json').read_text())['timing']} if governed else {}),
             **({'vr_recovery_after':a.vr_recovery_after} if vr_info else {}),
             # the package build's checkpoint-voting allowlist this generation was made for (#1589): a run refuses a generation that records none
             **({'checkpoint_voting_generation':a.checkpoint_voting_generation} if a.checkpoint_voting_generation else {}),

@@ -16,6 +16,7 @@ import time
 LABEL = 'testnet only, all five keys held by one person'
 ADDRESS = re.compile(r'0x[0-9a-fA-F]{40}')
 UBFT_REQUIRED = 'Install the matching ubft with governance list --json and put it on PATH.'
+TIMING = ('root-round', 'early-end', 'block-interval', 't2')
 
 
 def write(path, data):
@@ -50,10 +51,12 @@ def run(*args):
         if args[0] == 'list' and ('unknown flag: --json' in output or 'unknown command' in output):
             raise ValueError(UBFT_REQUIRED)
         reason = next((name for name in ('TooManyPending', 'NotInCommittee', 'TooManyForceRemoves', 'RemovalPending',
-                      'DelayNotElapsed', 'NotCancellable', 'StaleNonce', 'propose again',
+                      'DelayNotElapsed', 'the roots would refuse', 'NotCancellable', 'StaleNonce', 'propose again',
                       'insufficient funds', 'nonce too low', '429', 'timed out', 'timeout')
                        if name.lower() in output.lower()), 'check the chain, proposal and saved files')
         raise ValueError(f'ubft governance {args[0]} refused: {reason}')
+    if args[:2] == ('propose', 'parameters'):  # the values in force, the proposed ones and the possible steps
+        return result.stderr + result.stdout
     return result.stdout
 
 
@@ -149,6 +152,9 @@ def show(state):
     if int(state['block'], 16) < cfg['FeesEffectiveBlock']:
         print('in force now', cfg['FeesPrevious'])
     print('governance delays', cfg['DelayRounds'], 'progress units and', cfg['DelaySeconds'], 'UC seconds')
+    if (record := state['timing'])['Version']:
+        print('timing in ms', *(f'{k} {v}' for k, v in zip(TIMING, timing_values(record))),
+              f"since block {record['FirstBlock']}" if record['ChangeId'] else 'since genesis')
     if reward := state.get('reward'):
         rate, pool, p = reward['Rate'], reward['Available'], reward['Pending']
         print('GovernanceParams', reward['Policy'], 'policy', reward['ID'], 'reward', uct(rate),
@@ -225,9 +231,20 @@ def wait_delay(state, progress, seconds):
     return not any(left)
 
 
+def timing_values(record):
+    return [record['Timing'][k] for k in ('RootRound', 'EarlyEnd', 'BlockInterval', 'T2')]
+
+
 def verify_effect(state, plan, change):
     cfg = state['config']
     values = plan['values']
+    if plan['kind'] == 'parameters':
+        record = state['timing']
+        if record['ChangeId'] > change['ID']:
+            return True  # a later record is in force already
+        if record['ChangeId'] != change['ID'] or timing_values(record) != values:
+            raise ValueError('chain effect differs from the proposal')
+        return int(state['block'], 16) >= record['FirstBlock']
     if plan['kind'] == 'committee-limits':
         actual = [cfg[k] for k in ('NMin', 'NTarget', 'NMax')]
     elif plan['kind'] == 'fee-params':
@@ -310,6 +327,24 @@ def change(args, state):
         flags = ['--base-fee-floor', values[0], '--change-denominator', values[1], '--fee-collector', values[2]]
         fees = state['config']['FeesCurrent']
         old = [fees['BaseFeeFloor'], fees['ChangeDenominator'], fees['FeeCollector']]
+    elif kind == 'parameters':
+        if not state['timing']['Version']:
+            raise ValueError('this registry has no timing record')
+        old, flags = timing_values(state['timing']), []
+        if args.after is not None:
+            text = live(args, '--change', args.after)['changes'][0]['Description']
+            waiting = re.fullmatch(r'SetParameters\(version=1, rootRound=(\d+), earlyEnd=(\d+), blockInterval=(\d+), t2=(\d+)\)', text)
+            if not waiting:
+                raise ValueError(f'change {args.after} is not a timing change')
+            old, flags = [int(v) for v in waiting.groups()], ['--after', args.after]
+        asked = [getattr(args, k.replace('-', '_')) for k in TIMING]
+        values = [v if v is not None else o for v, o in zip(asked, old)]
+        if values == old:
+            raise ValueError('the values are the same')
+        for name, value in zip(TIMING, values):
+            flags += ['--' + name, f'{value}ms']
+        for path in args.shard_conf or ():
+            flags += ['--shard-conf', path]
     elif kind == 'force-remove':
         values, flags, old = [args.id], ['--id', args.id], state['committee']
     else:
@@ -468,7 +503,7 @@ def main():
             kinds = cmd.add_subparsers(dest='kind', required=True)
             for kind, fields in [('reward-rate', ('rate',)), ('committee-limits', ('n-min', 'n-target', 'n-max')),
                                  ('fee-params', ('base-fee-floor', 'change-denominator', 'fee-collector')),
-                                 ('force-remove', ('id',)),
+                                 ('force-remove', ('id',)), ('parameters', ()),
                                  ('schedule-activation', ('rule', 'release-digest', 'root-epoch'))]:
                 entry = kinds.add_parser(kind)
                 entry.add_argument('--dry-run', action='store_true', default=argparse.SUPPRESS)
@@ -477,6 +512,12 @@ def main():
                         type=str if field in ('fee-collector', 'rule', 'release-digest', 'rate') else int)
                 if kind == 'schedule-activation':
                     entry.add_argument('--not-before-in', default='2h')
+                if kind == 'parameters':
+                    for field in TIMING:
+                        entry.add_argument('--' + field, type=int, metavar='MS', help='milliseconds (default: as it is)')
+                    entry.add_argument('--after', type=int, metavar='CHANGE',
+                                       help='start from the values of this timing change, which still waits. Finish that one first')
+                    entry.add_argument('--shard-conf', action='append', type=Path, help='another installed shard to check')
     args = parser.parse_args()
     if args.command == 'init':
         return init(args.directory)
