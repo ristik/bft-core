@@ -133,6 +133,18 @@
    "owner": "VR"
   },
   {
+   "name": "MAX_PENDING_PARAMETERS",
+   "value": "2",
+   "kind": "rule",
+   "owner": "VR"
+  },
+  {
+   "name": "PARAMETERS_VERSION",
+   "value": "1",
+   "kind": "rule",
+   "owner": "VR, roots"
+  },
+  {
    "name": "MAX_BOUND_ROOT_SIDE",
    "value": "8",
    "kind": "rule",

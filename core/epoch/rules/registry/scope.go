@@ -12,14 +12,14 @@ var ErrScope = errors.New("UnreadableScope")
 
 // ChangeScope is the binding-selection scope of a change (design section 3.5.1, "singleton per output"): "kind:N" for the singleton
 // kinds 1, 3, 4 and 5; "shard:<partition>/<shard hex>" for kinds 6 and 8, which therefore share one scope per shard; "partition:<p>"
-// for kind 7; "rule:<ruleId hex>" for kind 9; and "" (no scope) for kinds 2 and 10. VR computes it at queue time and stores nothing
+// for kind 7; "rule:<ruleId hex>" for kind 9; and "" (no scope) for kinds 2, 10 and 11. VR computes it at queue time and stores nothing
 // new: the shard scope is read from the ABI words, the partition from the PDR's leading CBOR words (PDRPartition) and the rule from the
 // first word.
 func ChangeScope(kind uint8, payload []byte) (string, error) {
 	switch kind {
 	case KindSetModule, KindSetGovernor, KindCommitteeLimits, KindFeeParams:
 		return fmt.Sprintf("kind:%d", kind), nil
-	case KindModuleAction, KindForceRemove:
+	case KindModuleAction, KindForceRemove, KindSetParameters:
 		return "", nil
 	}
 	v, err := DecodeChangePayload(kind, payload)

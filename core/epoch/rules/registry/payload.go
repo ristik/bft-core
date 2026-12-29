@@ -17,6 +17,7 @@ const (
 	KindUpdatePartition    uint8 = 8
 	KindScheduleActivation uint8 = 9
 	KindForceRemove        uint8 = 10
+	KindSetParameters      uint8 = 11 // a registry result of its own binds it, never an election result
 )
 
 // RootSide reports the kinds counted against the 8 root-side bound changes.
@@ -53,6 +54,7 @@ var ChangePayloadTypes = map[uint8][]string{
 	KindUpdatePartition:    {"uint32", "bytes", "bytes32", "bytes"},
 	KindScheduleActivation: {"bytes32", "bytes32", "uint64", "uint64", "string"},
 	KindForceRemove:        {"uint64"},
+	KindSetParameters:      {"uint32", "uint64", "uint64", "uint64", "uint64"},
 }
 
 // EncodeChange is abi.encode of a kind's fields.

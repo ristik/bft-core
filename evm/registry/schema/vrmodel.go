@@ -29,6 +29,7 @@ type VRModel struct {
 	Cadence     ElectionInterval // UCSeconds == 0 for PoA
 	Anchor      CertifiedClock   // later of last ordinary Ack and last attempt on each axis
 	NextChange  uint64
+	Parameters  uint64   // greatest id of a SetParameters change ever scheduled: the only one that can be bound
 	Effects     []string // emitted effects, in order
 }
 
@@ -104,7 +105,17 @@ func (m *VRModel) pending() int {
 
 // Queue queues a change at the model's current progress and UC time.
 func (m *VRModel) Queue(kind uint8, payloadSize int) (uint64, error) {
-	if m.pending() >= MaxPendingChanges {
+	params := 0
+	for _, c := range m.Changes {
+		if c.Kind == rootregistry.KindSetParameters && c.State != ChActive && c.State != ChCancelled && c.State != ChRejected {
+			params++
+		}
+	}
+	taken, places := m.pending()-params, MaxPendingChanges-MaxPendingParameters
+	if kind == rootregistry.KindSetParameters {
+		taken, places = params, MaxPendingParameters
+	}
+	if taken >= places {
 		return 0, ErrTooManyPending
 	}
 	id := m.NextChange
@@ -159,9 +170,25 @@ func (m *VRModel) Execute(id uint64, target [20]byte, step StepOutcome) error {
 		m.emit("ModuleActionExecuted(%d,%s)", id, ChangeStateNames[c.State])
 		return nil
 	}
+	if c.Kind == rootregistry.KindSetParameters {
+		// The latest record wins, whatever the order of the calls, also when it was cancelled. A bound one ends by its own verdict.
+		if id < m.Parameters {
+			m.supersede(c)
+			return nil
+		}
+		if last := m.Changes[m.Parameters]; last != nil && last.State == ChScheduled {
+			m.supersede(last)
+		}
+		m.Parameters = id
+	}
 	c.State, c.ScheduledAt, c.ScheduledTime = ChScheduled, m.Progress, m.UCTime
 	m.emit("Scheduled(%d)", id)
 	return nil
+}
+
+func (m *VRModel) supersede(c *ModelChange) {
+	c.State, c.RejectReason = ChRejected, RejectSuperseded
+	c.Released++
 }
 
 // Cancel cancels a Queued or Scheduled change; never once Bound.
@@ -214,7 +241,7 @@ func (m *VRModel) Reserve(r vrword.Word, source [20]byte, native bool, bind []ui
 	ids := append([]uint64(nil), bind...)
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 	for _, id := range ids {
-		if c := m.Changes[id]; c == nil || c.State != ChScheduled {
+		if c := m.Changes[id]; c == nil || c.State != ChScheduled || c.Kind == rootregistry.KindSetParameters {
 			return ErrPreconditionFailed
 		}
 	}
@@ -230,6 +257,37 @@ func (m *VRModel) Reserve(r vrword.Word, source [20]byte, native bool, bind []ui
 	m.OpenOutput = r
 	m.emit("Reserved(%x)", r[:4])
 	return nil
+}
+
+// ReserveParameters opens the registry's own result for the scheduled SetParameters change. It needs no fault and no cadence, binds nothing
+// else and is no attempt of the ordinary election. The model has no values, so it does not judge the step from the record in force.
+func (m *VRModel) ReserveParameters(r vrword.Word, imported uint64, sinceEpochStart uint64) error {
+	c := m.Changes[m.Parameters]
+	switch {
+	case m.Health == HealthInconsistent:
+		return ErrInconsistent
+	case m.Cursor != imported:
+		return ErrNotCaughtUp
+	case m.OpenOutput != vrword.Word{}:
+		return ErrOpen
+	case m.PendingPair != vrword.Word{}:
+		return ErrPair
+	case m.Outputs[r] != nil || r == (vrword.Word{}):
+		return ErrPreconditionFailed
+	case c == nil || c.State != ChScheduled:
+		return ErrNoWork
+	case sinceEpochStart < MinEpochGap:
+		return ErrEpochGap
+	}
+	c.State, c.BoundTo = ChBound, r
+	m.Outputs[r] = &ModelOutput{State: OutPublished, Native: true, Bound: []uint64{m.Parameters}}
+	m.OpenOutput = r
+	m.emit("Reserved(%x)", r[:4])
+	return nil
+}
+
+func (m *VRModel) parameterResult(o *ModelOutput) bool {
+	return len(o.Bound) != 0 && m.Changes[o.Bound[0]].Kind == rootregistry.KindSetParameters
 }
 
 // Publish publishes a Ready, valid output (design section 3.4.2 row publish).
@@ -274,9 +332,13 @@ func (m *VRModel) Invalidate(r vrword.Word, by [20]byte, reason uint8) (bool, er
 func (m *VRModel) release(r vrword.Word, o *ModelOutput, resolution uint8, bitmap uint16) {
 	for i, id := range o.Bound {
 		c := m.Changes[id]
+		if c.Kind == rootregistry.KindSetParameters && resolution != ResAcknowledged && id < m.Parameters {
+			m.supersede(c)
+			continue
+		}
 		c.Released++
 		switch {
-		case resolution == ResClosed || (resolution == ResRecovered && c.Kind == rootregistry.KindForceRemove):
+		case resolution == ResClosed || (resolution == ResRecovered && (c.Kind == rootregistry.KindForceRemove || c.Kind == rootregistry.KindSetParameters)):
 			c.State, c.BoundTo = ChScheduled, vrword.Word{}
 		case bitmap&(1<<uint(i)) != 0:
 			c.State, c.RejectReason = ChRejected, rootregistry.VerdictConflict // the Boundary carries only the bitmap: Conflict is the generic root-rejection marker (schema 3.3)
@@ -341,7 +403,7 @@ func (m *VRModel) applyOne(rec LogRecord) {
 				m.anomaly("a second pending pair")
 				return
 			}
-			if rec.Kind == recordcodec.RecAck {
+			if rec.Kind == recordcodec.RecAck && !m.parameterResult(o) {
 				m.Anchor.advance(rec.Clock)
 			}
 			m.PendingPair, m.PendingRec = rec.ResultID, rec.Kind == recordcodec.RecRecoveryAck
@@ -410,21 +472,21 @@ type BindCandidate struct {
 	ID          uint64 `json:"id"`
 	Kind        uint8  `json:"kind"`
 	PayloadSize int    `json:"payloadSize"`
-	Scope       string `json:"scope"`               // ChangeScope of its payload ("" for kinds 2 and 10)
+	Scope       string `json:"scope"`               // ChangeScope of its payload ("" for kinds 2, 10 and 11)
 	Performed   bool   `json:"performed,omitempty"` // ForceRemove: the chosen trial performs it
 }
 
 // SelectBinding scans Scheduled changes ascending by id and binds while at most 8 root-side and 16 total changes and at most 64 KiB of
 // payload are bound and the change's scope (ChangeScope) is not yet bound in this output: one per singleton kind, one per shard across
 // kinds 6 and 8, one per partition for kind 7, one per rule for kind 9. A change that does not fit is deferred and stays Scheduled; it
-// is never bound to be rejected later. A ForceRemove is bound only if the chosen trial performs it. ModuleAction never binds.
+// is never bound to be rejected later. A ForceRemove is bound only if the chosen trial performs it. ModuleAction and SetParameters never bind here.
 func SelectBinding(cands []BindCandidate) (bound, deferred []uint64) {
 	cs := append([]BindCandidate(nil), cands...)
 	sort.Slice(cs, func(i, j int) bool { return cs[i].ID < cs[j].ID })
 	root, total, bytes := 0, 0, 0
 	seen := map[string]bool{}
 	for _, c := range cs {
-		fits := c.Kind != rootregistry.KindModuleAction && total < rootregistry.MaxBoundTotal && bytes+c.PayloadSize <= rootregistry.MaxBoundPayload &&
+		fits := c.Kind != rootregistry.KindModuleAction && c.Kind != rootregistry.KindSetParameters && total < rootregistry.MaxBoundTotal && bytes+c.PayloadSize <= rootregistry.MaxBoundPayload &&
 			(!rootregistry.RootSide(c.Kind) || root < rootregistry.MaxBoundRootSide) && (c.Scope == "" || !seen[c.Scope]) &&
 			(c.Kind != rootregistry.KindForceRemove || c.Performed)
 		if !fits {
