@@ -55,6 +55,9 @@ def run(*args):
                       'DelayNotElapsed', 'StakeValues', 'PreconditionFailed', 'the roots would refuse', 'NotCancellable', 'StaleNonce', 'propose again',
                       'insufficient funds', 'nonce too low', '429', 'timed out', 'timeout')
                        if name.lower() in output.lower()), 'check the chain, proposal and saved files')
+        if reason == 'StakeValues':
+            reason += (' (use whole vote units, a minimum of at least 10 units and a voting limit '
+                       'between the minimum and 4096 units)')
         raise ValueError(f'ubft governance {args[0]} refused: {reason}')
     if args[:2] in (('propose', 'parameters'), ('propose', 'stake-values')):
         return result.stderr + result.stdout
