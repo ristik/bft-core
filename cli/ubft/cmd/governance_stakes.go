@@ -16,6 +16,7 @@ func printStakePreview(w io.Writer, seats []vrclient.QualityStatusSeat, nMin int
 	fmt.Fprintf(w, "Proposed minimum bond %s, voting limit %s\n", stakeAmount(minimum), stakeAmount(limit))
 	fmt.Fprintln(w, "Members keep their seats and votes through the election that carries the change.")
 	fmt.Fprintln(w, "Projected votes assume only members meeting the minimum stay, at their current stakes. Each gets at most a quarter of the votes.")
+	fmt.Fprintln(w, "If the group safety rule blocks cutting all affected members’ votes at once, they keep their votes and the voting limit must come down in steps.")
 	principals := make([]*big.Int, len(seats))
 	var eligible []*big.Int
 	for i, seat := range seats {

@@ -13,8 +13,10 @@
 | Election module, governor, partitions, aggregator validators | Registry supports these changes. Prepare the payload separately for `propose raw`. |
 | Reward rate and economic protection policy | Foundation via GovernanceParams. The reward-rate builder copies every protection field. The new snapshot takes effect at an eligible election. |
 | Reward pool | Genesis allocation, then anyone may fund the pool. Funding cannot reopen a settled interval. |
-| Voting stake cap, minimum bond, bond unit, election cadence, quality profile and service thresholds | Fixed for this deployment |
+| Bond unit, election cadence, quality profile and service thresholds | Fixed for this deployment |
 | Bridge calibration, emitter table, execution and gas profile, governance delays | Fixed at genesis or by the deployed contracts |
+
+With four members holding 4,096 votes each and twelve holding 1,000 each, the group safety rule blocks cutting all four to 2,000 votes at once, so they keep their votes and the Foundation must lower the limit in steps.
 
 ## One-person testnet rehearsal
 
