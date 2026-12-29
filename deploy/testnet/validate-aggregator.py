@@ -65,6 +65,18 @@ def start_mongo(name):
     raise RuntimeError('MongoDB replica set did not become primary')
 
 
+def verified_proof(logs, mode, round_number):
+    for path in logs:
+        for line in path.read_text().splitlines():
+            if 'ZK proof verified successfully' not in line:
+                continue
+            check = json.loads(line)
+            if (check['shard']['partition'] == 7 and check['verifier_type'] == mode
+                    and check['round'] == round_number and check['num_leaves'] > 0):
+                return True
+    return False
+
+
 def validate(generation, ubft, aggregator):
     cfg = json.loads((generation/'compose.yaml').read_text())
     manifest = json.loads((generation/'manifest.json').read_text())
@@ -102,8 +114,6 @@ def validate(generation, ubft, aggregator):
         for i in range(1,n+1):
             command = cfg['services'][f'root{i}']['entrypoint'].copy()
             command[0] = str(ubft)
-            if mode != 'off':
-                command.extend(['--log-level', 'DEBUG'])
             for j, arg in enumerate(command):
                 arg = arg.replace('/state',str(generation/f'validator{i}/root'))
                 arg = arg.replace('/network',str(generation/'network'))
@@ -146,16 +156,17 @@ def validate(generation, ubft, aggregator):
         wait_for(included)
         def advanced():
             after = certified()
-            return after if after and int(after['roundNumber'])>int(before['roundNumber']) and after['stateRoot']!=before['stateRoot'] else False
+            # The first empty round can replace an absent root with the zero sentinel.
+            if after and int(after['roundNumber']) > int(before['roundNumber']) and after['stateRoot'] != before['stateRoot']:
+                if after['stateRoot'].removeprefix('0x').strip('0'):
+                    return after
+            return False
         after = wait_for(advanced)
         if mode != 'off':
             # A changed root alone could be a genesis transition on an older verifier.
             round_number = int(after['roundNumber'])
-            checks = [line for line in logs[0].read_text().splitlines()
-                      if 'Verifying ZK proof' in line and f'verifier_type={mode}' in line
-                      and re.search(rf'\bround={round_number}\b', line)]
-            if not any(int(size) > 4 for line in checks for size in re.findall(r'\bproof_size=(\d+)', line)):
-                raise RuntimeError(f'root1 did not check a nonempty {mode} proof for certified round {round_number}')
+            if not verified_proof(logs[:n], mode, round_number):
+                raise RuntimeError(f'no root verified a nonempty {mode} proof for certified round {round_number}')
         # Exercise the generated settings after the aggregator has certified a nonempty block.
         check_height(get(rpc_url, {'jsonrpc':'2.0','id':3,'method':'get_block_height','params':{}}))
         print(json.dumps({'native_aggregator_nonempty_certification':'PASS','aggregator_proof':mode,'before':before,'after':after}))
