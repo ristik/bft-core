@@ -1529,10 +1529,13 @@ func Test_theRootVerifiesAnRSMTProofUnderTheRequestsTimestamp(t *testing.T) {
 
 	target := zkTarget{partition: 9, params: map[string]string{"proof_type": "aggregator_rsmt_v1"}}
 	req := func(timestamp uint64) *certification.BlockCertificationRequest {
-		return &certification.BlockCertificationRequest{PartitionID: 9, ZkProof: env, InputRecord: &types.InputRecord{
+		return &certification.BlockCertificationRequest{PartitionID: 9, ZkProof: env, BlockSize: 1, InputRecord: &types.InputRecord{
 			PreviousHash: hOld[:], Hash: newRoot[:], BlockHash: []byte{1}, Timestamp: timestamp, RoundNumber: 7}}
 	}
 	require.NoError(t, node.verifyZKProof(t.Context(), req(tau), target), "the proof of the round's own reference time verifies")
+	wrongSize := req(tau)
+	wrongSize.BlockSize = 2
+	require.ErrorIs(t, node.verifyZKProof(t.Context(), wrongSize, target), zkverifier.ErrProofVerificationFailed)
 	err = node.verifyZKProof(t.Context(), req(tau+1), target)
 	require.ErrorIs(t, err, zkverifier.ErrProofVerificationFailed, "another timestamp is not the round's reference time")
 	require.ErrorIs(t, node.verifyZKProof(t.Context(), req(0), target), zkverifier.ErrProofVerificationFailed)
@@ -1557,7 +1560,7 @@ func Test_theRootLogsEachCheckedProofForTheLanes(t *testing.T) {
 	proof = append(proof, 0x01, 0x02, 0x00)
 	env, err := rsmt.EncodeEnvelope([]rsmt.Leaf{{Key: kNew, Value: valid}}, proof)
 	require.NoError(t, err)
-	req := &certification.BlockCertificationRequest{PartitionID: 9, ZkProof: env, InputRecord: &types.InputRecord{
+	req := &certification.BlockCertificationRequest{PartitionID: 9, ZkProof: env, BlockSize: 1, InputRecord: &types.InputRecord{
 		PreviousHash: hOld[:], Hash: newRoot[:], BlockHash: []byte{1}, Timestamp: tau, RoundNumber: 7}}
 	require.NoError(t, node.verifyZKProof(t.Context(), req, zkTarget{partition: 9, params: map[string]string{"proof_type": "aggregator_rsmt_v1"}}))
 	line := ""
