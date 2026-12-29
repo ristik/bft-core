@@ -22,6 +22,47 @@ import vr_genesis  # noqa: E402
 
 
 class GovernedInputs(unittest.TestCase):
+    def test_pos_script_inputs(self):
+        # The standing sample uses rawWeight. All governed profiles use principal.
+        with tempfile.TemporaryDirectory() as tmp:
+            contracts = Path(tmp)
+            fixture = contracts / 'test/vr/fixtures/vr-genesis-input.json'
+            fixture.parent.mkdir(parents=True)
+            fixture.write_text(json.dumps(dict(limits={}, identities=[dict(id=i, rawWeight=1) for i in range(1, 5)])))
+
+            def capture(script, source, out, **kwargs):
+                self.assertEqual(script, contracts / 'script/vr-pos-genesis.sh')
+                out.mkdir()
+                (out / 'deployment.json').write_text('{}')
+
+            for minimum, limit in ((None, None), (120, 150)):
+                stakes = vr_genesis.stake_parameters(minimum, limit)
+                work = contracts / str(minimum)
+                with patch.object(vr_genesis, 'run', side_effect=capture):
+                    vr_genesis.pos_sample_deployment(contracts, work, stakes)
+                plan = json.loads((work / 'sample-input.json').read_text())
+                pos = plan['pos']
+                self.assertEqual((int(pos['minBond']), int(pos['maxVotingStake'])),
+                                 (stakes['min_bond'], stakes['voting_limit']))
+                unit = int(pos['bondUnit'])
+                self.assertEqual([seat['rawWeight'] * unit for seat in plan['identities']], [stakes['min_bond']] * 4)
+                for field in ('minBond', 'maxVotingStake'):
+                    with self.assertRaises(vr_genesis.VRGenesisError):
+                        vr_genesis.check_pos_stakes(dict(plan, pos={k: v for k, v in pos.items() if k != field}), stakes)
+
+            for profile, units in ((1, [1]*4), (1, [4]+[1]*7), (1, [20000]*3+[1]*2),
+                                   (2, [20000]*3+[1]*2), (1, [1]*16), (1, [1]+[2]*7)):
+                with self.subTest(profile=profile, units=units):
+                    plan = dict(qualityProfile=profile, pos=dict(plan['pos'], minBond=str(vr_genesis.POS_BOND_UNIT),
+                                                                maxVotingStake=str(vr_genesis.QUALITY_MAX_VOTING_STAKE)),
+                                identities=[dict(id=i, principal=str(n * vr_genesis.POS_BOND_UNIT))
+                                            for i, n in enumerate(units, 1)])
+                    stakes = vr_genesis.stake_parameters(None, None)
+                    vr_genesis.check_pos_stakes(plan, stakes)
+                    for field in ('minBond', 'maxVotingStake'):
+                        with self.assertRaises(vr_genesis.VRGenesisError):
+                            vr_genesis.check_pos_stakes(dict(plan, pos=dict(plan['pos'], **{field: '0'})), stakes)
+
     def test_genesis_stakes_are_a_pair_in_base_units(self):
         for inputs, expected in (((None, None), (100, 200)), ((120, 150), (120, 150))):
             self.assertEqual(vr_genesis.stake_parameters(*inputs),

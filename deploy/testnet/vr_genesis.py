@@ -247,18 +247,39 @@ def fresh_measurement(a, out):
     }
 
 
-def pos_sample_deployment(contracts, work):
+def check_pos_stakes(plan, stakes):
+    """Check the inputs to compact custody before the genesis script caps each seat."""
+    pos = plan['pos']
+    unit = int(pos['bondUnit'])
+    minimum = int(pos.get('minBond', 0))
+    limit = int(pos.get('maxVotingStake', 0))
+    if (unit != QUALITY_VOTE_UNIT or minimum != stakes['min_bond'] or limit != stakes['voting_limit']
+            or minimum % unit or limit % unit or not 10 * unit <= minimum <= limit <= 4096 * unit):
+        raise VRGenesisError('PoS genesis minimum bond and voting limit must match the shard configuration in whole votes')
+    for seat in plan['identities']:
+        principal = int(seat['principal']) if plan.get('qualityProfile') else seat['rawWeight'] * unit
+        if principal < minimum or min(principal, limit) // unit == 0:
+            raise VRGenesisError(f"PoS genesis seat {seat['id']} would have insufficient stake")
+
+
+def pos_sample_deployment(contracts, work, stakes):
     """The contracts deployment report of a sample PoS plan: the custody, the election and the module are constants of the contracts build
     (CREATE addresses of fixed deployers), so the sample names the addresses every generation of this build has. A standing generation's
     custody, election and PosElectionAdapter are the same: the standing consent changes the VR core and adds its facet only (its genesis
     needs signed proofs, so no sample of it exists; `ubft vr-genesis verify` holds the real generation's module to the measurement)."""
     sample = json.loads((contracts / 'test/vr/fixtures/vr-genesis-input.json').read_text())
     sample['limits'].update(nMax=16, vMax=20, lMax=1, rMax=4)
-    sample['pos'] = {'bondUnit': str(POS_BOND_UNIT), 'treasury': POS_TREASURY, 'rootNetwork': 3, 'rootGenesis': '0x' + '11' * 32,
+    # This code-only plan has no qualityProfile. The script funds rawWeight * bondUnit.
+    for seat in sample['identities']:
+        seat['rawWeight'] = stakes['min_bond'] // QUALITY_VOTE_UNIT
+    sample['pos'] = {'bondUnit': str(QUALITY_VOTE_UNIT), 'minBond': str(stakes['min_bond']),
+                     'maxVotingStake': str(stakes['voting_limit']), 'treasury': POS_TREASURY,
+                     'rootNetwork': 3, 'rootGenesis': '0x' + '11' * 32,
                      'assignmentId': '0x' + '22' * 32, 'rewardFunding': str(POS_REWARD_FUNDING), 'rewardRate': str(POS_REWARD_RATE),
                      'cadenceRounds': POS_CADENCE[0], 'cadenceSeconds': POS_CADENCE[1],
                      # Code-only sample, never the deployed profile.
                      'genesisUcTime': 1_797_900_000}
+    check_pos_stakes(sample, stakes)
     work.mkdir(parents=True)
     (work / 'sample-input.json').write_text(json.dumps(sample))
     run(contracts / 'script/vr-pos-genesis.sh', work / 'sample-input.json', work / 'out', cwd=contracts, env=pos_genesis_env())
@@ -378,6 +399,7 @@ def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, root
         if (home / actual).read_bytes() != (network / pinned).read_bytes():
             raise VRGenesisError('the VR plan disagrees with the authority ceremony UTB genesis')
     contracts = a.pos_contracts.resolve()
+    check_pos_stakes(genesis_plan(network.parent), a.quality_stakes)
     run(contracts / 'script/vr-pos-genesis.sh', network / 'vr-input.json', home / 'vr-contracts', cwd=contracts, env=pos_genesis_env())
     if a.offline_validation:
         repeat = home / 'repeat-contracts'
