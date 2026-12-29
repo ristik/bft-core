@@ -103,7 +103,7 @@ func windowAssignment(t *testing.T, ids []assignment.Identity) *quality.Assignme
 }
 
 // The backing principals of the members, and that of the member that has withdrawn a part.
-const sitting, lowered = 9, 3
+const sitting, lowered = 19, 13
 
 // nativeResult is a result that the registry makes of its own, over a committee of four that stays.
 type nativeResult struct {
@@ -121,8 +121,8 @@ type nativeResult struct {
 // is six meanwhile. One member has withdrawn a part of its principal since the last election.
 func governedTiming(t *testing.T, interval string, payload []byte) (*registryExecutorFixture, governedLeaders) {
 	t.Helper()
-	one := [3]int64{1, 1, 1}
-	return governedNative(t, nativeResult{interval: interval, kind: rootregistry.KindSetParameters, payload: payload, least: 6, genesis: one, policy: one,
+	stakes := [3]int64{1, 10, 10}
+	return governedNative(t, nativeResult{interval: interval, kind: rootregistry.KindSetParameters, payload: payload, least: 6, genesis: stakes, policy: stakes,
 		sitting: sitting, second: lowered})
 }
 
@@ -138,7 +138,12 @@ func governedNative(t *testing.T, n nativeResult) (*registryExecutorFixture, gov
 		for i, name := range []string{assignment.QualityGenesisBondUnitParam, assignment.QualityGenesisMinBondParam, assignment.QualityGenesisVotingLimitParam} {
 			pdr.PartitionParams[name] = strconv.FormatInt(n.genesis[i], 10)
 		}
+		weight := uint64(min(n.sitting, n.genesis[2]) / n.genesis[0])
+		for _, v := range pdr.Validators {
+			v.Stake = weight
+		}
 		for i := range f.K {
+			f.K[i].Weight, f.K[i].RawWeight = weight, weight
 			f.K[i].Principal = big.NewInt(n.sitting)
 		}
 		leaders = newGovernedLeaders(f.K)

@@ -465,9 +465,6 @@ func vrPlan(in vrPlanInput) (vrGenesisInput, []assignment.Identity, error) {
 		if stakes, err = assignment.GenesisStakeValues(in.conf); err != nil {
 			return out, nil, errors.Join(ErrVRGenesis, err)
 		}
-		if !stakes.Valid() {
-			return out, nil, fmt.Errorf("%w: minimum bond and voting limit do not fit a bond unit of %s", ErrVRGenesis, stakes.BondUnit)
-		}
 		raw, q, err = assignment.QualityGenesisVotes(principals, stakes)
 	} else {
 		if len(in.principals) != 0 || in.authorQualityPin {

@@ -179,7 +179,7 @@ func TestExcludedAuthorityRefusesNonmatchingRecovery(t *testing.T) {
 // governedRemoval is an election of the governed profile that drops one member for the given reason, and the index of that member.
 func governedRemoval(t *testing.T, reason continuity.Departure, edit func(*assignment.Candidate)) (*q3fixture.Fixture, int, assignment.Identity) {
 	t.Helper()
-	f := q3fixture.New(t, q3fixture.Options{Assignment: true, Governed: true, Weights: []uint64{2, 2, 2, 2}, Departed: reason, MutateCandidate: edit})
+	f := q3fixture.New(t, q3fixture.Options{Assignment: true, Governed: true, Weights: []uint64{20, 20, 20, 20}, Departed: reason, MutateCandidate: edit})
 	_, dropped := keptAndDropped(t, f)
 	i := slices.IndexFunc(f.Incumbent, func(id assignment.Identity) bool { return id.EVMNodeID == f.ShardConf.Validators[dropped].NodeID })
 	require.GreaterOrEqual(t, i, 0)
@@ -194,7 +194,7 @@ func electedAgain(t *testing.T, prev *q3fixture.Fixture, seat *assignment.Identi
 	state, err := storage.NewShardInfo(installed, crypto.SHA256, prev.Identities)
 	require.NoError(t, err)
 	state.IR.Epoch = installed.Epoch
-	return q3fixture.New(t, q3fixture.Options{After: prev, Assignment: true, Weights: []uint64{2, 2, 2, 2}, SignedBy: 3, Installed: installed, ShardState: state, MutateCandidate: func(c *assignment.Candidate) {
+	return q3fixture.New(t, q3fixture.Options{After: prev, Assignment: true, Weights: []uint64{20, 20, 20, 20}, SignedBy: 3, Installed: installed, ShardState: state, MutateCandidate: func(c *assignment.Candidate) {
 		if seat != nil {
 			seatNewcomer(t, c, *seat)
 		}

@@ -112,14 +112,15 @@ func TestGenesisStakeValues(t *testing.T) {
 	_, _, err = QualityGenesisVotes([]*big.Int{uct(200), uct(119), uct(120), uct(120), uct(120), uct(120)}, v)
 	require.ErrorIs(t, err, ErrQualityResult)
 
-	_, err = read(text(100), text(100), text(200))
-	require.NoError(t, err, "at most four votes")
 	for name, bad := range map[string][3]string{
+		"one vote at the minimum":   {text(100), text(100), text(200)},
+		"one vote by default":       {text(100), "", ""},
+		"four votes at the limit":   {text(50), text(100), text(200)},
 		"only a minimum":            {text(10), text(120), ""},
 		"only a limit":              {text(10), "", text(160)},
 		"not whole votes":           {text(10), text(125), text(200)},
 		"too many votes":            {text(10), text(100), text(10 * (MaxSeatVotes + 1))},
-		"a limit below the minimum": {text(100), text(200), text(100)},
+		"a limit below the minimum": {text(10), text(200), text(100)},
 		"a leading zero":            {text(10), "0" + text(100), text(200)},
 		"no number":                 {text(10), "many", text(200)},
 		"a unit of zero":            {"0", text(100), text(200)},

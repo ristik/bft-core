@@ -14,7 +14,7 @@ func TestVRGenesisFixedBondUnit(t *testing.T) {
 	in := vrGenesisInput{
 		QualityProfile: 1,
 		Pos: &vrInputPos{
-			BondUnit:       "100000000000000000000",
+			BondUnit:       "10000000000000000000",
 			MinBond:        "100000000000000000000",
 			MaxVotingStake: "200000000000000000000",
 			RewardRate:     "0",
@@ -22,7 +22,7 @@ func TestVRGenesisFixedBondUnit(t *testing.T) {
 	}
 	ids := make([]assignment.Identity, 4)
 	for range ids {
-		in.Identities = append(in.Identities, vrInputIdentity{Principal: in.Pos.BondUnit, RawWeight: 1})
+		in.Identities = append(in.Identities, vrInputIdentity{Principal: in.Pos.MinBond, RawWeight: 10})
 	}
 	d := vrDeploymentFile{QualityProfile: 1, Policy: "0x01"}
 	policy := common.HexToAddress(d.Policy)
@@ -38,8 +38,8 @@ func TestVRGenesisFixedBondUnit(t *testing.T) {
 	require.NoError(t, vrQualityState(in, d, ids, want, alloc))
 	base := vrschema.Keccak([]byte("unicity.vr.quality.storage.v1"))
 	slot := vrschema.SlotAdd(base, 55)
-	// 100 UCT in base units, followed by five zero bytes.
-	unit := vrword.Word(common.HexToHash("0x56bc75e2d631000000000000000"))
+	// 10 UCT in base units, followed by five zero bytes.
+	unit := vrword.Word(common.HexToHash("0x8ac7230489e800000000000000"))
 	got := vrStorage{}
 	for key, value := range want {
 		got[key] = value

@@ -112,7 +112,7 @@ func TestTheInstallVerifiesFromTheHistoryBeforeTheJournalAdmitsTheEpoch(t *testi
 }
 
 func TestGovernedGenesisTrustStorePreservesWeightedRecordMode(t *testing.T) {
-	f := q3fixture.New(t, q3fixture.Options{Governed: true, Assignment: true, Weights: []uint64{2, 2, 2, 2}})
+	f := q3fixture.New(t, q3fixture.Options{Governed: true, Assignment: true, Weights: []uint64{20, 20, 20, 20}})
 	rt, err := q3active.New(q3active.Config{DB: memorydb.New(), Genesis: f.Old, Protocol: f.Protocol()})
 	require.NoError(t, err)
 	base, err := shardnode.NewHistoricalTrustBaseStore(t.Context(), memorydb.New(), f.Old, [32]byte{1}, true)

@@ -702,7 +702,7 @@ func consistentProof(t *testing.T, o storage.ObservationInput) *storage.Observat
 }
 
 func TestGovernedRootCheckpointImport(t *testing.T) {
-	c := newCheckpointImportFixtureWith(t, 1, q3fixture.Options{Governed: true, Assignment: true, Weights: []uint64{2, 2, 2, 2}})
+	c := newCheckpointImportFixtureWith(t, 1, q3fixture.Options{Governed: true, Assignment: true, Weights: []uint64{20, 20, 20, 20}})
 	target := filepath.Join(c.dir, "governed-follower")
 	c.export(t, c.bundle, c.records)
 	require.NoError(t, c.importHome(t, target))
@@ -764,7 +764,7 @@ func TestGovernedRootCheckpointImport(t *testing.T) {
 func TestGovernedShardQualityAcrossHandoffAndColdStart(t *testing.T) {
 	for _, same := range []bool{false, true} {
 		t.Run(map[bool]string{false: "committee-change", true: "unchanged-native-repair"}[same], func(t *testing.T) {
-			c := newCheckpointImportFixtureWith(t, 1, q3fixture.Options{Governed: true, Assignment: true, Weights: []uint64{2, 2, 2, 2}, SameCommitteeGenesis: same})
+			c := newCheckpointImportFixtureWith(t, 1, q3fixture.Options{Governed: true, Assignment: true, Weights: []uint64{20, 20, 20, 20}, SameCommitteeGenesis: same})
 			f := c.fixture
 			target := filepath.Join(c.dir, "checkpoint")
 			c.export(t, c.bundle, c.records)
