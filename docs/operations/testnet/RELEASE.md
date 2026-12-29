@@ -44,4 +44,4 @@ SDK 4.0.0 is pending. Use the pinned release candidate `4.0.0-rc.4152485` or the
 
 ## Validator operators
 
-If you serve the old network, keep it running until your duties end. Follow the [install and join guide](UPGRADE.md#validator-operators) with a new volume and identity. Verify the checkpoint selected from the catalog above against the genesis EntryID. The default bond is 100 test UCT. Allow another 1 UCT for gas. Joining requires an election.
+If you serve the old network, keep it running until your duties end. Follow the [install and join guide](UPGRADE.md#validator-operators) with a new volume and identity. Verify the checkpoint selected from the catalog above against the genesis EntryID. The minimum bond starts at 100 UCT and the voting limit at 200 UCT. Check the current values on the validator page above before funding. The Foundation can change both. The container defaults to the current minimum. Allow another 1 UCT for gas. Joining requires an election.

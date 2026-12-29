@@ -157,15 +157,15 @@ From now on:
 
 ### 5. Fund and join
 
-1. Read [Stake and votes](../validator-handbook.md#stake-and-votes) and choose your bond. It is 100 UCT unless you add `--bond` with a higher amount in steps of 10 UCT. You can change the amount until `join` starts applying. To raise your stake later, use [validator top-up](../validator-handbook.md#4-apply-stake-and-join) with the live principal.
-2. Fund only the new payee printed by `init`. Use the recipient field at `${RELEASE%/release}/faucet/` or a funded account. The container waits for your bond plus 1 UCT for gas: 101 test UCT by default.
+1. Read [Stake and votes](../validator-handbook.md#stake-and-votes) and choose your bond. Check the validator page for the current minimum and voting limit. The container uses the current minimum when you start `join`. To bond more, add `--bond` with an amount in whole UCT divisible by 10. You can change the amount until `join` starts applying. To raise your stake later, use [validator top-up](../validator-handbook.md#4-apply-stake-and-join) with the live principal.
+2. Fund only the new payee printed by `init`. Use the recipient field at `${RELEASE%/release}/faucet/` or a funded account. The container waits for your bond plus 1 UCT for gas. At launch the minimum is 100 UCT, so the default needs 101 UCT.
 3. Join.
 
    ```bash
    docker exec unicity-node ubft-validator join --yes
    ```
 
-   For a larger bond, add for example `--bond 150` to this command.
+   For example, with a 100 UCT minimum, add `--bond 150` to bond 150 UCT. If the minimum rises while you wait for funds, `join` stops before applying if your bond is too small. Fund the difference and retry with a sufficient `--bond`.
 
    A free seat can be filled at an eligible election, and only a limited number of seats change at each one. The command submits the application, consent, delegation and bond, then waits for election and activation. No separate approval is needed. If interrupted, check status and confirm the first command ended before repeating it on the same volume.
 

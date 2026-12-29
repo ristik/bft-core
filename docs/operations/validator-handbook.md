@@ -114,7 +114,7 @@ jq -en --argjson local "$LOCAL_BLOCK" --argjson remote "$PUBLIC_BLOCK" \
   '$local.number == $remote.number and $local.hash == $remote.hash'
 ```
 
-If the hashes differ, stop and check the deployment and local sync state. Fund the payee printed by `init` using the recipient field at `${RELEASE%/release}/faucet/` or a funded test account. For a new identity the container waits for at least 101 test UCT to cover the default 100 test UCT bond and gas.
+If the hashes differ, stop and check the deployment and local sync state. Fund the payee printed by `init` using the recipient field at `${RELEASE%/release}/faucet/` or a funded test account. Check the [current minimum](#stake-and-votes) before funding. The container waits for your chosen bond plus 1 UCT for gas. At launch this is 101 UCT with the default bond.
 
 Run the following command only when ready to register and bond. It waits for local checkpoint readiness, submits the [standing consent, delegation and bond](#4-apply-stake-and-join), and waits for election and activation. Keep both containers running. If the command times out, check status and resume with the same volume and identity.
 
@@ -711,14 +711,14 @@ For a new identity, one `validator apply` run submits the following transactions
 2. The owner submits `offerStandingBinding`. The standing statement binds the deployment, identity, custody generation, binding version, nonce, service keys and payee. The root and EVM signing keys prove consent. Distinct transport keys also sign. The owner authorizes the offer by sending the transaction.
 3. `StakeCustody.registerStanding` opens the position for the allocated identity and withdrawal address.
 4. The authority pins its PoS policy to that identity. `ElectionPolicy.admitDelegation` records the same binding for this custody generation.
-5. The first bond makes the identity eligible for election. The default is the custody minimum (100 test UCT). Use `--bond` in base units and `--withdrawal` on the initial application to change these defaults. Keep the same settings on retries.
+5. The first bond must meet the [current minimum](#stake-and-votes) for the application to be eligible. On this network `apply` defaults to the minimum from the validator registry. Use `--bond` in base units and `--withdrawal` on the initial application to change these defaults. Keep the same settings on retries.
 
-On a deployment that supports top-ups, every 10 UCT of stake gives one vote, up to 20 votes for 200 UCT. You may start with fewer votes than your stake gives. Later elections can add votes, but how many depends on the other members, so some of your stake may stay without votes. `ubft validator status` prints the votes and the stake (`principal`, in base units) of every seat.
+At launch each full 10 UCT can give one vote, up to 20 votes for 200 UCT. The voting limit can change. `ubft validator status` prints the votes and the stake (`principal`, in base units) of every seat.
 
-To raise stake, use `validator top-up` on your open bond before requesting retirement. Use the `live` value under `stake (base units)` in `validator status --custody "$CUSTODY" --quality-profile 1`. In JSON use `stake.live`. The installed seat can still show an earlier amount. The initial minimum addition is 1 UCT. A 10 UCT step can add one vote. To raise 100 UCT to 110 UCT, preview the payment first.
+To raise stake, use `validator top-up` on your open bond before requesting retirement. Use the `live` value under `stake (base units)` in `validator status --custody "$CUSTODY" --quality-profile 1`. In JSON use `stake.live`. The installed seat can still show an earlier amount. The initial minimum addition is 1 UCT. For example, if the minimum rises from 100 to 120 UCT and your live stake is 100 UCT, preview a 20 UCT top-up.
 
 ```bash
-"$HANDOFF_UBFT" validator top-up --expected-principal 100000000000000000000 --amount 10000000000000000000 --dry-run
+"$HANDOFF_UBFT" validator top-up --expected-principal 100000000000000000000 --amount 20000000000000000000 --dry-run
 ```
 
 For a container installation, read the live amount with `docker exec unicity-node ubft-validator status | jq -er .stake.live`. Run the same preview with `docker exec unicity-node handoff-ubft` in place of `"$HANDOFF_UBFT"`. Check the before and after amounts, then remove `--dry-run` to send. Funds lock immediately. Votes can increase at the next epoch at the earliest, possibly only in part or later. If the receipt is missing, use `validator tx status` and `validator tx resolve` with the same home. Confirmation completes the payment. Keep the original expected principal on retries. Changing it authorizes another payment.
@@ -1315,8 +1315,13 @@ The committee has 4 to 16 seats.
 
 ### Stake and votes
 
-- Bond at least 100 UCT. The container uses 100 UCT unless you add `--bond` with an amount in whole UCT divisible by 10. For a manual installation supply the amount in base units. Use the same amount on every retry.
-- The full stake stays locked and determines your place in the application queue. Each 10 UCT gives up to one vote. Stake above 200 UCT adds no votes.
+The minimum bond starts at 100 UCT and the voting limit at 200 UCT. Check the validator page linked from the release or read `qualityPolicy()` on the validator registry. The fields `minBond` and `maxVotingStake` give the current amounts in base units. Custody and the release files show the starting values.
+
+The Foundation can change both values. One election binds the change and the next applies it. When the first result takes effect, the registry shows the new values. The change leaves seats and votes as they are until the next election.
+
+- **Applicants** must meet the current minimum. The container defaults to it. For a larger bond, use `--bond` in multiples of 10 UCT in the container or in base units for a manual installation. If you have already bonded and fall below the minimum, [top up](#4-apply-stake-and-join) before the next election snapshot. An application below the minimum cannot win a seat.
+- **Members** below the new minimum should top up to at least that amount before the next election snapshot. The election can remove or replace you. If committee limits prevent removal, you can keep your seat and votes. A top-up that still leaves you below the minimum earns no extra votes.
+- The full stake stays locked and determines your place in the application queue. Each full 10 UCT gives up to one vote. Stake above the voting limit adds no votes. A reduction in existing votes can take longer if the election cannot safely make it at once.
 - The root and EVM committees use the same weights. Each validator can hold at most one quarter of the total votes. With four seats the weights are equal. With five or more seats they can differ. The root quorum needs more than two thirds of the installed votes and the EVM threshold needs more than half. A new validator or one changing keys can start with fewer votes and earn more after serving.
 - You can add stake with [top-up](#4-apply-stake-and-join). It locks immediately. Check the installed weight after the next election. A pending result keeps its original weights.
 

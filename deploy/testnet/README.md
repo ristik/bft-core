@@ -298,8 +298,13 @@ Use the new SHA-256 values for issuer admission. A host source change requires s
 Build ubft and b1genesis at the BFT source pin before committing the package pins.
 For the five-seat example add `--utb --vr-pos --governed-genesis --quality-profile 1 --validators 5
 --quality-genesis-units 20000,20000,20000,10001,9999` to the ceremony with the independent
-standing measurement and the pinned VR checkout. Each input unit funds 100 UCT, the minimum
-bond. Votes use 10 UCT increments up to 200 UCT. The initial minimum top-up is 1 UCT.
+standing measurement and the pinned VR checkout. Each input unit funds 100 UCT at genesis.
+The defaults are a 100 UCT minimum bond and a 200 UCT voting limit. To set different
+starting values, pass both `--quality-min-bond` and `--quality-voting-limit` in UCT.
+Each initial stake must meet the minimum. The vote unit stays at 10 UCT and the initial
+minimum top-up is 1 UCT. The Foundation can change the minimum bond and voting limit
+after launch. Check [Stake and votes](../../docs/operations/validator-handbook.md#stake-and-votes)
+for the values in force.
 Set `FOUNDRY_BIN` to an absolute Foundry
 bin directory if the system PATH excludes it. The default pairs are 600 rounds and 1200
 UC seconds each. Override both using `--pos-cadence-rounds` and `--pos-cadence-seconds`
