@@ -795,14 +795,13 @@ class UtbProfile(unittest.TestCase):
             change(final['services']['authority3'])
             with self.assertRaisesRegex(RuntimeError,r"authority3 .*\b"+field+r"\b",msg=field):
                 generate.check_authorities_unchanged(self.boot(4,self.PIN),final,4)
-    def test_the_rehearsal_reset_keeps_the_selected_utb_profile_and_variant(self):
+    def test_the_rehearsal_reset_keeps_the_selected_utb_profile(self):
         import rehearse
         class R: pass
         for manifest,want in (({},['--no-utb']),
-                              ({'utb':{'aggregator':'upstream','protocol_config_id':self.PIN}},['--utb','--utb-aggregator','upstream','--final-handoff-endorsement']),
                               ({'utb':{'protocol_config_id':self.PIN,'protocol_revision': 5}},
-                               ['--utb','--utb-aggregator','integration','--successor-derivation']),
-                              ({'utb':{'protocol_config_id':self.PIN}},['--utb','--utb-aggregator','integration','--final-handoff-endorsement'])):
+                               ['--utb','--successor-derivation']),
+                              ({'utb':{'protocol_config_id':self.PIN}},['--utb','--final-handoff-endorsement'])):
             r=R(); r.manifest=manifest
             self.assertEqual(rehearse.Rehearsal.reset_utb_args(r),want)
         self.assertIn('*self.reset_utb_args()',(Path(generate.__file__).with_name('rehearse.py')).read_text(),'the reset stage passes them to reset.py')
@@ -828,14 +827,11 @@ class UtbProfile(unittest.TestCase):
         source = (Path(generate.__file__).with_name('rehearse.py')).read_text()
         self.assertIn("'--lose-all-assets', *reset_flags", source)
         self.assertIn("'--', '--out', str(new), *inventory", source)
-    def test_image_records_must_match_the_aggregator_variant_before_a_reset_tears_anything_down(self):
-        integration={'sources':dict(generate.PINS)}
-        upstream={'sources':{**generate.PINS,'aggregator-go':generate.PINS['aggregator-go-upstream']}}
-        self.assertIsNone(generate.image_sources_error(integration,'integration'))
-        self.assertIsNone(generate.image_sources_error(upstream,'upstream'))
-        self.assertIn('differ',generate.image_sources_error(integration,'upstream'))
-        self.assertIn('differ',generate.image_sources_error(upstream,'integration'))
-    def test_reset_py_refuses_wrong_images_or_variant_before_any_teardown(self):
+    def test_image_records_must_match_the_aggregator_pin(self):
+        self.assertIsNone(generate.image_sources_error({'sources':dict(generate.PINS)}))
+        stale={'sources':{**generate.PINS,'aggregator-go':'0'*40}}
+        self.assertIn('differ',generate.image_sources_error(stale))
+    def test_reset_py_refuses_wrong_images_before_any_teardown(self):
         import tempfile, os, stat
         here=Path(generate.__file__).parent
         with tempfile.TemporaryDirectory() as d:
@@ -843,24 +839,22 @@ class UtbProfile(unittest.TestCase):
             (bin/'docker').write_text('#!/bin/sh\necho "$@" >> %s\n'%spy); (bin/'docker').chmod(0o755)
             old=d/'tn-old'; old.mkdir(); (old/'manifest.json').write_text(json.dumps({'genesis_hash':'0x1'}))
             (old/'compose.yaml').write_text(json.dumps({'name':'tn-old','services':{}}))
-            integration=d/'integration.json'; integration.write_text(json.dumps({'sources':dict(generate.PINS),'images':{}}))
-            upstream=d/'upstream.json'; upstream.write_text(json.dumps({'sources':{**generate.PINS,'aggregator-go':generate.PINS['aggregator-go-upstream']},'images':{}}))
+            images=d/'images.json'; images.write_text(json.dumps({'sources':dict(generate.PINS),'images':{}}))
+            stale=d/'stale.json'; stale.write_text(json.dumps({'sources':{**generate.PINS,'aggregator-go':'0'*40},'images':{}}))
             def reset(*gen):
                 return subprocess.run([sys.executable,str(here/'reset.py'),'--old',str(old),'--lose-all-assets','--','--out',str(d/'tn-new'),*gen],
                                       env={**os.environ,'PATH':str(bin)+os.pathsep+os.environ['PATH'],
                                            'CHECKPOINT_GENERATIONS_ROOT':str(d)},capture_output=True,text=True)
-            for gen,why in ((('--no-utb','--images',str(upstream)),'legacy profile with upstream images'),
-                            (('--utb','--utb-aggregator','upstream','--images',str(integration)),'upstream variant with integration images'),
-                            (('--utb','--utb-aggregator','bogus','--images',str(integration)),'unknown variant'),
-                            (('--no-utb','--utb-aggregator','upstream','--images',str(upstream)),'a variant without the profile')):
+            for profile in ('--no-utb','--utb'):
+                gen,why=(profile,'--images',str(stale)),profile+' with stale images'
                 done=reset(*gen)
                 self.assertEqual(done.returncode,2,(why,done.stderr))
                 self.assertFalse(spy.exists(),why+': docker must not be called')
                 self.assertTrue(old.exists(),why+': the old generation stays')
             # #1297: the old generation's UTB history keys are required before the teardown; --first-generation is not a reset
             history=d/'old-utb-keys.json'; history.write_text(json.dumps({'format':root_keys.HISTORY_FORMAT,'epochs':[{'epoch':1,'keys':['0x02'+'11'*32]}]}))
-            for gen,why in ((('--no-utb','--images',str(integration)),'no prior history'),
-                            (('--no-utb','--images',str(integration),'--first-generation','--prior-generation',str(history)),'a reset is not a first generation')):
+            for gen,why in ((('--no-utb','--images',str(images)),'no prior history'),
+                            (('--no-utb','--images',str(images),'--first-generation','--prior-generation',str(history)),'a reset is not a first generation')):
                 done=reset(*gen)
                 self.assertEqual(done.returncode,2,(why,done.stderr)); self.assertIn('--prior-generation',done.stderr,why)
                 self.assertFalse(spy.exists(),why+': docker must not be called')
@@ -868,18 +862,18 @@ class UtbProfile(unittest.TestCase):
             def reset_disposable(*gen):
                 return subprocess.run([sys.executable,str(here/'reset.py'),'--old',str(old),'--lose-all-assets','--disposable','--','--out',str(d/'tn-new'),*gen],
                                       env={**os.environ,'PATH':str(bin)+os.pathsep+os.environ['PATH']},capture_output=True,text=True)
-            done=reset_disposable('--no-utb','--images',str(integration),'--prior-generation',str(history))
+            done=reset_disposable('--no-utb','--images',str(images),'--prior-generation',str(history))
             self.assertEqual(done.returncode,2,done.stderr); self.assertIn('fresh inventory',done.stderr); self.assertFalse(spy.exists())
             disposable=d/'tn-disposable'; shutil.copytree(old,disposable)
             # a generation's project is its directory's name: the copy is its own generation, not the old one under another path
             (disposable/'compose.yaml').write_text(json.dumps({'name':'tn-disposable','services':{}}))
-            done=subprocess.run([sys.executable,str(here/'reset.py'),'--old',str(disposable),'--lose-all-assets','--disposable','--','--out',str(d/'tn-new'),'--no-utb','--images',str(integration)],
+            done=subprocess.run([sys.executable,str(here/'reset.py'),'--old',str(disposable),'--lose-all-assets','--disposable','--','--out',str(d/'tn-new'),'--no-utb','--images',str(images)],
                                 env={**os.environ,'PATH':str(bin)+os.pathsep+os.environ['PATH'],
                                      'CHECKPOINT_GENERATIONS_ROOT':str(d)},capture_output=True,text=True)
             self.assertTrue(spy.exists(),'a disposable --no-utb generation reaches the teardown without a history'); spy.unlink()
             # astra r3: without a trusted root-genesis pin nothing binds the history to the old generation: refused before any teardown
             (old/'network/handoff').mkdir(parents=True)
-            done=reset('--no-utb','--images',str(integration),'--prior-generation',str(history))
+            done=reset('--no-utb','--images',str(images),'--prior-generation',str(history))
             self.assertEqual(done.returncode,2,done.stderr); self.assertIn('names no root-genesis pin',done.stderr)
             self.assertFalse(spy.exists(),'no pin: docker must not be called')
             # the manifest's utb.genesis_id is the pin when network/utb-genesis.id is absent: a foreign history is refused against it
@@ -887,11 +881,11 @@ class UtbProfile(unittest.TestCase):
             (old/'network'/utb_protocol.MANIFEST).write_text(json.dumps(doc))
             (old/'manifest.json').write_text(json.dumps({'genesis_hash':'0x1','utb':{'genesis_id':'0x'+'ab'*32, 'protocol_config_id':config}}))
             foreign=d/'foreign.json'; foreign.write_text(json.dumps({'format':root_keys.HISTORY_FORMAT,'genesisId':'0x'+'cd'*32,'epochs':[{'epoch':1,'keys':['0x02'+'11'*32]}]}))
-            done=reset('--no-utb','--images',str(integration),'--prior-generation',str(foreign))
+            done=reset('--no-utb','--images',str(images),'--prior-generation',str(foreign))
             self.assertEqual(done.returncode,2,done.stderr); self.assertIn('complete one',done.stderr)
             self.assertFalse(spy.exists(),'a foreign history: docker must not be called')
             self.assertEqual(root_keys.generation_pin(old),'0x'+'ab'*32)
-            done=reset_disposable('--no-utb','--images',str(integration))
+            done=reset_disposable('--no-utb','--images',str(images))
             self.assertEqual(done.returncode,2,done.stderr); self.assertIn('only for a generation without a signed history',done.stderr)
             self.assertFalse(spy.exists(),'--disposable is refused for a generation with a pin')
             # review r2 P3-2: the history is bound to the generation it replaces: its own genesis, through its newest installed epoch
@@ -902,10 +896,10 @@ class UtbProfile(unittest.TestCase):
                 h=d/name; h.write_text(json.dumps({'format':root_keys.HISTORY_FORMAT,'genesisId':gid,'epochs':[{'epoch':e,'keys':['0x02'+'11'*32]} for e in range(1,last+1)]}))
                 return h
             for h,why in ((hist('stale.json','0x'+'cd'*32,5),'another root genesis (a stale export)'),(hist('short.json','0x'+'ab'*32,2),'truncated before epoch 3')):
-                done=reset('--no-utb','--images',str(integration),'--prior-generation',str(h))
+                done=reset('--no-utb','--images',str(images),'--prior-generation',str(h))
                 self.assertEqual(done.returncode,2,(why,done.stderr)); self.assertIn('complete one',done.stderr,why)
                 self.assertFalse(spy.exists(),why+': docker must not be called')
-            done=reset('--no-utb','--images',str(integration),'--prior-generation',str(hist('own.json','0x'+'ab'*32,3)))   # accepted by the preflight: it reaches the teardown (the spy) and fails later in generate
+            done=reset('--no-utb','--images',str(images),'--prior-generation',str(hist('own.json','0x'+'ab'*32,3)))   # accepted by the preflight: it reaches the teardown (the spy) and fails later in generate
             self.assertTrue(spy.exists(),'a matching profile proceeds to the teardown')
             kept=old.with_suffix('.retired-root-keys.json')
             self.assertTrue(kept.is_file(),'the old generation\'s own retired list is kept beside it and passed on')
@@ -928,55 +922,31 @@ class UtbProfile(unittest.TestCase):
                     self.assertNotIn('--no-utb', call, wf)
                     poa = text.split('  rehearse-poa:', 1)[1].split('  rehearse-pos:', 1)[0]
                     self.assertIn('--ubft pinned-bft/build/ubft', poa.split('deploy/testnet/rehearse.py', 1)[1])
-    def test_the_aggregator_gets_the_pin_and_a_writable_store_of_its_own(self):
-        agg=self.topo(4,self.PIN)['services']['aggregator']
+    def test_the_aggregator_gets_the_genesis_pin_and_network(self):
+        agg=self.topo(4,self.PIN,network_id=17)['services']['aggregator']
         env=agg['environment']
-        self.assertEqual((env['UTB_GENESIS_FILE'],env['UTB_GENESIS_ID'],env['UTB_ENTRIES_DB']),('/network/utb-genesis.cbor',self.PIN,'/utb/utb-entries.db'))
-        self.assertIn('./aggregator-utb:/utb',agg['volumes'])
+        self.assertEqual((env['UTB_GENESIS_FILE'],env['UTB_GENESIS_ID'],env['UTB_EXPECTED_NETWORK']),('/network/utb-genesis.cbor',self.PIN,'17'))
         self.assertIn('./aggregator:/state:ro',agg['volumes'],'the signing key mount stays read-only')
-        self.assertNotIn('UTB_BUNDLE_FILE',env,'a fresh chain starts from the genesis entry, not from a bundle')
+        for name in ('UTB_BUNDLE_FILE','UTB_ENTRIES_DB','BFT_TRUST_BASE_FILES'):
+            self.assertNotIn(name,env)
     def test_the_aggregator_persists_its_shard_configuration_checkpoint_on_a_writable_mount(self):
         for utb in (self.PIN, None):
             agg=self.topo(4,utb)['services']['aggregator']
             self.assertEqual(agg['environment']['BFT_SHARD_CONF_CHECKPOINT_FILE'],'/shardconf/shard-conf-checkpoint.json')
             self.assertIn('./aggregator-conf:/shardconf',agg['volumes'],'a mount that survives the container, writable: its /state is read-only')
-    def test_the_upstream_facing_aggregator_gets_the_bundle_pin_and_network_and_no_bolt_store(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            out=Path(tmp)/'tn-fixture';out.mkdir()
-            roots,evms=['r%d'%i for i in range(4)],['e%d'%i for i in range(4)]
-            cfg=generate.topology(out,4,{'root':roots,'evm':evms},self.images,'captcha',(),30000000,'127.0.0.1',self.PIN,'upstream',network_id=17)
-        agg=cfg['services']['aggregator']
-        env=agg['environment']
-        self.assertEqual((env['UTB_BUNDLE_FILE'],env['UTB_GENESIS_ID'],env['UTB_EXPECTED_NETWORK']),('/network/utb-bundle.cbor',self.PIN,'17'))
-        for name in ('UTB_GENESIS_FILE','UTB_ENTRIES_DB'):
-            self.assertNotIn(name,env,'the two aggregators read the same names with different meaning: each gets only its own')
-        self.assertNotIn('./aggregator-utb:/utb',agg['volumes'])
-        self.assertIn('./aggregator:/state:ro',agg['volumes'])
-        integration=self.topo(4,self.PIN,network_id=17)
-        for name in cfg['services']:
-            if name != 'aggregator': self.assertEqual(cfg['services'][name],integration['services'][name],name)
-    def test_the_upstream_aggregator_history_lives_on_its_own_persistent_mongo_volume_and_the_bundle_is_read_only(self):
-        """Static persistence check: the history (the durable tail of the upstream-facing aggregator) is in its MongoDB on a
-        persistent volume of the package, the shipped bundle is only ever mounted read-only, and exactly one service reads UTB_BUNDLE_FILE."""
-        with tempfile.TemporaryDirectory() as tmp:
-            out=Path(tmp)/'tn-fixture';out.mkdir()
-            cfg=generate.topology(out,4,{'root':['r%d'%i for i in range(4)],'evm':['e%d'%i for i in range(4)]},self.images,'captcha',(),30000000,'127.0.0.1',self.PIN,'upstream')
-        svc=cfg['services']
+    def test_the_aggregator_history_lives_on_the_persistent_mongo_volume(self):
+        svc=self.topo(4,self.PIN)['services']
         self.assertIn('./mongo:/data/db',svc['mongo']['volumes'],'the tail survives a recreated aggregator')
         from urllib.parse import urlparse
         self.assertEqual(urlparse(svc['aggregator']['environment']['MONGODB_URI']).hostname,'mongo','the history is in the package\'s own mongo service')
         network=[m for m in svc['aggregator']['volumes'] if m.endswith(':/network:ro')]
         self.assertEqual(len(network),1,'the bundle comes from the read-only network mount')
-        self.assertTrue(svc['aggregator']['environment']['UTB_BUNDLE_FILE'].startswith('/network/'),'the bundle is read from the read-only network mount, not from /state or anywhere writable')
-        readers=[n for n,s in svc.items() if 'UTB_BUNDLE_FILE' in s.get('environment',{})]
-        self.assertEqual(readers,['aggregator'],'one history owner per database: no other service reads the bundle as its history')
-        self.assertNotIn('./aggregator-utb:/utb',svc['aggregator']['volumes'],'no second (bolt) history next to the Mongo one')
-    def test_an_unknown_aggregator_variant_is_refused(self):
-        with self.assertRaises(ValueError): generate.utb_aggregator_environment(self.PIN,'other')
-    def test_the_upstream_aggregator_pin_is_a_full_commit_and_differs_from_the_integration_one(self):
+        readers=[n for n,s in svc.items() if 'UTB_GENESIS_FILE' in s.get('environment',{})]
+        self.assertEqual(readers,['aggregator'])
+        self.assertEqual(len(svc['aggregator']['volumes']),3)
+    def test_the_aggregator_pin_is_a_full_commit(self):
         pins=json.loads((Path(__file__).parent/'pins.json').read_text())
-        self.assertRegex(pins['aggregator-go-upstream'],r'^[0-9a-f]{40}$')
-        self.assertNotEqual(pins['aggregator-go-upstream'],pins['aggregator-go'])
+        self.assertRegex(pins['aggregator-go'],r'^[0-9a-f]{40}$')
     def test_the_utb_stages_are_methods_outside_the_default_and_pos_lists(self):
         import rehearse
         for name,method in rehearse.UTB_STAGES:
@@ -991,7 +961,7 @@ class UtbProfile(unittest.TestCase):
         pin=self.PIN
         def tip_id(t): return '0x'+('%02x'%t)*32
         class Fake(rehearse.Rehearsal):
-            def __init__(self): self.n,self.manifest,self.ubft,self.gen,self.evidence,self.joiners=4,{'utb':{'genesis_id':pin,'aggregator':'integration'}},'/bin/ubft',ev,ev,set()
+            def __init__(self): self.n,self.manifest,self.ubft,self.gen,self.evidence,self.joiners=4,{'utb':{'genesis_id':pin}},'/bin/ubft',ev,ev,set()
             def say(self,*a): pass
             def evh(self): return ev
             def compose(self,*a,**k): return ''
@@ -1071,7 +1041,7 @@ class UtbProfile(unittest.TestCase):
             self.assertFalse(any(str(x).startswith('--utb') for x in svc['entrypoint']),name)
         env=plain['services']['aggregator']['environment']
         self.assertFalse([k for k in env if k.startswith('UTB_')])
-        self.assertNotIn('./aggregator-utb:/utb',plain['services']['aggregator']['volumes'])
+        self.assertEqual(env['BFT_TRUST_BASE_FILES'],'/network/trust-base.json')
     def test_a_malformed_pin_is_refused(self):
         for bad in ('ab'*32,'0x'+'AB'*32,'0x'+'ab'*31,'0x'):
             with self.assertRaises(ValueError,msg=bad): self.topo(4,bad)
@@ -1304,20 +1274,18 @@ class HistoryRepair(unittest.TestCase):
         def line(msg, **extra):
             return 'aggregator-1 | ' + json.dumps(dict(msg=msg, **extra)) + '\n'
 
-        loaded = 'Signed trust-base history loaded'
+        loaded = 'Serving the trust-base history'
         done = 'trust-base catch-up finished'
         retained = line(loaded, tipEpoch=3) + line(done, tip=3, added=0)
         empty = retained + line(loaded, tipEpoch=1)
         page = line('trust-base catch-up started', **{'from': 2})
         page += line('trust-base catch-up page', **{'from': 2}, status='OK', entries=1)
         response = line('trust-base entries appended from certification response', added=2, tip=3)
-        complete = empty + page + response + line(done, tip=3, added=1)
+        complete = empty + page + response + line(done, tip=3, added=0)
         logs = iter([retained, empty, complete])
         with tempfile.TemporaryDirectory() as tmp:
-            r = unittest.mock.MagicMock(gen=Path(tmp), manifest={'utb': {'aggregator_store': 'aggregator-utb', 'genesis_id': '0x01'}})
-            (r.gen / 'aggregator-utb').mkdir()
-            db = r.gen / 'aggregator-utb/utb-entries.db'
-            db.write_bytes(b'x')
+            r = unittest.mock.MagicMock(gen=Path(tmp), manifest={'utb': {'genesis_id': '0x01'}})
+            actions = []
             history = r.gen / 'history'
             history.write_bytes(b'same')
             r.evh.return_value = r.gen
@@ -1328,9 +1296,10 @@ class HistoryRepair(unittest.TestCase):
             polls = []
 
             def compose(*args):
-                if args[0] == 'start':
-                    db.write_bytes(b'x')
-                return next(logs) if args[0] == 'logs' else ''
+                if args[0] == 'logs':
+                    return next(logs)
+                actions.append(args)
+                return ''
 
             def wait(_, ready, *args):
                 while (got := ready()) is None:
@@ -1343,6 +1312,9 @@ class HistoryRepair(unittest.TestCase):
             r.compose, r.wait, r.expect = compose, wait, expect
             with patch('governed_rehearsal.require_bridge'):
                 rehearse.Rehearsal.utb_repair(r)
+            self.assertEqual([cmd[0] for cmd in actions], ['restart', 'stop', 'exec', 'start'])
+            self.assertEqual(actions[2][2:4], ('mongo', 'mongosh'))
+            self.assertIn('trust_base_entries_v2.renameCollection', actions[2][-1])
             rows = [json.loads(row) for row in (r.gen / 'empty-1.jsonl').read_text().splitlines()]
             self.assertEqual(sum(row['msg'] == loaded for row in rows), 1)
             self.assertEqual(rows[-1]['msg'], done)
@@ -1351,7 +1323,7 @@ class HistoryRepair(unittest.TestCase):
 
     def test_peer_pages_must_cover_the_missing_epochs_without_a_response(self):
         checker = generate.REPO / 'scripts/lib/utb-repair-check.py'
-        loaded = dict(msg='Signed trust-base history loaded', tipEpoch=1)
+        loaded = dict(msg='Serving the trust-base history', tipEpoch=1)
 
         def fetch(epoch):
             return [{'msg': 'trust-base catch-up started', 'from': epoch},
@@ -1376,6 +1348,11 @@ class HistoryRepair(unittest.TestCase):
             probe = [fetch(4)[0], dict(fetch(4)[1], status='NotYetAvailable', entries=0),
                      dict(fetch(4)[2], tip=3, added=0)]
             self.assertEqual(check([loaded, response] + probe).returncode, 0)
+            overtaken = [fetch(2)[0], fetch(2)[1], response, dict(fetch(2)[2], tip=3, added=0)]
+            self.assertEqual(check([loaded] + overtaken + probe).returncode, 0)
+            self.assertNotEqual(check([loaded] + overtaken[:-1] + [dict(overtaken[-1], error='failed')] + probe).returncode, 0)
+            unanswered = [fetch(2)[0], dict(fetch(2)[1], status='NotYetAvailable', entries=0), response, overtaken[-1]]
+            self.assertNotEqual(check([loaded] + unanswered + probe).returncode, 0)
             refused = [fetch(2)[0], dict(fetch(2)[1], status='Unavailable', entries=0),
                        dict(fetch(2)[2], error='failed')]
             self.assertNotEqual(check([loaded] + refused + [response] + probe).returncode, 0)
@@ -2877,12 +2854,12 @@ class Topology(unittest.TestCase):
         images = {k: 'sha256:' + 'a' * 64 for k in ('node', 'rpc', 'guard', 'signer')}
         images['mongo'] = mirror
         records = {'sources': generate.PINS, 'images': images}
-        self.assertIsNone(generate.image_sources_error(records, 'integration'))
+        self.assertIsNone(generate.image_sources_error(records))
         ids = {'root': ['r0', 'r1', 'r2'], 'evm': ['e0', 'e1', 'e2']}
         cfg = generate.topology(Path('/tmp/tn-fixture'), 3, ids, images, 'captcha')
         self.assertEqual(cfg['services']['mongo']['image'], mirror)
         images['mongo'] = 'mirror.gcr.io/library/mongo@sha256:' + '0' * 64
-        self.assertIn('does not match', generate.image_sources_error(records, 'integration'))
+        self.assertIn('does not match', generate.image_sources_error(records))
 
     def test_private_pods_and_limits(self):
         for n in [3,4,7]:

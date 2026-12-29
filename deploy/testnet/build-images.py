@@ -58,8 +58,6 @@ def main():
     p = argparse.ArgumentParser()
     for name in ('bft', 'ureth', 'aggregator-go'):
         p.add_argument('--' + name + '-source', required=True, type=pathlib.Path)
-    p.add_argument('--aggregator-variant', choices=('integration', 'upstream'), default='integration',
-                   help='which aggregator the aggregator-go source must be: the integration aggregator (pin aggregator-go) or the upstream-facing one (pin aggregator-go-upstream: Mongo trust-base history, UTB_BUNDLE_FILE)')
     p.add_argument('--checkpoint-voting-generation', action='append', default=[], metavar='0xUTBGENESIS',
                    help='allow checkpoint-started voting in this UTB genesis entry ID in the ubft this build produces (repeatable). '
                         'The testnet package build passes the generation it is built for; a production build passes nothing and '
@@ -68,8 +66,6 @@ def main():
     a = p.parse_args()
     ubft_ldflags = checkpoint_voting_ldflags(a.checkpoint_voting_generation)
     sources = dict(PINS)
-    if a.aggregator_variant == 'upstream':
-        sources['aggregator-go'] = PINS['aggregator-go-upstream']
     artifacts = HERE / 'artifacts'
     artifacts.mkdir(exist_ok=True)
     records = {}
