@@ -27,6 +27,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/unicitynetwork/bft-core/core/network"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/observability"
 	testobs "github.com/unicitynetwork/bft-core/internal/testutils/observability"
 	testpeer "github.com/unicitynetwork/bft-core/internal/testutils/peer"
