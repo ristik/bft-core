@@ -188,6 +188,7 @@ func (f *Fixture) Open(r Root) *storage.BlockStore {
 	rt, err := q3active.New(q3active.Config{DB: memorydb.New(), Genesis: r.Trust, Protocol: protocol})
 	require.NoError(t, err)
 	requests, err := rt.RequestHistory(q3active.RequestHistoryConfig{Candidates: store, HashAlg: crypto.SHA256, Network: Network, Version: 1,
+		GenesisIdentities: r.Orchestration.AcknowledgedIdentities,
 		Anchor: func(p types.PartitionID, s types.ShardID) (*types.PartitionDescriptionRecord, error) {
 			return r.Orchestration.ShardConfigByEpoch(p, s, 0)
 		}})
