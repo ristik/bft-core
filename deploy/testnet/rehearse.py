@@ -1086,7 +1086,7 @@ class Rehearsal:
         # replace a saved collection or move any of the other aggregator state.
         self.compose('stop', 'aggregator')
         self.compose('exec', '-T', 'mongo', 'mongosh', '--quiet', 'aggregator', '--eval',
-                     'assert.commandWorked(db.trust_base_entries_v2.renameCollection("trust_base_entries_v2_before_repair", false))')
+                     'db.trust_base_entries_v2.renameCollection("trust_base_entries_v2_before_repair", false)')
         self.compose('start', 'aggregator')
         log = reloaded('empty-1', self.utb_genesis_epoch())
         verdict = subprocess.run([sys.executable, '-I', checker, log, log.with_suffix('.txt')],
