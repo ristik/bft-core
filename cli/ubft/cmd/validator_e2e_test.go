@@ -149,7 +149,7 @@ func (a *anvilChain) load(dir string) {
 		Storage map[string]string `json:"storage"`
 	}
 	require.NoError(a.t, json.Unmarshal(raw, &alloc))
-	require.Len(a.t, alloc, 12) // includes the views contract and four quality facets
+	require.Len(a.t, alloc, 13) // includes the views contract, four quality facets and their limits
 	for addr, acct := range alloc {
 		require.NoError(a.t, a.rpc.Call(nil, "anvil_setCode", addr, acct.Code))
 		if acct.Nonce != "" && acct.Nonce != "0x0" {
