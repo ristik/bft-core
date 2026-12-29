@@ -16,6 +16,7 @@ import urllib.request
 
 from faucet import gateway as faucet_gateway, relay as faucet_relay
 from gateway import ExecutionHandler, Handler, Limiter, MAX_BODY, Relay, Server, VAULT_PROOF_CONFIG, child_role_slot, guard_limits
+import public_relay
 import rehearse
 
 GENESIS = '0x' + 'aa' * 32
@@ -1196,6 +1197,11 @@ class PublicRelayTest(unittest.TestCase):
                 self.assertFalse(release_resolver.is_set())
                 # Once the group finishes there is room for two more large writes,
                 # even though the bounded resolver task still has not returned.
+                # The answer can arrive before the group's last worker has finished.
+                until = time.monotonic() + 1.8
+                while self.relay.large_send_slots._value < public_relay.LARGE_SEND_GROUPS and time.monotonic() < until:
+                    time.sleep(.01)
+                self.assertFalse(release_resolver.is_set())
                 confirming.answers['eth_sendRawTransaction'] = {'result': TX}
                 with ThreadPoolExecutor(max_workers=2) as callers:
                     sends = [callers.submit(self.assert_result, 'eth_sendRawTransaction', [raw], TX)
