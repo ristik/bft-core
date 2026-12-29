@@ -63,6 +63,9 @@ type Candidate struct {
 	Changes            []Change // aggregator validator replacements, at most one per shard (kind 1 only)
 	SourceRef          []byte   // reserved: must be empty
 	Quality            []byte   `cbor:"-"` // exact extension, encoded by the governed envelope
+	// Parameters marks the registry's own result for a timing record, by the registry changes of the encoding this candidate was read
+	// from. Such a result keeps the committee and the observations about it.
+	Parameters bool `cbor:"-"`
 }
 
 // Lifecycle is the candidate's kind-defining part.

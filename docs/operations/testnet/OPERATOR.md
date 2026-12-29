@@ -97,13 +97,12 @@ Live evidence fetches have half the current deadline, from 1.5 s to 5 s. Recover
 prefetch have a 5 s budget throughout.
 
 The length of a root round is a property of the network: `nominal_root_round_duration` in the genesis EVM shard configuration, 800 ms
-in a new governed genesis. It cannot be changed on a running network yet; a governed change is planned. All roots read it from there,
-for their pace and for the number of rounds that make up a shard's T2. A round may end after 5/8 of this length, 500 ms, while a shard
+in a new governed genesis. A change by the Foundation (`ubft governance propose parameters`) can replace it later, for all roots at the
+same block. It sets their pace and the number of rounds that make up a shard's T2. A round may end after 5/8 of this length, 500 ms, while a shard
 request waits to be proposed or committed. At 800 ms a T2 of 5 s or 18 s is at least 7 or 23 rounds, and never less than 5 s or 18 s
 of certified time. The exact return to the previous committee has three block intervals, 24 s at 8 s blocks, to collect its
 signatures, also when rounds are short. A network whose genesis does not set the length keeps rounds of 450 ms (12 and 41 rounds).
-`--target-block-interval` overrides the pace of one root for a test. It must be at least 100 ms and strictly below 1.5 s, and does not
-change T2.
+`--target-block-interval` overrides the pace of one root for a test and does not change T2. Only a test build accepts it on a root.
 
 One missed leader can cost two timers, for collection and proposal. Several misses or a restart can pause commits for longer.
 
@@ -323,7 +322,8 @@ available until acknowledgement or recovery completes. The installed successor
 still needs a live root quorum.
 
 The roots start recovery after `--vr-recovery-after` units of canonical root
-progress beyond the pending handoff. The package default is 240. Zero disables
+progress beyond the pending handoff. The package default is 240. A root waits
+longer if the timeout of the EVM shard in force needs it. Zero disables
 automatic recovery. For an early request, `ubft root handoff propose --vr-recovery`
 requires access to the incumbent root RPCs. The Compose endpoints are local to
 each pod. The `vr-exactk-recover` rehearsal sends the recovery request through

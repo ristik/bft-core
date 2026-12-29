@@ -2,10 +2,13 @@ package storage_test
 
 import (
 	"bytes"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
@@ -44,7 +47,8 @@ func newTimingFixture(t *testing.T, verdict uint8) *timingFixture {
 		genesisPace: paceMillis(t, 800, 500, 10_000, 18_000), next: paceMillis(t, 1_000, 500, 8_000, 16_000)}
 	f.current.T2Timeout = 18 * time.Second
 	var err error
-	f.succ, err = epochtrust.NewSuccessor(f.current, f.succ.Validators)
+	f.j = f.k // such a result keeps the committee
+	f.succ, err = epochtrust.NewSuccessor(f.current, f.current.Validators)
 	require.NoError(t, err)
 	kd, err := assignment.IdentitiesDigest(f.k)
 	require.NoError(t, err)
@@ -293,4 +297,44 @@ func TestPrepareKeepsTheWindowItWasOrderedWith(t *testing.T) {
 	ended, reopened := f.run(func(round uint64) uint64 { return windowStart + (round-windowPrepared)/2 })
 	require.Equal(t, uint64(49), ended-windowPrepared, "24 s, not the 12 s of the new record")
 	require.Equal(t, uint64(97), reopened-windowPrepared)
+}
+
+// factsAtQuery reads the timing values and the rule schedule at the moment of each query, as the real derivation does: the end of the block completes the control state.
+type factsAtQuery struct {
+	*vxIntents
+	timing   []rootregistry.Timing
+	schedule [][]rules.Activation
+	err      error
+}
+
+func (i *factsAtQuery) Intent(q storage.VRIntentQuery) (storage.VRIntent, bool, error) {
+	facts, err := q.Root()
+	i.timing, i.schedule, i.err = append(i.timing, facts.Fold.Timing), append(i.schedule, facts.Fold.Schedule), errors.Join(i.err, err)
+	return i.vxIntents.Intent(q)
+}
+
+// A control beside an ordered record is judged by the timing record and the rule schedule in force, as in a block of its own: the ordered record has replaced the control state
+// by then.
+func TestControlBesideAnOrderedRecordIsJudgedByTheStateInForce(t *testing.T) {
+	f := newTimingFixture(t, rootregistry.VerdictAccepted)
+	f.schedule = []rules.Activation{{RuleID: rules.RuleID("rule"), ReleaseDigest: vrword.Keccak([]byte("release")), RootEpoch: 9, State: rules.ActActive, ChangeID: 2}}
+	f.withRequest()
+	g := f.genesis()
+	s := rootState(t, g)
+	s.Timing, s.PrecedingTiming = &f.next, &f.genesisPace
+	raw, err := s.Encode()
+	require.NoError(t, err)
+	g.ShardState.Control.VR = raw
+
+	asked := &factsAtQuery{vxIntents: f.intents}
+	f.svc.Registry.Intents = asked
+	prepare := f.record("prepare", 0, 11)
+	for name, records := range map[string][][]byte{"alone": nil, "beside a Prepare": {prepare.Bytes()}} {
+		*asked = factsAtQuery{vxIntents: f.intents}
+		_, err := f.exec(g, f.block(g, 11, 1_010, records, f.popRequest(11)))
+		require.NoError(t, err, name)
+		require.NoError(t, asked.err, name)
+		require.Equal(t, []rootregistry.Timing{{Current: f.next, Preceding: f.genesisPace}}, asked.timing, name)
+		require.Equal(t, [][]rules.Activation{f.schedule}, asked.schedule, name)
+	}
 }

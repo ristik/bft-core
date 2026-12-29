@@ -160,6 +160,7 @@ type (
 		irReqBuffer        *IrReqBuffer
 		safety             *SafetyModule
 		storeRef           atomic.Pointer[storage.BlockStore] // the block store, read through blockStore() (#1191)
+		replayStore        *storage.BlockStore                // what a state transfer replays into until it replaces the block store; consensus loop only
 		orchestration      Orchestration
 		irReqVerifier      *IRChangeReqVerifier
 		t2Timeouts         *PartitionTimeoutGenerator
@@ -340,15 +341,24 @@ func networkParameters(params Parameters, orchestration Orchestration) (*Paramet
 // of the highest certificate, or the epoch anchor before there is one, and the record in the state of that block applies. A round length is no
 // validity rule: a root that doesn't have the block yet keeps the lengths of its last round.
 func (x *ConsensusManager) roundLengths() (length, short time.Duration) {
-	parent := x.blockStore().GetHighQc().GetRound()
+	store := x.pacingStore()
+	parent := store.GetHighQc().GetRound()
 	if parent == 0 && x.epochAnchor != nil {
 		parent = x.epochAnchor.Slot
 	}
-	pace, ok := x.blockStore().TimingAfter(parent)
+	pace, ok := store.TimingAfter(parent)
 	if !ok {
 		return 0, 0
 	}
 	return pace.RootRound, pace.EarlyEnd
+}
+
+// pacingStore holds the certificate that starts the round. A state transfer advances the rounds before it replaces the block store.
+func (x *ConsensusManager) pacingStore() *storage.BlockStore {
+	if x.replayStore != nil {
+		return x.replayStore
+	}
+	return x.blockStore()
 }
 
 // NewConsensusManager creates new "Atomic Broadcast" protocol based distributed consensus manager
@@ -3080,6 +3090,8 @@ func (x *ConsensusManager) acceptAnswer(ctx context.Context, a *recoveryAnswer) 
 		blockStore.SetUTBRetention(timedUTBRetention(func() *ConsensusManager { return x },
 			utbRetentionFor(x.utbSigningConfig(), x.trustBaseStore, blockStore, x.utbStore, x.log)))
 	}
+	x.replayStore = blockStore
+	defer func() { x.replayStore = nil }()
 	recoveryRound := blockStore.GetHighQc().GetRound()
 	if a := blockStore.RootAnchor(); a != nil && recoveryRound < a.Slot {
 		recoveryRound = a.Slot
@@ -3136,6 +3148,7 @@ func (x *ConsensusManager) acceptAnswer(ctx context.Context, a *recoveryAnswer) 
 	}
 	// all ok
 	x.storeRef.Store(blockStore)
+	x.replayStore = nil
 	if x.epochAnchor != nil {
 		x.syncClosurePreparation(ctx)
 	}

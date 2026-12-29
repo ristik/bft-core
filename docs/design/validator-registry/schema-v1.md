@@ -109,7 +109,7 @@ rule) and *measured*.
 | live-vote residence wait | `T(L, v)·(1+ρ)` on the local monotonic clock (§10.5) | rule (local voting policy) |
 | `MAX_BASE_FEE` | `1 << 62` | existing |
 | partition ceiling | 64 | rule |
-| `--target-block-interval` | default: the network's `nominal_root_round_duration` (800 ms in a governed genesis), 450 ms without it; ≥ 100 ms, < `LocalTimeout/2` | local, non-consensus |
+| `--target-block-interval` | default: the network's `nominal_root_round_duration` (800 ms in a governed genesis), 450 ms without it; ≥ 100 ms, < `LocalTimeout/2`; on a root only in test builds | local, non-consensus |
 | `MaxClockSkew` / `LocalTimeout` | 5 s / 3 s at first, up to 10 s after repeated timeouts | existing |
 | ρ | 10⁻⁴ | **premise** |
 | `G_f` | 8, provisional | **premise** |
@@ -717,7 +717,8 @@ accepted, prepareSeconds]`. `state` is the version 2 or 3 encoding, a record is 
 seconds that the open Prepare was ordered with. Version 4 is used only if one of these is set, so the state of a network without a change keeps its
 bytes. The first accepted record also writes the genesis values as `inForce`. The primary acknowledgement in root block `N` moves `inForce` to
 `preceding` and `accepted` to `inForce`; a RecoveryAck drops `accepted`. Block `N` is judged by the old record in all its checks, block `N + 1` by the
-new one. The fold gives Invalid to a record that breaks relations 1 to 7 or is outside the range of the release.
+new one. The fold gives Invalid to a record that breaks relations 1 to 5 or 7, does not fit another installed shard (relation 6) or has a T2 above two minutes. A new or changed shard must fit the record in force and the preceding one. Its nodes must also be able to
+start: 3 and 4 with `E` for the round length of the shard's own configuration (5/8 of it, at least 100), or 450 without one. The genesis shards pass the same check.
 
 ---
 

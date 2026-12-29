@@ -162,6 +162,9 @@ func rootNodeInitCmd(baseFlags *baseFlags) *cobra.Command {
 	return cmd
 }
 
+// errTargetBlockInterval refuses the flag: a node that keeps a pace of its own would not follow a change of the network's timing values.
+var errTargetBlockInterval = errors.New("--target-block-interval is for test builds (tags h6hooks, q4shim or vrdev): the network sets the length of a root round; remove the flag")
+
 func rootNodeRunCmd(baseFlags *baseFlags) *cobra.Command {
 	flags := &rootNodeRunFlags{baseFlags: baseFlags}
 	var signingSync, boundarySync bool
@@ -171,6 +174,9 @@ func rootNodeRunCmd(baseFlags *baseFlags) *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// a given target, an explicit 0 included, is checked at entry (VR design section 5.7)
 			if cmd.Flags().Changed("target-block-interval") {
+				if !testBuild {
+					return errTargetBlockInterval
+				}
 				if err := consensus.ValidateTargetBlockInterval(flags.TargetBlockInterval, consensus.NewConsensusParams().LocalTimeout); err != nil {
 					return fmt.Errorf("--target-block-interval: %w", err)
 				}
@@ -258,14 +264,15 @@ func rootNodeRunCmd(baseFlags *baseFlags) *cobra.Command {
 		fmt.Sprintf("profile-2 trust history database (default: %s)", filepath.Join("$UBFT_HOME", rootTrustHistoryDBFileName)))
 
 	cmd.Flags().DurationVar(&flags.TargetBlockInterval, "target-block-interval", 0,
-		"override the network's root round length on this node only, for tests (not a consensus parameter): a round that would be faster waits "+
+		"test builds only: override the network's root round length on this node (not a consensus parameter): a round that would be faster waits "+
 			"for it, a slower round gets nothing added; at least 100ms and below half the local timeout. Nodes may run different values; blocks, "+
 			"votes, proofs and shard timeouts are judged identically. Without it the node keeps the length its network sets "+
 			"("+certification.RootRoundLengthParam+"), or 450ms if it sets none")
 	cmd.Flags().Uint64Var(&flags.VRRecoveryAfter, "vr-recovery-after", consensus.DefaultVRRecoveryAfter,
 		"VR mode: the generation's T_ack, in canonical root progress units (about root rounds). When the pending successor committee has not "+
 			"acknowledged this long after its handoff, this root plans the exact recovery to the previous committee and endorses its committed "+
-			"Prepare without an operator. Every root of a generation should use the same value. 0 turns the automation off (then only "+
+			"Prepare without an operator. Every root of a generation should use the same value. A root waits longer if the timeout "+
+			"of the EVM shard in force needs it: three times T2 at the early end of the rounds. 0 turns the automation off (then only "+
 			"`root handoff propose --vr-recovery` recovers, and a quorum with it off defeats unattended recovery). A policy value: never part of validity. "+
 			"Trial values: 1200 (mainnet, 10 s EVM blocks), 240 (testnet, 1 s EVM blocks)")
 
@@ -1336,6 +1343,9 @@ func loadShardConfs(orchestration *partitions.Orchestration, handoffProfile bool
 		}
 	}
 	if handoffProfile {
+		if err := storage.CheckGenesisShards(shardConfs); err != nil {
+			return err
+		}
 		orchestration.EnableHandoffProfile()
 		// Atomically: into an empty orchestration the genesis set; afterwards only an identical reload.
 		if err := orchestration.InitGenesisShardConfigs(shardConfs...); err != nil {

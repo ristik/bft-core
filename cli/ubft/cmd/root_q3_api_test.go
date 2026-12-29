@@ -77,13 +77,14 @@ func TestTheRootStatusReportsRefusedHandoffRecords(t *testing.T) {
 	refused := []consensus.HandoffRefused{{Kind: "freeze", Epoch: 1, Attempt: 2, Body: [32]byte{3}, Intent: [32]byte{4}, Result: [32]byte{5},
 		ExpiresAtProgress: 16_484, Reason: "vradmit: registry output refused: (5) H3 candidate checks", FirstRound: 10, LastRound: 12, Count: 3}, {Kind: "commit", Epoch: 1}}
 	a := rootQ3API{Status: func() (consensus.Q3Status, error) {
-		return consensus.Q3Status{Network: 5, HandoffRefused: refused}, nil
+		return consensus.Q3Status{Network: 5, HandoffRefused: refused, RecoveryAfter: 720}, nil
 	}}
 	rec := callQ3(t, a, "/api/v1/q3/status", "127.0.0.1:1", struct{}{})
 	require.Equal(t, http.StatusOK, rec.Code)
 	var got q3StatusResponse
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
 	require.Len(t, got.HandoffRefused, 2)
+	require.EqualValues(t, 720, got.RecoveryAfter)
 	r := got.HandoffRefused[0]
 	require.Equal(t, "freeze", r.Kind)
 	require.EqualValues(t, 2, r.Attempt)

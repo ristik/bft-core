@@ -167,13 +167,14 @@ func TestCheckTiming(t *testing.T) {
 		{"a permitted step", genesis, genesis, [4]uint64{1_000, 600, 8_000, 18_000}, nil, true},
 		{"the record in force again", genesis, genesis, [4]uint64{800, 500, 10_000, 18_000}, nil, true},
 		{"too large a step", genesis, genesis, [4]uint64{800, 500, 1_000, 5_000}, nil, false},
-		{"early end at its floor", genesis, genesis, [4]uint64{500, 500, 10_000, 18_000}, nil, true},
-		{"early end below its floor", genesis, genesis, [4]uint64{499, 499, 10_000, 18_000}, nil, false},
-		{"the preceding record is below the floor", genesis, timing(t, 499, 499, 10_000, 18_000), [4]uint64{499, 499, 10_000, 18_000}, nil, true},
-		{"T2 at its limit", genesis, genesis, [4]uint64{800, 500, 10_000, 60_000}, nil, true},
-		{"T2 above its limit", genesis, genesis, [4]uint64{800, 500, 10_000, 60_001}, nil, false},
-		{"the interval at its limit", timing(t, 800, 500, 16_000, 60_000), genesis, [4]uint64{800, 500, 32_000, 60_000}, nil, true},
-		{"the interval above its limit", timing(t, 1_000, 500, 16_000, 60_000), genesis, [4]uint64{1_000, 500, 33_000, 60_000}, nil, false},
+		{"rounds of 250 ms", genesis, genesis, [4]uint64{250, 250, 10_000, 18_000}, nil, true},
+		{"early end at the least", genesis, genesis, [4]uint64{800, 100, 10_000, 18_000}, nil, true},
+		{"early end below the least", genesis, genesis, [4]uint64{800, 99, 10_000, 18_000}, nil, false},
+		{"T2 at its limit", genesis, genesis, [4]uint64{800, 500, 10_000, 120_000}, nil, true},
+		{"T2 above its limit", genesis, genesis, [4]uint64{800, 500, 10_000, 120_001}, nil, false},
+		{"the preceding record is above the limit", genesis, timing(t, 800, 500, 10_000, 120_001), [4]uint64{800, 500, 10_000, 120_001}, nil, true},
+		{"the longest interval", timing(t, 1_499, 500, 20_000, 120_000), genesis, [4]uint64{1_499, 500, 59_000, 120_000}, nil, true},
+		{"an interval of a minute", timing(t, 1_499, 500, 20_000, 120_000), genesis, [4]uint64{1_499, 500, 60_000, 120_000}, nil, false},
 		{"another shard without an interval", genesis, genesis, [4]uint64{800, 800, 10_000, 18_000}, aggregator("", time.Second), true},
 		{"another shard fits", genesis, genesis, [4]uint64{800, 600, 10_000, 18_000}, aggregator("1s", 4401*time.Millisecond), true},
 		{"another shard doesn't fit", genesis, genesis, [4]uint64{800, 600, 10_000, 18_000}, aggregator("1s", 4400*time.Millisecond), false},
@@ -195,6 +196,37 @@ func TestCheckTiming(t *testing.T) {
 	require.ErrorIs(t, err, ErrTiming, "another version")
 	_, err = TimingRecord(setParameters(t, ParametersVersion, 800, 500, 10_000, 1<<31))
 	require.Error(t, err)
+}
+
+// A new or changed shard must fit the values in force and those before them.
+func TestCheckShardTiming(t *testing.T) {
+	short, long := timing(t, 800, 500, 10_000, 18_000), timing(t, 800, 600, 10_000, 18_000) // with 1 s they need 4,001 and 4,401 ms
+	shard := func(interval string, t2 time.Duration) *types.PartitionDescriptionRecord {
+		return &types.PartitionDescriptionRecord{PartitionID: 9, PartitionTypeID: 9, T2Timeout: t2,
+			PartitionParams: map[string]string{certification.MinCertifiedBlockIntervalParam: interval}}
+	}
+	fits := func(current, preceding certification.Pace, conf *types.PartitionDescriptionRecord) bool {
+		return FoldInput{Timing: Timing{Current: current, Preceding: preceding}}.CheckShardTiming(conf) == nil
+	}
+	tight, wide := shard("1s", 4_300*time.Millisecond), shard("1s", 4_500*time.Millisecond)
+	require.True(t, fits(short, short, tight))
+	require.False(t, fits(long, short, tight), "the record in force")
+	require.False(t, fits(short, long, tight), "the record before it")
+	require.True(t, fits(short, long, wide))
+	require.True(t, fits(long, short, wide))
+	require.True(t, fits(long, long, &types.PartitionDescriptionRecord{T2Timeout: time.Second}), "a shard without an interval")
+	require.False(t, fits(short, short, shard("soon", time.Minute)))
+	require.True(t, fits(certification.Pace{}, certification.Pace{}, shard("1s", time.Millisecond)), "a network without a round length")
+
+	// A shard of a fast network fits its values with 2,700 ms, but its nodes start with the round length of their own configuration: 160 ms, 800 ms
+	// or the fixed rate.
+	fast := timing(t, 160, 100, 1_000, 5_000)
+	conf := shard("1s", 3*time.Second)
+	require.False(t, fits(fast, fast, conf))
+	conf.PartitionParams[certification.RootRoundLengthParam] = "800ms"
+	require.False(t, fits(fast, fast, conf))
+	conf.PartitionParams[certification.RootRoundLengthParam] = "160ms"
+	require.True(t, fits(fast, fast, conf))
 }
 
 func TestSetParametersIsAloneInItsList(t *testing.T) {

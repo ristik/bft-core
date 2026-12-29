@@ -78,6 +78,7 @@ type RequestActivation struct {
 	trHash               []byte // committed successor technical record digest of the ASSIGNMENT; nil for the anchor; a continuation carries its original
 	version              uint64 // certified protocol version
 	assignmentIdentities []assignment.Identity
+	parameters           bool // the assignment of a parameter result, whose service summary goes on
 
 	// continuation marks a root-only continuation of the preceding record's assignment; predecessorRootBody is the root body it follows.
 	continuation        bool
@@ -561,7 +562,7 @@ func expectedTR(snap *RequestSnapshot, idx int) (certification.TechnicalRecord, 
 		}
 		return cloneTR(p.tr), nil
 	case idx > 0 && act.pdr.Epoch > 0 && p.tr.Epoch == act.pdr.Epoch-1: // predecessor
-		derived, err := successorTechnicalRecordWith(snap.frozen, act.pdr, snap.hashAlg, resetMembers, act.assignmentIdentities)
+		derived, err := deriveTechnicalRecord(snap.frozen, act.pdr, snap.hashAlg, resetMembers, act.parameters, act.assignmentIdentities)
 		if err != nil {
 			return derived, errors.Join(ErrAssignmentHistory, err)
 		}

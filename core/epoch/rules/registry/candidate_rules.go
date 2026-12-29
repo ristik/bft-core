@@ -12,6 +12,7 @@ import (
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 // V5Of is the candidate v6 as the v5 candidate the H3 checks and the install path read: the same fields, Version 5, no Changes and no
@@ -23,7 +24,13 @@ func V5Of(c CandidateV6) assignment.Candidate {
 	}
 	return assignment.Candidate{Quality: c.Quality, Version: version, Kind: c.Kind, Network: c.Network, Predecessor: c.Predecessor, Attempt: c.Attempt,
 		RootMembers: c.RootMembers, OldShardEpoch: c.OldShardEpoch, OldActiveHash: c.OldActiveHash, Assignment: c.Assignment, PoPs: c.PoPs,
-		Supersedes: c.Supersedes, Bindings: c.Bindings, Identities: c.Identities, Authorization: c.Authorization, ReplacedAssignment: c.ReplacedAssignment}
+		Supersedes: c.Supersedes, Bindings: c.Bindings, Identities: c.Identities, Authorization: c.Authorization, ReplacedAssignment: c.ReplacedAssignment,
+		Parameters: c.IsParameters()}
+}
+
+// IsParameters tells whether c is the registry's own result for a timing record.
+func (c CandidateV6) IsParameters() bool {
+	return len(c.RegistryChanges) == 1 && c.RegistryChanges[0].Kind == uint64(KindSetParameters)
 }
 
 // VerifyCandidateRules is item (5) of registry-mode admission (VerifyRegistryOutput calls it, so the two cannot drift): the supersession
@@ -168,14 +175,10 @@ func CheckQualityCandidateCommitments(c CandidateV6) error {
 // ParametersVersion is the version of the record that a SetParameters change carries.
 const ParametersVersion = 1
 
-// The range of timing values that the roots accept, within the relations. Every root must give the same verdict, so a release may widen it only
-// through a scheduled rule activation, and it never becomes narrower. The early end has a floor because the evidence windows, the lifetime of a
-// result and the proof-of-possession window count progress only.
-const (
-	minTimingEarlyEnd = 500 * time.Millisecond
-	maxTimingInterval = 32 * time.Second
-	maxTimingT2       = 60 * time.Second
-)
+// maxTimingT2 is the only limit of the roots beside the relations. Those already keep the early end at 100 ms or more and the EVM block interval
+// below a minute, but they leave T2 open, and after a T2 of hours the network could not even order the correction. Every root must give the same
+// verdict, so a release may raise it only through a scheduled rule activation, and it never becomes lower.
+const maxTimingT2 = 2 * time.Minute
 
 // ErrTiming refuses a timing record.
 var ErrTiming = errors.New("timing record refused")
@@ -203,27 +206,49 @@ func AcceptedTiming(changes []RegistryChange) (*certification.Pace, error) {
 	return nil, nil
 }
 
-// CheckTiming requires that the record can follow the one in force on the running network: the relations of a step, the range of the roots, and
-// T2 of every other installed shard with the new early end. The record before the one in force is always in range, so a step back stays possible
-// also when it leads to genesis values outside the range.
+// CheckTiming requires that the record can follow the one in force on the running network: the relations of a step, the limit of T2, and T2 of
+// every other installed shard with the new early end. The limit does not apply to the record before the one in force, so a step back stays
+// possible also when it leads to genesis values above the limit.
 func (in FoldInput) CheckTiming(record certification.Pace) error {
 	if err := record.CheckStep(in.Timing.Current); err != nil {
 		return errors.Join(ErrTiming, err)
 	}
-	if record != in.Timing.Preceding && (record.EarlyEnd < minTimingEarlyEnd || record.BlockInterval > maxTimingInterval || record.T2 > maxTimingT2) {
-		return fmt.Errorf("%w: early end %s, EVM block interval %s and T2 %s are not in the range of this release", ErrTiming, record.EarlyEnd, record.BlockInterval, record.T2)
+	if record != in.Timing.Preceding && record.T2 > maxTimingT2 {
+		return fmt.Errorf("%w: T2 %s is above %s", ErrTiming, record.T2, maxTimingT2)
 	}
 	for shard, conf := range in.Installed {
 		if conf.PartitionTypeID == epochtrust.EVMPartitionTypeID {
 			continue
 		}
-		own, err := certification.PaceOf(conf)
-		if err == nil {
-			err = record.CheckShard(own.BlockInterval, conf.T2Timeout)
-		}
-		if err != nil {
+		if err := checkShardTiming(record, conf); err != nil {
 			return errors.Join(ErrTiming, fmt.Errorf("shard %d/%x: %w", shard.Partition, shard.Shard, err))
 		}
 	}
 	return nil
+}
+
+// CheckShardTiming requires that the configuration of a new or changed shard fits the timing values in force and those before them. Otherwise the
+// shard would stand in the way of a step back. Its nodes must also be able to start with it. A network that sets no round length has no values to
+// check against.
+func (in FoldInput) CheckShardTiming(conf *types.PartitionDescriptionRecord) error {
+	for _, record := range []certification.Pace{in.Timing.Current, in.Timing.Preceding} {
+		if record.EarlyEnd == 0 {
+			continue
+		}
+		if err := checkShardTiming(record, conf); err != nil {
+			return errors.Join(ErrTiming, err)
+		}
+		if err := certification.CheckShardStart(conf); err != nil {
+			return errors.Join(ErrTiming, fmt.Errorf("the nodes of the shard can't start: %w", err))
+		}
+	}
+	return nil
+}
+
+func checkShardTiming(record certification.Pace, conf *types.PartitionDescriptionRecord) error {
+	own, err := certification.PaceOf(conf)
+	if err != nil {
+		return err
+	}
+	return record.CheckShard(own.BlockInterval, conf.T2Timeout)
 }

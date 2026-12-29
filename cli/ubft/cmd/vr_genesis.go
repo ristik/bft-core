@@ -12,6 +12,7 @@ import (
 	"math/big"
 	"os"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,6 +26,7 @@ import (
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/zkverifier"
@@ -163,6 +165,57 @@ type vrRootDeployment struct {
 	SealRegistryCode      string `json:"sealRegistryCodeHash"`
 	GenesisCadenceSeconds uint64 `json:"genesisCadenceSeconds,omitempty"`
 	StandingConsent       bool   `json:"standingConsent,omitempty"`
+	// Timing is the timing record in the registry's genesis, absent if it has none.
+	Timing *vrTiming `json:"timing,omitempty"`
+}
+
+// vrTiming holds the timing values of the registry's genesis in whole milliseconds.
+type vrTiming struct {
+	RootRound     uint64 `json:"rootRound"`
+	EarlyEnd      uint64 `json:"earlyEnd"`
+	BlockInterval uint64 `json:"blockInterval"`
+	T2            uint64 `json:"t2"`
+}
+
+// check requires that the values are those of the genesis EVM shard configuration. The roots judge the first change from the configuration and the
+// registry from its record.
+func (v vrTiming) check(conf *types.PartitionDescriptionRecord) error {
+	pace, err := certification.PaceOf(conf)
+	if err == nil {
+		err = pace.Check()
+	}
+	if err != nil {
+		return fmt.Errorf("%w: the registry has a timing record, but the EVM shard configuration has no complete timing values: %w", ErrVRGenesis, err)
+	}
+	if want := pace.Millis(); !slices.Equal(want, []uint64{v.RootRound, v.EarlyEnd, v.BlockInterval, v.T2}) {
+		return fmt.Errorf("%w: the timing record of the registry (root round, early end, block interval, T2: %d, %d, %d, %d ms) differs from the EVM shard configuration (%d ms)",
+			ErrVRGenesis, v.RootRound, v.EarlyEnd, v.BlockInterval, v.T2, want)
+	}
+	return nil
+}
+
+// vrGenesisTiming reads the timing record of a genesis registry and adds its slots to the storage expected. It returns nil if there is none.
+func vrGenesisTiming(conf *types.PartitionDescriptionRecord, registry, want vrStorage) (*vrTiming, error) {
+	slots := vrschema.ParametersSlots()
+	words := [2]vrword.Word{registry[slots[0]], registry[slots[1]]}
+	if words == ([2]vrword.Word{}) {
+		return nil, nil
+	}
+	p, err := vrschema.DecodeParameters(words)
+	if err != nil {
+		return nil, errors.Join(ErrVRGenesis, err)
+	}
+	if p.ChangeID != 0 || p.FirstBlock != 0 {
+		return nil, fmt.Errorf("%w: the timing record of the registry is not a genesis record", ErrVRGenesis)
+	}
+	timing := &vrTiming{RootRound: p.RootRound, EarlyEnd: p.EarlyEnd, BlockInterval: p.BlockInterval, T2: p.T2}
+	if err := timing.check(conf); err != nil {
+		return nil, err
+	}
+	for i, slot := range slots {
+		want.set(slot, words[i])
+	}
+	return timing, nil
 }
 
 // vrStrictJSON decodes a plan file exactly: no unknown, duplicate or case-variant key (Go's decoder takes the last of duplicates and
@@ -1234,6 +1287,14 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 			return out, err
 		}
 	}
+	registryStorage, err := storageOf(alloc[vrschema.ValidatorRegistry])
+	if err != nil {
+		return out, err
+	}
+	timing, err := vrGenesisTiming(v.full, registryStorage, wantVR)
+	if err != nil {
+		return out, err
+	}
 	modTag := vrModuleTag(in)
 	if !strings.EqualFold(d.CommitteeDigest, lowerHex(committee[:])) || d.Members != uint64(len(v.identities)) || d.IdentityCount != uint64(in.IdentityCount) ||
 		!strings.EqualFold(d.NetworkWord, in.Network) || !strings.EqualFold(d.ModuleTag, lowerHex(modTag[:])) ||
@@ -1349,7 +1410,7 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 	}
 	return vrRootDeployment{Format: vrRootDeployFormat, RootNetwork: uint64(v.tb.NetworkID), NetworkWord: strings.ToLower(in.Network), ChainID: in.ChainID,
 		Registry: lowerHex(vrschema.ValidatorRegistry[:]), RegistryCodeHash: lowerHex(vrCode[:]), SealRegistry: lowerHex(vrschema.SealRegistry[:]),
-		SealRegistryCode: lowerHex(sealCode), GenesisCadenceSeconds: cadence, StandingConsent: in.StandingConsent != nil}, nil
+		SealRegistryCode: lowerHex(sealCode), GenesisCadenceSeconds: cadence, StandingConsent: in.StandingConsent != nil, Timing: timing}, nil
 }
 
 // vrCheckBridgeTable holds the genesis emitter table account to the pinned digest: the immutable table code, no balance or nonce, exactly
@@ -1452,6 +1513,11 @@ func loadVRRootDeployment(path string, rootNetwork uint64, shardConfs []*types.P
 	}
 	if chainID, ok := zkverifier.ParseChainIDFromParams(conf.PartitionParams); !ok || chainID != f.ChainID {
 		return dep, pins, fmt.Errorf("%w: the VR deployment's chain id is not the EVM shard's", ErrVRGenesis)
+	}
+	if f.Timing != nil {
+		if err := f.Timing.check(conf); err != nil {
+			return dep, pins, err
+		}
 	}
 	if [20]byte(seal) != vrschema.SealRegistry {
 		return dep, pins, fmt.Errorf("%w: the SealRegistry is at %x", ErrVRGenesis, seal)

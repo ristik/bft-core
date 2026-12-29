@@ -51,6 +51,9 @@ func (f *Fixture) root(stateRoot [32]byte, timestamp uint64, prepare func(*stora
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, orch.Close()) })
 	orch.EnableHandoffProfile()
+	if pdr.PartitionParams[assignment.QualityProfileParam] != "" {
+		orch.EnableGovernedGenesis()
+	}
 	require.NoError(t, orch.InitGenesisShardConfigs(&pdr))
 	require.NoError(t, orch.SetGenesisIdentities(pdr.PartitionID, pdr.ShardID, f.K))
 	if a := f.Acknowledged; a != nil {
@@ -157,10 +160,23 @@ func (f *Fixture) Executor(stateRoot [32]byte, prepare func(*storage.ExecutedBlo
 	t.Helper()
 	r := f.Root(stateRoot, 950, prepare)
 	f.Orchestration = r.Orchestration
+	store := f.Open(r)
+	parent, err := store.Block(10)
+	require.NoError(t, err)
+	return store, parent
+}
+
+// Open opens the block store of a root with the collaborators that a root node sets at startup, also after a restart. Only the epoch of K gets its
+// authority.
+func (f *Fixture) Open(r Root) *storage.BlockStore {
+	t := f.T
+	t.Helper()
 	store, err := storage.New(crypto.SHA256, r.DB, r.Orchestration, logger.New(t), r.Pins, storage.ProfileHandoff)
 	require.NoError(t, err)
-	require.NoError(t, store.ConfigureHandoffAuthority(r.Trust))
-	require.NoError(t, store.EnableV3Freeze(q3active.FreezeRules{Config: f.BC.Config}))
+	if epoch, _ := store.CommittedPosition(); epoch == r.Trust.GetEpoch() {
+		require.NoError(t, store.ConfigureHandoffAuthority(r.Trust))
+		require.NoError(t, store.EnableV3Freeze(q3active.FreezeRules{Config: f.BC.Config}))
+	}
 	// the request history a root judges the successor's request authority at H with, as a root node sets it at startup
 	protocol, err := q3format.ConfigOf(r.Trust, func(network uint64, genesis [32]byte) q3format.ProtocolConfig {
 		c := f.BC.Config // the fixture's tuple, over this root's genesis
@@ -176,9 +192,7 @@ func (f *Fixture) Executor(stateRoot [32]byte, prepare func(*storage.ExecutedBlo
 		}})
 	require.NoError(t, err)
 	store.SetSuccessorRequestHistory(requests)
-	parent, err := store.Block(10)
-	require.NoError(t, err)
-	return store, parent
+	return store
 }
 
 func Child(parent *storage.ExecutedBlock, time uint64, records [][]byte, controls ...rctypes.PosControl) *rctypes.BlockData {

@@ -2,6 +2,7 @@ package vradmit
 
 import (
 	"bytes"
+	"fmt"
 	"math/big"
 	"testing"
 
@@ -12,6 +13,7 @@ import (
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	vrschema "github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -403,4 +405,120 @@ func TestGovernedGenesisAndFullWidthPrincipal(t *testing.T) {
 	result, err := assignment.DecodeQualityResult(w.cand.Quality)
 	require.NoError(t, err)
 	require.Equal(t, q.Primary[3].Principal, result.Primary[3].Principal)
+}
+
+// The registry's own result for a timing record keeps the committee, whatever the state of the election. The limits on size and turnover don't
+// judge it, so it passes when the committee is out of its range and when a backing principal became smaller.
+func TestParameterResultKeepsTheCommittee(t *testing.T) {
+	pace, err := certification.PaceOfMillis(800, 500, 1_000, 5_000)
+	require.NoError(t, err)
+	parameterWorld := func(t *testing.T, change func(w *world, q *assignment.QualityResult)) (*world, Admission) {
+		w, q := governedWorld(t)
+		for i := range w.k {
+			w.k[i].Principal = big.NewInt(9)
+		}
+		w.j = append([]assignment.Identity(nil), w.k...)
+		w.jRoot = w.roots(w.j)
+		var err error
+		w.succ, err = epochtrust.NewSuccessor(w.current, w.current.Validators)
+		require.NoError(t, err)
+		w.native = true
+		w.j[1].Principal = big.NewInt(3)
+		w.build()
+		w.q3.RootThreshold = uint64(2*len(w.j)/3 + 1)
+		w.state.Limits = vrschema.CommitteeLimits{NMin: 6, NTarget: 6, NMax: 7} // four sit
+		payload, err := rootregistry.EncodeChange(rootregistry.KindSetParameters, uint64(1), uint64(900), uint64(500), uint64(1_000), uint64(6_000))
+		require.NoError(t, err)
+		w.cand.RegistryChanges = []rootregistry.RegistryChange{{ID: 4, Kind: uint64(rootregistry.KindSetParameters), Payload: payload}}
+		q.Policy.MinSeats, q.Policy.MaxSeats = 6, 7
+		q.PolicyDigest, err = q.Policy.Digest()
+		require.NoError(t, err)
+		q.Authority, q.Mode = uint8(continuity.Native), uint8(continuity.Routine)
+		q.Classes = assignment.QualityClasses{}
+		q.StatHash, q.EvidenceDigest, q.QueueDigest, q.BaseSnapshot = vrword.Word{}, vrword.Word{}, vrword.Word{}, vrword.Word{}
+		q.Excluded, q.DoubleSigned = 0b0101, 0b0001 // the truth of the moment, nobody leaves
+		q.Departures = make([]uint8, len(w.k))
+		q.Primary, q.Recovery = qualitySeats(t, w.j), qualitySeats(t, w.k)
+		if change != nil {
+			change(w, &q)
+		}
+		q.BaseChanges, err = vrschema.ChangesDigestOf(w.cand.RegistryChanges)
+		require.NoError(t, err)
+		publishQuality(t, w, q)
+		a := w.admission()
+		a.Fold.Timing = rootregistry.Timing{Current: pace, Preceding: pace}
+		return w, a
+	}
+	check := func(t *testing.T, a Admission) error {
+		rules := rootregistry.VerifyCandidateRules(a.Candidate, a.Verify, a.Lifecycle)
+		_, err := VerifyRegistryOutput(a)
+		require.Equal(t, rules == nil, err == nil, "the check before the Prepare and the Freeze agree: %v, %v", rules, err)
+		return err
+	}
+
+	w, a := parameterWorld(t, nil)
+	require.NoError(t, check(t, a))
+	raw, err := a.Candidate.Encode()
+	require.NoError(t, err)
+	c, err := assignment.DecodeCommittedCandidate(raw)
+	require.NoError(t, err)
+	require.True(t, c.Parameters)
+	require.EqualValues(t, 3, c.Identities[1].Principal.Uint64())
+
+	for name, change := range map[string]func(w *world, q *assignment.QualityResult){
+		"another change with the same seats": func(w *world, _ *assignment.QualityResult) {
+			payload, err := rootregistry.EncodeChange(rootregistry.KindCommitteeLimits, uint64(6), uint64(6), uint64(7))
+			require.NoError(t, err)
+			w.cand.RegistryChanges = []rootregistry.RegistryChange{{ID: 4, Kind: uint64(rootregistry.KindCommitteeLimits), Payload: payload}}
+		},
+		"a larger principal": func(w *world, q *assignment.QualityResult) {
+			q.Primary[1].Principal, w.cand.Identities[1].Principal = big.NewInt(10), big.NewInt(10)
+		},
+		"a departure":             func(_ *world, q *assignment.QualityResult) { q.Departures[1] = uint8(continuity.VoluntaryExit) },
+		"double signing unproven": func(_ *world, q *assignment.QualityResult) { q.DoubleSigned = 0b0010 },
+		"an exclusion of nobody":  func(_ *world, q *assignment.QualityResult) { q.Excluded |= 1 << 9 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, a := parameterWorld(t, change)
+			require.Error(t, check(t, a))
+		})
+	}
+
+	// The committed result is read again where the next epoch starts, and in its return, which installs K with the principals that it had.
+	installed, err := epochtrust.Activate(w.succ, 40)
+	require.NoError(t, err)
+	for _, standing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("committed, standing consent %v", standing), func(t *testing.T) {
+			c := a.Candidate
+			if standing {
+				c.Version, c.PoPs = assignment.QualityStandingVersion, nil
+				for i := range c.Identities {
+					c.Standing = append(c.Standing, assignment.StandingReference{Version: 1, Digest: vrword.U64(uint64(i + 1))})
+				}
+			}
+			raw, err := c.Encode()
+			require.NoError(t, err)
+			head, err := assignment.DecodeCommittedCandidate(raw)
+			require.NoError(t, err)
+			require.NoError(t, assignment.VerifyCommittedKind(raw, head, w.succ, standing))
+
+			lc, succ, roots, bindings, err := assignment.DeriveRecovery(assignment.Head{Candidate: head, Successor: w.succ}, installed)
+			require.NoError(t, err)
+			supersedes := &assignment.Supersession{SupersededH: bytes.Repeat([]byte{1}, 32), BaseRootEpoch: 1, BaseShardEpoch: 3,
+				BaseActiveHash: bytes.Repeat([]byte{2}, 32), ChainLen: 1, ChainCommitment: bytes.Repeat([]byte{3}, 32)}
+			back, err := assignment.NewCandidateWith(epochtrust.UnitRules, assignment.PoPContext{Network: fxNetwork, Attempt: 1, Predecessor: [32]byte{9}},
+				roots, installed, succ, nil, supersedes, bindings, lc, nil)
+			require.NoError(t, err)
+			ctx := a.Lifecycle
+			ctx.Pending, ctx.Head = 1, &assignment.Head{Candidate: head, Successor: w.succ}
+			require.NoError(t, assignment.VerifyLifecycle(back, ctx))
+			raw, err = back.Encode()
+			require.NoError(t, err)
+			back, err = assignment.DecodeCommittedCandidate(raw)
+			require.NoError(t, err)
+			require.False(t, back.Parameters)
+			require.NoError(t, assignment.VerifyCommittedKind(raw, back, succ, standing))
+			require.EqualValues(t, 9, back.Identities[1].Principal.Uint64())
+		})
+	}
 }

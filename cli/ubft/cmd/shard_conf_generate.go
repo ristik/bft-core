@@ -174,6 +174,9 @@ func shardConfGenerate(flags *ShardConfGenerateFlags) error {
 		if shardConf.PartitionTypeID != epochtrust.EVMPartitionTypeID || flags.Epoch != 0 || !epochtrust.CouplingRequired(shardConf) {
 			return errors.New("governed genesis requires a coupled EVM genesis configuration")
 		}
+		if err := storage.CheckGenesisShards([]*types.PartitionDescriptionRecord{shardConf}); err != nil {
+			return fmt.Errorf("invalid shard configuration: %w", err)
+		}
 		if err := applyRootWeights(nodes, flags.ValidatorWeights); err != nil {
 			return err
 		}

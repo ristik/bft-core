@@ -374,10 +374,13 @@ func VerifyLifecycle(c Candidate, ctx LifecycleContext) error {
 			if c.Version == QualityRecoveryVersion {
 				return ErrKind
 			}
-			if _, err := VerifyQualityResult(c.Quality, c.Identities, ctx.Incumbent); err != nil {
+			if _, err := c.verifyQuality(ctx.Incumbent); err != nil {
 				return errors.Join(ErrContinuity, err)
 			}
 			return nil
+		}
+		if c.Parameters {
+			return keepsCommittee(ctx.Incumbent, c.Identities)
 		}
 		return continuityError(ctx.Incumbent, c.Identities, ctx.Policy)
 	case KindRecovery:
@@ -408,7 +411,7 @@ func VerifyLifecycle(c Candidate, ctx LifecycleContext) error {
 			if err := VerifyAuthorization(c); err != nil {
 				return err
 			}
-			q, err := VerifyQualityResult(h.Candidate.Quality, h.Candidate.Identities, ctx.Incumbent)
+			q, err := h.Candidate.verifyQuality(ctx.Incumbent)
 			if err != nil {
 				return err
 			}
@@ -417,6 +420,14 @@ func VerifyLifecycle(c Candidate, ctx LifecycleContext) error {
 		return continuityError(h.Candidate.Identities, c.Identities, ctx.Policy)
 	}
 	return ErrKind
+}
+
+// verifyQuality checks a primary's governed result against the acknowledged committee by the rule of its kind.
+func (c Candidate) verifyQuality(incumbent []Identity) (QualityResult, error) {
+	if c.Parameters {
+		return VerifyParameterResult(c.Quality, c.Identities, incumbent)
+	}
+	return VerifyQualityResult(c.Quality, c.Identities, incumbent)
 }
 
 func continuityError(o, s []Identity, p continuity.Policy) error {

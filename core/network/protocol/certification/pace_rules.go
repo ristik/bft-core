@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"math"
 	"time"
+
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 const (
@@ -13,6 +15,9 @@ const (
 	// MinFollowerWait and MaxFollowerWait bound FollowerWait.
 	MinFollowerWait = 200 * time.Millisecond
 	MaxFollowerWait = 5 * time.Second
+
+	// DefaultRootBlockRate is the root block rate that a shard node reserves time with if its configuration has no round length.
+	DefaultRootBlockRate = 900 * time.Millisecond
 
 	// minEarlyEnd and voteTimeout bound the root round. They equal consensus.MinTargetBlockInterval and consensus.LocalTimeout.
 	minEarlyEnd = 100 * time.Millisecond
@@ -122,6 +127,19 @@ func (p Pace) CheckShard(interval, t2 time.Duration) error {
 		return nil
 	}
 	return checkT2(interval, t2, t2, p.EarlyEnd, PaceShard, PaceShard)
+}
+
+// CheckShardStart requires that a node of another shard with this configuration can start. The node checks its T2 with the round length of its own
+// configuration, which stays that of the genesis, and without one with a fixed root block rate.
+func CheckShardStart(conf *types.PartitionDescriptionRecord) error {
+	own, err := PaceOf(conf)
+	if err != nil {
+		return err
+	}
+	if own.EarlyEnd == 0 {
+		own.EarlyEnd = DefaultRootBlockRate / 2
+	}
+	return own.CheckShard(own.BlockInterval, own.T2)
 }
 
 // CheckStep requires that p can follow from on a running network: relations 1 to 5 for both and relation 7 between them. The roots and the EVM

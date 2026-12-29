@@ -6,6 +6,7 @@
 |---|---|
 | Committee minimum, target and maximum | Foundation via `committee-limits`, at a boundary within the deployment caps |
 | Base fee floor, change denominator, collector | Foundation via `fee-params`, effective at the reported EVM block |
+| Root round, early end, EVM block interval, T2 of the EVM | Foundation via `parameters`, at an epoch boundary of its own, in steps that the running network can follow |
 | Rule schedule and forced removal | Foundation via `schedule-activation` and `force-remove`, subject to release support and continuity |
 | Foundation signers | Foundation via `signers`, with three approvals and both delays. The threshold is fixed at three of five. |
 | Election module, governor, partitions, aggregator validators | Registry supports these changes. Prepare the payload separately for `propose raw`. |
