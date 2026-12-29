@@ -115,6 +115,34 @@ func signingWaitOf(t *testing.T, p certification.Pace) time.Duration {
 
 var genesisIR = &types.InputRecord{Version: 1}
 
+func TestSignedRequestReportsWaitFromParent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pace := paceOf(t, 800, 500, 1000, 7000)
+		n := newRecordNode(t, "leader", newSeqExecutor(), NewLoopbackDisseminator(),
+			func(context.Context, BlockRef) (certification.Pace, bool, error) {
+				time.Sleep(300 * time.Millisecond)
+				return pace, true, nil
+			})
+		logs := &capturingHandler{}
+		n.round.log = slog.New(logs)
+		n.lead(t, genesisIR, 1, 1)
+		for _, record := range logs.records {
+			if record.Message != "certification request signed" {
+				continue
+			}
+			fields := map[string]slog.Value{}
+			record.Attrs(func(attr slog.Attr) bool {
+				fields[attr.Key] = attr.Value
+				return true
+			})
+			require.Equal(t, int64(1000), fields["parentWaitMs"].Int64())
+			require.Equal(t, int64(700), fields["signingWaitMs"].Int64())
+			return
+		}
+		t.Fatal("missing signed request")
+	})
+}
+
 // The state of block 2 holds a new record. The first block it applies to is block 3. A repeat certificate reads nothing again.
 func TestRecordAppliesToTheChildOfTheBlockThatHoldsIt(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

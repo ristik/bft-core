@@ -3,16 +3,20 @@
 Both changes are queued at the start and wait out the same governance delay (2,000 progress units and one certified hour).
 While the first one takes effect, one validator is down: it catches up over the block that brought the new values.
 """
+from contextlib import contextmanager
 import json
 import re
 import time
 
+import compose_guard
 import foundation
 import governed_rehearsal
 import handoff_ops
 import vr_recover
 from vr_contracts import VR_REGISTRY
 
+# VRConstants.PARAMETERS_VERSION at genesis and in every SetParameters payload.
+VERSION = 1
 NAMES = ('rootRound', 'earlyEnd', 'blockInterval', 't2')
 START = (800, 500, 2000, 8000)   # generate.py --block-interval-ms 2000
 CHANGED = (600, 400, 1000, 7000)
@@ -61,29 +65,38 @@ def pace(blocks):
     return 1000 * (t1 - t0) / (n1 - n0)
 
 
-def check_pace(average, now, before=None):
-    """The interval in force is a least one: a block also takes the root rounds that certify it. So a change has to show against the average
-    measured before it, `before` = (interval, average). One second of rounding in a sample is allowed."""
-    slack = 1000 / SAMPLE
-    if average < now - slack:
-        return False
-    if before is None or before[0] == now:
-        return True
-    return average < before[1] - slack if now < before[0] else average > before[1] + slack
+def parent_waits(logs, hashes):
+    """Match signed requests to canonical children, excluding speculative blocks and repeats."""
+    waits = {}
+    for line in logs.splitlines():
+        if 'certification request signed' not in line:
+            continue
+        entry = json.loads(line)
+        child = entry['childHash']
+        if child in hashes:
+            waits[child] = entry['parentWaitMs']
+    return list(waits.values())
 
 
-def measure(r, first, now, before, label):
-    """The average block interval from the switch on. `before` is (interval, average) of the values before it."""
+def measure(r, rec, first, now, label):
     start = first + SETTLE
-    r.wait(f'{SAMPLE} blocks after the switch', lambda: height(r, 1) >= start + SAMPLE, 600)
-    ends = []
-    for number in (start, start + SAMPLE):
-        block = r.ureth(1, 'eth_getBlockByNumber', [hex(number), False])
-        ends.append((number, int(block['timestamp'], 16)))
-    average = pace(ends)
-    r.expect(check_pace(average, now[2], before), f'{label}: the blocks keep the interval in force',
-             f'average {average:.0f} ms, record {now[2]} ms, before {before}')
-    return average
+    end = start + SAMPLE
+    r.wait(f'{SAMPLE} blocks after the switch', lambda: height(r, 1) >= end, 600)
+
+    def block(number):
+        return r.ureth(1, 'eth_getBlockByNumber', [hex(number), False])
+
+    last = [block(n) for n in range(end - 4, end + 1)]
+    average = pace([(start, int(block(start)['timestamp'], 16)), (end, int(last[-1]['timestamp'], 16))])
+    logs = rec.dc('logs', '--no-log-prefix', '--tail', '2000', 'shard1')
+    waits = parent_waits(logs.stdout + '\n' + logs.stderr, {b['hash'][2:] for b in last})
+    # The clock margin is below 1 ms. A late build can extend the wait, so
+    # require at least one prompt signature and reject every early one.
+    interval = now[2]
+    r.expect(len(waits) >= 3 and interval <= min(waits) <= interval + 250,
+             f'{label}: signing waits from parent certification',
+             f'waits {waits} ms, record {interval} ms, block average {average:.0f} ms')
+    return dict(block=average, parentWaitMs=waits)
 
 
 def root_rounds(transport, seconds=40):
@@ -103,7 +116,8 @@ def switched(r, change, values, validators):
         found = [record(r, i) for i in validators]
         return found if all(f['change'] == change for f in found) else None
     found = r.wait(f'change {change} is in the state of every validator', ready, 300)
-    r.expect(len({json.dumps(f) for f in found}) == 1 and found[0]['values'] == values,
+    r.expect(len({json.dumps(f) for f in found}) == 1 and found[0]['version'] == VERSION
+             and found[0]['values'] == values,
              f'change {change} is in force with the same values everywhere', json.dumps(found[0]))
     first = found[0]['first']
     r.wait('the first block with the new values', lambda: height(r, 1) >= first, 120)
@@ -126,6 +140,27 @@ def left(text, change):
     return max(int(v) for v in found.groups())
 
 
+def wait_for_delay(r, home, change):
+    r.wait('the delay of the first change is nearly over',
+           lambda: left(r.foundation_tool(home, 'show'), change) <= 20, 75 * 60, every=10)
+
+
+@contextmanager
+def validator_down(rec):
+    services = [f'{kind}{DOWN}' for kind in ('participant', 'shard', 'root', 'ureth')]
+    try:
+        rec.dc('stop', *services, timeout=120)
+    except Exception:
+        # A partial stop can fail the lifecycle check before a normal start.
+        # Use the same guarded project and overrides to restore it before failing.
+        compose_guard.run(rec.gen, 'start', *reversed(services), extra_files=handoff_ops.overrides(rec.gen), timeout=300)
+        raise
+    try:
+        yield
+    finally:
+        rec.dc('start', *reversed(services), timeout=300)
+
+
 def run(r):
     require_profile(r)
     home = r.foundation[0]
@@ -134,25 +169,21 @@ def run(r):
     r.wait('governed genesis acknowledged', lambda: governed_rehearsal.quality(r)['acknowledged'], 300)
     everyone = list(range(1, r.n + 1))
     for i in everyone:
-        r.expect(record(r, i) == dict(values=START, version=1, change=0, first=0), f'validator {i} has the genesis record')
+        r.expect(record(r, i) == dict(values=START, version=VERSION, change=0, first=0), f'validator {i} has the genesis record')
     there = queue(r, home, CHANGED)
     back = queue(r, home, START, '--after', there)
     r.expect(back == there + 1, 'the way back waits beside the change')
     report = {'genesis': dict(values=START, rootRound=root_rounds(transport),
-                              block=measure(r, height(r, 1), START, None, 'genesis values'))}
+                              **measure(r, rec, height(r, 1), START, 'genesis values'))}
 
     # Stop the validator just before the change is executed: the switch can follow within a minute.
-    r.wait('the delay of the first change is nearly over', lambda: left(r.foundation_tool(home, 'show'), there) <= 20, 5400, every=10)
-    services = [f'{kind}{DOWN}' for kind in ('participant', 'shard', 'root', 'ureth')]
-    rec.dc('stop', *services, timeout=120)
-    r.say(f'  validator {DOWN} is down over the switch')
-    try:
+    wait_for_delay(r, home, there)
+    with validator_down(rec):
+        r.say(f'  validator {DOWN} is down over the switch')
         r.foundation_tool(home, 'finish', there)
         first = switched(r, there, CHANGED, [i for i in everyone if i != DOWN])
-        report['changed'] = dict(values=CHANGED, first=first, block=measure(r, first, CHANGED, (START[2], report['genesis']['block']), 'changed values'),
+        report['changed'] = dict(values=CHANGED, first=first, **measure(r, rec, first, CHANGED, 'changed values'),
                                  rootRound=root_rounds(transport))
-    finally:
-        rec.dc('start', *reversed(services), timeout=300)
     target = height(r, 1)
     r.wait(f'validator {DOWN} catches up over the switch', lambda: height(r, DOWN) >= target, 600)
     hashes = [r.ureth(i, 'eth_getBlockByNumber', [hex(target), False])['hash'] for i in (1, DOWN)]
@@ -162,7 +193,7 @@ def run(r):
 
     r.foundation_tool(home, 'finish', back)
     first = switched(r, back, START, everyone)
-    report['back'] = dict(values=START, first=first, block=measure(r, first, START, (CHANGED[2], report['changed']['block']), 'the way back'),
+    report['back'] = dict(values=START, first=first, **measure(r, rec, first, START, 'the way back'),
                           rootRound=root_rounds(transport))
     r.funder_send('0x' + '55' * 20, 1)
 
