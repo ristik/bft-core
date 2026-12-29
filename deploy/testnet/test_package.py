@@ -1396,7 +1396,7 @@ class GovernedRaise(unittest.TestCase):
         import rehearse
         workflow = (generate.REPO / '.github/workflows/testnet-rehearsal.yml').read_text()
         self.assertTrue(callable(rehearse.Rehearsal.governed_raise))
-        self.assertIn('profiles=\'["governed","raise","join","recovery","outages","penalties","lost-members"]\'', workflow)
+        self.assertIn('profiles=\'["governed","raise","join","recovery","outages","penalties","lost-members","parameters"]\'', workflow)
         self.assertIn('--stages up,governed-recovery', workflow)
         outages = workflow.split("if: matrix.profile == 'outages'", 1)[1].split('- name:', 1)[0]
         self.assertIn('rehearse.py --generation /srv/tn-rehearsal-pos --evidence', outages)
@@ -1410,6 +1410,81 @@ class GovernedRaise(unittest.TestCase):
         self.assertIn("matrix.profile == 'penalties' && '6' || (matrix.profile == 'join' || matrix.profile == 'recovery') && '4' || '5' }}", workflow)
         self.assertIn('--stages up,identity,first-tx,governed-join,utb-live', workflow)
         self.assertIn(('governed-join', 'governed_join'), rehearse.VR_STAGES)
+
+
+class GovernedParameters(unittest.TestCase):
+    def test_the_stage_reads_the_record_and_judges_the_pace(self):
+        import governed_parameters as stage
+        import rehearse
+        self.assertTrue(callable(rehearse.Rehearsal.governed_parameters))
+        want = dict(values=stage.START, version=1, change=0, first=0)
+        for decoded in ({'data': ['(800,500,2000,8000)', '1', '0', '0']}, [[800, 500, 2000, 8000], 1, 0, 0]):
+            self.assertEqual(stage.parse_record(decoded), want)
+        text = '1 Queued SetParameters(version=1) remaining progress and seconds 7 19\n2 Queued x remaining progress and seconds 9 40'
+        self.assertEqual((stage.left(text, 1), stage.left(text, 2)), (19, 40))
+        with self.assertRaises(ValueError):
+            stage.left(text, 3)
+
+    def test_wait_from_parent_even_when_the_averages_move_correctly(self):
+        import governed_parameters as stage
+        r, rec = Mock(), Mock()
+        r.expect.side_effect = lambda ok, label, detail: self.assertTrue(ok, detail)
+        # Two 400 ms root rounds and a stale 2000 ms wait still improve on
+        # the previous 3000 ms average. Only the signing wait reveals it.
+        r.ureth.side_effect = lambda i, method, args: dict(
+            hash=hex(int(args[0], 16)), timestamp=hex(14 * int(args[0], 16) // 5))
+
+        def logs(wait):
+            return '\n'.join(json.dumps(dict(message='certification request signed', childHash=f'{n:x}',
+                                             signingWaitMs=700, parentWaitMs=wait)) for n in range(61, 66))
+
+        rec.dc.return_value = subprocess.CompletedProcess([], 0, '', logs(1001))
+        self.assertEqual(stage.measure(r, rec, 0, stage.CHANGED, 'changed')['block'], 2800)
+        for wrong in (2000, 900):
+            rec.dc.return_value.stderr = logs(wrong)
+            with self.assertRaises(AssertionError):
+                stage.measure(r, rec, 0, stage.CHANGED, 'changed')
+        rec.dc.return_value.stderr = logs(1000).replace('childHash": "3', 'childHash": "a')
+        with self.assertRaises(AssertionError):
+            stage.measure(r, rec, 0, stage.CHANGED, 'missing evidence')
+
+    def test_switch_requires_version_one(self):
+        import governed_parameters as stage
+        r = Mock()
+        r.wait.side_effect = lambda label, probe, seconds: probe()
+        r.expect.side_effect = lambda ok, label, detail: self.assertTrue(ok, detail)
+        change = dict(values=stage.CHANGED, version=0, change=1, first=20)
+        with patch.object(stage, 'record', return_value=change):
+            with self.assertRaises(AssertionError):
+                stage.switched(r, 1, stage.CHANGED, [1, 2])
+
+    def test_partial_stop_restarts_the_validator(self):
+        import governed_parameters as stage
+        rec = Mock(gen=Path('fixture'))
+        rec.dc.side_effect = RuntimeError('partial stop')
+        with patch.object(stage.compose_guard, 'run') as start:
+            with self.assertRaisesRegex(RuntimeError, 'partial stop'):
+                with stage.validator_down(rec):
+                    self.fail('switch after a failed stop')
+            start.assert_called_once_with(rec.gen, 'start', 'ureth3', 'root3', 'shard3', 'participant3',
+                                          extra_files=[], timeout=300)
+
+    def test_delay_leaves_twenty_minutes_for_switches(self):
+        import governed_parameters as stage
+        r = Mock()
+        stage.wait_for_delay(r, 'home', 1)
+        self.assertEqual(r.wait.call_args.args[2], 75 * 60)
+
+    def test_the_average_root_round_is_reported_within_one_epoch(self):
+        import governed_parameters as stage
+        info = [dict(roundNumber='100', epochNumber='2'), dict(roundNumber='150', epochNumber='2')]
+        for answers, want in ((info, 800), ([info[0], dict(info[1], epochNumber='3')], None), ([None, info[1]], None), ([info[0]] * 2, None)):
+            with patch.object(stage.time, 'sleep'), patch.object(stage.time, 'monotonic', side_effect=(10, 50)):
+                self.assertEqual(stage.root_rounds(Mock(round_info=Mock(side_effect=answers))), want)
+
+    def test_the_start_values_are_what_the_generator_derives(self):
+        import governed_parameters as stage
+        self.assertEqual(generate.t2_for_block_interval(stage.START[2]), stage.START[3])
 
 
 class GovernedRaiseBoundary(unittest.TestCase):

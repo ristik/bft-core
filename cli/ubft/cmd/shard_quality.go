@@ -6,6 +6,7 @@ import (
 	"crypto"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -147,7 +148,11 @@ func (h *shardQualityHistory) recordContext(summary quality.Summary) (quality.Re
 	}
 	if summary.ObservationRound != 0 {
 		if err := h.runtime.History().Ordinary(summary.RootEpoch, summary.ObservationRound); err != nil {
-			return quality.RecordContext{}, quality.ErrStale
+			// The first summary after a parameter result is that of the closing epoch. qualityIssuance compares it byte for byte.
+			carried, cerr := carriesSummary(entry, summary.ShardEpoch)
+			if cerr != nil || !carried || summary.ObservationRound >= entry.Start() {
+				return quality.RecordContext{}, errors.Join(quality.ErrStale, cerr)
+			}
 		}
 	}
 	h.mu.Lock()
@@ -199,22 +204,37 @@ func (h *shardQualityHistory) recordContext(summary quality.Summary) (quality.Re
 	return c, nil
 }
 
+// carriesSummary tells whether the root epoch of entry was started by a parameter result, for the shard epoch it installed.
+func carriesSummary(entry q3format.Entry, shardEpoch uint64) (bool, error) {
+	raw := entry.AssignmentPreimage()
+	if len(raw) == 0 || entry.RootOnly() {
+		return false, nil
+	}
+	candidate, err := assignment.DecodeCommittedCandidate(raw)
+	if err != nil {
+		return false, err
+	}
+	return candidate.Parameters && candidate.OldShardEpoch+1 == shardEpoch, nil
+}
+
 // qualityIssuance anchors one epoch's previous record and reset to the
 // authenticated closing checkpoint and the new epoch genesis commitment.
 type qualityIssuance struct {
 	previous, reset []byte
 	resetTR         []byte
+	round, start    uint64 // observation round of the reset record (zero unless it is carried), first round of the epoch
 }
 
 func (i qualityIssuance) check(pair *quality.Pair, trHash []byte, genesis bool) error {
 	if !bytes.Equal(i.previous, pair.PreviousBytes()) {
 		return quality.ErrMismatch
 	}
-	if pair.Current().Summary.ObservationRound == 0 {
+	observed := pair.Current().Summary.ObservationRound
+	if observed == i.round {
 		if !bytes.Equal(i.reset, pair.CurrentBytes()) || (len(i.resetTR) != 0 && !bytes.Equal(i.resetTR, trHash)) || (len(i.resetTR) == 0 && !genesis) {
 			return quality.ErrMismatch
 		}
-	} else if genesis || bytes.Equal(i.resetTR, trHash) {
+	} else if genesis || observed < i.start || bytes.Equal(i.resetTR, trHash) {
 		return quality.ErrMismatch
 	}
 	return nil
@@ -344,11 +364,21 @@ func (h *shardQualityHistory) rotationIssuance(ctx context.Context, c quality.Re
 	if err != nil {
 		return qualityIssuance{}, err
 	}
-	reset, err := old.ResetSummary(initial)
+	carried, err := carriesSummary(entry, c.ShardEpoch)
 	if err != nil {
 		return qualityIssuance{}, err
 	}
-	return qualityIssuance{previous: reset.PreviousBytes(), reset: reset.CurrentBytes(), resetTR: bytes.Clone(anchor.SuccessorTRHash)}, nil
+	var reset *quality.Pair
+	if carried {
+		reset, err = old.CarrySummary(c.RootEpoch, c.ShardEpoch, c.Assignment)
+	} else {
+		reset, err = old.ResetSummary(initial)
+	}
+	if err != nil {
+		return qualityIssuance{}, err
+	}
+	return qualityIssuance{previous: reset.PreviousBytes(), reset: reset.CurrentBytes(), resetTR: bytes.Clone(anchor.SuccessorTRHash),
+		round: reset.Current().Summary.ObservationRound, start: entry.Start()}, nil
 }
 
 // verify is invoked only after ordinary UC authentication. A historical

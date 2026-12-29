@@ -151,6 +151,8 @@ type randomEVM struct {
 	last   evmCertificate
 	news   chan struct{}
 	build  time.Duration
+	// observe, if set, gets every certificate of every root
+	observe func(*certification.CertificationResponse)
 }
 
 // evmCertificate is what the shard needs of its last certificate for the next request.
@@ -197,6 +199,9 @@ func (e *randomEVM) witness(ctx context.Context, _, root [32]byte, result vrword
 }
 
 func (e *randomEVM) certified(cr *certification.CertificationResponse) {
+	if e.observe != nil {
+		e.observe(cr)
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if seal := cr.UC.UnicitySeal; seal.RootChainRoundNumber > e.last.rootRound {

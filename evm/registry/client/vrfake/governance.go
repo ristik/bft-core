@@ -243,12 +243,15 @@ func (c *Chain) governance(from ethcommon.Address, method string, in []any, writ
 			return nil, revert(a, "NotGovernor")
 		}
 		kind, payload := in[0].(uint8), in[1].([]byte)
-		env := vrschema.QueueEnv{KnownRootEpoch: c.Config.KnownRootEpoch, UCTime: c.UcTime, Pending: len(c.Pending), Committee: c.Committee,
+		env := vrschema.QueueEnv{KnownRootEpoch: c.Config.KnownRootEpoch, UCTime: c.UcTime, Pending: len(c.Pending), Committee: c.Committee, ParamsVersion: c.Timing.Version,
 			MaxGas: c.Config.MaxGas, SystemGas: c.Config.SystemGas}
 		for _, id := range c.Pending {
 			if c.Changes[id].Kind == vrclient.KindForceRemove {
 				env.PendingForce++
 				env.RemovalPending = env.RemovalPending || kind == vrclient.KindForceRemove && bytes.Equal(c.Changes[id].Payload, payload)
+			}
+			if c.Changes[id].Kind == vrclient.KindSetParameters {
+				env.PendingParams++
 			}
 		}
 		if err := vrschema.QueueCheck(kind, payload, env); err != nil {
@@ -262,6 +265,10 @@ func (c *Chain) governance(from ethcommon.Address, method string, in []any, writ
 				code = 17
 			case "RemovalPending":
 				code = 19
+			case "Timing":
+				code = 24
+			case "NoParameters":
+				code = 25
 			}
 			return nil, revert(a, "QueueRefused", code)
 		}

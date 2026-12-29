@@ -25,9 +25,23 @@ class Foundation(unittest.TestCase):
         path.touch(mode=0o600, exist_ok=False)
         return 'private diagnostic\nsigner address ' + self.addresses[int(path.stem[-1]) - 1]
 
+    def test_missing_ubft_leaves_init_path_free(self):
+        with patch.object(foundation.shutil, 'which', return_value=None):
+            with self.assertRaisesRegex(ValueError, 'Install the matching ubft'):
+                foundation.init(self.home)
+        self.assertFalse(self.home.exists())
+
+    def test_refusal_shows_only_numeric_steps(self):
+        step = '  1: --root-round 800ms --early-end 500ms --block-interval 1500ms --t2 8000ms'
+        reply = subprocess.CompletedProcess([], 1, '', f'private diagnostic\n{step}\nthe roots would refuse')
+        with patch.object(foundation.subprocess, 'run', return_value=reply), contextlib.redirect_stderr(io.StringIO()) as out:
+            with self.assertRaisesRegex(ValueError, 'the roots would refuse'):
+                foundation.run('propose', 'parameters')
+        self.assertEqual(out.getvalue(), step + '\n')
+
     def test_init(self):
         out = io.StringIO()
-        with patch.object(foundation, 'run', self.create), contextlib.redirect_stdout(out):
+        with patch.object(foundation.shutil, 'which', return_value='ubft'), patch.object(foundation, 'run', self.create), contextlib.redirect_stdout(out):
             foundation.init(self.home)
             with self.assertRaises(FileExistsError):
                 foundation.init(self.home)
@@ -61,7 +75,7 @@ class Foundation(unittest.TestCase):
                     foundation.run('list', '--json')
 
     def test_finish_visits_each_terminal_change_once(self):
-        with patch.object(foundation, 'run', self.create), contextlib.redirect_stdout(io.StringIO()):
+        with patch.object(foundation.shutil, 'which', return_value='ubft'), patch.object(foundation, 'run', self.create), contextlib.redirect_stdout(io.StringIO()):
             foundation.init(self.home)
         registry, multisig = self.addresses[:2]
         proposal = dict(chainId=3, registry=registry, multisig=multisig)
@@ -171,6 +185,61 @@ class Foundation(unittest.TestCase):
             self.assertNotIn('private diagnostic', str(failure.exception))
             self.assertEqual(call.call_count, 3)
             self.assertNotIn('private diagnostic', str(call.call_args_list))
+
+    def test_parameters(self):
+        def record(values, change=0, first=0):
+            return dict(Version=1, ChangeId=change, FirstBlock=first,
+                        Timing=dict(zip(('RootRound', 'EarlyEnd', 'BlockInterval', 'T2'), values)))
+        base = [800, 500, 2000, 8000]
+        fields = dict(kind='parameters', root_round=None, early_end=None, block_interval=1000, t2=None, after=None, shard_conf=None)
+        state = dict(timing=record(base))
+        with contextlib.redirect_stdout(io.StringIO()):
+            command, plan = foundation.change(SimpleNamespace(**fields), state)
+            self.assertEqual(plan['values'], [800, 500, 1000, 8000])
+            self.assertEqual(command, ['propose', 'parameters', '--root-round', '800ms', '--early-end', '500ms',
+                                       '--block-interval', '1000ms', '--t2', '8000ms'], 'all four values are explicit')
+            text = 'SetParameters(version=1, rootRound=600, earlyEnd=400, blockInterval=1000, t2=7000)'
+            with patch.object(foundation, 'live', return_value=dict(changes=[dict(Description=text)])):
+                command, plan = foundation.change(SimpleNamespace(**dict(fields, after=1, t2=8000, block_interval=2000)), state)
+                self.assertEqual((plan['values'], command[2:4]), ([600, 400, 2000, 8000], ['--after', 1]))
+            with self.assertRaisesRegex(ValueError, 'same'):
+                foundation.change(SimpleNamespace(**dict(fields, block_interval=2000)), state)
+            with self.assertRaisesRegex(ValueError, 'no timing record'):
+                foundation.change(SimpleNamespace(**fields), dict(timing=dict(record([0] * 4), Version=0)))
+        plan = dict(kind='parameters', values=[800, 500, 1000, 8000])
+        def effect(change, values, first, block):
+            return foundation.verify_effect(dict(config={}, block=hex(block), timing=record(values, change, first)), plan, dict(ID=4))
+        self.assertTrue(effect(4, plan['values'], 90, 90))
+        self.assertFalse(effect(4, plan['values'], 90, 89), 'the values apply from the first block of the record')
+        self.assertTrue(effect(5, base, 95, 99), 'a later change replaced it')
+        for change, values in ((3, plan['values']), (4, base)):
+            with self.assertRaises(ValueError):
+                effect(change, values, 90, 99)
+
+    def test_refused_proposal_allows_corrected_plan_at_same_nonce(self):
+        args = SimpleNamespace(command='change', kind='parameters', block_interval=1, root_round=None, early_end=None, t2=None,
+                               after=None, shard_conf=None,
+                               dry_run=False, pins=[], chain_id=1, registry='registry', multisig='multisig')
+        state = dict(nonce=7, timing=dict(Version=1, Timing=dict(RootRound=800, EarlyEnd=500, BlockInterval=2000, T2=8000)))
+
+        def propose(*command):
+            if '1ms' in command:
+                raise ValueError('refused: the roots would refuse')
+            foundation.write(command[-1], json.dumps(dict(chainId=1, registry='registry', multisig='multisig',
+                                                          nonce=7, predictedChangeId=42)))
+            return 'preview'
+
+        with patch.object(foundation, 'run', propose), patch('builtins.input', return_value='n'), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(ValueError, 'the roots would refuse'):
+                foundation.work(args, state, self.root)
+            self.assertFalse((self.root / 'proposal-7').exists())
+            args.block_interval = 1500
+            args.shard_conf = [Path("other.json")]
+            foundation.work(args, state, self.root)
+        plan = foundation.read(self.root / '42' / 'plan.json')
+        self.assertEqual(plan['values'], [800, 500, 1500, 8000])
+        self.assertEqual(plan['flags'][-2:], ['--shard-conf', 'other.json'])
 
     def test_approval_restarts(self):
         args = type('Args', (), dict(chain_id=3, registry=self.addresses[0], directory=self.home,

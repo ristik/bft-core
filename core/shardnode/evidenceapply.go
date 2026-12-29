@@ -156,7 +156,7 @@ type ApplyBudget struct {
 	// the permanent failure the cap was supposed to avoid, reached by the cap itself.
 	//
 	// Renewing per certificate is the rhythm the live path already has ("retaining the anchor and
-	// retrying on the next certificate"), and it is still bounded: a certificate arrives at the
+	// trying again"), and it is still bounded: a certificate arrives at the
 	// shard's cadence, not at a retry loop's.
 	MaxAttempts int
 	// Backoff spaces attempts within one certified state, so a fast round cadence cannot turn into a

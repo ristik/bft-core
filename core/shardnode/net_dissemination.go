@@ -2,8 +2,10 @@ package shardnode
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"slices"
 	"sync"
@@ -37,6 +39,9 @@ type disseminatedBlock struct {
 }
 
 const (
+	// Allow the same transfer rate as a root state response, within the follower's maximum wait.
+	shardPayloadRate  = network.RootStateMinRate
+	shardPayloadGrace = 2 * time.Second
 	// maxShardPayloadFrame bounds one block message: the largest body and the fields around it.
 	maxShardPayloadFrame = MaxBlockBytes + 4<<10
 	// shardPayloadPerPeer bounds what one validator may have in transit to this node, and separately what is kept of its blocks: two of
@@ -63,6 +68,7 @@ const (
 // never share a receive channel — see NewNetDisseminator.
 type NetDisseminator struct {
 	net   *network.LibP2PNetwork
+	log   *slog.Logger
 	peers PeerLister // the shard's other validators, excluding this node, as of each publish
 
 	mu sync.Mutex
@@ -102,7 +108,13 @@ func NewNetDisseminatorFrom(p *network.Peer, obs network.Observability, peers Pe
 	}
 
 	if err := net.RegisterSendProtocols([]network.SendProtocolDescription{
-		{ProtocolID: ProtocolShardPayload, MsgType: disseminatedBlock{}, Timeout: 2 * time.Second},
+		{
+			ProtocolID: ProtocolShardPayload, MsgType: disseminatedBlock{},
+			MaxFrameSize: maxShardPayloadFrame,
+			Timeout:      shardPayloadGrace, MinRate: shardPayloadRate,
+			MaxTime: func() time.Duration { return DefaultAwaitTimeout },
+			Retries: 1, OnlyLatest: true,
+		},
 	}); err != nil {
 		return nil, fmt.Errorf("shardnode: registering dissemination send protocol: %w", err)
 	}
@@ -114,12 +126,17 @@ func NewNetDisseminatorFrom(p *network.Peer, obs network.Observability, peers Pe
 		AdmitPeer:      admits,
 		RevalidatePeer: admits,
 		MaxFrameSize:   maxShardPayloadFrame,
+		Grace:          shardPayloadGrace,
+		MinRate:        shardPayloadRate,
+		ReadLimit:      func() time.Duration { return DefaultAwaitTimeout },
+		OneFrame:       true,
+		FrameDeadline:  true,
 		Ingress:        network.NewIngressBudget(math.MaxInt64, shardPayloadPerPeer),
 	}}); err != nil {
 		return nil, fmt.Errorf("shardnode: registering dissemination receive protocol: %w", err)
 	}
 
-	return &NetDisseminator{net: net, peers: peers, kept: make(map[string]map[uint64]Block), arrived: make(chan struct{})}, nil
+	return &NetDisseminator{net: net, log: obs.Logger(), peers: peers, kept: make(map[string]map[uint64]Block), arrived: make(chan struct{})}, nil
 }
 
 // admitsShardPeer decides whose blocks are received, asked for every message: the validators of the installed assignment and of the
@@ -146,7 +163,7 @@ func (d *NetDisseminator) Run(ctx context.Context) error {
 			if !ok {
 				return errors.New("shardnode: dissemination network channel closed")
 			}
-			from, _, known := d.net.TakeOrigin(msg)
+			from, size, known := d.net.TakeOrigin(msg)
 			db, ok := msg.(*disseminatedBlock)
 			if !ok || !known {
 				continue // not this protocol's message type, or this node's own message; ignore rather than fail the whole loop
@@ -155,18 +172,22 @@ func (d *NetDisseminator) Run(ctx context.Context) error {
 				d.net.RefuseSize(ProtocolShardPayload, from, fmt.Sprintf("a block of %d bytes", len(db.Raw)))
 				continue
 			}
-			d.deliver(from.String(), db)
+			kept := d.deliver(from.String(), db)
+			if d.log.Enabled(ctx, slog.LevelDebug) {
+				d.log.DebugContext(ctx, "shard payload received", "from", from.String(), "round", db.Round,
+					"blockHash", hex.EncodeToString(db.Hash), "bytes", size, "kept", kept)
+			}
 		}
 	}
 }
 
 // deliver keeps the sender's block for Await, unless its round is finished or too far ahead. A later block of the same
 // sender for the round replaces the one before: a leader that starts the round again may have built a new one.
-func (d *NetDisseminator) deliver(from string, db *disseminatedBlock) {
+func (d *NetDisseminator) deliver(from string, db *disseminatedBlock) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.closed || !d.openLocked(db.Round) {
-		return
+		return false
 	}
 	rounds := d.kept[from]
 	if rounds == nil {
@@ -195,6 +216,8 @@ func (d *NetDisseminator) deliver(from string, db *disseminatedBlock) {
 	}
 	close(d.arrived)
 	d.arrived = make(chan struct{})
+	_, kept := rounds[db.Round]
+	return kept
 }
 
 // openLocked reports whether a block of the round may still be needed. Before the first round this node takes part in, any may be.
@@ -245,6 +268,8 @@ func (d *NetDisseminator) Publish(ctx context.Context, round uint64, b Block) er
 		BlockSize:  b.BlockSize,
 		StateSize:  b.StateSize,
 	}
+	ctx = network.WithSendOrder(ctx, round)
+	ctx = network.WithSendLog(ctx, slog.Uint64("round", round), slog.String("blockHash", hex.EncodeToString(b.Hash)))
 	return d.net.Send(ctx, msg, peers...)
 }
 

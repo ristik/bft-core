@@ -422,6 +422,9 @@ func (c *BFTClient) resendStale(ctx context.Context, now time.Time) {
 // repeat with a newer root round), so stale or duplicate responses and re-sends cannot reset it.
 func (c *BFTClient) watchSubscription(ctx context.Context, now time.Time) {
 	t2 := c.opts.T2Timeout
+	if recorded := time.Duration(c.recordedT2.Load()); recorded > 0 {
+		t2 = recorded
+	}
 	if t2 <= 0 || now.Sub(c.lastWatchdogAttempt) < t2 ||
 		now.Sub(time.Unix(0, c.lastHandshake.Load())) < t2 {
 		return

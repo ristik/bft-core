@@ -148,6 +148,18 @@ func TestValidatorProgressEndsThePrepareWindowInCertifiedTime(t *testing.T) {
 	known, err = e.countRootEdge(t.Context(), parent, first, nil, 4)
 	require.NoError(t, err)
 	require.False(t, known, "the coverage is incomplete")
+
+	// with a timing record, the window in the state of the Prepare counts, with or without a configuration
+	s := rootregistry.GenesisRootState(1, 4)
+	s.PrepareUCTime, s.PrepareSeconds = start, 40
+	raw, err := s.Encode()
+	require.NoError(t, err)
+	recorded := &handoffstate.ControlState{Phase: "prepared", OrderedRound: p, VR: raw}
+	for _, configured := range []*uint64{nil, &window} {
+		e.prepareSeconds = configured
+		require.Equal(t, "handoff", e.rootClass(cut(p+60, p+59, 0, recorded), cut(p+59, p+58, start+39, recorded), p+60, 4))
+		require.Equal(t, "ordinary", e.rootClass(cut(p+60, p+59, 0, recorded), cut(p+59, p+58, start+40, recorded), p+60, 4))
+	}
 }
 
 func TestValidatorProgressOutputPreservesUnknownAndIncludesCaveat(t *testing.T) {

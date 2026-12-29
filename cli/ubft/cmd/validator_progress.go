@@ -44,7 +44,8 @@ type progressEpoch struct {
 	EVMEdgeExcluded  bool           `json:"evmHandoffExcluded,omitempty"`
 	EVMSourceLimited bool           `json:"evmSourceLimited,omitempty"`
 
-	// prepareSeconds is the certified time of the Prepare window under the configuration installed in this epoch, nil if that is unknown.
+	// prepareSeconds is the certified time of the Prepare window under the configuration installed in this epoch, nil if that is unknown. It
+	// holds for a Prepare whose own state has no window: one ordered without a timing record.
 	prepareSeconds *uint64
 }
 

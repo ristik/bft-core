@@ -24,12 +24,14 @@ import (
 
 type registryExecutorFixture struct {
 	*vrhandofffix.Fixture
+	root    vrhandofffix.Root
 	store   *storage.BlockStore
 	intents *Intents
 	parent  *storage.ExecutedBlock
 	world   *evmstatetest.World
 	pins    vrstate.Pins
 	shard   types.PartitionShardID
+	head    func(*storage.ExecutedBlock, []byte)
 }
 
 func newRegistryExecutorFixture(t *testing.T) *registryExecutorFixture {
@@ -73,8 +75,15 @@ func newRegistryExecutorFixtureOver(t *testing.T, limits *vrschema.CommitteeLimi
 	if prepare != nil {
 		head = func(b *storage.ExecutedBlock, _ []byte) { prepare(f, b) }
 	}
-	store, parent := f.Executor(world.Root(), head)
-	shard := types.PartitionShardID{PartitionID: f.RC.Installed.PartitionID, ShardID: f.RC.Installed.ShardID.Key()}
+	return newRegistryRoot(t, f, world, pins, head)
+}
+
+// newRegistryRoot is a root with stores of its own that hold the certified head.
+func newRegistryRoot(t *testing.T, f *vrhandofffix.Fixture, world *evmstatetest.World, pins vrstate.Pins, head func(*storage.ExecutedBlock, []byte)) *registryExecutorFixture {
+	t.Helper()
+	r := &registryExecutorFixture{Fixture: f, root: f.Root(world.Root(), 950, head), world: world, pins: pins, head: head,
+		shard: types.PartitionShardID{PartitionID: f.RC.Installed.PartitionID, ShardID: f.RC.Installed.ShardID.Key()}}
+	f.Orchestration = r.root.Orchestration
 
 	sources, err := NewSources("")
 	require.NoError(t, err)
@@ -86,11 +95,24 @@ func newRegistryExecutorFixtureOver(t *testing.T, limits *vrschema.CommitteeLimi
 	output := f.Out
 	output.Members = append(append([]assignment.Identity(nil), f.J[2:]...), f.J[:2]...)
 	outputs.Put(world.Root(), &output)
-	intents := &Intents{Deployment: f.Dep, Pins: pins, Config: func() (q3format.ProtocolConfig, error) { return f.BC.Config, nil }, Sources: sources, Outputs: outputs}
-	services := f.Services(pins, store)
-	services.Registry.Intents = intents
+	r.intents = &Intents{Deployment: f.Dep, Pins: pins, Config: func() (q3format.ProtocolConfig, error) { return f.BC.Config, nil }, Sources: sources, Outputs: outputs}
+	r.open()
+	r.parent, err = r.store.Block(10)
+	require.NoError(t, err)
+	return r
+}
+
+// open opens the block store of the root, also after a restart.
+func (f *registryExecutorFixture) open() {
+	f.serve(f.Open(f.root))
+}
+
+// serve gives store the control services of the root and makes it the one in use.
+func (f *registryExecutorFixture) serve(store *storage.BlockStore) {
+	services := f.Services(f.pins, store)
+	services.Registry.Intents = f.intents
 	store.SetPosServices(services)
-	return &registryExecutorFixture{Fixture: f, store: store, intents: intents, parent: parent, world: world, pins: pins, shard: shard}
+	f.store = store
 }
 
 func (f *registryExecutorFixture) derive(t *testing.T, parent *storage.ExecutedBlock) Derived {

@@ -152,7 +152,14 @@ class DockerTransport:
 
     def shard_health(self, i, timeout=10):
         """The shard node's own /api/v1/health of entity i (its published role, certified round, execution recovery), read inside its namespace."""
-        url = operator_rpc.common_urls(load_compose(self.generation))[1] + '/api/v1/health'
+        return self.get(i, operator_rpc.common_urls(load_compose(self.generation))[1] + '/api/v1/health', timeout)
+
+    def round_info(self, i, timeout=10):
+        """The root round and the shards' certified rounds as entity i's root reports them."""
+        return self.get(i, self.root_rpc + '/api/v1/roundInfo', timeout)
+
+    def get(self, i, url, timeout):
+        """The JSON answer of a local listener of entity i, or None while it does not answer."""
         cmd = ['docker', 'run', '--rm', '--network', f'container:{self.holder(i)}', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
                '--user', '10001:10001', '--entrypoint', 'python3', self.image, '-c', GET_HELPER, url, str(timeout)]
         done = subprocess.run(cmd, capture_output=True, timeout=timeout + 30)

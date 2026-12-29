@@ -245,6 +245,14 @@ def recovery_age(anchors):
     return anchors['recoveryOffset'] - anchors['primaryOffset']
 
 
+def deadline_in_force(due, t_ack):
+    """The deadline that the roots name in their due events, if it is one value above the generation's T_ack: a root waits longer if the timeout of the
+    EVM shard needs it. Else T_ack, which `auto_problems` then compares with the events."""
+    named = {d.get('afterProgress') for d in due}
+    value = next(iter(named)) if len(named) == 1 else None
+    return value if isinstance(value, int) and value > t_ack else t_ack
+
+
 def auto_problems(facts, t_ack, incumbents):
     """What stops the automatic recovery from being established, from the facts of one run; an empty list is a pass. Every policy event is read
     only for the attempt the committed handoff itself names (`facts['attempt']`, from the roots' committed outcome), so a stale or alternative
@@ -390,6 +398,7 @@ class AutoExactK(ExactK):
         committed = committed_rounds(outcomes, attempt) if attempt is not None else []
         committed_round = min(committed, default=None)
         due = [d for d in due_rows(everything) if d.get('attempt') == attempt]
+        self.t_ack = deadline_in_force(due, self.t_ack)
         endorsed = [e for e in endorsed_rows(everything) if e.get('attempt') == attempt]
         ordered = [o for o in ordered_rows(everything) if o.get('attempt') == attempt]
         routed_round = min((o['round'] for o in ordered if isinstance(o.get('round'), int)), default=None)

@@ -1,5 +1,19 @@
 # Sixteen-seat PoS hook measurement
 
+## Timing record
+
+Contracts #161 (`f0520a8b219e7fe9318b272edf010866cd8de155`) lets the
+Foundation change the round and block timings. The registry and its
+governance, repair and records facets change. Ureth #169
+(`a8858af68ddb3f0d4bd23456bf5d0de0cec41bc0`) accepts the result for a
+timing record in a block whose ordinary election is not due and carries
+the new hook fixtures.
+
+We ran `vr_hook_measurement` twice for each of the three builds on the
+new fixtures. Both runs gave the same bytes. The records, boundary and
+election figures rise by less than 0.06 %. The election gas pins stay.
+Cargo.lock, the receipt rule and the issuer calibrations are unchanged.
+
 ## One pending removal per member
 
 Contracts #158 (`caac919c131605ee985bb60b2caea84fb63dee25`) changes

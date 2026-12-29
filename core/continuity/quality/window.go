@@ -83,6 +83,21 @@ func (s *State) Reset(profile Profile, rootEpoch uint64, a *Assignment, sameShar
 	return next, nil
 }
 
+// Continue carries the whole state into the epoch that a parameter result starts, whose assignment is the same. Windows, slots and health
+// go on, so that repeated changes of parameters erase no observation. The record of the successor is fixed before the epoch closes, so
+// its first turn is one of the plain order, as in every new assignment.
+func (s *State) Continue(rootEpoch uint64, a *Assignment) (*State, error) {
+	if rootEpoch <= s.rootEpoch {
+		return nil, ErrBounds
+	}
+	if a == nil || a.digest != s.assignment.digest {
+		return nil, ErrMismatch
+	}
+	next := s.Clone()
+	next.assignment, next.rootEpoch, next.passedOver = a, rootEpoch, 0
+	return next, nil
+}
+
 func (s *State) Clone() *State {
 	r := *s
 	r.samples = make([]sample, len(s.samples))

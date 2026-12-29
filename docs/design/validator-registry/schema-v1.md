@@ -77,6 +77,7 @@ rule) and *measured*.
 | `DELAY_ROUNDS` / `DELAY_SECONDS` | 2,000 / 3,600 | rule |
 | pending changes / bound per output | 32 / 8 root-side, 16 total, Σ payload 64 KiB; payload ≤ 16 KiB | rule |
 | pending ForceRemove | 4 | rule |
+| pending SetParameters | 2, with 2 of the 32 places kept for them | rule |
 | committee ceiling | 16 | rule |
 | `MIN_EPOCH_GAP` | 100 | rule |
 | `FORCE_DEADLINE`, stall deadline | `maxElectionInterval + 2·LIFETIME` | rule |
@@ -108,7 +109,7 @@ rule) and *measured*.
 | live-vote residence wait | `T(L, v)·(1+ρ)` on the local monotonic clock (§10.5) | rule (local voting policy) |
 | `MAX_BASE_FEE` | `1 << 62` | existing |
 | partition ceiling | 64 | rule |
-| `--target-block-interval` | default: the network's `nominal_root_round_duration` (800 ms in a governed genesis), 450 ms without it; ≥ 100 ms, < `LocalTimeout/2` | local, non-consensus |
+| `--target-block-interval` | default: the network's `nominal_root_round_duration` (800 ms in a governed genesis), 450 ms without it; ≥ 100 ms, < `LocalTimeout/2`; on a root only in test builds | local, non-consensus |
 | `MaxClockSkew` / `LocalTimeout` | 5 s / 3 s at first, up to 10 s after repeated timeouts | existing |
 | ρ | 10⁻⁴ | **premise** |
 | `G_f` | 8, provisional | **premise** |
@@ -151,7 +152,8 @@ packing produces exactly these slots (proved by the forge fixture, §2.8).
 | V+35 | `activations` | `mapping(uint32 => Activation)`: `keccak256(abi.encode(uint256(i), V+35)) + j` |
 | V+36 | `holders` | `mapping(uint8 => Holder)`: `keccak256(abi.encode(uint256(h), V+36)) + j` |
 | V+37 | `retired` | `mapping(uint8 => mapping(uint64 => mapping(uint64 => bool)))` |
-| V+38 … V+63 | reserved | VR-internal mappings (identities, key owners, nonces, bindings, committee, watchdogs) |
+| V+38 … V+61 | reserved | VR-internal mappings (identities, key owners, nonces, bindings, committee, watchdogs) |
+| V+62 / V+63 | `timing` / `parameters` | the timing record in force (§12.1) |
 
 `retired[h][id][gen]` is at `keccak256(abi.encode(uint256(gen), keccak256(abi.encode(uint256(id), keccak256(abi.encode(uint256(h), V+37))))))`.
 
@@ -382,6 +384,7 @@ Vectors: `codec.elect`, `codec.output`, `codec.adoption`, `codec.void`, `codec.m
 | 8 UpdatePartition | `(uint32 partition, bytes shard, bytes32 expectedOldPdrHash, bytes successorPdr)` |
 | 9 ScheduleActivation | `(bytes32 ruleId, bytes32 releaseDigest, uint64 rootEpoch, uint64 notBeforeUcTime, string label)` |
 | 10 ForceRemove | `(uint64 id)` |
+| 11 SetParameters | `(uint32 version, uint64 rootRound, uint64 earlyEnd, uint64 blockInterval, uint64 t2)`, version 1, whole milliseconds |
 
 Strict decoding accepts exactly `abi.encode` output: dynamic tails in field order directly after the head (canonical offsets), zero
 padding, narrow integers zero-extended, and no trailing bytes. This is byte canonicality only: a `string` is any bytes (no UTF-8 rule)
@@ -396,12 +399,12 @@ keccak256(pdr), nodeId])` with `network` the root network id (uint), VR the 20-b
 
 ### 6.2 Queue-time checks (structural)
 
-Payload ≤ 16 KiB and the exact shape; fewer than 32 pending (`TooManyPending`). Per kind, exactly the design's checks:
+Payload ≤ 16 KiB and the exact shape; fewer than 30 pending of kinds 1 to 10, fewer than 2 of kind 11 (`TooManyPending`). Per kind, exactly the design's checks:
 SetModule/SetGovernor a nonzero address and code hash (what "code present, the hash matches" needs of the payload; code presence and
 metadata are VR's chain checks); CommitteeLimits `1 ≤ nMin ≤ nTarget ≤ nMax ≤ 16`; FeeParams the ureth `BlockProfile.validate`
 equivalent (§12) plus a nonzero collector; ScheduleActivation `rootEpoch ≥ knownRootEpoch + 3` (`ScheduleTooEarly`) and
 `notBeforeUcTime ≥ ucTime + 3,600` (`ScheduleTooSoon`); ForceRemove an id of the committee (`NotInCommittee`), no other
-ForceRemove of the same member Queued, Scheduled or Bound (`RemovalPending`) and fewer than 4 pending (`TooManyForceRemoves`). Two additions, recorded as freeze decisions: a nonzero `ruleId` (FD-24) and an AddPartition PDR
+ForceRemove of the same member Queued, Scheduled or Bound (`RemovalPending`) and fewer than 4 pending (`TooManyForceRemoves`); SetParameters version 1 and relations 1 to 5 of §12.1 (`Timing`). Two additions, recorded as freeze decisions: a nonzero `ruleId` (FD-24) and an AddPartition PDR
 whose partition id VR can read (`UnreadableScope`, FD-25). An empty ModuleAction and a label of any length are admitted. Vectors:
 `change.queue`.
 
@@ -409,14 +412,17 @@ whose partition id VR can read (`UnreadableScope`, FD-25). An empty ModuleAction
 
 Every change has a **binding scope** (`ChangeScope`, design §3.5.1 "singleton per output"): its kind for 1, 3, 4 and 5; its shard
 `(partition, shard bytes)` for kinds 6 **and** 8, which share it, so one output changes a shard at most once; its partition for kind
-7; its `ruleId` for kind 9; none for 2 and 10. VR reads the kind 7 partition from the PDR's leading bytes without a CBOR decoder:
+7; its `ruleId` for kind 9; none for 2, 10 and 11. VR reads the kind 7 partition from the PDR's leading bytes without a CBOR decoder:
 the tag head `d9 98 60` (39008), a shortest-form array head of at least three items, then three shortest-form unsigned integers
 (version, network id, partition id ≤ 2^32−1).
 
 Selection scans Scheduled changes in ascending id and binds while ≤ 8 root-side (kinds 6, 7, 8, 10), ≤ 16 total, Σ payload ≤ 64 KiB
 and the change's scope is not yet bound in this output. A change that does not fit — including a second change of a scope — is
 **deferred** and stays Scheduled for a later output; it is never bound to be rejected. A ForceRemove binds only if the chosen trial
-performs it; ModuleAction never binds. Vectors: `change.binding`, `change.scope`.
+performs it; ModuleAction never binds. SetParameters binds alone, in a registry-native result with the unchanged committee, and only the
+one with the greatest id ever scheduled. That result needs no fault and does not count for the election interval. The ordinary election has
+the turn first; after a block in which it left too little gas for this result, the result goes first in the next one. After a failed try
+it waits one epoch gap. Vectors: `change.binding`, `change.scope`, `change.parameters`.
 
 ---
 
@@ -700,6 +706,26 @@ not rounded down.
 A set is judged by the range first (number 8 in the vectors) and then by the relations in this order. A change is judged by both sets and then by
 relation 7, so a change and its reverse are permitted or refused together. The implementations are `certification.Pace` (Go) and
 `src/vr/Pace.sol` (unicity-pos-contracts).
+
+**The record in force** is in two words: V+62 `rootRound u64 @0 · earlyEnd u64 @8 · blockInterval u64 @16 · t2 u64 @24` and V+63 `version u32 @0 ·
+changeId u64 @4 · firstBlock u64 @12`. Version 0 means that the genesis has no record; then kind 11 is refused. Change id 0 is the genesis record. The
+Boundary of an acknowledged result replaces it in block `B`; the state after `B` applies to `B + 1 = firstBlock`. After a recovery or a closure the
+change is Scheduled again. Vectors: `pace.*`, `storage.*`.
+
+**The record at the roots** is in the registry root state, version 4 of its encoding: `["UNICITY_VR_ROOT_STATE", 4, state bstr, inForce, preceding,
+accepted, prepareSeconds]`. `state` is the version 2 or 3 encoding, a record is `[R, E, I, T2]` or `[]`, and `prepareSeconds` is the window in certified
+seconds that the open Prepare was ordered with. Version 4 is used only if one of these is set, so the state of a network without a change keeps its
+bytes. The first accepted record also writes the genesis values as `inForce`. The primary acknowledgement in root block `N` moves `inForce` to
+`preceding` and `accepted` to `inForce`; a RecoveryAck drops `accepted`. Block `N` is judged by the old record in all its checks, block `N + 1` by the
+new one. The fold gives Invalid to a record that breaks relations 1 to 5 or 7, does not fit another installed shard (relation 6) or has a T2 above two minutes. A new or changed shard must fit the record in force and the preceding one. Its nodes must also be able to
+start: 3 and 4 with `E` for the round length of the shard's own configuration (5/8 of it, at least 100), or 450 without one. The genesis shards pass the same check.
+
+**The record at a shard node** is read for each block from the certified state root of its parent, with a proof against the pinned registry code. It
+sets the interval of builds and the least time between certified blocks (`I`), the wait for a silent leader, the bound for the signing authority and
+the time after which a node asks the roots or its peers for a certificate. A repeat certificate has the same parent and changes nothing. A node that
+cannot read the record makes no block. It handles the certificate again after 500 ms, or after the growing pause of the admission journal (1 to 8 s),
+unless a newer one has arrived. Without a record the shard configuration and `--target-block-interval` set these values; a node on a network with a
+registry needs one proof that the record is absent.
 
 ---
 

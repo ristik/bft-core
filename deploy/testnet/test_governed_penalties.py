@@ -159,7 +159,7 @@ class Profile(unittest.TestCase):
             select(EVENT='workflow_dispatch', RAISE_ONLY='true', RECOVERY_ONLY='true')
         with self.assertRaises(subprocess.CalledProcessError):
             select(EVENT='workflow_dispatch', LOST_MEMBERS_ONLY='true', RECOVERY_ONLY='true')
-        self.assertEqual(('true', 'true', ['governed', 'raise', 'join', 'recovery', 'outages', 'penalties', 'lost-members']), select(FULL='true'))
+        self.assertEqual(('true', 'true', ['governed', 'raise', 'join', 'recovery', 'outages', 'penalties', 'lost-members', 'parameters']), select(FULL='true'))
 
 
 if __name__ == '__main__':

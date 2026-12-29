@@ -608,8 +608,9 @@ comes from its own configuration:
 - The node holds the client credential only. The operator credential is not a flag of this command.
 - An authority flag without the socket is refused, so a mistyped deployment does not start signing
   with the local key.
-- One authority operation is bounded by the shard's T2 unless `--signing-authority-timeout` says
-  otherwise, because a signature arriving after T2 is of no use to that round.
+- The authority operations of a round are bounded by the shard's T2 unless `--signing-authority-timeout`
+  says otherwise, because a signature arriving after T2 is of no use to that round. T2 is that of the
+  registry's timing record, or of the shard configuration if there is none.
 
 The key configuration is not converted. Its authentication key remains the node's libp2p identity
 and node ID, and its signing key stays in the file, unused while an authority is configured.

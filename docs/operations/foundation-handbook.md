@@ -6,6 +6,7 @@
 |---|---|
 | Committee minimum, target and maximum | Foundation via `committee-limits`, at a boundary within the deployment caps |
 | Base fee floor, change denominator, collector | Foundation via `fee-params`, effective at the reported EVM block |
+| Root round, early end, EVM block interval, T2 of the EVM | Foundation via `parameters`, at an epoch boundary of its own, in steps that the running network can follow |
 | Rule schedule and forced removal | Foundation via `schedule-activation` and `force-remove`, subject to release support and continuity |
 | Foundation signers | Foundation via `signers`, with three approvals and both delays. The threshold is fixed at three of five. |
 | Election module, governor, partitions, aggregator validators | Registry supports these changes. Prepare the payload separately for `propose raw`. |
@@ -31,6 +32,17 @@ foundation finish reward-1
 ```
 
 Use the returned ID. Each change directory holds the proposal, approval files, bundle and reviewed digest. Repeat the same command after an interruption. `finish` without an ID walks the saved changes. Use `--once` to check a single step and return. `cancel ID` requires its own approval. For replacement, initialize another directory and fund its signers before running `replace-signers NEWDIR` from the old directory. Repeat it to resume the staged set. Use the new directory for later changes.
+
+The timing values of the network (root round, early end, EVM block interval and T2 of the EVM) change with `parameters`, in whole milliseconds. A value that is not given stays as it is. The command shows the values in force, the proposed ones and how far each could move alone, and refuses what the roots would refuse. `ubft governance propose parameters --dry-run` prints the steps for a larger change.
+
+```bash
+foundation change parameters --block-interval 1000 --t2 7000
+foundation change parameters --block-interval 2000 --t2 8000 --after 1
+foundation finish 1
+foundation finish 2
+```
+
+With `--after` the next step or the way back waits at the same time as the change it follows, so both share one governance delay. Finish them in order: a later change that is executed first replaces the earlier one for good. `finish` returns when the chain has the new values.
 
 For a disposable five-validator rehearsal, use `rehearse.py --stages up,governed-foundation` with the usual generation, evidence and ubft arguments. Pass `--foundation-dir` and `--foundation-replacement` for two fresh test sets and `--foundation-rpc` for the private loopback adapter. Use the first set's addresses at generation. This opt-in stage approves and sends real test transactions and funds the replacement set. Allow at least two hours for the two successive contract delays.
 

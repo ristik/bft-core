@@ -75,7 +75,7 @@ func (x *IRChangeReqVerifier) VerifyIRChangeReqView(view *storage.RequestRoundVi
 	if x.params.NetworkProfileVersion == storage.ProfileHandoff && drctypes.ReservedPartition(irChReq.Partition) {
 		return nil, drctypes.ErrControlPartition
 	}
-	vr, err := view.VerifyIRChangeReq(irChReq, t2TimeoutToRootRounds(view.T2Timeout(), x.params.BlockRate/2))
+	vr, err := view.VerifyIRChangeReq(irChReq, roundsOfT2(view, x.params.BlockRate))
 	if err != nil {
 		return nil, err
 	}
@@ -171,7 +171,7 @@ func (x *IRChangeReqVerifier) verifyRequest(rootRound uint64, si *storage.ShardI
 		return nil, fmt.Errorf("current round %v is in the past, the reference round is %v", rootRound, si.Reference.Round)
 	}
 	// Everything is verified again as if received from the partition node, since we cannot trust the leader is honest.
-	inputRecord, err := irChReq.VerifyAgainst(si, si.IR, si.Reference.Round, rootRound, t2TimeoutToRootRounds(si.T2Timeout, x.params.BlockRate/2))
+	inputRecord, err := irChReq.VerifyAgainst(si, si.IR, si.Reference.Round, rootRound, roundsOfT2(si, x.params.BlockRate))
 	if err != nil {
 		return nil, fmt.Errorf("certification request verification failed: %w", err)
 	}
@@ -196,8 +196,8 @@ func (x *PartitionTimeoutGenerator) GetT2Timeouts(currentRound uint64, parents *
 			errs = append(errs, fmt.Errorf("round %d is before the reference round %d of %s-%s", currentRound, si.Reference.Round, si.PartitionID, si.ShardID))
 			continue
 		}
-		if currentRound-si.Reference.Round >= t2TimeoutToRootRounds(si.T2Timeout, x.blockRate/2) &&
-			si.Reference.T2TimeElapsed(parents.ParentTime(), si.T2Timeout) {
+		t2, _ := si.T2()
+		if currentRound-si.Reference.Round >= roundsOfT2(si, x.blockRate) && si.Reference.T2TimeElapsed(parents.ParentTime(), t2) {
 			timedOut = append(timedOut, si)
 		}
 	}
@@ -213,6 +213,18 @@ func (x *PartitionTimeoutGenerator) candidates(parents *storage.RequestParents, 
 		return x.profile == storage.ProfileHandoff && si.PartitionID == drctypes.ControlPartition || skipped(skip, si.PartitionID, si.ShardID) ||
 			si.Reference.Inherited || !si.Reference.Known()
 	})
+}
+
+// roundsOfT2 is the round half of T2 for a shard state or a request view. Both have the timing record of the parent of the block being judged. Without
+// a record the rounds are those of the genesis, half of blockRate.
+func roundsOfT2(shard interface {
+	T2() (timeout, rootRound time.Duration)
+}, blockRate time.Duration) uint64 {
+	t2, rootRound := shard.T2()
+	if rootRound == 0 {
+		rootRound = blockRate / 2
+	}
+	return t2TimeoutToRootRounds(t2, rootRound)
 }
 
 func t2TimeoutToRootRounds(t2Timeout time.Duration, blockRate time.Duration) uint64 {
@@ -240,7 +252,7 @@ func (x *PartitionTimeoutGenerator) GetT2TimeoutsView(currentRound uint64, paren
 			errs = append(errs, fmt.Errorf("round %d is before the reference round %d of %s-%s: %w", currentRound, last, si.PartitionID, si.ShardID, storage.ErrStaleRequestContext))
 			continue
 		}
-		if currentRound-last >= t2TimeoutToRootRounds(view.T2Timeout(), x.blockRate/2) &&
+		if currentRound-last >= roundsOfT2(view, x.blockRate) &&
 			view.Reference().T2TimeElapsed(parents.ParentTime(), view.T2Timeout()) {
 			timedOut = append(timedOut, si)
 		}

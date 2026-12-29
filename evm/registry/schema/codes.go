@@ -77,7 +77,7 @@ const (
 
 // ChangeKindNames are the frozen kind names.
 var ChangeKindNames = map[uint8]string{1: "SetModule", 2: "ModuleAction", 3: "SetGovernor", 4: "CommitteeLimits", 5: "FeeParams",
-	6: "ReplaceAggregatorValidators", 7: "AddPartition", 8: "UpdatePartition", 9: "ScheduleActivation", 10: "ForceRemove"}
+	6: "ReplaceAggregatorValidators", 7: "AddPartition", 8: "UpdatePartition", 9: "ScheduleActivation", 10: "ForceRemove", 11: "SetParameters"}
 
 // RootSide reports the kinds counted against the 8 root-side bound changes.
 
@@ -117,12 +117,15 @@ const (
 	RejectActionFailed     uint8 = 19 // ModuleAction onGovernance failed
 	RejectNotActive        uint8 = 20 // ModuleAction names a module that is not active
 	RejectHolderCeiling    uint8 = 21 // a ninth holder
+	RejectSuperseded       uint8 = 22 // a later SetParameters was scheduled
+	RejectStep             uint8 = 23 // SetParameters: not a permitted step from the record in force
 )
 
 // VerdictNames are the frozen verdict and reason names.
 var VerdictNames = map[uint8]string{0: "Accepted", 1: "Conflict", 2: "Duplicate", 3: "Malformed", 4: "Invalid", 5: "BadPoP",
 	6: "PastCutoff", 7: "Earlier", 8: "Latched", 9: "Ceiling", 16: "CodeMismatch", 17: "HolderMismatch", 18: "AdoptionNotReady",
-	19: "ActionFailed", 20: "NotActive", 21: "HolderCeiling"}
+	19: "ActionFailed", 20: "NotActive", 21: "HolderCeiling",
+	22: "Superseded", 23: "Step"}
 
 // Activation entry states (activations[i].state).
 

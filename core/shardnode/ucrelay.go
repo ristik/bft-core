@@ -283,12 +283,13 @@ func (c *BFTClient) relayDue(now time.Time) bool {
 	if r == nil || c.isFollower() {
 		return false
 	}
-	if now.Sub(c.clock().Delivered()) < r.after {
+	after := c.relayAfter()
+	if now.Sub(c.clock().Delivered()) < after {
 		return false
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return !r.running && now.Sub(r.ended) >= r.after
+	return !r.running && now.Sub(r.ended) >= after
 }
 
 // relayCancel ends and invalidates the latest batch (an adopted certificate, or the role ended): its fetches stop and its answers, queued

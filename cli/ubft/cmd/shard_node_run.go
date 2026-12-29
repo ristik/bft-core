@@ -509,8 +509,9 @@ protocol and docs/engine-api-adapter-plan.md for how this command's pieces fit t
 	cmd.Flags().DurationVar(&flags.UCRelayAfter, "uc-relay-after", time.Second,
 		"with no adopted certificate for this long, ask two active shard peers for the certificate they hold (verified like a root's response); 0 disables")
 	cmd.Flags().DurationVar(&flags.BlockInterval, "target-block-interval", 0,
-		"best-effort minimum interval between this validator's blocks: the leader delays building until it has passed since its previous block, and a follower waits that much longer for it. "+
-			"Not part of block validity; peers and replay never check it. 0 (the default) builds one block per certification round trip. The shard conf's T2 must cover it (see 'shard-node doctor')")
+		"only for a network without a timing record in its registry; with a record this flag has no effect and does not stop the start, because the record sets the interval. "+
+			"Best-effort minimum interval between this validator's blocks: the leader delays building until it has passed since its previous block, and a follower waits that much longer for it. "+
+			"Not part of block validity; peers and replay never check it. 0 (the default) builds one block per certification round trip. Without a record, the shard conf's T2 must cover it (see 'shard-node doctor')")
 	cmd.Flags().BoolVar(&flags.RequireCertifiedBlockIntervalV1, requireCertifiedBlockIntervalV1Flag, false,
 		"require a positive certified block interval and support for its v1 signing policy")
 	cmd.Flags().BoolVar(&flags.ArchivePublicReads, "archive-public-reads", false,
@@ -823,6 +824,12 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		return fmt.Errorf("invalid shard configuration: %w", err)
 	}
 	rootBlockRate := consensus.ShardRootBlockRate(pace)
+	if ignored, err := ignoredIntervalFlag(flags.Executor, shardConf, flags.BlockInterval); err != nil {
+		return err
+	} else if ignored != nil {
+		flags.observe.Logger().Warn("--target-block-interval has no effect: "+intervalFromRecord, "flag", flags.BlockInterval, "reason", ignored.Error())
+		flags.BlockInterval = 0
+	}
 	if err := shardnode.CheckCertifiedBlockInterval(minCertifiedBlockInterval, flags.BlockInterval, pace.T2, rootBlockRate); err != nil {
 		return fmt.Errorf("invalid shard configuration: %w", err)
 	}
@@ -1373,8 +1380,8 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 	// --uc-relay-after it asks two active peers for theirs; a relayed pair is verified and admitted exactly like a root's response
 	peer.RegisterProtocolHandler(shardnode.UCRelayProtocol, shardnode.NewUCRelayServer(node.HeldPair, activePeers.Allowed).Handler)
 	if flags.UCRelayAfter > 0 {
-		// with a block interval, a certificate is not expected sooner than the interval after the previous one: the relay waits that long on top
-		node.SetRelay(peer, activePeers.Peers, flags.UCRelayAfter+flags.BlockInterval)
+		// with a block interval, a certificate is not expected sooner than the interval after the previous one: the node adds it to this delay
+		node.SetRelay(peer, activePeers.Peers, flags.UCRelayAfter)
 	}
 	if follower.enabled {
 		// a root-free follower: while this node is not a validator of the installed assignment it takes certificates from its follow
@@ -2351,6 +2358,16 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 	awaitTimeout := shardnode.AwaitTimeoutForT2(shardConf.T2Timeout)
 	node.SetAwaitTimeout(awaitTimeout)
 	node.SetBlockInterval(flags.BlockInterval)
+	// A registry with a timing record sets the interval, T2 and the waits for each block, instead of the configuration and the flag.
+	if flags.Executor == "engine-api" {
+		registry, registryCode, vr, err := vrstate.PinsFromPDR(shardConf)
+		if err != nil {
+			return err
+		}
+		if vr {
+			node.SetPaceSource(vrPaceSource(engineapi.NewEthClient(flags.EthURL), registry, registryCode))
+		}
+	}
 
 	// The certified-block record (#14): nothing is constructed unless a store path is configured, and then
 	// the record is reloaded and reported without changing voting. See startCertifiedRecord.

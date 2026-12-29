@@ -81,12 +81,15 @@ type Chain struct {
 	Poa       map[uint64][2]uint64 // state, since
 	Committee []uint64
 	Config    vrclient.ConfigView
-	Health    uint8
-	Changes   map[uint64]vrclient.ChangeView
-	Pending   []uint64
-	Open      [32]byte
-	Outputs   map[[32]byte]vrclient.OutputView
-	Pair      [32]byte
+	Timing    vrclient.ParametersView // version 0: the genesis has no timing record
+	// EarlierTiming are the timing records at blocks before the one that put Timing in force, by number. The state of any other such block is missing.
+	EarlierTiming map[uint64]vrclient.ParametersView
+	Health        uint8
+	Changes       map[uint64]vrclient.ChangeView
+	Pending       []uint64
+	Open          [32]byte
+	Outputs       map[[32]byte]vrclient.OutputView
+	Pair          [32]byte
 
 	Progress, UcTime, RecordCount, RecordCursor uint64
 
@@ -479,6 +482,16 @@ func (c *Chain) dispatch(req request) (any, *rpcError) {
 		if len(req.Params) > 1 && string(bytes.TrimSpace(req.Params[1])) == `"0x0"` {
 			return c.genesisCall(a)
 		}
+		if len(req.Params) > 1 && a.To == c.Registry && bytes.Equal(a.Data, vrclient.ParametersABI.Methods["parameters"].ID) {
+			var number hexutil.Uint64
+			if json.Unmarshal(req.Params[1], &number) == nil && uint64(number)+1 < c.Timing.FirstBlock {
+				old, ok := c.EarlierTiming[uint64(number)]
+				if !ok {
+					return nil, &rpcError{Code: -32000, Message: "missing trie node"}
+				}
+				return hexutil.Bytes(pack(vrclient.ParametersABI, "parameters", old.Timing, old.Version, old.ChangeId, old.FirstBlock)), nil
+			}
+		}
 		c.atFinalized = c.FinalizedDelegations != nil && blockHash == finalizedHash
 		var ret []byte
 		var rerr *rpcError
@@ -744,6 +757,9 @@ func (c *Chain) exec(from, to ethcommon.Address, data []byte, write bool) ([]byt
 	var a abi.ABI
 	switch to {
 	case c.Registry:
+		if bytes.Equal(data[:4], vrclient.ParametersABI.Methods["parameters"].ID) {
+			return pack(vrclient.ParametersABI, "parameters", c.Timing.Timing, c.Timing.Version, c.Timing.ChangeId, c.Timing.FirstBlock), nil
+		}
 		a = vrclient.VRABI
 	case c.Module:
 		a = vrclient.PoaABI

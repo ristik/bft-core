@@ -2,12 +2,14 @@ package storage
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"time"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
@@ -22,10 +24,17 @@ const (
 	NominalRootRoundDurationParam = certification.RootRoundLengthParam
 )
 
-// PaceAt is the pace in force for a block whose parent has the control state given, nil on a chain without one and for the first block. Today
-// these are the values of the genesis shard configurations for every block; a handoff keeps them, because the configuration of a successor must
-// have the same ConfigHash. A governed change of these values is to live in the control state, and this function is to return them from there.
-func PaceAt(orchestration Orchestration, _ *handoffstate.ControlState) (certification.Pace, error) {
+// PaceAt is the pace in force for a block whose parent has the control state given, nil on a chain without one and for the first block: the
+// timing record of that state, or the values of the genesis shard configurations while it holds none. A handoff keeps the genesis values,
+// because the configuration of a successor must have the same ConfigHash.
+func PaceAt(orchestration Orchestration, control *handoffstate.ControlState) (certification.Pace, error) {
+	record, err := timingRecord(control)
+	if err != nil {
+		return certification.Pace{}, err
+	}
+	if record != nil {
+		return *record, nil
+	}
 	configs, err := orchestration.ShardConfigs(rctypes.GenesisRootRound + 1)
 	if err != nil {
 		return certification.Pace{}, fmt.Errorf("loading the genesis shard configurations: %w", err)
@@ -59,6 +68,29 @@ func networkPace(configs []*types.PartitionDescriptionRecord) (certification.Pac
 	}
 	evm.RootRound, evm.EarlyEnd = network.RootRound, network.EarlyEnd
 	return evm, nil
+}
+
+// CheckGenesisShards refuses a genesis shard that starts after the first round after genesis on a network that sets its timing values: the roots
+// take the values from the configurations of that round (PaceAt), so they would miss those of a later shard and never check it against them.
+// Every genesis shard must fit the values, as a shard that is added later must.
+func CheckGenesisShards(configs []*types.PartitionDescriptionRecord) error {
+	pace, err := networkPace(configs)
+	if err != nil || pace.RootRound == 0 {
+		return err
+	}
+	for _, conf := range configs {
+		if conf != nil && conf.EpochStart > rctypes.GenesisRootRound+1 {
+			return fmt.Errorf("%w: genesis shard %s_%s starts in root round %d, the last possible one is %d", ErrNetworkProfile, conf.PartitionID, conf.ShardID,
+				conf.EpochStart, rctypes.GenesisRootRound+1)
+		}
+		if conf == nil {
+			continue
+		}
+		if err := (rootregistry.FoldInput{Timing: rootregistry.Timing{Current: pace, Preceding: pace}}).CheckShardTiming(conf); err != nil {
+			return fmt.Errorf("%w: genesis shard %s_%s: %w", ErrNetworkProfile, conf.PartitionID, conf.ShardID, err)
+		}
+	}
+	return nil
 }
 
 // PrepareFreezeWindow is the window in rounds of a Prepare that extends parent. Proposers and voters take the pace from the same parent, even
@@ -104,12 +136,22 @@ func PrepareWindowSeconds(pace certification.Pace) uint64 {
 }
 
 // prepareMoment is what a Prepare in control is judged by in a block of round whose parent has parentTime. Without a live or lapsed Prepare
-// there is no window, and the configuration is not read.
+// there is no window, and the configuration is not read. A Prepare keeps the seconds it was ordered with, as it keeps its rounds.
 func prepareMoment(orchestration Orchestration, control *handoffstate.ControlState, round, parentTime uint64) (backoff.Moment, error) {
 	m := backoff.Moment{Round: round, ParentTime: parentTime}
 	if control == nil || control.Phase != "prepared" {
 		return m, nil
 	}
+	if len(control.VR) != 0 {
+		s, err := rootregistry.DecodeRootState(control.VR)
+		if err != nil {
+			return m, errors.Join(ErrVRMode, err)
+		}
+		if m.WindowSeconds = s.PrepareSeconds; m.WindowSeconds != 0 {
+			return m, nil
+		}
+	}
+	// no timing record when the Prepare was ordered, so none since: a record is accepted only by the Freeze that ends the prepared phase
 	pace, err := PaceAt(orchestration, control)
 	if err != nil {
 		return m, err

@@ -8,14 +8,17 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 
 LABEL = 'testnet only, all five keys held by one person'
 ADDRESS = re.compile(r'0x[0-9a-fA-F]{40}')
 UBFT_REQUIRED = 'Install the matching ubft with governance list --json and put it on PATH.'
+TIMING = ('root-round', 'early-end', 'block-interval', 't2')
 
 
 def write(path, data):
@@ -49,11 +52,18 @@ def run(*args):
         output = result.stdout + result.stderr
         if args[0] == 'list' and ('unknown flag: --json' in output or 'unknown command' in output):
             raise ValueError(UBFT_REQUIRED)
+        if args[:2] == ('propose', 'parameters'):
+            # Only the builder's numeric step suggestions may reach the operator.
+            for line in result.stderr.splitlines():
+                if re.fullmatch(r'  \d+: --root-round \d+ms --early-end \d+ms --block-interval \d+ms --t2 \d+ms', line):
+                    print(line, file=sys.stderr)
         reason = next((name for name in ('TooManyPending', 'NotInCommittee', 'TooManyForceRemoves', 'RemovalPending',
-                      'DelayNotElapsed', 'NotCancellable', 'StaleNonce', 'propose again',
+                      'DelayNotElapsed', 'the roots would refuse', 'NotCancellable', 'StaleNonce', 'propose again',
                       'insufficient funds', 'nonce too low', '429', 'timed out', 'timeout')
                        if name.lower() in output.lower()), 'check the chain, proposal and saved files')
         raise ValueError(f'ubft governance {args[0]} refused: {reason}')
+    if args[:2] == ('propose', 'parameters'):  # the values in force, the proposed ones and the possible steps
+        return result.stderr + result.stdout
     return result.stdout
 
 
@@ -62,6 +72,8 @@ def init(directory):
     for parent in directory.parents:
         if (parent / '.git').exists() or (parent / '.git').is_symlink():
             raise ValueError('choose a directory outside every git work tree')
+    if not shutil.which('ubft'):
+        raise ValueError(UBFT_REQUIRED)
     directory.mkdir(mode=0o700)
     write(directory / 'README.txt', LABEL + '\n')
     addresses = []
@@ -149,6 +161,9 @@ def show(state):
     if int(state['block'], 16) < cfg['FeesEffectiveBlock']:
         print('in force now', cfg['FeesPrevious'])
     print('governance delays', cfg['DelayRounds'], 'progress units and', cfg['DelaySeconds'], 'UC seconds')
+    if (record := state['timing'])['Version']:
+        print('timing in ms', *(f'{k} {v}' for k, v in zip(TIMING, timing_values(record))),
+              f"since block {record['FirstBlock']}" if record['ChangeId'] else 'since genesis')
     if reward := state.get('reward'):
         rate, pool, p = reward['Rate'], reward['Available'], reward['Pending']
         print('GovernanceParams', reward['Policy'], 'policy', reward['ID'], 'reward', uct(rate),
@@ -225,9 +240,20 @@ def wait_delay(state, progress, seconds):
     return not any(left)
 
 
+def timing_values(record):
+    return [record['Timing'][k] for k in ('RootRound', 'EarlyEnd', 'BlockInterval', 'T2')]
+
+
 def verify_effect(state, plan, change):
     cfg = state['config']
     values = plan['values']
+    if plan['kind'] == 'parameters':
+        record = state['timing']
+        if record['ChangeId'] > change['ID']:
+            return True  # a later record is in force already
+        if record['ChangeId'] != change['ID'] or timing_values(record) != values:
+            raise ValueError('chain effect differs from the proposal')
+        return int(state['block'], 16) >= record['FirstBlock']
     if plan['kind'] == 'committee-limits':
         actual = [cfg[k] for k in ('NMin', 'NTarget', 'NMax')]
     elif plan['kind'] == 'fee-params':
@@ -310,6 +336,24 @@ def change(args, state):
         flags = ['--base-fee-floor', values[0], '--change-denominator', values[1], '--fee-collector', values[2]]
         fees = state['config']['FeesCurrent']
         old = [fees['BaseFeeFloor'], fees['ChangeDenominator'], fees['FeeCollector']]
+    elif kind == 'parameters':
+        if not state['timing']['Version']:
+            raise ValueError('this registry has no timing record')
+        old, flags = timing_values(state['timing']), []
+        if args.after is not None:
+            text = live(args, '--change', args.after)['changes'][0]['Description']
+            waiting = re.fullmatch(r'SetParameters\(version=1, rootRound=(\d+), earlyEnd=(\d+), blockInterval=(\d+), t2=(\d+)\)', text)
+            if not waiting:
+                raise ValueError(f'change {args.after} is not a timing change')
+            old, flags = [int(v) for v in waiting.groups()], ['--after', args.after]
+        asked = [getattr(args, k.replace('-', '_')) for k in TIMING]
+        values = [v if v is not None else o for v, o in zip(asked, old)]
+        if values == old:
+            raise ValueError('the values are the same')
+        for name, value in zip(TIMING, values):
+            flags += ['--' + name, f'{value}ms']
+        for path in args.shard_conf or ():
+            flags += ['--shard-conf', str(path)]
     elif kind == 'force-remove':
         values, flags, old = [args.id], ['--id', args.id], state['committee']
     else:
@@ -371,30 +415,37 @@ def work(args, state, root):
         if sorted(a.lower() for a in state['nextSigners']) != next_set:
             raise ValueError('another signer set is staged')
         path = root / ('signers-' + str(state['nonce'] - 1))
-    path.mkdir(parents=True, exist_ok=True)
     proposal = path / 'proposal.json'
+    saved = path / 'plan.json'
+    if saved.exists() and read(saved) != plan:
+        raise ValueError('saved plan differs from this request')
     if not proposal.exists():
-        if not (path / 'plan.json').exists():
-            write(path / 'plan.json', json.dumps(plan))
-        if read(path / 'plan.json') != plan:
-            raise ValueError('saved plan differs from this request')
-        preview = run(*command, *args.pins, '--out', proposal)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=path.parent) as temp:
+            candidate = Path(temp) / 'proposal.json'
+            preview = run(*command, *args.pins, '--out', candidate)
+            p = read(candidate)
+            verify_proposal(args, p)
+            path.mkdir(exist_ok=True)
+            if not saved.exists():
+                write(saved, json.dumps(plan))
+            candidate.rename(proposal)
         write(path / 'preview.txt', preview)
-    p = read(proposal)
-    verify_proposal(args, p)
+    else:
+        p = read(proposal)
+        verify_proposal(args, p)
+        if not saved.exists():
+            raise ValueError('missing plan for saved proposal')
     if not rotation and not cancel and not change_id(path.name):
         target = root / ('reward-' + str(p['reward']['Nonce']) if p.get('reward') else str(p['predictedChangeId']))
         if target.exists():
             raise ValueError('change directory already exists')
         path.rename(target)
         path = target
-    if read(path / 'plan.json') != plan:
-        raise ValueError('saved plan differs from this request')
     if not (path / 'approved').exists():
         if not (path / 'preview.txt').exists():
             # A crash can leave a complete proposal but no preview. Recreate
             # the preview only if the builder produces the exact same call.
-            import tempfile
             with tempfile.TemporaryDirectory(dir=path) as temp:
                 check = Path(temp) / 'proposal.json'
                 preview = run(*command, *args.pins, '--out', check)
@@ -468,7 +519,7 @@ def main():
             kinds = cmd.add_subparsers(dest='kind', required=True)
             for kind, fields in [('reward-rate', ('rate',)), ('committee-limits', ('n-min', 'n-target', 'n-max')),
                                  ('fee-params', ('base-fee-floor', 'change-denominator', 'fee-collector')),
-                                 ('force-remove', ('id',)),
+                                 ('force-remove', ('id',)), ('parameters', ()),
                                  ('schedule-activation', ('rule', 'release-digest', 'root-epoch'))]:
                 entry = kinds.add_parser(kind)
                 entry.add_argument('--dry-run', action='store_true', default=argparse.SUPPRESS)
@@ -477,6 +528,12 @@ def main():
                         type=str if field in ('fee-collector', 'rule', 'release-digest', 'rate') else int)
                 if kind == 'schedule-activation':
                     entry.add_argument('--not-before-in', default='2h')
+                if kind == 'parameters':
+                    for field in TIMING:
+                        entry.add_argument('--' + field, type=int, metavar='MS', help='milliseconds (default: as it is)')
+                    entry.add_argument('--after', type=int, metavar='CHANGE',
+                                       help='start from the values of this timing change, which still waits. Finish that one first')
+                    entry.add_argument('--shard-conf', action='append', type=Path, help='another installed shard to check')
     args = parser.parse_args()
     if args.command == 'init':
         return init(args.directory)

@@ -863,6 +863,28 @@ func (o *Orchestration) SetGenesisIdentities(partitionID types.PartitionID, shar
 	})
 }
 
+// ParameterEpoch tells whether the shard epoch was started by the registry's own result for a timing record. That result changes neither
+// the committee nor what the roots have observed about it.
+func (o *Orchestration) ParameterEpoch(partitionID types.PartitionID, shardID types.ShardID, epoch uint64) (parameters bool, err error) {
+	conf, err := o.ShardConfigByEpoch(partitionID, shardID, epoch)
+	if err != nil || conf == nil {
+		return false, errors.Join(ErrNoBaseline, err)
+	}
+	raw, err := o.DerivedProvenance(conf)
+	if err != nil || raw == nil {
+		return false, err
+	}
+	p, err := assignment.DecodeProvenance(raw)
+	if err != nil {
+		return false, ErrDerivedConflict
+	}
+	c, err := assignment.DecodeCommittedCandidate(p.Preimage)
+	if err != nil {
+		return false, ErrDerivedConflict
+	}
+	return c.Parameters, nil
+}
+
 // AcknowledgedIdentities returns the identity records of the acknowledged assignment of the shard at shard epoch epoch, with that
 // assignment's hash: from the retained committed candidate when the epoch was derived by a handoff, otherwise from the genesis
 // baseline when epoch is the genesis one.

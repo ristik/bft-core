@@ -3,6 +3,7 @@ package storage
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"maps"
 
@@ -126,8 +127,11 @@ func validateQualityState(state ShardStates, block *rctypes.BlockData, configs m
 		return err
 	}
 	rootSlot, _ := live.Slots()
-	if rootSlot != round-ring.Start+1 {
-		return quality.ErrMismatch
+	if elapsed := round - ring.Start + 1; rootSlot != elapsed {
+		// Only the windows that go on after a parameter result are older than their epoch.
+		if carried, err := parameterEpoch(orch, configs[key]); err != nil || !carried || rootSlot < elapsed {
+			return errors.Join(quality.ErrMismatch, err)
+		}
 	}
 	si := state.States[key]
 	if err = si.checkEVMLeader(live); err != nil {

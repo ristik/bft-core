@@ -127,6 +127,20 @@ func (r Reader) Fees() (vrschema.Fees, error) {
 	return fees, wrap(err)
 }
 
+// Parameters reads the timing record.
+func (r Reader) Parameters() (vrschema.Parameters, error) {
+	var words [2]vrword.Word
+	for i := range words {
+		word, err := r.Scalar(vrschema.SlotTiming + uint64(i))
+		if err != nil {
+			return vrschema.Parameters{}, err
+		}
+		words[i] = word
+	}
+	p, err := vrschema.DecodeParameters(words)
+	return p, wrap(err)
+}
+
 // Output reads and decodes the 11 words of outputs[R].
 func (r Reader) Output(resultID vrword.Word) (vrschema.OutputRecord, error) {
 	var ws [vrschema.OutputWords]vrword.Word

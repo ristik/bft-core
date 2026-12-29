@@ -371,6 +371,41 @@ func TestAnnouncedStateAnswersKeepNobodyOut(t *testing.T) {
 	}
 }
 
+func TestStateAnswerAfterOtherRootsFillTheirShares(t *testing.T) {
+	b := newStateIngressFixture(t).budget()
+	for i := range 5 {
+		c := ingressCharge{peer: peer.ID(fmt.Sprint(i))}
+		for b.grow(&c, chargeStep) == nil {
+		}
+		defer b.release(c)
+	}
+	// The sixth root can still use part of the shared pool for a larger answer.
+	answer := ingressCharge{peer: "next"}
+	defer func() { b.release(answer) }()
+	for range 24 {
+		require.NoError(t, b.grow(&answer, chargeStep), "after %d bytes", answer.n)
+	}
+}
+
+func TestStateFollowerHasOwnSendPlace(t *testing.T) {
+	f := newStateIngressFixture(t)
+	f.in.SetStateFollowers([]peer.ID{"follower"})
+	limit := f.in.sendProtocols[reflect.TypeOf(abdrc.StateMsg{})].limit
+	for i := range RootStateStrangers {
+		send, err := limit.begin(peer.ID(fmt.Sprint(i)))
+		require.NoError(t, err)
+		defer send.end()
+	}
+	_, err := limit.begin("unknown")
+	require.ErrorIs(t, err, ErrSendLimit)
+	send, err := limit.begin("follower")
+	require.NoError(t, err)
+	defer send.end()
+	_, err = limit.begin("follower")
+	require.ErrorIs(t, err, ErrSendLimit)
+	require.False(t, f.in.rootGate.knownRoot("follower"))
+}
+
 // Every root has its own share of a budget whatever the others hold, and never more of the shared part than is still free.
 func TestSharedBudget(t *testing.T) {
 	const shared, own = 1000, 10
@@ -450,7 +485,7 @@ func TestStateAnswersBeingSentAreLimited(t *testing.T) {
 	state := stateOfSize(t, 24<<20) // more than the buffers of the connection take
 	protocol := out.sendProtocols[reflect.TypeOf(state)]
 	protocol.timeout = 5 * time.Minute // none is given up during the test
-	limit := NewSendLimit(gate.KnownRoot, RootStateStrangers, NewSharedBudget(128<<20, RootStateOwnBytes))
+	limit := NewSendLimit(gate.KnownRoot, RootStateStrangers, NewSharedBudget(128<<20, 4<<20))
 	protocol.limit = limit // the same with room for five of these states
 	strangers := []peer.ID{receiver(false), receiver(false), receiver(false)}
 	for i, id := range strangers {

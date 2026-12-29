@@ -67,6 +67,8 @@ RULE_URETH_RELEASES = {
     # Ureth #167 updates the registry hook tests. The execution code and Cargo.lock are unchanged.
     'f7344e86ef5e0aa69929a49a041374c697b60a57': '171ed3c478c883967fe7f26b4378802b4821109717513d83d36a78114345163a',
     '0051cf6c2acaebda27e3e806ffa01eae99211c94': '171ed3c478c883967fe7f26b4378802b4821109717513d83d36a78114345163a',
+    # the registry fixtures with the timing record. A block with the result for a timing record is accepted when the ordinary election is not due. The receipt rule, Freeze and Commit and Cargo.lock are unchanged.
+    'a8858af68ddb3f0d4bd23456bf5d0de0cec41bc0': '171ed3c478c883967fe7f26b4378802b4821109717513d83d36a78114345163a',
 }
 
 VR = '0xff00000000000000000000000000000000000003'

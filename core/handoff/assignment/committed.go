@@ -28,6 +28,14 @@ type RegistryChangeView struct {
 	Verdict uint64
 }
 
+// SetParametersKind is the registry change that carries a timing record (vrschema's KindSetParameters).
+const SetParametersKind = 11
+
+// parametersOnly tells whether the changes are those of the registry's own result for a timing record. No other result carries one.
+func parametersOnly(changes []RegistryChangeView) bool {
+	return len(changes) == 1 && changes[0].Kind == SetParametersKind
+}
+
 type candidateV6Wire struct {
 	_                  struct{} `cbor:",toarray"`
 	Version            uint64
@@ -113,7 +121,7 @@ func decodeLegacyV6View(data []byte) (Candidate, []byte, []RegistryChangeView, e
 	}
 	view := Candidate{Version: CandidateVersion, Kind: c.Kind, Network: c.Network, Predecessor: c.Predecessor, Attempt: c.Attempt, RootMembers: c.RootMembers,
 		OldShardEpoch: c.OldShardEpoch, OldActiveHash: c.OldActiveHash, Assignment: c.Assignment, PoPs: c.PoPs, Supersedes: c.Supersedes, Bindings: c.Bindings,
-		Identities: c.Identities, Authorization: c.Authorization, ReplacedAssignment: c.ReplacedAssignment}
+		Identities: c.Identities, Authorization: c.Authorization, ReplacedAssignment: c.ReplacedAssignment, Parameters: parametersOnly(c.RegistryChanges)}
 	return view, c.SourceRef, c.RegistryChanges, nil
 }
 

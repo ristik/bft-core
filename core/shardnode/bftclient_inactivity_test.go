@@ -157,6 +157,10 @@ func TestSubscriptionWatchdogMeasuresFromTheFirstSuccessfulSend(t *testing.T) {
 	w.accept(t, w.f.ucMine)
 	w.accept(t, w.uc(t, 3, 40))
 
+	w.c.recordedT2.Store(int64(2 * t2))
+	w.c.watchSubscription(ctx, first.Add(2*t2-time.Millisecond))
+	require.Empty(t, net.sent(), "the T2 of the chain's timing record replaces the configured one")
+	w.c.recordedT2.Store(0)
 	w.c.watchSubscription(ctx, first.Add(t2-time.Millisecond))
 	require.Empty(t, net.sent())
 	w.c.watchSubscription(ctx, first.Add(t2))

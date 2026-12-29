@@ -151,7 +151,7 @@ func checkSuccessorBoundary(h *ExecutedBlock, orchestration Orchestration, hashA
 		if err != nil {
 			return nil, err
 		}
-		preview.identities = candidate.Identities
+		preview.identities, preview.parameters = candidate.Identities, candidate.Parameters
 		preview.identityShard = key
 		preview.identityEpoch = at[key].Epoch
 	}
@@ -207,6 +207,7 @@ type previewOrchestration struct {
 	identities    []assignment.Identity
 	identityShard types.PartitionShardID
 	identityEpoch uint64
+	parameters    bool // that epoch starts by a parameter result
 }
 
 func (o previewOrchestration) ShardConfigs(round uint64) (map[types.PartitionShardID]*types.PartitionDescriptionRecord, error) {
@@ -240,6 +241,16 @@ func (o previewOrchestration) AcknowledgedIdentities(partition types.PartitionID
 		return nil, [32]byte{}, fmt.Errorf("%w: orchestration keeps no incumbent baseline", ErrLifecycle)
 	}
 	return h.AcknowledgedIdentities(partition, shard, epoch)
+}
+
+func (o previewOrchestration) ParameterEpoch(partition types.PartitionID, shard types.ShardID, epoch uint64) (bool, error) {
+	if epoch == o.identityEpoch && o.identityShard == (types.PartitionShardID{PartitionID: partition, ShardID: shard.Key()}) && len(o.identities) != 0 {
+		return o.parameters, nil
+	}
+	if h, ok := o.Orchestration.(parameterHistory); ok {
+		return h.ParameterEpoch(partition, shard, epoch)
+	}
+	return false, nil
 }
 
 func (o previewOrchestration) DerivedChain(partition types.PartitionID, shard types.ShardID, afterEpoch uint64) ([]assignment.ChainStep, error) {

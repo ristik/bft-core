@@ -324,7 +324,12 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 			switched[key] = struct{}{}
 		}
 	}
+	record, err := timingRecord(x.ShardState.Control)
+	if err != nil {
+		return nil, err
+	}
 	for key, si := range nextShardState.States {
+		si.timing = record
 		// the certificate this block carries, and nothing this root holds besides it, says what is certified before the block
 		si.Reference = rctypes.ShardReference{}
 		if parent := x.ShardState.States[key]; parent != nil {
@@ -401,7 +406,7 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 					evm: soleEVM(nextShardState, shardConfs), controls: newBlock.Payload.PosControls,
 					query: VRIntentQuery{Control: nextShardState.Control, Backoff: vr.state.Backoff, Epoch: newBlock.Epoch, Round: newBlock.Round,
 						LatestEVMRoot: latestRoot, LatestEVMBlock: latestBlock, LatestEVMOK: latestEVMOK,
-						Root: vrRootFacts(nextShardState, shardConfs, orchestration, services.Registry, nextShardState.Control.Network, newBlock.Epoch, authority)}}
+						Root: vrRootFacts(nextShardState, x.ShardState.Control, shardConfs, orchestration, services.Registry, nextShardState.Control.Network, newBlock.Epoch, authority)}}
 			}
 			control, err := applyHandoffRecordWithWindow(nextShardState.Control, newBlock.Payload.HandoffRecords[0], uint64(orchestration.NetworkID()), newBlock.Epoch, now, recordAuthority, companion, func() (uint64, error) {
 				return x.prepareFreezeWindow(orchestration)
@@ -589,7 +594,7 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 			return nil, fmt.Errorf("verifying change request: %w", err)
 		}
 
-		t2 := si.T2Timeout
+		t2, _ := si.T2()
 		if vv := viewDispatch(verifier); vv != nil {
 			// View-aware branch: the request is judged under the view resolved from the state this block executes on and the
 			// committed history, so the committed anchor lagging behind the activation cannot select another assignment.
@@ -693,7 +698,7 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 		env.vr = &vrEnv{step: &vr, svc: services.Registry, committee: vrCommittee(nextShardState, shardConfs, orchestration),
 			query: VRIntentQuery{Control: nextShardState.Control, Epoch: newBlock.Epoch, Round: newBlock.Round, LatestEVMRoot: latestRoot,
 				LatestEVMBlock: latestBlock, LatestEVMOK: latestEVMOK,
-				Root: vrRootFacts(nextShardState, shardConfs, orchestration, services.Registry, nextShardState.Control.Network, newBlock.Epoch, authority)},
+				Root: vrRootFacts(nextShardState, x.ShardState.Control, shardConfs, orchestration, services.Registry, nextShardState.Control.Network, newBlock.Epoch, authority)},
 			root: currentRootOf(authority), quorum: currentQuorumOf(authority)}
 	}
 	replaced, err := pos.controls(newBlock, services, env)

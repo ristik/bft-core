@@ -671,6 +671,18 @@ class Rehearsal:
         import governed_penalties
         governed_penalties.run(self)
 
+    def foundation_tool(self, home, *args):
+        """Run foundation.py as an operator does, approving what it shows."""
+        env = dict(os.environ, PATH=str(self.ubft.parent) + os.pathsep + os.environ['PATH'])
+        cmd = [sys.executable, str(Path(__file__).with_name('foundation.py')), '--dir', str(home),
+               '--manifest', str(self.gen / 'manifest.json'), '--rpc', self.foundation[2], *map(str, args)]
+        result = subprocess.run(cmd, text=True, input='y\n', capture_output=True, timeout=6000, env=env)
+        if result.returncode:
+            raise Failure(f'Foundation {args[0]} failed: {self.scrub(result.stderr.strip()[-300:])}')
+        lines = result.stdout.strip().splitlines()
+        self.say(lines[-1] if lines else f'Foundation {args[0]} is waiting')
+        return result.stdout
+
     def governed_foundation(self):
         import foundation
         import governed_rehearsal
@@ -683,17 +695,7 @@ class Rehearsal:
         addresses = foundation.addresses(old)
         if sorted(addresses) != sorted(a.lower() for a in self.manifest['pos']['governor_signers']):
             raise Failure('wrong genesis signer set')
-        env = dict(os.environ, PATH=str(self.ubft.parent) + os.pathsep + os.environ['PATH'])
-        tool = Path(__file__).with_name('foundation.py')
-
-        def governance(home, *args):
-            cmd = [sys.executable, str(tool), '--dir', str(home), '--manifest', str(self.gen / 'manifest.json'),
-                   '--rpc', rpc, *map(str, args)]
-            result = subprocess.run(cmd, text=True, input='y\n', capture_output=True, timeout=6000, env=env)
-            if result.returncode:
-                raise Failure(f'Foundation {args[0]} failed')
-            self.say(result.stdout.strip().splitlines()[-1])
-            return result.stdout
+        governance = self.foundation_tool
 
         def queue(*args):
             output = governance(old, 'change', *args)
@@ -714,6 +716,10 @@ class Rehearsal:
         governance(old, 'replace-signers', new)
         governance(new, 'change', 'fee-params', '--base-fee-floor', 1000000, *fees)
         governance(new, 'finish')
+
+    def governed_parameters(self):
+        import governed_parameters
+        governed_parameters.run(self)
 
     def governed_removal(self):
         import governed_rehearsal
@@ -1416,6 +1422,7 @@ def main():
         ('vr-weighted-roster', 'vr_weighted_roster'),
         ('governed-removal', 'governed_removal'),
         ('governed-raise', 'governed_raise'),
+        ('governed-parameters', 'governed_parameters'),
         ('governed-outages', 'governed_outages'),
         ('governed-penalties', 'governed_penalties'),
         ('governed-lost-members', 'governed_lost_members'),
@@ -1432,6 +1439,12 @@ def main():
                 governed_rehearsal.require_profile(r, getattr(governed_rehearsal, clocks))
             except (RuntimeError, ValueError) as error:
                 p.error(str(error))
+    if 'governed-parameters' in wanted:
+        import governed_parameters
+        try:
+            governed_parameters.require_profile(r)
+        except (RuntimeError, ValueError) as error:
+            p.error(str(error))
     if 'governed-lost-members' in wanted:
         import governed_lost_members
         try:

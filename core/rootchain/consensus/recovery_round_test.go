@@ -3,6 +3,7 @@ package consensus
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -138,4 +139,30 @@ func TestRecoveryLeavesAnOlderRound(t *testing.T) {
 	require.Nil(t, r.pacemaker.RoundQC())
 	require.Empty(t, r.voteBuffer)
 	require.Equal(t, []uint64{qc.GetRound() + 1}, r.proposals())
+}
+
+// Every round that a state transfer starts takes its lengths from the store that has the certificate before it, not from the store that is
+// replaced afterwards. The highest certificate can be the one that brings a new timing record into force.
+func TestRoundAfterAStateTransferTakesItsLengthsFromTheNewStore(t *testing.T) {
+	r := newRoundCollector(t)
+	qc := r.collect(t)
+	r.pacemaker.Reset(t.Context(), r.stale[0].VoteInfo.RoundNumber-1, nil, nil)
+	r.pacemaker.Stop()
+	before := r.blockStore()
+	require.Less(t, before.GetHighQc().GetRound(), qc.GetRound())
+
+	var starts []uint64 // the round of the certificate that the lengths are read after
+	r.pacemaker.roundLengths = func() (time.Duration, time.Duration) {
+		store := r.pacingStore()
+		require.NotSame(t, before, store)
+		starts = append(starts, store.GetHighQc().GetRound())
+		require.Equal(t, r.pacemaker.GetCurrentRound(), starts[len(starts)-1]+1)
+		return r.roundLengths()
+	}
+	r.recovery.setTarget(recoveryTarget{qc: qc, trigger: qc})
+	require.NoError(t, r.onStateResponse(t.Context(), r.state))
+	r.pacemaker.Stop()
+	require.Equal(t, qc.GetRound(), starts[len(starts)-1])
+	require.NotSame(t, before, r.blockStore())
+	require.Same(t, r.blockStore(), r.pacingStore())
 }

@@ -114,6 +114,8 @@ func sameValidators(a, b []*types.NodeInfo) bool {
 //     earlier Accepted AddPartition of the list adds: FD-29, and an AddPartition whose ShardID is not the empty one: FD-30), Ceiling,
 //     BadPoP, PastCutoff, Earlier, Latched.
 //
+// A SetParameters is Invalid unless its record can follow the one in force (FoldInput.CheckTiming).
+//
 // Only an Accepted change updates the tentative state (installed PDRs, the partition count, the effective schedule) and enters the
 // Duplicate set. EVM-side and membership kinds are Accepted. The shard acknowledgement gate is not a fold input (AckGate). Local proof
 // verification support is never consulted (proofconfig.go).
@@ -166,6 +168,10 @@ func FoldVerdicts(in rootregistry.FoldInput, rc []rootregistry.RegistryChange) (
 					claimed[scope] = true
 				}
 				switch k {
+				case rootregistry.KindSetParameters:
+					if record, err := rootregistry.TimingRecord(c.Payload); err != nil || in.CheckTiming(record) != nil {
+						verdict = rootregistry.VerdictInvalid
+					}
 				case rootregistry.KindReplaceAggregator, rootregistry.KindUpdatePartition:
 					verdict = foldShard(in, c.ID, k, v, tentative)
 				case rootregistry.KindAddPartition:
@@ -257,7 +263,7 @@ func foldShard(in rootregistry.FoldInput, id uint64, k uint8, v []any, tentative
 	case rootregistry.KindUpdatePartition:
 		if succ.IsValid() != nil || rootregistry.ProofConfigValid(succ.PartitionParams) != nil || succ.PartitionTypeID != cur.PartitionTypeID || succ.TypeIDLen != cur.TypeIDLen || succ.UnitIDLen != cur.UnitIDLen ||
 			cur.Epoch == ^uint64(0) || succ.Epoch != cur.Epoch+1 || succ.EpochStart != 0 || !sameValidators(cur.Validators, succ.Validators) ||
-			!executableSet(succ.Validators) {
+			!executableSet(succ.Validators) || in.CheckShardTiming(succ) != nil {
 			return rootregistry.VerdictInvalid
 		}
 	}
@@ -286,7 +292,8 @@ func foldAdd(in rootregistry.FoldInput, id uint64, v []any, tentative map[rootre
 	}
 	// a new partition is one unsplit shard: its ShardID has zero bits, the only one-shard scheme (FD-30)
 	if reserved[p] || pdr.PartitionTypeID == epochtrust.EVMPartitionTypeID || uint64(pdr.NetworkID) != in.Network || pdr.Epoch != 0 ||
-		pdr.EpochStart != 0 || pdr.ShardID.Length() != 0 || assignment.ValidateAssignment(pdr) != nil || rootregistry.ProofConfigValid(pdr.PartitionParams) != nil {
+		pdr.EpochStart != 0 || pdr.ShardID.Length() != 0 || assignment.ValidateAssignment(pdr) != nil || rootregistry.ProofConfigValid(pdr.PartitionParams) != nil ||
+		in.CheckShardTiming(pdr) != nil {
 		return rootregistry.VerdictInvalid
 	}
 	if uint32(count+1) > in.PartitionCeiling {

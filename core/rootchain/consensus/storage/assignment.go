@@ -116,9 +116,21 @@ func successorTechnicalRecord(si *ShardInfo, pdr *types.PartitionDescriptionReco
 	return successorTechnicalRecordWith(si, pdr, hashAlg, (*ShardInfo).resetTrustBase, identities...)
 }
 
+// candidateTechnicalRecord is successorTechnicalRecord for the configuration pdr that candidate c installs.
+func candidateTechnicalRecord(si *ShardInfo, pdr *types.PartitionDescriptionRecord, hashAlg crypto.Hash, c assignment.Candidate) (certification.TechnicalRecord, error) {
+	return deriveTechnicalRecord(si, pdr, hashAlg, (*ShardInfo).resetTrustBase, c.Parameters, c.Identities)
+}
+
 // successorTechnicalRecordWith is successorTechnicalRecord with the successor's trust base derivation supplied.
 func successorTechnicalRecordWith(si *ShardInfo, pdr *types.PartitionDescriptionRecord, hashAlg crypto.Hash,
 	reset func(*ShardInfo, *types.PartitionDescriptionRecord, crypto.Hash, []byte) error, identities ...[]assignment.Identity) (certification.TechnicalRecord, error) {
+	return deriveTechnicalRecord(si, pdr, hashAlg, reset, false, identities...)
+}
+
+// deriveTechnicalRecord does the work of both. After a parameter result (parameters) the first service summary is the closing one instead of
+// an empty one.
+func deriveTechnicalRecord(si *ShardInfo, pdr *types.PartitionDescriptionRecord, hashAlg crypto.Hash,
+	reset func(*ShardInfo, *types.PartitionDescriptionRecord, crypto.Hash, []byte) error, parameters bool, identities ...[]assignment.Identity) (certification.TechnicalRecord, error) {
 	if si == nil || pdr == nil || si.TR.Epoch == ^uint64(0) || pdr.Epoch != si.TR.Epoch+1 {
 		return certification.TechnicalRecord{}, ErrAssignmentHistory
 	}
@@ -139,11 +151,19 @@ func successorTechnicalRecordWith(si *ShardInfo, pdr *types.PartitionDescription
 		if err != nil {
 			return certification.TechnicalRecord{}, err
 		}
-		live, err := quality.NewState(old.Profile, old.RootEpoch+1, a)
+		var first quality.Summary
+		if parameters {
+			first, err = old.Carry(old.RootEpoch+1, pdr.Epoch, a)
+		} else {
+			var live *quality.State
+			if live, err = quality.NewState(old.Profile, old.RootEpoch+1, a); err == nil {
+				first = live.Summary(pdr.Epoch, 0)
+			}
+		}
 		if err != nil {
 			return certification.TechnicalRecord{}, err
 		}
-		next.Stat.Summary, err = live.Summary(pdr.Epoch, 0).Encode()
+		next.Stat.Summary, err = first.Encode()
 		if err != nil {
 			return certification.TechnicalRecord{}, err
 		}
@@ -288,7 +308,7 @@ func ActivationFromHandoff(committed CommittedHandoffs, record handoffstate.Orde
 	if err != nil {
 		return nil, err
 	}
-	activation.assignmentIdentities = c.Identities
+	activation.assignmentIdentities, activation.parameters = c.Identities, c.Parameters
 	return activation, nil
 }
 
@@ -344,7 +364,7 @@ func ActivationFromVerifiedV3(entry VerifiedActivation, record handoffstate.Orde
 	if err != nil {
 		return nil, err
 	}
-	activation.assignmentIdentities = c.Identities
+	activation.assignmentIdentities, activation.parameters = c.Identities, c.Parameters
 	return activation, nil
 }
 
@@ -671,7 +691,7 @@ func expectedCommitSuccessorTR(candidates candidateSource, endorsed *handoffstat
 	if err != nil {
 		return nil, true, err
 	}
-	tr, err := successorTechnicalRecord(si, pdr, hashAlg, c.Identities)
+	tr, err := candidateTechnicalRecord(si, pdr, hashAlg, c)
 	if err != nil {
 		return nil, true, err
 	}
@@ -716,7 +736,7 @@ func AssignmentSuccessorTRHash(si *ShardInfo, preimage []byte, activation uint64
 	if err != nil {
 		return nil, err
 	}
-	tr, err := successorTechnicalRecord(si, pdr, hashAlg, c.Identities)
+	tr, err := candidateTechnicalRecord(si, pdr, hashAlg, c)
 	if err != nil {
 		return nil, err
 	}
