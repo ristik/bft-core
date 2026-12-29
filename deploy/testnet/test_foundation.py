@@ -241,6 +241,48 @@ class Foundation(unittest.TestCase):
         self.assertEqual(plan['values'], [800, 500, 1500, 8000])
         self.assertEqual(plan['flags'][-2:], ['--shard-conf', 'other.json'])
 
+    def test_stake_values(self):
+        args = SimpleNamespace(kind='stake-values', min_bond=120, voting_limit=150)
+        unit = 10**18
+        state = dict(config={}, stakeValues=dict(BondUnit=10*unit, MinBond=100*unit, VotingLimit=200*unit))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            command, plan = foundation.change(args, state)
+        self.assertIn('100', out.getvalue())
+        self.assertEqual(command, ['propose', 'stake-values', '--min-bond', 120*unit, '--voting-limit', 150*unit, '--preview-seats'])
+        self.assertEqual(plan['values'], [120*unit, 150*unit])
+        with self.assertRaisesRegex(ValueError, 'effect differs'):
+            foundation.verify_effect(state, plan, {})
+        state['stakeValues'].update(MinBond=120*unit, VotingLimit=150*unit)
+        self.assertTrue(foundation.verify_effect(state, plan, {}))
+        with self.assertRaisesRegex(ValueError, 'same'):
+            foundation.change(args, state)
+        with self.assertRaisesRegex(ValueError, 'no stake values'):
+            foundation.change(args, {})
+        reply = subprocess.CompletedProcess([], 0, 'proposal', 'committee preview\n')
+        with patch.object(foundation.subprocess, 'run', return_value=reply):
+            self.assertEqual(foundation.run(*command), 'committee preview\nproposal')
+
+    def test_refused_stake_proposal_allows_corrected_plan_at_same_nonce(self):
+        args = SimpleNamespace(command='change', kind='stake-values', min_bond=125, voting_limit=200,
+                               dry_run=False, pins=[], chain_id=1, registry='registry', multisig='multisig')
+        state = dict(nonce=7, config={}, stakeValues=dict(BondUnit=10*10**18, MinBond=100*10**18, VotingLimit=200*10**18))
+
+        def propose(*command):
+            if command[3] == 125*10**18:
+                raise ValueError('refused: StakeValues')
+            foundation.write(command[-1], json.dumps(dict(chainId=1, registry='registry', multisig='multisig',
+                                                          nonce=7, predictedChangeId=42)))
+            return 'preview'
+
+        with patch.object(foundation, 'run', propose), patch('builtins.input', return_value='n'), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(ValueError, 'StakeValues'):
+                foundation.work(args, state, self.root)
+            self.assertFalse((self.root / 'proposal-7' / 'plan.json').exists())
+            args.min_bond = 120
+            foundation.work(args, state, self.root)
+        self.assertEqual(foundation.read(self.root / '42' / 'plan.json')['values'], [120*10**18, 200*10**18])
+
     def test_approval_restarts(self):
         args = type('Args', (), dict(chain_id=3, registry=self.addresses[0], directory=self.home,
                     multisig=self.addresses[1], pins=[]))()

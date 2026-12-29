@@ -316,7 +316,7 @@ func DecodeChange(w [ChangeWords]vrword.Word) (ChangeRecord, error) {
 		}
 		return c, nil
 	}
-	if c.Kind < rootregistry.KindSetModule || c.Kind > rootregistry.KindSetParameters || c.State > ChCancelled {
+	if c.Kind < rootregistry.KindSetModule || c.Kind > rootregistry.KindSetStakeValues || c.State > ChCancelled {
 		return c, fmt.Errorf("%w: kind %d state %d", vrword.ErrRange, c.Kind, c.State)
 	}
 	if (c.RejectReason != 0) != (c.State == ChRejected) {

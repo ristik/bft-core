@@ -83,7 +83,8 @@ type VerifiedVRFreeze struct {
 	RejectedBitmap    uint16
 	Support, KSupport rulesupport.SupportTable
 	Schedule          []rules.Activation
-	Timing            *certification.Pace // the accepted timing record, nil if the result has none
+	Timing            *certification.Pace  // the accepted timing record, nil if the result has none
+	Stakes            *rootregistry.Stakes // the accepted stake values, nil if the result has none
 	StageError        error
 	Receipts, V5      []byte
 	RetentionError    error
@@ -190,6 +191,9 @@ func vrRootFacts(state ShardStates, judge *handoffstate.ControlState, confs map[
 		}
 		if judge == nil || len(judge.VR) == 0 {
 			return f, fmt.Errorf("%w: no registry state to judge by", ErrVRUnavailable)
+		}
+		if f.Lifecycle.Stakes, err = stakesAt(f.Installed, judge); err != nil {
+			return f, errors.Join(ErrVRUnavailable, err)
 		}
 		schedule, err := controlSchedule(judge)
 		if err != nil {
@@ -591,6 +595,9 @@ func (x *ExecutedBlock) judgeV5(v *vrStep, pos *posStep, svc *VRServices, r hand
 		if err != nil {
 			return VRFreezeFacts{}, errors.Join(ErrHandoffRecord, err)
 		}
+		if lctx.Stakes, err = stakesAt(installed, x.ShardState.Control); err != nil {
+			return VRFreezeFacts{}, errors.Join(ErrHandoffRecord, err)
+		}
 		schedule := v.state.Schedule
 		acked := map[rootregistry.ShardKey]bool{}
 		for _, si := range states {
@@ -649,7 +656,7 @@ func (x *ExecutedBlock) judgeV5(v *vrStep, pos *posStep, svc *VRServices, r hand
 	next.StagedResult, next.StagedBitmap, next.StagedSupport = verified.Result, verified.RejectedBitmap, verified.Support
 	next.StagedKSupport = verified.KSupport
 	next.StagedSchedule = verified.Schedule
-	return next.StageTiming(verified.Timing, timing.Current), verified, nil
+	return next.StageTiming(verified.Timing, timing.Current).StageStakes(verified.Stakes), verified, nil
 }
 
 // vrH3Context is the H3 context of registry-mode admission item (5) for a candidate of the attempt over the successor body: its PoP
@@ -706,6 +713,9 @@ func (x *ExecutedBlock) VRCandidateCheck(orchestration Orchestration, authority 
 	if err != nil {
 		return errors.Join(ErrVRUnavailable, err)
 	}
+	if lctx.Stakes, err = stakesAt(installed, x.ShardState.Control); err != nil {
+		return errors.Join(ErrVRUnavailable, err)
+	}
 	profile, err := assignment.QualityProfile(installed)
 	if err != nil || !cand.MatchesProfile(body.Config.StandingConsent(), profile) {
 		return fmt.Errorf("%w: candidate codec disagrees with the pinned profile", rootregistry.ErrH3)
@@ -716,7 +726,8 @@ func (x *ExecutedBlock) VRCandidateCheck(orchestration Orchestration, authority 
 
 // ackVR projects the acknowledgement of the pending handoffs of a VR generation: Ack or RecoveryAck immediately followed by the result's
 // Boundary (design sections 4.1 and 4.3). The Boundary's rejectedBitmap is the staged primary's, and the acknowledged result moves to it.
-// An accepted timing record comes into force on a primary acknowledgement. The rest of this block still applies the record of its parent.
+// An accepted timing record comes into force on a primary acknowledgement, and accepted stake values on both. The rest of this block still
+// applies the values of its parent.
 // The support table materializes J's commitments on a primary acknowledgement and keeps K's bindings on a recovered one (section 7.3).
 func (p *posStep) ackVR(v *vrStep, candidates candidateSource, round, timestamp, evmEpoch uint64) error {
 	if !p.pendingAck() {
@@ -772,7 +783,7 @@ func (p *posStep) ackVR(v *vrStep, candidates candidateSource, round, timestamp,
 	}
 	s.Acknowledged = result
 	s.StagedBody, s.StagedResult, s.StagedBitmap, s.StagedSupport, s.StagedKSupport, s.StagedSchedule = [32]byte{}, vrword.Word{}, 0, rulesupport.SupportTable{}, rulesupport.SupportTable{}, nil
-	v.set(s.ResolveTiming(recovered))
+	v.set(s.ResolveTiming(recovered).ResolveStakes())
 	return nil
 }
 

@@ -2,11 +2,12 @@ package word
 
 import (
 	"fmt"
+	"math/big"
 	"strconv"
 	"strings"
 )
 
-// A minimal strict ABI codec for the flat tuples the change payloads use: address, bool, bytes32, uintN (N <= 64), bytes and string.
+// A minimal strict ABI codec for the flat tuples the change payloads use: address, bool, bytes32, uintN (N <= 64), uint128, bytes and string.
 // Encode produces the standard abi.encode bytes. DecodeABI accepts exactly those bytes and nothing else: every head offset must be the
 // canonical one (dynamic tails in field order, each directly after the previous), narrow integers and padding must be zero, a string
 // is any bytes (no UTF-8 rule) and the input must end exactly at the last tail.
@@ -25,7 +26,7 @@ func abiUintBits(t string) (int, bool) {
 }
 
 // EncodeABI is abi.encode(vals...) for the given flat field types. Values: [20]byte for address, bool, Word for bytes32, uint64 for
-// every uintN, []byte for bytes and string for string.
+// every uintN up to 64 bits, *big.Int for uint128, []byte for bytes and string for string.
 func EncodeABI(types []string, vals []any) ([]byte, error) {
 	if len(types) != len(vals) {
 		return nil, fmt.Errorf("vrschema: %d types for %d values", len(types), len(vals))
@@ -71,6 +72,12 @@ func EncodeABI(types []string, vals []any) ([]byte, error) {
 				return nil, fmt.Errorf("vrschema: field %d: %T for bytes32", i, vals[i])
 			}
 			w = x
+		case "uint128":
+			x, ok := vals[i].(*big.Int)
+			if !ok || x == nil || x.Sign() < 0 || x.BitLen() > 128 {
+				return nil, fmt.Errorf("vrschema: field %d: %v for uint128", i, vals[i])
+			}
+			x.FillBytes(w[:])
 		default:
 			bits, ok := abiUintBits(t)
 			v, ok2 := vals[i].(uint64)
@@ -139,6 +146,11 @@ func DecodeABI(types []string, data []byte) ([]any, error) {
 			out[i] = b
 		case "bytes32":
 			out[i] = w
+		case "uint128":
+			if !IsZero(w[:16]) {
+				return nil, ErrNarrow
+			}
+			out[i] = new(big.Int).SetBytes(w[16:])
 		default:
 			bits, ok := abiUintBits(t)
 			if !ok {

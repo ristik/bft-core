@@ -103,8 +103,8 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 		}
 		withdrawal = common.HexToAddress(pf.Withdrawal)
 	}
-	var bond *big.Int
-	if err := ch.vr.CallPos(ctx, custody, vrclient.CustodyABI, "minBond", &bond); err != nil {
+	bond, err := minimumBond(ctx, ch.vr, custody)
+	if err != nil {
 		return err
 	}
 	if pf.Bond != "" {

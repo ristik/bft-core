@@ -261,6 +261,10 @@ with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
         assert int(plan['pos']['bondUnit']) == 10 * 10**18
         minimum = int(plan['pos']['minBond'])
         assert minimum == 100 * 10**18
+        params = json.loads((release/'full-shard-conf.json').read_bytes())['partitionParams']
+        assert int(params['validator_quality_min_bond']) == minimum == int(evidence['minBond'])
+        assert int(params['validator_quality_voting_limit']) == int(plan['pos']['maxVotingStake']) == int(evidence['maxVotingStake']) == 200 * 10**18
+        assert {'qualityLimits', 'selectionCore'} <= evidence['contracts'].keys()
         assert int(plan['pos']['minTopUp']) == 10**18
         assert sorted(int(row['principal']) for row in plan['identities']) == [
             minimum, minimum, *[20000*minimum]*3]

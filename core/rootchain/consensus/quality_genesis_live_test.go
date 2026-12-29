@@ -43,14 +43,14 @@ func TestGovernedGenesisFirstCertification(t *testing.T) {
 	slices.SortFunc(nodes, func(a, b *testutils.TestNode) int {
 		return strings.Compare(a.PeerConf.ID.String(), b.PeerConf.ID.String())
 	})
-	unit := new(big.Int).Mul(big.NewInt(100), big.NewInt(1e18))
+	unit := new(big.Int).Mul(big.NewInt(10), big.NewInt(1e18))
 	var principals []*big.Int
-	for _, units := range []int64{20000, 20000, 20000, 1, 1} {
+	for _, units := range []int64{200000, 200000, 200000, 10, 10} {
 		principals = append(principals, new(big.Int).Mul(big.NewInt(units), unit))
 	}
-	raw, votes, err := assignment.QualityGenesisVotes(principals, unit)
+	raw, votes, err := assignment.QualityGenesisVotes(principals, assignment.StakeValues{BondUnit: unit, MinBond: new(big.Int).Mul(unit, big.NewInt(10)), VotingLimit: assignment.QualityMaxVotingStake()})
 	require.NoError(t, err)
-	require.Equal(t, []uint64{2, 2, 2, 1, 1}, votes)
+	require.Equal(t, []uint64{20, 20, 20, 10, 10}, votes)
 	var roots, evms []*types.NodeInfo
 	var ids []assignment.Identity
 	for i, node := range nodes {

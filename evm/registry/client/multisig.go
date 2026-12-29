@@ -168,6 +168,7 @@ const (
 	KindScheduleActivation uint8 = 9
 	KindForceRemove        uint8 = 10
 	KindSetParameters      uint8 = 11
+	KindSetStakeValues     uint8 = 12
 )
 
 // Change states (src/vr/VRConstants.sol CH_*).
@@ -294,6 +295,11 @@ func ScheduleActivationPayload(ruleID, releaseDigest [32]byte, rootEpoch, notBef
 	return rootregistry.EncodeChange(KindScheduleActivation, vrword.Word(ruleID), vrword.Word(releaseDigest), rootEpoch, notBeforeUcTime, label)
 }
 
+// SetStakeValuesPayload is the kind 12 payload, in base units.
+func SetStakeValuesPayload(minBond, votingLimit *big.Int) ([]byte, error) {
+	return rootregistry.EncodeChange(KindSetStakeValues, minBond, votingLimit)
+}
+
 // ForceRemovePayload is the kind 10 payload.
 func ForceRemovePayload(id uint64) ([]byte, error) {
 	return rootregistry.EncodeChange(KindForceRemove, id)
@@ -402,6 +408,10 @@ func QueueRefusal(code int) string {
 		return "the timing values or their version are not acceptable"
 	case 25:
 		return "the registry has no timing record from its genesis"
+	case 26:
+		return "the minimum bond and the voting limit are not acceptable"
+	case 27:
+		return "the registry has no stake values that can change"
 	}
 	return fmt.Sprintf("code %d", code)
 }

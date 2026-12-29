@@ -17,6 +17,7 @@ ROLES = {
     'recordsFacet': 'VRRecordsFacetPos', 'repairFacet': 'VRRepairFacetPos',
     'standingFacet': 'VRStandingFacet', 'views': 'VRViews',
     'qualityFacet0': 'QualityGateFacet', 'qualityFacet1': 'QualityQueueFacet',
+    'qualityLimits': 'QualityLimitsFacet', 'selectionCore': 'QualitySelectionCore',
     'qualityFacet2': 'QualityActionFacet', 'qualityFacet3': 'QualityHistoryFacet',
     'module': 'PosElectionAdapter', 'governor': 'FoundationMultisig',
     'factory': 'PosFactory', 'custody': 'StakeCustody', 'genesisImpl': 'CustodyGenesis',
@@ -106,7 +107,7 @@ def manifest(network, contracts, artifacts, pins, genesis_hash, files):
         'protocol': protocol, 'leaderPolicy': utb_protocol.CODEC4_ORDER, 'contracts': stack,
         'namespaceSourceSha256': namespaces, 'clocks': clocks, 'gas': dict(gas, adapter=16_000_000),
         'assignment': pos['assignmentId'], 'committeeDigest': deployment['committeeDigest'],
-        'bondUnit': pos['bondUnit'], 'minBond': pos['minBond'], 'minTopUp': pos['minTopUp'],
+        'bondUnit': pos['bondUnit'], 'minBond': pos['minBond'], 'maxVotingStake': pos['maxVotingStake'], 'minTopUp': pos['minTopUp'],
         'principals': [row['principal'] for row in plan['identities']],
         'nb2': {'sources': read(HERE / 'bridge/pins.json'), 'hostRelease': bridge_receipts.release_digest(pins['ureth'])},
     })

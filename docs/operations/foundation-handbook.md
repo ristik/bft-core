@@ -5,6 +5,7 @@
 | Setting | Who can change it |
 |---|---|
 | Committee minimum, target and maximum | Foundation via `committee-limits`, at a boundary within the deployment caps |
+| Minimum bond and voting limit | Foundation via `stake-values`. An election binds the change, and the values apply from the election after it. The bond unit is fixed |
 | Base fee floor, change denominator, collector | Foundation via `fee-params`, effective at the reported EVM block |
 | Root round, early end, EVM block interval, T2 of the EVM | Foundation via `parameters`, at an epoch boundary of its own, in steps that the running network can follow |
 | Rule schedule and forced removal | Foundation via `schedule-activation` and `force-remove`, subject to release support and continuity |
@@ -12,8 +13,10 @@
 | Election module, governor, partitions, aggregator validators | Registry supports these changes. Prepare the payload separately for `propose raw`. |
 | Reward rate and economic protection policy | Foundation via GovernanceParams. The reward-rate builder copies every protection field. The new snapshot takes effect at an eligible election. |
 | Reward pool | Genesis allocation, then anyone may fund the pool. Funding cannot reopen a settled interval. |
-| Voting stake cap, minimum bond, bond unit, election cadence, quality profile and service thresholds | Fixed for this deployment |
+| Bond unit, election cadence, quality profile and service thresholds | Fixed for this deployment |
 | Bridge calibration, emitter table, execution and gas profile, governance delays | Fixed at genesis or by the deployed contracts |
+
+With four members holding 4,096 votes each and twelve holding 1,000 each, the group safety rule blocks cutting all four to 2,000 votes at once, so they keep their votes and the Foundation must lower the limit in steps.
 
 ## One-person testnet rehearsal
 

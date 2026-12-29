@@ -686,7 +686,7 @@ class Rehearsal:
     def governed_foundation(self):
         import foundation
         import governed_rehearsal
-        governed_rehearsal.require_profile(self)
+        governed_rehearsal.require_profile(self, validators=8 if self.n == 8 else 5)
         old, new, rpc = self.foundation
         if not self.ubft or not old or not new or not re.fullmatch(r'http://127\.0\.0\.1:[0-9]+/?', rpc or ''):
             raise Failure('governed-foundation needs --ubft, two disposable signer directories and a private RPC adapter')
@@ -705,11 +705,15 @@ class Rehearsal:
         governance(old, 'show')
         for address in foundation.addresses(new):
             self.funder_send(address, 10**18)
-        limits = queue('committee-limits', '--n-min', 4, '--n-target', 5, '--n-max', 6)
+        if self.n == 8:
+            governed_rehearsal.stake_elections(self, old, queue)
+        target = 7 if self.n == 8 else 5
+        limits = queue('committee-limits', '--n-min', 4, '--n-target', target, '--n-max', target + 1)
         fees = ['--change-denominator', 8, '--fee-collector', '0x' + '00' * 19 + 'fe']
         governance(old, 'cancel', queue('fee-params', '--base-fee-floor', 3000000, *fees))
         fee = queue('fee-params', '--base-fee-floor', 2000000, *fees)
-        removal = queue('force-remove', '--id', 5)
+        member = governed_rehearsal.quality(self)['seats'][-1]['id'] if self.n == 8 else 5
+        removal = queue('force-remove', '--id', member)
         governance(old, 'replace-signers', new, '--once')
         for change in (limits, fee, removal):
             governance(old, 'finish', change)

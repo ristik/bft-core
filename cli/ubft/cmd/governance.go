@@ -429,6 +429,7 @@ func localQueueCheck(ctx context.Context, gc *govChain, data []byte) error {
 		if ch.Kind == vrclient.KindSetParameters {
 			env.PendingParams++
 		}
+		env.PendingStakes = env.PendingStakes || ch.Kind == vrclient.KindSetStakeValues
 	}
 	if kind == vrclient.KindSetParameters { // a registry of an earlier build has no such view
 		record, err := gc.vr.Parameters(ctx)
@@ -436,6 +437,15 @@ func localQueueCheck(ctx context.Context, gc *govChain, data []byte) error {
 			return fmt.Errorf("%w: reading the timing record: %w", ErrGovernance, err)
 		}
 		env.ParamsVersion = record.Version
+	}
+	if kind == vrclient.KindSetStakeValues {
+		v, err := gc.vr.StakeValues(ctx)
+		if err != nil {
+			return fmt.Errorf("%w: reading the stake values: %w", ErrGovernance, err)
+		}
+		if v != nil {
+			env.BondUnit = v.BondUnit
+		}
 	}
 	members, err := gc.vr.Committee(ctx)
 	if err != nil {
@@ -535,7 +545,7 @@ func propose(cmd *cobra.Command, f *proposeFlags, gc *govChain, target common.Ad
 func newGovProposeCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "propose",
-		Short: "Build a proposal: a ModuleAction, force-remove, committee limits, fee parameters, timing values, cancel, or any payload",
+		Short: "Build a proposal: a ModuleAction, force-remove, committee limits, fee parameters, timing values, stake values, cancel, or any payload",
 		Long: `Builds the call VR.queue(kind, payload) (or VR.cancel), reads the multisig's nonce, computes the EIP-712 digest the signers sign,
 pre-judges the payload with the frozen schema checks, simulates the call as the governor against the chain (a VR refusal is decoded) and
 writes the proposal file. The preview shows the decoded call; signers sign what it does, not the note.`,
@@ -544,7 +554,7 @@ writes the proposal file. The preview shows the decoded call; signers sign what 
 		govRewardCmd(false), govRewardCmd(true),
 		govModuleActionCmd("confirm-exit", "Confirm a validator's requested exit (PoA ModuleAction ConfirmExit)", vrclient.ActionConfirmExit),
 		govModuleActionCmd("remove", "Remove a validator in any state but None and Exited (PoA ModuleAction Remove)", vrclient.ActionRemove),
-		govForceRemoveCmd(), govCommitteeLimitsCmd(), govFeeParamsCmd(), govParametersCmd(), govScheduleActivationCmd(), govCancelCmd(), govRawCmd())
+		govForceRemoveCmd(), govCommitteeLimitsCmd(), govStakeValuesCmd(), govFeeParamsCmd(), govParametersCmd(), govScheduleActivationCmd(), govCancelCmd(), govRawCmd())
 	return cmd
 }
 
@@ -669,6 +679,73 @@ func govCommitteeLimitsCmd() *cobra.Command {
 	_ = cmd.MarkFlagRequired("n-min")
 	_ = cmd.MarkFlagRequired("n-target")
 	_ = cmd.MarkFlagRequired("n-max")
+	return cmd
+}
+
+func govStakeValuesCmd() *cobra.Command {
+	f := &proposeFlags{}
+	var minBond, votingLimit string
+	var previewSeats bool
+	cmd := &cobra.Command{Use: "stake-values", Short: "Change the minimum bond and the voting limit",
+		Long: `The minimum bond is the least stake that an applicant needs. The voting limit is the most stake that counts as votes. Both are in base
+units (10^18 to a UCT) and whole multiples of the bond unit, which never changes. A value that is not given stays as it is. An election
+binds the change after the delays of governance, and the values apply from the election after it. Members in the committee keep their seats
+and votes until then. The roots refuse the change if more than a quarter of the committee would be below the new minimum.`,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			gc, err := f.dial(cmd.Context())
+			if err != nil {
+				return err
+			}
+			defer gc.close()
+			v, err := gc.vr.StakeValues(cmd.Context())
+			if err != nil {
+				return fmt.Errorf("%w: reading the stake values: %w", ErrGovernance, err)
+			}
+			if v == nil {
+				return fmt.Errorf("%w: the registry has no stake values", ErrGovernance)
+			}
+			fmt.Fprintf(cmd.ErrOrStderr(), "in force: minimum bond %s, voting limit %s, bond unit %s\n", v.MinBond, v.VotingLimit, v.BondUnit)
+			next := [2]*big.Int{v.MinBond, v.VotingLimit}
+			for i, text := range []string{minBond, votingLimit} {
+				if text == "" {
+					continue
+				}
+				x, ok := new(big.Int).SetString(text, 10)
+				if !ok || x.Sign() <= 0 || x.BitLen() > 128 {
+					return fmt.Errorf("%w: %q is not a positive amount in base units", ErrGovernance, text)
+				}
+				next[i] = x
+			}
+			if next[0].Cmp(v.MinBond) == 0 && next[1].Cmp(v.VotingLimit) == 0 {
+				return fmt.Errorf("%w: these are the values in force", ErrGovernance)
+			}
+			if previewSeats {
+				profile, err := gc.vr.QualityProfile(cmd.Context())
+				if err != nil {
+					return err
+				}
+				status, err := gc.vr.QualityOverview(cmd.Context(), profile)
+				if err != nil {
+					return err
+				}
+				if err := printStakePreview(cmd.ErrOrStderr(), status.Seats, int(gc.cfg.NMin), v.BondUnit, next[0], next[1]); err != nil {
+					return err
+				}
+			}
+			payload, err := vrclient.SetStakeValuesPayload(next[0], next[1])
+			if err != nil {
+				return err
+			}
+			data, err := vrclient.QueueCalldata(vrclient.KindSetStakeValues, payload)
+			if err != nil {
+				return err
+			}
+			return propose(cmd, f, gc, gc.vr.Registry, data)
+		}}
+	f.add(cmd)
+	cmd.Flags().BoolVar(&previewSeats, "preview-seats", false, "show the effects on the sitting committee at the pinned block")
+	cmd.Flags().StringVar(&minBond, "min-bond", "", "the least stake of an applicant, in base units (default: as it is)")
+	cmd.Flags().StringVar(&votingLimit, "voting-limit", "", "the most stake of a member that counts as votes, in base units (default: as it is)")
 	return cmd
 }
 
@@ -854,14 +931,14 @@ func govRawCmd() *cobra.Command {
 		Long: `For the kinds whose payloads are built by their own tools: AddPartition (7) and UpdatePartition (8) from
 ` + "`ubft vr-change add-partition` and `update-partition`" + `, and SetModule (1), SetGovernor (3), ReplaceAggregatorValidators (6) and
 ScheduleActivation (9). The kinds with a builder here (ModuleAction 2, CommitteeLimits 4, FeeParams 5, ForceRemove 10,
-SetParameters 11) are refused: their
+SetParameters 11, SetStakeValues 12) are refused: their
 builders check the module's guard and the live values. The payload goes through the frozen queue check (vrschema.QueueCheck) against
 the state read from the chain, then VR's own check is simulated as the governor. SetModule (1) and SetGovernor (3) replace the election
 module or the governor itself: they need --i-understand, and every signer sees a warning.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			switch kind {
-			case vrclient.KindModuleAction, vrclient.KindCommitteeLimits, vrclient.KindFeeParams, vrclient.KindForceRemove, vrclient.KindSetParameters:
-				return fmt.Errorf("%w: kind %d (%s) has its own builder: use `propose admit|confirm-exit|remove|committee-limits|fee-params|parameters|force-remove`",
+			case vrclient.KindModuleAction, vrclient.KindCommitteeLimits, vrclient.KindFeeParams, vrclient.KindForceRemove, vrclient.KindSetParameters, vrclient.KindSetStakeValues:
+				return fmt.Errorf("%w: kind %d (%s) has its own builder: use `propose admit|confirm-exit|remove|committee-limits|fee-params|parameters|stake-values|force-remove`",
 					ErrGovernance, kind, vrclient.ChangeKind(kind))
 			case vrclient.KindSetModule, vrclient.KindSetGovernor:
 				if !understand {
@@ -1516,7 +1593,7 @@ func newGovernanceCmd() *cobra.Command {
 		Long: `The Foundation's governance of the validator registry under proof of authority: a 3-of-5 multisig approves each change, offline, one
 signer at a time, and anyone submits it. The pipeline is a set of files:
   propose <kind> --out p.json     the call to approve, decoded and simulated      (admit, confirm-exit, remove, force-remove,
-                                                                                   committee-limits, fee-params, parameters, cancel, raw)
+                                                                                   committee-limits, fee-params, parameters, stake-values, cancel, raw)
   sign --proposal p.json --signer-key k --out a1.json         each of three signers, offline
   aggregate --proposal p.json --approval a1.json ... --out b.json
   execute --bundle b.json --sender-key k                      the change is queued, with its two delays

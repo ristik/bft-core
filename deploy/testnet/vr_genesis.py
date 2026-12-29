@@ -264,6 +264,17 @@ def pos_sample_deployment(contracts, work):
     return json.loads((work / 'out/deployment.json').read_text())
 
 
+def stake_parameters(minimum, limit):
+    """The same base units for the weight calculation and the EVM shard configuration."""
+    if minimum is None and limit is None:
+        return {'min_bond': POS_BOND_UNIT, 'voting_limit': QUALITY_MAX_VOTING_STAKE}
+    if minimum is None or limit is None:
+        raise VRGenesisError('give --quality-min-bond and --quality-voting-limit together')
+    if minimum <= 0 or limit <= 0:
+        raise VRGenesisError('governed stake values must be positive')
+    return {'min_bond': minimum * 10**18, 'voting_limit': limit * 10**18}
+
+
 def genesis_plan(gen):
     """The plan a governed generation's genesis was built from (public: network/vr-input.json)."""
     return json.loads((Path(gen) / 'network/vr-input.json').read_text())
@@ -273,7 +284,8 @@ def genesis_weights(plan):
     """{root node id: voting weight} of a governed genesis, from the plan's own vote unit and stakes: whole vote units of the stake up to the
     voting ceiling, with no seat above a quarter of the total."""
     unit = int(plan['pos']['bondUnit'])
-    units = {i['rootNodeID']: min(int(i['principal']), QUALITY_MAX_VOTING_STAKE) // unit for i in plan['identities']}
+    ceiling = int(plan['pos'].get('maxVotingStake', QUALITY_MAX_VOTING_STAKE))  # an older plan does not name it
+    units = {i['rootNodeID']: min(int(i['principal']), ceiling) // unit for i in plan['identities']}
     cap = max(c for c in range(1, max(units.values()) + 1) if 4 * c <= sum(min(v, c) for v in units.values()))
     return {root: min(v, cap) for root, v in units.items()}
 

@@ -114,7 +114,8 @@ func sameValidators(a, b []*types.NodeInfo) bool {
 //     earlier Accepted AddPartition of the list adds: FD-29, and an AddPartition whose ShardID is not the empty one: FD-30), Ceiling,
 //     BadPoP, PastCutoff, Earlier, Latched.
 //
-// A SetParameters is Invalid unless its record can follow the one in force (FoldInput.CheckTiming).
+// A SetParameters is Invalid unless its record can follow the one in force (FoldInput.CheckTiming). A SetStakeValues is Invalid unless the
+// committees of the result that carries it can have the values (FoldInput.CheckStakes).
 //
 // Only an Accepted change updates the tentative state (installed PDRs, the partition count, the effective schedule) and enters the
 // Duplicate set. EVM-side and membership kinds are Accepted. The shard acknowledgement gate is not a fold input (AckGate). Local proof
@@ -170,6 +171,10 @@ func FoldVerdicts(in rootregistry.FoldInput, rc []rootregistry.RegistryChange) (
 				switch k {
 				case rootregistry.KindSetParameters:
 					if record, err := rootregistry.TimingRecord(c.Payload); err != nil || in.CheckTiming(record) != nil {
+						verdict = rootregistry.VerdictInvalid
+					}
+				case rootregistry.KindSetStakeValues:
+					if stakes, err := rootregistry.StakesOf(c.Payload); err != nil || in.CheckStakes(stakes, rc) != nil {
 						verdict = rootregistry.VerdictInvalid
 					}
 				case rootregistry.KindReplaceAggregator, rootregistry.KindUpdatePartition:

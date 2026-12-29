@@ -58,11 +58,14 @@ def run(*args):
                 if re.fullmatch(r'  \d+: --root-round \d+ms --early-end \d+ms --block-interval \d+ms --t2 \d+ms', line):
                     print(line, file=sys.stderr)
         reason = next((name for name in ('TooManyPending', 'NotInCommittee', 'TooManyForceRemoves', 'RemovalPending',
-                      'DelayNotElapsed', 'the roots would refuse', 'NotCancellable', 'StaleNonce', 'propose again',
+                      'DelayNotElapsed', 'StakeValues', 'PreconditionFailed', 'the roots would refuse', 'NotCancellable', 'StaleNonce', 'propose again',
                       'insufficient funds', 'nonce too low', '429', 'timed out', 'timeout')
                        if name.lower() in output.lower()), 'check the chain, proposal and saved files')
+        if reason == 'StakeValues':
+            reason += (' (use whole vote units, a minimum of at least 10 units and a voting limit '
+                       'between the minimum and 4096 units)')
         raise ValueError(f'ubft governance {args[0]} refused: {reason}')
-    if args[:2] == ('propose', 'parameters'):  # the values in force, the proposed ones and the possible steps
+    if args[:2] in (('propose', 'parameters'), ('propose', 'stake-values')):
         return result.stderr + result.stdout
     return result.stdout
 
@@ -164,6 +167,9 @@ def show(state):
     if (record := state['timing'])['Version']:
         print('timing in ms', *(f'{k} {v}' for k, v in zip(TIMING, timing_values(record))),
               f"since block {record['FirstBlock']}" if record['ChangeId'] else 'since genesis')
+    if stakes := state.get('stakeValues'):
+        print('stake values in UCT', 'minimum bond', uct(stakes['MinBond']), 'voting limit', uct(stakes['VotingLimit']),
+              'bond unit', uct(stakes['BondUnit']))
     if reward := state.get('reward'):
         rate, pool, p = reward['Rate'], reward['Available'], reward['Pending']
         print('GovernanceParams', reward['Policy'], 'policy', reward['ID'], 'reward', uct(rate),
@@ -254,7 +260,9 @@ def verify_effect(state, plan, change):
         if record['ChangeId'] != change['ID'] or timing_values(record) != values:
             raise ValueError('chain effect differs from the proposal')
         return int(state['block'], 16) >= record['FirstBlock']
-    if plan['kind'] == 'committee-limits':
+    if plan['kind'] == 'stake-values':
+        actual = [state['stakeValues'][k] for k in ('MinBond', 'VotingLimit')]
+    elif plan['kind'] == 'committee-limits':
         actual = [cfg[k] for k in ('NMin', 'NTarget', 'NMax')]
     elif plan['kind'] == 'fee-params':
         fees = cfg['FeesCurrent']
@@ -336,6 +344,16 @@ def change(args, state):
         flags = ['--base-fee-floor', values[0], '--change-denominator', values[1], '--fee-collector', values[2]]
         fees = state['config']['FeesCurrent']
         old = [fees['BaseFeeFloor'], fees['ChangeDenominator'], fees['FeeCollector']]
+    elif kind == 'stake-values':
+        if not (stakes := state.get('stakeValues')):
+            raise ValueError('this registry has no stake values')
+        old = [uct(stakes[k]) for k in ('MinBond', 'VotingLimit')]
+        values = [args.min_bond * 10**18, args.voting_limit * 10**18]
+        if values == [stakes['MinBond'], stakes['VotingLimit']]:
+            raise ValueError('the values are the same')
+        flags = ['--min-bond', values[0], '--voting-limit', values[1], '--preview-seats']
+        print('minimum bond and voting limit in UCT', old, '->', [args.min_bond, args.voting_limit])
+        return ['propose', kind, *flags], dict(kind=kind, values=values, flags=flags)
     elif kind == 'parameters':
         if not state['timing']['Version']:
             raise ValueError('this registry has no timing record')
@@ -519,12 +537,12 @@ def main():
             kinds = cmd.add_subparsers(dest='kind', required=True)
             for kind, fields in [('reward-rate', ('rate',)), ('committee-limits', ('n-min', 'n-target', 'n-max')),
                                  ('fee-params', ('base-fee-floor', 'change-denominator', 'fee-collector')),
-                                 ('force-remove', ('id',)), ('parameters', ()),
+                                 ('force-remove', ('id',)), ('parameters', ()), ('stake-values', ('min-bond', 'voting-limit')),
                                  ('schedule-activation', ('rule', 'release-digest', 'root-epoch'))]:
                 entry = kinds.add_parser(kind)
                 entry.add_argument('--dry-run', action='store_true', default=argparse.SUPPRESS)
                 for field in fields:
-                    entry.add_argument('--' + field, required=True,
+                    entry.add_argument('--' + field, required=True, metavar='UCT' if kind == 'stake-values' else None,
                         type=str if field in ('fee-collector', 'rule', 'release-digest', 'rate') else int)
                 if kind == 'schedule-activation':
                     entry.add_argument('--not-before-in', default='2h')
@@ -541,6 +559,9 @@ def main():
         parser.error('--rpc is required')
     if args.command in ('finish', 'cancel') and args.id is not None and not change_id(args.id):
         parser.error('expected a change number or reward-N')
+    if args.command == 'change' and args.kind == 'stake-values':
+        if not 0 < args.min_bond <= args.voting_limit:
+            parser.error('expected a positive minimum bond and a voting limit at least as large, in UCT')
     if args.command == 'change' and args.kind == 'reward-rate':
         if not re.fullmatch(r'[0-9]+(\.[0-9]{1,18})?', args.rate) or Decimal(args.rate) > 10:
             parser.error('expected 0 to 10 UCT per 1,000 seconds, at most 18 decimal places')

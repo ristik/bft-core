@@ -95,6 +95,61 @@ def quality(r):
     return report['quality']
 
 
+def stake_result(r, status, expected):
+    """Read the policy and departures from the acknowledged election itself."""
+    from vr_exactk import words
+    result = status['lastAssessment']['resultId']
+    data = r.cast_run('calldata', 'qualityOutput(bytes32)', result)
+    raw = words(r.ureth(1, 'eth_call', [{'to': VR_REGISTRY, 'data': data}, 'latest']))
+    # (exists, offset, QualityResult). PolicySpec starts at word 12 of the result.
+    body = raw[2:]
+    r.expect(raw[:2] == [1, 64] and body[3] == int(result, 16) and body[2] == 1,
+             'the acknowledged routine result is available', result)
+    policy = body[12:50]
+    r.expect(policy[18:21] == [value * 10**18 for value in (10, *expected)],
+             f'the election used minimum {expected[0]} and voting limit {expected[1]} UCT')
+    offset = body[60] // 32
+    return dict(result=result, policy=expected, departures=body[offset+1:offset+1+body[offset]], status=status)
+
+
+def check_stake_elections(r, before, carrying, following):
+    """The first election binds the change. The second applies it to the roster."""
+    old = before['seats']
+    low = next(i for i, seat in enumerate(old) if int(seat['principal']) == 100 * 10**18)
+    r.expect(carrying['status']['seats'] == old and carrying['departures'] == [0] * 8,
+             'the carrying election keeps all eight seats and votes')
+    departures = [0] * 8
+    departures[low] = 2  # BondIneligible
+    remaining = [dict(seat, rawWeight=15, weight=15) for i, seat in enumerate(old) if i != low]
+    r.expect(following['departures'] == departures and following['status']['seats'] == remaining,
+             'the member below the minimum leaves and the seven remaining members have 15 votes each')
+
+
+def stake_elections(r, home, queue):
+    before = quality(r)
+    r.expect(sorted(int(s['principal']) for s in before['seats']) == [100 * 10**18] + [200 * 10**18] * 7,
+             'one member has 100 UCT and seven have 200 UCT')
+    change = queue('stake-values', '--min-bond', 120, '--voting-limit', 150)
+    finished = r.foundation_tool(home, 'finish', change)
+    match = re.search(rf'verified {change} .* at root epoch (\d+)', finished)
+    r.expect(match is not None, 'the stake change is active and both registry values are verified')
+    epoch = int(match[1])
+
+    def acknowledged(target):
+        def probe():
+            q = quality(r)
+            return q if q['rootEpoch'] >= target and q['acknowledged'] and q['caughtUp'] else None
+        q = r.wait(f'acknowledged election at epoch {target}', probe, 3 * CADENCE['ucSeconds'])
+        r.expect(q['rootEpoch'] == target, 'the expected election was observed')
+        return q
+
+    carrying = stake_result(r, acknowledged(epoch), (100, 200))
+    following = stake_result(r, acknowledged(epoch + 1), (120, 150))
+    check_stake_elections(r, before, carrying, following)
+    (r.evidence / 'stake-values.json').write_text(json.dumps(dict(change=change, before=before,
+        carrying=carrying, following=following), indent=2) + '\n')
+
+
 def check_decision(r, before, after, assessment, evidence, *, payee_only=False):
     """Replay the certified service rows in the predecessor's staking-ID order."""
     ids = [s['id'] for s in before['seats']]

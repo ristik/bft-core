@@ -54,21 +54,29 @@ func parseGenesisPrincipals(values []string) ([]*big.Int, error) {
 
 func newQualityGenesisVotesCmd() *cobra.Command {
 	var principals []string
-	var bondUnit string
+	var bondUnit, minBond, votingLimit string
 	cmd := &cobra.Command{Use: "quality-votes", Short: "Derive the governed genesis raw and voting weights from exact custody principal", RunE: func(cmd *cobra.Command, _ []string) error {
 		amounts, err := parseGenesisPrincipals(principals)
 		if err != nil {
 			return err
 		}
-		unit, ok := new(big.Int).SetString(bondUnit, 10)
-		if !ok || unit.String() != bondUnit {
-			return fmt.Errorf("invalid bond unit")
+		// The same reading as of the genesis configuration, where both values are given or neither.
+		params := map[string]string{assignment.QualityGenesisBondUnitParam: bondUnit}
+		if minBond != "" {
+			params[assignment.QualityGenesisMinBondParam] = minBond
 		}
-		raw, votes, err := assignment.QualityGenesisVotes(amounts, unit)
+		if votingLimit != "" {
+			params[assignment.QualityGenesisVotingLimitParam] = votingLimit
+		}
+		stakes, err := assignment.GenesisStakeValues(&types.PartitionDescriptionRecord{PartitionParams: params})
 		if err != nil {
 			return err
 		}
-		reportGenesisRemovals(cmd.ErrOrStderr(), amounts, unit, votes)
+		raw, votes, err := assignment.QualityGenesisVotes(amounts, stakes)
+		if err != nil {
+			return err
+		}
+		reportGenesisRemovals(cmd.ErrOrStderr(), amounts, stakes, votes)
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
 			Raw   []uint64 `json:"raw"`
 			Votes []uint64 `json:"votes"`
@@ -76,6 +84,8 @@ func newQualityGenesisVotesCmd() *cobra.Command {
 	}}
 	cmd.Flags().StringSliceVar(&principals, "principals", nil, "one positive decimal principal per seat")
 	cmd.Flags().StringVar(&bondUnit, "bond-unit", "", "decimal base units per bond unit")
+	cmd.Flags().StringVar(&minBond, "min-bond", "", "minimum bond in base units, together with --voting-limit (default 100 UCT)")
+	cmd.Flags().StringVar(&votingLimit, "voting-limit", "", "voting limit in base units, together with --min-bond (default 200 UCT)")
 	return cmd
 }
 
@@ -84,7 +94,7 @@ func newQualityGenesisVotesCmd() *cobra.Command {
 // In Routine the removal trial assumes two consecutive complete measurements.
 // Input order is validator directory order, before root IDs are sorted.
 // A negative trial is diagnostic only and never invalidates genesis.
-func reportGenesisRemovals(out io.Writer, amounts []*big.Int, unit *big.Int, votes []uint64) {
+func reportGenesisRemovals(out io.Writer, amounts []*big.Int, stakes assignment.StakeValues, votes []uint64) {
 	old := make([]continuity.Member, len(votes))
 	var total uint64
 	for i, weight := range votes {
@@ -99,7 +109,7 @@ func reportGenesisRemovals(out io.Writer, amounts []*big.Int, unit *big.Int, vot
 		if fault-weight < smallest {
 			mode, label = continuity.EmergencyRepair, "EmergencyRepair"
 		}
-		err := singleRemovalTrial(old, amounts, unit, i, mode)
+		err := singleRemovalTrial(old, amounts, stakes, i, mode)
 		if err != nil {
 			fmt.Fprintf(out, "warning: validator%d (weight %d, %s) cannot be removed alone without an applicant: %v\n", i+1, weight, label, err)
 		} else {
@@ -108,12 +118,12 @@ func reportGenesisRemovals(out io.Writer, amounts []*big.Int, unit *big.Int, vot
 	}
 }
 
-func singleRemovalTrial(old []continuity.Member, amounts []*big.Int, unit *big.Int, i int, mode continuity.Mode) error {
+func singleRemovalTrial(old []continuity.Member, amounts []*big.Int, stakes assignment.StakeValues, i int, mode continuity.Mode) error {
 	if len(old) == continuity.MinGovernedSeats {
 		return fmt.Errorf("minimum of %d validators", continuity.MinGovernedSeats)
 	}
 	// Reconvert full principal, since removing a member can change both caps.
-	_, votes, err := assignment.QualityGenesisVotes(slices.Delete(slices.Clone(amounts), i, i+1), unit)
+	_, votes, err := assignment.QualityGenesisVotes(slices.Delete(slices.Clone(amounts), i, i+1), stakes)
 	if err != nil {
 		return err
 	}

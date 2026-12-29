@@ -24,7 +24,7 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
-const governedGenesisWeight = 2
+const governedGenesisWeight = 20
 
 // governedIdentities gives the committees their staking identities: a member keeps the one it has, a newcomer takes a number no earlier
 // handoff (epoch: the previous body's, 0 for the genesis) used.
@@ -78,7 +78,7 @@ func (f *Fixture) governedResult(t *testing.T, c *assignment.Candidate, departed
 		PolicyId: 1, ModuleTag: vrword.Keccak([]byte("unicity.vr.pos-p85.v1")), EconomicDigest: vrword.Keccak([]byte("economics")),
 		Profile: 1, Turns: 8, CollectorMin: 4, TurnMin: 4, HorizonFactor: 2, GapFactor: 4, GapOffset: 4,
 		Regular: interval, EmergencyMin: interval, MinSeats: 4, MaxSeats: 7, MaxOffers: 20, MaxLots: 1,
-		BondUnit: big.NewInt(1), MinBond: big.NewInt(1), MaxVotingStake: big.NewInt(2), MaxVotes: 65536,
+		BondUnit: big.NewInt(1), MinBond: big.NewInt(10), MaxVotingStake: big.NewInt(governedGenesisWeight), MaxVotes: 65536,
 		ShareCap: assignment.QualityRate{Num: 1, Den: 4}, PoorRate: assignment.QualityRate{Num: 1, Den: 2},
 		HealthyRate: assignment.QualityRate{Num: 7, Den: 8}, Turnover: assignment.QualityRate{Num: 1, Den: 4},
 		OtherPoorMax: 1, RoutineDistance: assignment.QualityRate{Num: 1, Den: 2}, RepairDistance: assignment.QualityRate{Num: 2, Den: 3},

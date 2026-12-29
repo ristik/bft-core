@@ -13,8 +13,8 @@ import (
 )
 
 // The registry counts its own results from 0 and an election module from 1.
-// The file holds both kinds as the contracts' registry returns them. The contracts
-// produce it (xrepo/fixtures.json); this is a copy.
+// The shared contract vector used a 100 UCT unit. Check that the root refuses
+// it, then test the attempt numbers with the same principals and a 10 UCT unit.
 func TestFirstRegistryRepairResult(t *testing.T) {
 	var file struct {
 		Election, Repair string
@@ -24,6 +24,21 @@ func TestFirstRegistryRepairResult(t *testing.T) {
 	require.NoError(t, json.Unmarshal(raw, &file))
 	decode := func(text string) []byte {
 		b, err := hex.DecodeString(strings.TrimPrefix(text, "0x"))
+		require.NoError(t, err)
+		_, err = DecodeQualityResult(b)
+		require.ErrorContains(t, err, "minimum bond and voting limit")
+		r, err := decodeQualityFrame(b)
+		require.NoError(t, err)
+		r.Policy.BondUnit = uct(10)
+		r.PolicyDigest, err = r.Policy.Digest()
+		require.NoError(t, err)
+		for _, seats := range [][]QualitySeat{r.Primary, r.Recovery} {
+			for i := range seats {
+				votes := r.Policy.votingUnits(seats[i].Principal, true)
+				seats[i].Weight, seats[i].RawWeight = votes, votes
+			}
+		}
+		b, err = r.Encode()
 		require.NoError(t, err)
 		return b
 	}
