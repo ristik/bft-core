@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"math/rand/v2"
+	"net"
 	"reflect"
 	"slices"
 	"sync"
@@ -42,7 +43,8 @@ type (
 		Retries int
 		// MinRate, when non-zero, is the slowest rate in bytes per second a message is sent at: its size at this rate is added to Timeout.
 		MinRate uint64
-		// MaxTime, when set, bounds the sending of a message to one receiver, all attempts together. It is asked for every message.
+		// MaxTime bounds all attempts together. Used alone, it gives each attempt
+		// the remaining time and allows retries only on stream or connection errors.
 		MaxTime func() time.Duration
 		// OnlyLatest sends one message at a time to each receiver. The same message is not sent again beside itself, only at once after the
 		// first copy has failed. A different message ends the send before it.
@@ -89,14 +91,12 @@ type (
 		Grace   time.Duration
 		MinRate uint64
 		// PacePeer restricts pacing to a subset of admitted peers. ReadLimit caps
-		// the entire stream, including all frames, independently of its progress. It is asked for every stream.
+		// the entire stream, including all frames, independently of its progress.
+		// Used without MinRate, it sets the deadline from the start of the handler.
 		PacePeer  func(peer.ID) bool
 		ReadLimit func() time.Duration
 		// OneFrame ends a stream after its first message, so that every message needs its own admission.
 		OneFrame bool
-		// FrameDeadline gives a single frame its full size-based budget once its length is checked.
-		// Until then the header is subject to the usual first-chunk deadline.
-		FrameDeadline bool
 	}
 
 	sendProtocolData struct {
@@ -411,7 +411,7 @@ func (n *LibP2PNetwork) sendEncoded(ctx context.Context, protocol *sendProtocolD
 			defer done.end()
 			err := n.sendInBackground(ctx, protocol, data, receiver, watched)
 			for pending != nil {
-				repeat, ok := protocol.latest.end(receiver, pending, err != nil)
+				repeat, ok := protocol.latest.end(receiver, pending, protocol.retryable(err))
 				if !ok {
 					return
 				}
@@ -473,6 +473,21 @@ func (n *LibP2PNetwork) sendInBackground(ctx context.Context, protocol *sendProt
 	return err
 }
 
+func (p *sendProtocolData) hasAttemptTimeout() bool {
+	return p.maxTime == nil || p.timeout != 0 || p.minRate != 0
+}
+
+// A protocol using only MaxTime has one deadline for the whole transfer. A queued
+// repeat must respect it too, even if the stream reports its timeout before ctx does.
+func (p *sendProtocolData) retryable(err error) bool {
+	if p.hasAttemptTimeout() {
+		return err != nil
+	}
+	var timeout net.Error
+	return errors.Is(err, ErrNotDelivered) && !errors.Is(err, context.DeadlineExceeded) &&
+		!errors.Is(err, context.Canceled) && !(errors.As(err, &timeout) && timeout.Timeout())
+}
+
 // sendWithRetries sends data to the receiver, each attempt with the protocol's timeout, and again (up to protocol.retries more times) while
 // an attempt reported ErrNotDelivered and the host is still connected to the receiver. It returns the number of attempts and the last error.
 //
@@ -504,25 +519,34 @@ func (n *LibP2PNetwork) sendWithRetries(ctx context.Context, host *Peer, protoco
 				return faultErr
 			}
 		}
-		sendCtx, cancel := context.WithTimeout(ctx, protocol.timeout+atRate(uint64(len(data)), protocol.minRate))
-		defer cancel()
-		if err := n.sendData(sendCtx, host, protocol.protocolID, data, receiverID); err != nil {
+		if protocol.hasAttemptTimeout() {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, protocol.timeout+atRate(uint64(len(data)), protocol.minRate))
+			defer cancel()
+		}
+		if err := n.sendData(ctx, host, protocol.protocolID, data, receiverID); err != nil {
 			return err
 		}
 		return faultErr
 	}
 	err := attempt(ctx)
-	for err != nil && attempts <= protocol.retries && errors.Is(err, ErrNotDelivered) && n.connected(receiverID) {
+	for attempts <= protocol.retries && errors.Is(err, ErrNotDelivered) && protocol.retryable(err) && n.connected(receiverID) {
 		delay := time.Duration(attempts) * (100*time.Millisecond + rand.N(100*time.Millisecond)) // #nosec G404 jitter, not security
 		select {
 		case <-ctx.Done():
 			return attempts, errors.Join(err, ctx.Err())
 		case <-time.After(delay):
 		}
+		if ctx.Err() != nil {
+			return attempts, errors.Join(err, ctx.Err())
+		}
 		if !n.connected(receiverID) {
 			break // disconnected during the delay: a repeat would have to dial
 		}
 		err = attempt(libp2pNetwork.WithNoDial(ctx, "repeat of an undelivered consensus message"))
+	}
+	if err != nil && ctx.Err() != nil {
+		return attempts, errors.Join(err, ctx.Err())
 	}
 	return attempts, err
 }
@@ -538,25 +562,19 @@ func atRate(n, rate uint64) time.Duration {
 	return time.Duration(float64(n) / float64(rate) * float64(time.Second))
 }
 
-// pacedReader normally budgets for the bytes read so far and one more chunk.
-// A single bounded frame can instead use the sender's budget for the entire write.
+// pacedReader budgets for the bytes read so far and one more chunk.
 type pacedReader struct {
 	libp2pNetwork.Stream
 	start     time.Time
 	grace     time.Duration
 	rate      uint64
 	n         uint64
-	frameSize uint64
 	limit     time.Time
 	eligible  func(peer.ID) bool
 }
 
 func (r *pacedReader) Read(p []byte) (int, error) {
-	size := r.n + frameReadChunk
-	if r.frameSize != 0 {
-		size = r.frameSize
-	}
-	deadline := r.start.Add(r.grace + atRate(size, r.rate))
+	deadline := r.start.Add(r.grace + atRate(r.n+frameReadChunk, r.rate))
 	if !r.limit.IsZero() && deadline.After(r.limit) {
 		deadline = r.limit
 	}
@@ -789,6 +807,9 @@ func (n *LibP2PNetwork) streamHandlerForProtocol(p ReceiveProtocolDescription) l
 		timeout := n.streamReadTimeout
 		if timeout == 0 {
 			timeout = defaultStreamReadTimeout
+			if p.MinRate == 0 && p.ReadLimit != nil {
+				timeout = p.ReadLimit()
+			}
 		}
 		start := time.Now()
 		err := s.SetReadDeadline(start.Add(timeout))
@@ -829,10 +850,6 @@ func (n *LibP2PNetwork) streamHandlerForProtocol(p ReceiveProtocolDescription) l
 				var length uint64
 				if length, err = readFrameLength(reader, maxFrame); err == nil {
 					frame = length
-					if p.FrameDeadline && paced != nil {
-						var prefix [binary.MaxVarintLen64]byte
-						paced.frameSize = length + uint64(binary.PutUvarint(prefix[:], length)) // #nosec G115 prefix length is positive
-					}
 					if ingress.shared {
 						charge = ingressCharge{peer: remote}
 						if err = readFrameInSteps(reader, msg, length, chargeStep, func(more int64) error { return ingress.grow(&charge, more) }); err != nil {
@@ -996,9 +1013,6 @@ func (n *LibP2PNetwork) registerReceiveProtocol(protoc ReceiveProtocolDescriptio
 		return fmt.Errorf("data struct constructor must return pointer to struct but returns %s", typ)
 	}
 
-	if protoc.FrameDeadline && (!protoc.OneFrame || protoc.Ingress == nil || protoc.MinRate == 0) {
-		return errors.New("a frame deadline needs a single paced frame with an ingress budget")
-	}
 	if protoc.IngressOther != nil && (protoc.Ingress == nil || protoc.Known == nil) {
 		return errors.New("an ingress budget for other hosts needs one for the known hosts and a way to tell them")
 	}

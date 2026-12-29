@@ -3,6 +3,7 @@ package network
 import (
 	"context"
 	"errors"
+	"os"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -59,6 +60,19 @@ func receivedWithin(t *testing.T, nw *LibP2PNetwork, d time.Duration) []any {
 		case <-deadline:
 			return got
 		}
+	}
+}
+
+func TestWholeTransferDeadlineEndsRetries(t *testing.T) {
+	for _, deadline := range []error{context.DeadlineExceeded, os.ErrDeadlineExceeded} {
+		t.Run(deadline.Error(), func(t *testing.T) {
+			n, receiver, _ := sendRetryPair(t, 1, func(int32) error { return notDelivered{deadline} })
+			protocol := &sendProtocolData{protocolID: "test/p", maxTime: func() time.Duration { return 5 * time.Second }, retries: 1}
+			attempts, err := n.sendWithRetries(t.Context(), n.self, protocol, []byte{1}, receiver.self.ID())
+			require.ErrorIs(t, err, deadline)
+			require.Equal(t, 1, attempts)
+			require.False(t, protocol.retryable(err))
+		})
 	}
 }
 
