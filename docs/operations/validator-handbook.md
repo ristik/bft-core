@@ -1313,7 +1313,7 @@ The committee has 4 to 16 seats.
 
 ### Rewards
 
-The initial committee rate is 2 UCT per 1,000 certified seconds. For each settled interval the pool multiplies the rate by the elapsed certified seconds and divides by 1,000, up to the available balance. Each operator payee receives a share based on installed voting weight. For example, 15 of 60 votes earn 0.5 UCT over 1,000 certified seconds at the initial rate with sufficient funding. See [settlement](testnet/UPGRADE.md#6-check-membership-and-signing).
+The initial committee rate is 2 UCT per 1,000 certified seconds. For each settled interval the pool multiplies the rate by the elapsed certified seconds and divides by 1,000, up to the available balance. The pool divides the budget by installed voting weight. An excluded validator’s share stays in the pool. At the initial rate with sufficient funding, an eligible payee with 15 of 60 votes earns 0.5 UCT over 1,000 certified seconds. See [settlement](testnet/UPGRADE.md#6-check-membership-and-signing).
 
 ### How service is measured
 

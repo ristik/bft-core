@@ -84,7 +84,7 @@ start at 3 s. Early votes can shorten the wait. Repeated votes in the same round
 Live evidence fetches have half the current deadline, from 1.5 s to 5 s. Recovery and background
 prefetch have a 5 s budget throughout.
 
-The EVM shard configuration sets `nominal_root_round_duration` to 800 ms at governed genesis. All roots use this value for their pace and for the round count of a shard's T2. A single validator cannot change it. A network change would require governance. This release fixes it at genesis. A round may end after 5/8 of this length, 500 ms, while a shard
+The EVM shard configuration sets `nominal_root_round_duration` to 800 ms at governed genesis. All roots use this value for their pace and for the round count of a shard's T2. A single validator cannot change it. A network change would require governance. This release fixes it at genesis. A local pacing override affects one root only. A round may end after 5/8 of this length, 500 ms, while a shard
 request waits to be proposed or committed. At 800 ms a T2 of 5 s or 18 s is at least 7 or 23 rounds, and never less than 5 s or 18 s
 of certified time. The exact return to the previous committee has three block intervals, 24 s at 8 s blocks, to collect its
 signatures, also when rounds are short. A network whose genesis does not set the length keeps rounds of 450 ms (12 and 41 rounds).
