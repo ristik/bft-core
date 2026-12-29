@@ -94,6 +94,9 @@ type (
 		ReadLimit func() time.Duration
 		// OneFrame ends a stream after its first message, so that every message needs its own admission.
 		OneFrame bool
+		// FrameDeadline gives a single frame its full size-based budget once its length is checked.
+		// Until then the header is subject to the usual first-chunk deadline.
+		FrameDeadline bool
 	}
 
 	sendProtocolData struct {
@@ -422,6 +425,14 @@ func (n *LibP2PNetwork) sendEncoded(ctx context.Context, protocol *sendProtocolD
 // errSendRefused is a send its SendWatch refused.
 var errSendRefused = errors.New("the message is not to be sent any more")
 
+type sendLogKey struct{}
+
+// WithSendLog adds message identifiers to the outcome of each background send.
+// The fields must remain immutable until the sends finish.
+func WithSendLog(ctx context.Context, fields ...slog.Attr) context.Context {
+	return context.WithValue(ctx, sendLogKey{}, fields)
+}
+
 // sendInBackground sends data to the receiver unless watched, the answer of the SendWatch, is nil.
 func (n *LibP2PNetwork) sendInBackground(ctx context.Context, protocol *sendProtocolData, data []byte, receiverID peer.ID, watched func(cancelled bool)) error {
 	if watched == nil {
@@ -430,8 +441,28 @@ func (n *LibP2PNetwork) sendInBackground(ctx context.Context, protocol *sendProt
 	ctx, span := n.tracer.Start(ctx, "LibP2PNetwork.sendAsync.func", trace.WithNewRoot(), trace.WithLinks(trace.LinkFromContext(ctx)), trace.WithAttributes(attribute.String("protocol", protocol.protocolID)))
 	defer span.End()
 	// network nodes
+	start := time.Now()
 	attempts, err := n.sendWithRetries(ctx, n.self, protocol, data, receiverID)
 	watched(err != nil && errors.Is(ctx.Err(), context.Canceled))
+	if fields, ok := ctx.Value(sendLogKey{}).([]slog.Attr); ok {
+		level := slog.LevelDebug
+		if err != nil && !errors.Is(ctx.Err(), context.Canceled) {
+			level = slog.LevelWarn
+		}
+		if n.log.Enabled(ctx, level) {
+			attrs := []slog.Attr{
+				slog.String("protocol", protocol.protocolID), slog.String("to", receiverID.String()),
+				slog.Int("bytes", len(data)), slog.Int("attempts", attempts), slog.Duration("elapsed", time.Since(start)),
+			}
+			if err != nil {
+				attrs = append(attrs, logger.Error(err))
+			} else {
+				attrs = append(attrs, slog.String("outcome", "written"))
+			}
+			n.log.LogAttrs(ctx, level, "p2p send result", append(attrs, fields...)...)
+		}
+		return err
+	}
 	if err != nil {
 		level := slog.LevelWarn
 		if errors.Is(ctx.Err(), context.Canceled) {
@@ -507,20 +538,25 @@ func atRate(n, rate uint64) time.Duration {
 	return time.Duration(float64(n) / float64(rate) * float64(time.Second))
 }
 
-// pacedReader reads a stream whose sender must keep to a minimum rate: before every read the deadline is set to when the bytes read so far,
-// and one more chunk, have to be there.
+// pacedReader normally budgets for the bytes read so far and one more chunk.
+// A single bounded frame can instead use the sender's budget for the entire write.
 type pacedReader struct {
 	libp2pNetwork.Stream
-	start    time.Time
-	grace    time.Duration
-	rate     uint64
-	n        uint64
-	limit    time.Time
-	eligible func(peer.ID) bool
+	start     time.Time
+	grace     time.Duration
+	rate      uint64
+	n         uint64
+	frameSize uint64
+	limit     time.Time
+	eligible  func(peer.ID) bool
 }
 
 func (r *pacedReader) Read(p []byte) (int, error) {
-	deadline := r.start.Add(r.grace + atRate(r.n+frameReadChunk, r.rate))
+	size := r.n + frameReadChunk
+	if r.frameSize != 0 {
+		size = r.frameSize
+	}
+	deadline := r.start.Add(r.grace + atRate(size, r.rate))
 	if !r.limit.IsZero() && deadline.After(r.limit) {
 		deadline = r.limit
 	}
@@ -762,8 +798,9 @@ func (n *LibP2PNetwork) streamHandlerForProtocol(p ReceiveProtocolDescription) l
 		}
 		remote := s.Conn().RemotePeer()
 		reader := bufio.NewReader(s)
+		var paced *pacedReader
 		if p.MinRate > 0 && (p.PacePeer == nil || p.PacePeer(remote)) {
-			paced := &pacedReader{Stream: s, start: start, grace: p.Grace, rate: p.MinRate, eligible: p.PacePeer}
+			paced = &pacedReader{Stream: s, start: start, grace: p.Grace, rate: p.MinRate, eligible: p.PacePeer}
 			if p.ReadLimit != nil {
 				limit := p.ReadLimit()
 				if n.streamReadTimeout != 0 {
@@ -792,6 +829,10 @@ func (n *LibP2PNetwork) streamHandlerForProtocol(p ReceiveProtocolDescription) l
 				var length uint64
 				if length, err = readFrameLength(reader, maxFrame); err == nil {
 					frame = length
+					if p.FrameDeadline && paced != nil {
+						var prefix [binary.MaxVarintLen64]byte
+						paced.frameSize = length + uint64(binary.PutUvarint(prefix[:], length)) // #nosec G115 prefix length is positive
+					}
 					if ingress.shared {
 						charge = ingressCharge{peer: remote}
 						if err = readFrameInSteps(reader, msg, length, chargeStep, func(more int64) error { return ingress.grow(&charge, more) }); err != nil {
@@ -955,6 +996,9 @@ func (n *LibP2PNetwork) registerReceiveProtocol(protoc ReceiveProtocolDescriptio
 		return fmt.Errorf("data struct constructor must return pointer to struct but returns %s", typ)
 	}
 
+	if protoc.FrameDeadline && (!protoc.OneFrame || protoc.Ingress == nil || protoc.MinRate == 0) {
+		return errors.New("a frame deadline needs a single paced frame with an ingress budget")
+	}
 	if protoc.IngressOther != nil && (protoc.Ingress == nil || protoc.Known == nil) {
 		return errors.New("an ingress budget for other hosts needs one for the known hosts and a way to tell them")
 	}
