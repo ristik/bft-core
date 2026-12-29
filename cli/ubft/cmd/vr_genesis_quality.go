@@ -71,6 +71,10 @@ func vrQualityGenesis(in vrGenesisInput, d vrDeploymentFile, ids []assignment.Id
 	if err := reviewedStack(d, alloc); err != nil {
 		return err
 	}
+	return vrQualityState(in, d, ids, state, alloc)
+}
+
+func vrQualityState(in vrGenesisInput, d vrDeploymentFile, ids []assignment.Identity, state vrStorage, alloc map[common.Address]vrAllocAccount) error {
 	profile := in.QualityProfile
 	if profile == 0 || d.QualityProfile != profile {
 		return fmt.Errorf("%w: quality profile", ErrVRGenesis)
@@ -133,6 +137,10 @@ func vrQualityGenesis(in vrGenesisInput, d vrDeploymentFile, ids []assignment.Id
 	seats = orWord(seats, u(20<<16|1<<24))
 	put128(&seats, 4, stakes.BondUnit)
 	set(32, seats)
+	// The fixed unit follows retryService, moved and evaluatedExclusions.
+	var fixed vrword.Word
+	put128(&fixed, 5, stakes.BondUnit)
+	set(qualityFixedBondSlot, fixed)
 	var minimum vrword.Word
 	put128(&minimum, 0, stakes.MinBond)
 	put128(&minimum, 16, stakes.VotingLimit)

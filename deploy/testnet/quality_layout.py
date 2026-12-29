@@ -33,6 +33,7 @@ const (
 	qualityPlacesSlot    = {slots['Quality.State.places']}
 	qualityPlaceSlot     = {slots['Quality.State.place']}
 	qualityBidSlot       = {slots['Quality.State.bid']}
+	qualityFixedBondSlot = {slots['Quality.State.fixedBondUnit']}
 )
 '''
     yield 'cli/ubft/cmd/testdata/quality-layout.txt', ''.join(
