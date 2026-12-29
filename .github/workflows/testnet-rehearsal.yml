@@ -108,7 +108,7 @@ jobs:
             profiles='["penalties"]'
           elif [[ "$EVENT" == workflow_dispatch || "$FULL" == true ]]; then
             poa=true
-            if [[ -z "$STAGES" ]]; then profiles='["governed","raise","join","recovery","outages","penalties","lost-members"]'; fi
+            if [[ -z "$STAGES" ]]; then profiles='["governed","raise","join","recovery","outages","penalties","lost-members","parameters"]'; fi
           elif [[ "$EVENT" == pull_request && "$DRAFT" == true ]]; then
             build=false
           elif [[ "$EVENT" == pull_request ]]; then
@@ -402,7 +402,7 @@ jobs:
           path: ${{ runner.temp }}/evidence
 
   rehearse-pos:
-    name: ${{ matrix.profile == 'lost-members' && 'Rehearse governed lost members' || matrix.profile == 'penalties' && 'Rehearse governed penalties' || matrix.profile == 'outages' && 'Rehearse governed outages' || matrix.profile == 'recovery' && 'Rehearse governed recovery' || matrix.profile == 'raise' && 'Rehearse governed stake raise' || matrix.profile == 'join' && 'Rehearse governed join' || 'Rehearse governed PoS' }}
+    name: ${{ matrix.profile == 'lost-members' && 'Rehearse governed lost members' || matrix.profile == 'penalties' && 'Rehearse governed penalties' || matrix.profile == 'outages' && 'Rehearse governed outages' || matrix.profile == 'recovery' && 'Rehearse governed recovery' || matrix.profile == 'raise' && 'Rehearse governed stake raise' || matrix.profile == 'parameters' && 'Rehearse governed timing change' || matrix.profile == 'join' && 'Rehearse governed join' || 'Rehearse governed PoS' }}
     strategy:
       fail-fast: false
       matrix:
@@ -411,7 +411,7 @@ jobs:
     if: needs.plan.outputs.profiles != '[]'
     # ubuntu-22.04 as the build job: the same runtime as before the split (one profile per runner, after the same image build).
     runs-on: ubuntu-22.04
-    timeout-minutes: ${{ matrix.profile == 'outages' && 44 || (matrix.profile == 'governed' || matrix.profile == 'raise') && 60 || 45 }}
+    timeout-minutes: ${{ matrix.profile == 'parameters' && 110 || matrix.profile == 'outages' && 44 || (matrix.profile == 'governed' || matrix.profile == 'raise') && 60 || 45 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -467,12 +467,16 @@ jobs:
           SECONDS_UC: ${{ matrix.profile == 'lost-members' && '300' || matrix.profile == 'governed' && '1200' || '600' }}
           REWARDS: ${{ matrix.profile == 'raise' && '--empty-reward-rehearsal' || '' }}
           RECOVERY: ${{ matrix.profile == 'recovery' && '--vr-recovery-after 0' || '' }}
+          PARAMETERS: ${{ matrix.profile == 'parameters' && '--block-interval-ms 2000 --governor-signers /tmp/foundation/signers.txt' || '' }}
         run: |
+          if [[ -n "$PARAMETERS" ]]; then
+            sudo env "PATH=$PWD/pinned-bft/build:$PATH" python3 deploy/testnet/foundation.py init /tmp/foundation
+          fi
           sudo install -o 10001 -m 0400 /tmp/captcha-secret /tmp/governed-captcha
           sudo -E env "PATH=$PATH" python3 deploy/testnet/generate.py --first-generation --out /srv/tn-rehearsal-pos --validators "$VALIDATORS" --chain-id 31337 \
             --ubft pinned-bft/build/ubft --b1genesis /tmp/tn-b1genesis --keygen /tmp/tn-keygen --port-offset 1000 \
             --captcha-sitekey rehearsal-sitekey --captcha-secret-file /tmp/governed-captcha \
-            --vr-pos --utb --governed-genesis --quality-profile 1 $UNITS $REWARDS $RECOVERY \
+            --vr-pos --utb --governed-genesis --quality-profile 1 $UNITS $REWARDS $RECOVERY $PARAMETERS \
             --pos-cadence-rounds "$ROUNDS" --pos-cadence-seconds "$SECONDS_UC" --pos-contracts pinned-contracts \
             --vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json
       - name: Check the rehearsal calls against the pinned contracts
@@ -495,6 +499,15 @@ jobs:
         run: |
           sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-rehearsal-pos --evidence "$RUNNER_TEMP/evidence-pos" \
             --ubft pinned-bft/build/ubft --stages up,identity,first-tx,governed-join,utb-live
+      - name: Governed PoS, change the timing values and go back while the network runs
+        # The governance delay alone takes an hour. Both changes share it.
+        if: matrix.profile == 'parameters'
+        timeout-minutes: 95
+        run: |
+          python3 deploy/testnet/validator_rpc.py --gateway-port 9545 --listen-port 18485 > "$RUNNER_TEMP/rpc-adapter.log" 2>&1 &
+          trap "kill $!" EXIT
+          sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-rehearsal-pos --evidence "$RUNNER_TEMP/evidence-pos" \
+            --ubft pinned-bft/build/ubft --foundation-dir /tmp/foundation --foundation-rpc http://127.0.0.1:18485 --stages up,governed-parameters
       - uses: actions/checkout@v4
         if: matrix.profile == 'recovery' || matrix.profile == 'penalties'
         with:
