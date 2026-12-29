@@ -11,4 +11,5 @@ const (
 	qualityPlacesSlot    = 51
 	qualityPlaceSlot     = 52
 	qualityBidSlot       = 53
+	qualityFixedBondSlot = 55
 )

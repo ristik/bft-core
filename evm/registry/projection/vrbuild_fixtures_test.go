@@ -20,9 +20,9 @@ var vrBuildFixtures = []struct {
 	sha256 string
 	build  *VRBuild
 }{
-	{"vr-hook.json", "780e6bfa73cc54da63df9389146e76be45f5f51b7c1733e4625687bd544f263a", &VRBuildPoA},
-	{"vr-hook-pos.json", "2309955a49c93c65f15ae7da7a25f962f473f3929836d68166f348cb463dba3a", &VRBuildPos16},
-	{"vr-hook-pos-standing.json", "09f0c2b252d1bedc800fc98321c23ebe4a97ccf12523960b42a375246ea494cf", &VRBuildPos16Standing},
+	{"vr-hook.json", "11894dac4db64446a3f3e3b6458ab60cc49138494b8151f4ab4c2e4ad81a624d", &VRBuildPoA},
+	{"vr-hook-pos.json", "fb5afeb3a8604e7d0d3f7b42b63a93319ccc8f921426923519e2fbb8bd5d68a0", &VRBuildPos16},
+	{"vr-hook-pos-standing.json", "ede44966d689e2a2533e1fd31677e2c4b99f0a276ac7970746bf98fe726b5d1e", &VRBuildPos16Standing},
 }
 
 // TestTheReviewedVRBuildsAreTheContractsFixtures derives each current build from the runtime code in the contracts' fixtures: the keccak-256

@@ -2754,7 +2754,7 @@ class JoinInOneRun(unittest.TestCase):
             pass
         release = self.home/'plan-release'
         release.mkdir()
-        unit_only = {'qualityProfile': 1, 'pos': {'bondUnit': str(10 * 10**18)}}
+        unit_only = {'qualityProfile': 1, 'pos': {'bondUnit': str(10 * 10**18), 'maxVotingStake': str(200 * 10**18)}}
         for bond, noted in ((10, False), (200, False), (210, True)):
             with self.subTest(bond=bond), patch.object(validator, 'RELEASE', release), patch.object(validator, 'wait_for', side_effect=Stop), \
                     patch('builtins.print') as said:
@@ -2763,6 +2763,49 @@ class JoinInOneRun(unittest.TestCase):
                 with self.assertRaises(Stop):   # accepted: one unit is the minimum
                     validator.join(SimpleNamespace(yes=True, bond=bond), {})
                 self.assertEqual(any('does not count for voting' in str(c) for c in said.call_args_list), noted)
+
+    def test_governed_join_reads_the_live_stake_values(self):
+        release = self.home/'plan-release'
+        release.mkdir()
+        (release/'deployment.json').write_text(json.dumps({'registry': '0x1234', 'qualityProfile': 1}))
+        (release/'vr-input.json').write_text(json.dumps({'qualityProfile': 1, 'pos': {
+            'bondUnit': str(10 * 10**18), 'minBond': str(100 * 10**18), 'maxVotingStake': str(200 * 10**18)}}))
+        (self.home/'join.json').unlink()
+        policy = [0] * 38
+        policy[18:21] = [v * 10**18 for v in (10, 120, 150)]
+        raw = '0x' + ''.join(f'{word:064x}' for word in policy)
+        with patch.object(validator, 'RELEASE', release), patch.object(validator, 'rpc', return_value=raw) as rpc:
+            self.assertEqual(validator.bond_terms(), (10, 120, 150))
+            rpc.assert_called_once_with(validator.RPC, 'eth_call', [{'to': '0x1234', 'data': '0x42e822d4'}, 'latest'])
+            with self.assertRaisesRegex(ValueError, 'at least 120'):
+                validator.join(SimpleNamespace(yes=True, bond=110), {})
+            with patch.object(validator, 'wait_for', side_effect=RuntimeError), self.assertRaises(RuntimeError):
+                validator.join(SimpleNamespace(yes=True, bond=None), {})
+            self.assertEqual(json.loads((self.home/'join.json').read_text())['bond'], 120)
+            rpc.return_value = '0x'
+            with self.assertRaisesRegex(ValueError, 'quality policy'):
+                validator.bond_terms()
+
+    def test_join_checks_the_minimum_again_before_applying(self):
+        for phase in ('waiting-funding', 'applying'):
+            with self.subTest(phase=phase):
+                progress = self.home/'join.json'
+                progress.write_text(json.dumps({'phase': phase, 'bond': 100}))
+                terms = (10, 100, 200) if phase == 'waiting-funding' else (10, 120, 200)
+
+                def funded(description, check):
+                    self.assertEqual(description, 'funding')
+                    self.assertTrue(check())
+                    policy.return_value = (10, 120, 200)
+
+                with patch.object(validator, 'bond_terms', return_value=terms) as policy, \
+                        patch.object(validator, 'wait_for', side_effect=funded), \
+                        patch.object(validator, 'rpc', return_value=hex(101 * 10**18)), \
+                        patch.object(validator, 'command') as command:
+                    with self.assertRaisesRegex(ValueError, '100 UCT.*current minimum of 120 UCT'):
+                        validator.join(SimpleNamespace(yes=True), {})
+                    command.assert_not_called()
+                self.assertEqual(json.loads(progress.read_text())['phase'], phase)
 
     def test_the_bond_of_a_started_join_is_fixed(self):
         for phase in ('applying', 'electing', 'activation', 'activated'):

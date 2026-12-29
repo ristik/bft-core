@@ -197,6 +197,18 @@ func (r *qualityWordReader) roster() []QualitySeat {
 }
 
 func DecodeQualityResult(raw []byte) (QualityResult, error) {
+	r, err := decodeQualityFrame(raw)
+	if err != nil {
+		return QualityResult{}, err
+	}
+	if err = r.validate(); err != nil {
+		return QualityResult{}, err
+	}
+	return r, nil
+}
+
+// decodeQualityFrame checks the canonical ABI encoding. DecodeQualityResult also checks the result and policy.
+func decodeQualityFrame(raw []byte) (QualityResult, error) {
 	if !qualityFrame(raw) {
 		return QualityResult{}, ErrQualityResult
 	}
@@ -218,9 +230,6 @@ func DecodeQualityResult(raw []byte) (QualityResult, error) {
 	b, err := r.Encode()
 	if err != nil || !bytes.Equal(b, raw) {
 		return QualityResult{}, ErrQualityResult
-	}
-	if err = r.validate(); err != nil {
-		return QualityResult{}, err
 	}
 	return r, nil
 }

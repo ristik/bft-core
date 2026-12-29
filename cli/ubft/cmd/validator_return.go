@@ -230,14 +230,26 @@ func (ch *validatorChain) qualified(ctx context.Context, custody common.Address,
 	return nil
 }
 
-// staked reports whether the open stake of q reaches custody's minimum bond, which it returns.
+// staked reports whether the open stake of q reaches the minimum bond in force, which it returns.
 func staked(ctx context.Context, c *vrclient.Client, custody common.Address, q *vrclient.QualityOfferStatus) (*big.Int, bool, error) {
-	var minBond *big.Int
-	if err := c.CallPos(ctx, custody, vrclient.CustodyABI, "minBond", &minBond); err != nil {
+	minBond, err := minimumBond(ctx, c, custody)
+	if err != nil {
 		return nil, false, err
 	}
 	stake, ok := new(big.Int).SetString(q.Principal, 10)
 	return minBond, ok && stake.Cmp(minBond) >= 0, nil
+}
+
+// minimumBond is the minimum bond in force in the registry. The custody contract has the one of the genesis, which is only right for a registry
+// without stake values.
+func minimumBond(ctx context.Context, c *vrclient.Client, custody common.Address) (*big.Int, error) {
+	if v, err := c.StakeValues(ctx); err != nil {
+		return nil, err
+	} else if v != nil {
+		return v.MinBond, nil
+	}
+	var bond *big.Int
+	return bond, c.CallPos(ctx, custody, vrclient.CustodyABI, "minBond", &bond)
 }
 
 // reportListed is apply's last check: unless the registry lists the identity, apply did not succeed.

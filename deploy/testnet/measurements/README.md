@@ -1,5 +1,22 @@
 # Sixteen-seat PoS hook measurement
 
+## Stake values
+
+Contracts #162 (`b2df2a9777fd7ea06d816720a5c84c6331e70a45`) lets the Foundation change the minimum bond
+and voting limit. Genesis now includes QualityLimits and SelectionCore.
+The reviewed runtimes come from the standalone genesis scripts in a clean
+checkout. Ureth (`97e10e2c4a06e9db73ab34c44e5e0908b5e1ed36`) carries the new fixtures and gas requirements.
+
+We ran `vr_hook_measurement` twice per build. Each pair matched byte for
+byte. The full batches and election gas pins stay the same. The boundary
+and combined reservations change the record gas pins.
+
+| Build | Boundary | Combined | M_H | HookRecordGas |
+|---|---:|---:|---:|---:|
+| poa | 18,317,167 | 68,094,891 | 70,612,573 | 2,758,304 |
+| pos | 20,274,421 | 60,265,802 | 63,907,683 | 4,992,788 |
+| pos-standing | 20,327,280 | 101,317,427 | 101,317,427 | 7,915,424 |
+
 ## Timing record
 
 Contracts #161 (`f0520a8b219e7fe9318b272edf010866cd8de155`) lets the

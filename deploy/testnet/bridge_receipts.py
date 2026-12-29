@@ -69,6 +69,8 @@ RULE_URETH_RELEASES = {
     '0051cf6c2acaebda27e3e806ffa01eae99211c94': '171ed3c478c883967fe7f26b4378802b4821109717513d83d36a78114345163a',
     # the registry fixtures with the timing record. A block with the result for a timing record is accepted when the ordinary election is not due. The receipt rule, Freeze and Commit and Cargo.lock are unchanged.
     'a8858af68ddb3f0d4bd23456bf5d0de0cec41bc0': '171ed3c478c883967fe7f26b4378802b4821109717513d83d36a78114345163a',
+    # the registry fixtures with stake values. The execution code and Cargo.lock are unchanged.
+    '97e10e2c4a06e9db73ab34c44e5e0908b5e1ed36': '171ed3c478c883967fe7f26b4378802b4821109717513d83d36a78114345163a',
 }
 
 VR = '0xff00000000000000000000000000000000000003'

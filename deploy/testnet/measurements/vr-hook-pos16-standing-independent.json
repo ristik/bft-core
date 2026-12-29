@@ -1,5 +1,5 @@
 {
-  "boundary": 20326835,
+  "boundary": 20327280,
   "caps": {
     "adopt": 1000000,
     "attach": 3000000,
@@ -22,42 +22,42 @@
     {
       "name": "mixed-first",
       "records": 16,
-      "reservation": 95865328
+      "reservation": 95865773
     },
     {
       "name": "mixed-middle",
       "records": 16,
-      "reservation": 77518697
+      "reservation": 77519142
     },
     {
       "name": "mixed-last",
       "records": 16,
-      "reservation": 59214006
+      "reservation": 59214450
     },
     {
       "name": "standing-foreign-first",
       "records": 16,
-      "reservation": 100919684
+      "reservation": 100920129
     },
     {
       "name": "standing-foreign-middle",
       "records": 16,
-      "reservation": 100350841
+      "reservation": 100351286
     },
     {
       "name": "standing-foreign-last",
       "records": 16,
-      "reservation": 99823911
+      "reservation": 99824356
     },
     {
       "name": "standing-foreign-split",
       "records": 16,
-      "reservation": 101004045
+      "reservation": 101004490
     },
     {
       "name": "standing-foreign-split-staged",
       "records": 16,
-      "reservation": 101316983
+      "reservation": 101317427
     }
   ],
   "elect": 25065688,
@@ -66,6 +66,6 @@
   "moduleCodeHash": "0xb71347140923caa2174ef394f62d4d2873f6728f9205105486c3767469176bf0",
   "records": 43367707,
   "registry": "0xff00000000000000000000000000000000000003",
-  "registryCodeHash": "0x1aaaf4349f5b7747589e35214ab4a441a1e65004f2108606a17effa9745f00c4",
-  "source": "ureth tests/vr_hook.rs over testdata/vr-hook-pos-standing.json sha256 0x09f0c2b252d1bedc800fc98321c23ebe4a97ccf12523960b42a375246ea494cf (unicity-pos-contracts f0520a8b219e7fe9318b272edf010866cd8de155 (timing record, PoS standing, H = 16)); module code hash 0xb71347140923caa2174ef394f62d4d2873f6728f9205105486c3767469176bf0 supplied by VR_HOOK_MODULE_CODE_HASH (cap-bounded module paths)"
+  "registryCodeHash": "0x43961bc2447bf67b8dda9ecf01d44c8a384e635972b3fe590d8d23bbdb76b2a8",
+  "source": "ureth tests/vr_hook.rs over testdata/vr-hook-pos-standing.json sha256 0xede44966d689e2a2533e1fd31677e2c4b99f0a276ac7970746bf98fe726b5d1e (unicity-pos-contracts b2df2a9777fd7ea06d816720a5c84c6331e70a45 (stake values, PoS standing, H = 16)); module code hash 0xb71347140923caa2174ef394f62d4d2873f6728f9205105486c3767469176bf0 supplied by VR_HOOK_MODULE_CODE_HASH (cap-bounded module paths)"
 }

@@ -3,6 +3,7 @@ package registry
 import (
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
+	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -38,6 +39,8 @@ type FoldInput struct {
 	PartitionCeiling   uint32   // 64
 	Schedule           []epochrules.Activation
 	Timing             Timing
+	// Quality is the governed result that carries the changes, nil if there is none. A SetStakeValues is judged against its committees.
+	Quality *assignment.QualityResult
 }
 
 // Timing holds the timing values a new record is judged against: those in force and those before them, which are the same until a first record

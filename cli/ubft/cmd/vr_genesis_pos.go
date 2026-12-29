@@ -44,14 +44,14 @@ var (
 	vrPosCustodyWriterAddress = common.HexToAddress("0xcD220EA34A9d650f58317411A2be2733e4F0c46f")
 	vrPosCustodyBuilds        = map[string]vrPosCustodyPair{
 		b1state.VRBuildPos16.Name: {
-			runtime: common.HexToHash("0x1cf3441e537128eb9cba58df23484a0df3eaabe7c91cb52f4e99062bb5c453c2"),
-			writer:  common.HexToHash("0x252b9765ddc18d0e3c85bc727929477a30e6c6bdc086b4ebf9d6e89da255733d"),
+			runtime: common.HexToHash("0x3e29c939347f6d4f02715ce4a8076843fb092d830744fd641201ca365a9634ed"),
+			writer:  common.HexToHash("0xc7c7af198a7be73d43eb940833450782faf0b37b8ea2e1b4d5d3ec2a8b35f518"),
 		},
 		// the standing build runs the plain build's custody and writer: contracts #122 and #123 change the VR core and facets only
 		// (git diff 98bd8b8 40e84b1 -- src touches src/vr alone), and the e2e verify of a plain and a standing genesis confirms it
 		b1state.VRBuildPos16Standing.Name: {
-			runtime: common.HexToHash("0x1cf3441e537128eb9cba58df23484a0df3eaabe7c91cb52f4e99062bb5c453c2"),
-			writer:  common.HexToHash("0x252b9765ddc18d0e3c85bc727929477a30e6c6bdc086b4ebf9d6e89da255733d"),
+			runtime: common.HexToHash("0x3e29c939347f6d4f02715ce4a8076843fb092d830744fd641201ca365a9634ed"),
+			writer:  common.HexToHash("0xc7c7af198a7be73d43eb940833450782faf0b37b8ea2e1b4d5d3ec2a8b35f518"),
 		},
 		b1state.VRBuildPos16Legacy.Name: {
 			runtime: common.HexToHash("0x0009cadd857d5a7dd4ba48d0cfd493692541864ef05ee226f6157748883cb5a5"),
@@ -89,6 +89,7 @@ func vrPosAccounts(in vrGenesisInput, d vrDeploymentFile) (map[common.Address]st
 	out := map[common.Address]string{}
 	if d.Views != "" {
 		out[common.HexToAddress(d.Views)] = "views"
+		out[common.HexToAddress(d.QualityLimits)] = "qualityLimits"
 		for i := 0; i < 4; i++ {
 			out[vrGenesisAddress(byte(11+i))] = fmt.Sprintf("qualityFacet%d", i)
 		}
@@ -106,6 +107,7 @@ func vrPosAccounts(in vrGenesisInput, d vrDeploymentFile) (map[common.Address]st
 		"evidence": d.Evidence, "selection": d.Selection, "reader": d.Reader, "policy": d.Policy, "rewardPool": d.RewardPool}
 	if d.Views != "" {
 		roles["identityImpl"] = d.IdentityImpl
+		roles["selectionCore"] = d.SelectionCore
 	}
 	if d.ElectionPublication != "" || in.Limits.VMax > vrPosLegacyPool {
 		roles["electionPublication"] = d.ElectionPublication
@@ -187,6 +189,19 @@ func vrPosExpectedState(in vrGenesisInput, d vrDeploymentFile, identities []assi
 	return nil
 }
 
+// stakeValues are the plan's stake values of a governed committee.
+func (p *vrInputPos) stakeValues() (assignment.StakeValues, error) {
+	v := [3]*big.Int{}
+	for i, text := range []string{p.BondUnit, p.MinBond, p.MaxVotingStake} {
+		x, ok := new(big.Int).SetString(text, 10)
+		if !ok || x.Sign() <= 0 || x.BitLen() > 128 {
+			return assignment.StakeValues{}, fmt.Errorf("%w: the plan's stake value %q is not a positive decimal", ErrVRGenesis, text)
+		}
+		v[i] = x
+	}
+	return assignment.StakeValues{BondUnit: v[0], MinBond: v[1], VotingLimit: v[2]}, nil
+}
+
 // vrGenesisBonds uses the full committed principal in governed genesis,
 // including any collateral above the clipped raw units. Legacy plans have
 // the existing raw-weight-times-unit bond.
@@ -207,7 +222,11 @@ func vrGenesisBonds(in vrGenesisInput) ([]*big.Int, []uint64, error) {
 		if err != nil {
 			return nil, nil, err
 		}
-		raw, q, err := assignment.QualityGenesisVotes(bonds, unit)
+		stakes, err := in.Pos.stakeValues()
+		if err != nil {
+			return nil, nil, err
+		}
+		raw, q, err := assignment.QualityGenesisVotes(bonds, stakes)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -415,7 +434,15 @@ func vrPosElectionExpected(in vrGenesisInput, d vrDeploymentFile, network []byte
 		[3]uint64{12, 8, in.Continuity.MaxM}, [3]uint64{20, 8, in.Continuity.DistNum}))
 	e.set(vrword.U64(vrElectionCadenceSlot), packed([3]uint64{0, 8, in.Continuity.DistDen}, [3]uint64{8, 8, in.Pos.CadenceRounds}, [3]uint64{16, 8, in.Pos.CadenceSeconds}))
 	if d.Views != "" {
-		e.set(vrword.U64(26), packed([3]uint64{0, 8, in.Pos.CadenceRounds}, [3]uint64{8, 8, in.Pos.CadenceSeconds}))
+		clocks := packed([3]uint64{0, 8, in.Pos.CadenceRounds}, [3]uint64{8, 8, in.Pos.CadenceSeconds})
+		if in.QualityProfile != 0 {
+			stakes, err := in.Pos.stakeValues()
+			if err != nil {
+				return nil, err
+			}
+			put128(&clocks, 16, stakes.VotingLimit)
+		}
+		e.set(vrword.U64(26), clocks)
 	}
 	e.set(vrword.U64(vrElectionAnchorsSlot), packed([3]uint64{8, 8, in.Pos.GenesisUCTime}))
 	e.set(vrword.U64(vrElectionMaxBatchSlot), vrword.U64(uint64(in.Limits.MaxBatch)))
@@ -584,7 +611,15 @@ func vrPosCustodyExpected(in vrGenesisInput, d vrDeploymentFile, network []byte,
 	// bondUnit low, minBond high.
 	var bw vrword.Word
 	put128(&bw, 0, bondUnit)
-	put128(&bw, 16, vrMinimumBond(in.QualityProfile, bondUnit))
+	minBond := bondUnit // of an ungoverned committee
+	if in.QualityProfile != 0 {
+		stakes, err := in.Pos.stakeValues()
+		if err != nil {
+			return nil, err
+		}
+		minBond = stakes.MinBond
+	}
+	put128(&bw, 16, minBond)
 	e.set(U(10), bw)
 	e.set(U(11), packed([3]uint64{0, 4, uint64(in.Limits.VMax)}, [3]uint64{4, 4, uint64(in.Limits.LMax)}, [3]uint64{8, 4, uint64(in.Limits.RMax)}, [3]uint64{12, 4, uint64(in.Limits.MaxBatch)}))
 	n := uint64(len(in.Identities))

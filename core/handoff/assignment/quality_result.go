@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"unicode/utf8"
 
@@ -70,6 +71,9 @@ func (r QualityResult) posAuthority() bool {
 	return r.Authority == uint8(continuity.ServicePoS) || (r.Authority == uint8(continuity.Native) && r.Policy.ModuleTag == domain("unicity.vr.pos-p85.v1"))
 }
 
+// HasStakes tells whether the seats of the result are backed by stakes.
+func (r QualityResult) HasStakes() bool { return r.posAuthority() }
+
 func (p QualityPolicy) validate(pos bool) error {
 	if (p.Profile != 1 && p.Profile != 2) || p.MinSeats < 4 || p.MaxSeats > 16 || p.MinSeats > p.MaxSeats || p.MaxVotes != 65536 || p.ShareCap != (QualityRate{1, 4}) || p.Turnover != (QualityRate{1, 4}) || p.RoutineDistance != (QualityRate{1, 2}) || p.RepairDistance != (QualityRate{2, 3}) {
 		return fmt.Errorf("%w: hard policy limits", ErrQualityResult)
@@ -82,9 +86,8 @@ func (p QualityPolicy) validate(pos bool) error {
 	if !uintFits(p.BondUnit, 128) || !uintFits(p.MinBond, 128) || !uintFits(p.MaxVotingStake, 128) {
 		return fmt.Errorf("%w: PoS amounts", ErrQualityResult)
 	}
-	if p.MaxVotingStake.Cmp(new(big.Int).Lsh(p.BondUnit, 2)) > 0 &&
-		(p.BondUnit.Cmp(fineVoteUnit()) != 0 || p.MinBond.Cmp(QualityMinBond(p.BondUnit)) != 0 || p.MaxVotingStake.Cmp(QualityMaxVotingStake()) != 0) {
-		return fmt.Errorf("%w: unsupported voting stake profile", ErrQualityResult)
+	if !StakeValuesValid(p.MinBond, p.MaxVotingStake, p.BondUnit) {
+		return fmt.Errorf("%w: minimum bond and voting limit", ErrQualityResult)
 	}
 	// The root judges service with these thresholds and the contract accepts
 	// no others.
@@ -92,7 +95,7 @@ func (p QualityPolicy) validate(pos bool) error {
 	if p.Profile == 2 {
 		l = 64
 	}
-	if p.Turns != l || p.CollectorMin != l/2 || p.TurnMin != l/2 || p.HorizonFactor != 2 || p.GapFactor != 4 || p.GapOffset != 4 || p.MaxOffers != 20 || p.MaxLots != 1 || p.BondUnit.Sign() == 0 || p.MinBond.Sign() == 0 || p.MaxVotingStake.Cmp(p.MinBond) < 0 || p.MaxVotingStake.Cmp(p.BondUnit) < 0 ||
+	if p.Turns != l || p.CollectorMin != l/2 || p.TurnMin != l/2 || p.HorizonFactor != 2 || p.GapFactor != 4 || p.GapOffset != 4 || p.MaxOffers != 20 || p.MaxLots != 1 ||
 		p.PoorRate != (QualityRate{1, 2}) || p.HealthyRate != (QualityRate{7, 8}) || p.OtherPoorMax != 1 || p.FirstExclusion != 2 || p.MaxExclusion != 8 || p.NewcomerDeferral != 1 || p.Regular.Rounds == 0 || p.Regular.Rounds > p.Regular.UcSeconds/2 || p.Regular != p.EmergencyMin {
 		return fmt.Errorf("%w: PoS policy", ErrQualityResult)
 	}
@@ -191,12 +194,8 @@ func (r QualityResult) verifySeatWeights(seats []QualitySeat) error {
 		nodes[s.RootNodeWord], nodes[s.EvmNodeWord] = true, true
 		keys[s.RootKeyHash], keys[s.EvmKeyHash] = true, true
 		if pos {
-			if s.Principal.Cmp(r.Policy.MinBond) < 0 {
-				return fmt.Errorf("%w: min bond", ErrQualityResult)
-			}
-			backing := minStake(s.Principal, r.Policy.MaxVotingStake)
-			x := new(big.Int).Quo(backing, r.Policy.BondUnit)
-			if !x.IsUint64() || s.RawWeight == 0 || s.RawWeight > x.Uint64() {
+			// checkStakeValues measures the new committee against the minimum and the limit. The one that sits already is not measured.
+			if s.RawWeight == 0 || s.RawWeight > r.Policy.votingUnits(s.Principal, false) {
 				return fmt.Errorf("%w: principal units", ErrQualityResult)
 			}
 			// The candidate may award fewer backed units. Recompute the
@@ -223,6 +222,40 @@ func (r QualityResult) verifySeatWeights(seats []QualitySeat) error {
 	for j, s := range seats {
 		if s.RawWeight != raw[j] || s.Weight != votes[j] {
 			return fmt.Errorf("%w: weight conversion at seat %d", ErrQualityResult, j)
+		}
+	}
+	return nil
+}
+
+// votingUnits are the votes that a stake backs, limited by the voting limit or not. The result saturates.
+func (p QualityPolicy) votingUnits(principal *big.Int, limited bool) uint64 {
+	if limited {
+		principal = minStake(principal, p.MaxVotingStake)
+	}
+	if x := new(big.Int).Quo(principal, p.BondUnit); x.IsUint64() {
+		return x.Uint64()
+	}
+	return math.MaxUint64
+}
+
+// checkStakeValues measures the seats of the new committee against the minimum bond and the voting limit of the policy. After a change of these
+// values a seat below the minimum or above the limit can only stay if the member keeps its keys and neither raw weight nor votes increase.
+func (r QualityResult) checkStakeValues() error {
+	if !r.posAuthority() {
+		return nil
+	}
+	sitting := make(map[uint64]QualitySeat, len(r.Recovery))
+	for _, s := range r.Recovery {
+		sitting[s.Id] = s
+	}
+	for j, s := range r.Primary {
+		if s.Principal.Cmp(r.Policy.MinBond) >= 0 && s.RawWeight <= r.Policy.votingUnits(s.Principal, true) {
+			continue
+		}
+		o, ok := sitting[s.Id]
+		if !ok || o.RootNodeWord != s.RootNodeWord || o.RootKeyHash != s.RootKeyHash || o.EvmNodeWord != s.EvmNodeWord || o.EvmKeyHash != s.EvmKeyHash ||
+			s.RawWeight > o.RawWeight || s.Weight > o.Weight {
+			return fmt.Errorf("%w: seat %d is below the minimum bond or above the voting limit", ErrQualityResult, j)
 		}
 	}
 	return nil
@@ -314,6 +347,9 @@ func verifyQualitySeats(raw []byte, primary, incumbent []Identity) (QualityResul
 	if err = errors.Join(r.verifyRoster(r.Primary, primary), r.verifyRoster(r.Recovery, incumbent)); err != nil {
 		return r, err
 	}
+	if err = r.checkStakeValues(); err != nil {
+		return r, err
+	}
 	for i, s := range r.Recovery {
 		if (incumbent[i].Principal == nil && (r.posAuthority() || s.Principal.Sign() != 0)) || (incumbent[i].Principal != nil && incumbent[i].Principal.Cmp(s.Principal) != 0) {
 			return r, fmt.Errorf("%w: incumbent principal", ErrQualityResult)
@@ -360,21 +396,24 @@ func (r QualityResult) checkLimits(old, next []continuity.Member) error {
 	d.Excluded, d.DoubleSigned = r.Excluded, r.DoubleSigned
 	if r.posAuthority() && r.Policy.MaxVotingStake != nil {
 		// Reconstruct the uncut input for each retained seat. A lower
-		// principal or the common quarter cap may clip it naturally.
+		// principal, a lower voting limit or the common quarter cap may clip it naturally.
 		// Only proven double signing authorizes an additional reduction.
 		units := make([]uint64, len(r.Primary))
 		for i, s := range r.Primary {
 			units[i] = s.RawWeight
-			backed := new(big.Int).Quo(s.Principal, r.Policy.BondUnit)
-			if s.Principal.Cmp(r.Policy.MaxVotingStake) > 0 || backed.Cmp(new(big.Int).SetUint64(s.RawWeight)) > 0 {
+			if s.Principal.Cmp(r.Policy.MaxVotingStake) > 0 || r.Policy.votingUnits(s.Principal, false) > s.RawWeight {
 				d.Capped |= 1 << i
 			}
 			for j, o := range r.Recovery {
 				if s.Id != o.Id || d.Reasons[j] != continuity.Retained || d.DoubleSigned&(1<<j) != 0 || s.RawWeight >= o.RawWeight {
 					continue
 				}
-				backed.Quo(minStake(s.Principal, r.Policy.MaxVotingStake), r.Policy.BondUnit)
-				units[i] = min(o.RawWeight, backed.Uint64())
+				units[i] = r.Policy.votingUnits(s.Principal, true)
+				// Still above the limit, it was only clipped by the quarter cap.
+				if s.RawWeight > units[i] {
+					units[i] = r.Policy.votingUnits(s.Principal, false)
+				}
+				units[i] = min(o.RawWeight, units[i])
 			}
 		}
 		raw, _, err := continuity.CappedVotes(units)
@@ -418,6 +457,9 @@ func verifyCommittedQuality(c Candidate) error {
 		return err
 	}
 	if err = errors.Join(r.verifySeatWeights(r.Primary), r.verifySeatWeights(r.Recovery)); err != nil {
+		return err
+	}
+	if err = r.checkStakeValues(); err != nil {
 		return err
 	}
 	if c.Parameters {

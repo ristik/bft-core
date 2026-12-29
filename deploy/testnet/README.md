@@ -1041,6 +1041,14 @@ maturity. Finally, the disposable run starts the old identity with an empty
 store. It must report a signing conflict while the other roots keep certifying.
 See `testnet-rehearsal-raise-evidence`.
 
+**Governed stake values** use the existing `governed-foundation` stage on a private eight-validator generation.
+Use `--quality-genesis-units 1,2,2,2,2,2,2,2` with the test profile and its default election clocks.
+The optional pair `--quality-min-bond` and `--quality-voting-limit` sets genesis values in UCT. Leave both
+out for this rehearsal to start at 100 and 200 UCT. The stage uses `foundation.py change stake-values
+--min-bond 120 --voting-limit 150` and saves both elections in `stake-values.json`. The first keeps all eight
+members and their votes. The next must remove the member below the minimum and give each survivor 15 votes.
+Use the same two disposable signer sets and private RPC adapter as for the five-validator Foundation stage.
+
 **Governed timing change** (`governed-parameters`) runs by hand on its own generation: five equal voters,
 `--block-interval-ms 2000`, election clocks of 300 rounds and 600 certified seconds, and the signers of a
 disposable `foundation.py init` directory passed with `--governor-signers`. Start `validator_rpc.py` on the

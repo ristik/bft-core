@@ -1,6 +1,7 @@
 package vrschema
 
 import (
+	"math/big"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -64,6 +65,8 @@ func TestABIRoundTripAndStrictness(t *testing.T) {
 				vals[i] = []byte("abc")
 			case "string":
 				vals[i] = "label"
+			case "uint128":
+				vals[i] = new(big.Int).Lsh(big.NewInt(3), 126)
 			default:
 				vals[i] = uint64(7)
 			}

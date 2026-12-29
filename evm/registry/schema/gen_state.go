@@ -517,6 +517,33 @@ func genChangeLifecycle(b *vb) {
 		s.done("change.lifecycle")
 	}
 	{
+		const kind = rootregistry.KindSetStakeValues
+		queue := func(s *script, want string) {
+			_, err := s.vr.Queue(kind, 64)
+			s.step("vr", "queue", map[string]any{"kind": kind}, err, want)
+		}
+		s := newScript(b, "one SetStakeValues at a time, until the roots have judged it")
+		queue(s, "")
+		queue(s, "TooManyPending")
+		s.done("change.lifecycle")
+		s = newScript(b, "SetStakeValues: closed, bound again, refused by the roots")
+		c := s.schedule(kind)
+		r := s.reserve("R", []uint64{c}, "")
+		s.publish(r)
+		s.record(LogRecord{Kind: recordcodec.RecOutputRejected, ResultID: r}, 1)
+		s.record(LogRecord{Kind: recordcodec.RecSessionClosed, ResultID: r}, 1)
+		queue(s, "TooManyPending")
+		r2 := s.reserve("R2", []uint64{c}, "")
+		s.publish(r2)
+		s.record(LogRecord{Kind: recordcodec.RecAck, ResultID: r2}, 1)
+		s.record(LogRecord{Kind: recordcodec.RecBoundary, ResultID: r2, RejectedBitmap: 1}, 1)
+		if s.vr.Changes[c].State != ChRejected {
+			b.fail("a refused SetStakeValues is not Rejected")
+		}
+		queue(s, "")
+		s.done("change.lifecycle")
+	}
+	{
 		s := newScript(b, "a closed output releases its changes once and they bind again")
 		c := s.schedule(rootregistry.KindCommitteeLimits)
 		r := s.reserve("R", []uint64{c}, "")
@@ -554,6 +581,7 @@ func genChangeLifecycle(b *vb) {
 			{4, rootregistry.KindFeeParams, 96, "kind:5", false}, {5, rootregistry.KindSetGovernor, 64, "kind:3", false}}},
 		{"ForceRemove: only performed removals bind", []BindCandidate{{1, rootregistry.KindForceRemove, 32, "", false}, {2, rootregistry.KindForceRemove, 32, "", true}, {3, rootregistry.KindModuleAction, 64, "", false}}},
 		{"SetParameters never binds with other changes", []BindCandidate{{1, rootregistry.KindSetParameters, 160, "", false}, {2, rootregistry.KindFeeParams, 96, "kind:5", false}}},
+		{"SetStakeValues binds with other changes", []BindCandidate{{1, rootregistry.KindSetStakeValues, 64, "", false}, {2, rootregistry.KindFeeParams, 96, "kind:5", false}}},
 	}
 	for _, c := range sel {
 		bound, deferred := SelectBinding(c.cands)

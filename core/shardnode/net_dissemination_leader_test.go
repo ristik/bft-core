@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	libp2pNetwork "github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/peerstore"
 	ma "github.com/multiformats/go-multiaddr"
@@ -26,6 +27,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/unicitynetwork/bft-core/core/network"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/observability"
 	testobs "github.com/unicitynetwork/bft-core/internal/testutils/observability"
 	testpeer "github.com/unicitynetwork/bft-core/internal/testutils/peer"
@@ -402,17 +404,42 @@ func TestShardPayloadPauseWithinWriteDeadline(t *testing.T) {
 	require.NoError(t, err)
 	defer stream.Reset()
 
-	// A pause after the header exceeds the first chunk's budget (2.0625 s)
-	// but fits the sender's budget for this frame (about 2.61 s).
+	// The first wait ends while the block is in flight. A repeat of the
+	// same round can take it even after the old size-based limit (2.61 s).
 	_, err = stream.Write(binary.AppendUvarint(nil, uint64(len(payload))))
 	require.NoError(t, err)
-	time.Sleep(2200 * time.Millisecond)
+	_, err = awaitWithin(d[1], 100*time.Millisecond, 1, hosts[0].ID())
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	time.Sleep(3 * time.Second)
 	_, err = stream.Write(payload)
 	require.NoError(t, err)
 	require.NoError(t, stream.CloseWrite())
 	got, err := awaitWithin(d[1], time.Second, 1, hosts[0].ID())
 	require.NoError(t, err)
 	require.True(t, bytes.Equal(got.Raw, raw))
+}
+
+func TestShardPayloadFollowsTimingRecord(t *testing.T) {
+	hosts, d := disseminators(t, 2, func([]*network.Peer) map[int]PeerLister { return nil })
+	chain := &recordChain{pace: map[uint64]certification.Pace{
+		0: paceOf(t, 800, 500, 4_000, 16_000),
+		1: paceOf(t, 800, 500, 1_000, 5_000),
+	}}
+	n := newRecordNode(t, "follower", newSeqExecutor(), d[1], chain.read)
+	require.Equal(t, 4*time.Second, d[1].followerWait())
+	require.NoError(t, n.round.followPace(t.Context(), BlockRef{Hash: Hash{1}}))
+	require.Equal(t, DefaultAwaitTimeout, d[1].followerWait())
+	require.NoError(t, n.round.followPace(t.Context(), BlockRef{Number: 1, Hash: Hash{2}}))
+	require.Equal(t, 2500*time.Millisecond, d[1].followerWait())
+
+	stream, err := hosts[0].CreateStream(t.Context(), hosts[1].ID(), ProtocolShardPayload)
+	require.NoError(t, err)
+	defer stream.Reset()
+	_, err = stream.Write(binary.AppendUvarint(nil, 2_000_000))
+	require.NoError(t, err)
+	require.NoError(t, stream.SetReadDeadline(time.Now().Add(3750*time.Millisecond)))
+	_, err = stream.Read(make([]byte, 1))
+	require.ErrorIs(t, err, libp2pNetwork.ErrReset)
 }
 
 func TestShardPayloadOnSlowLink(t *testing.T) {

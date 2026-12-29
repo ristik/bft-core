@@ -679,6 +679,8 @@ def build_parser(require_all=True):
     p.add_argument('--prepare-for',type=Path,help='the final generation path whose keys --prepare-only is making. The final --out must resolve to this path')
     p.add_argument('--checkpoint-voting-generation',metavar='0xUTBGENESIS',help='the generation this package build admits checkpoint-started voting in (the UTB genesis entry ID the build allowlist names): the generation being made must be exactly it, and the pinned ubft must permit exactly it and no other')
     p.add_argument('--quality-profile',type=int,choices=(1,2),help='governed validator quality profile (testnet or production)')
+    p.add_argument('--quality-min-bond', type=int, metavar='UCT', help='governed genesis minimum bond (default 100 UCT)')
+    p.add_argument('--quality-voting-limit', type=int, metavar='UCT', help='governed genesis voting limit (default 200 UCT)')
     p.add_argument('--quality-genesis-units',help='governed genesis full stake in multiples of 100 UCT per validator, comma separated')
     p.add_argument('--vr-pos',action='store_true',help='governed VR/P85 with 4..16 genesis validators and UTB')
     p.add_argument('--governor-signers', type=Path, help='file of five public FoundationMultisig addresses, separated by commas or whitespace')
@@ -789,6 +791,10 @@ def main():
     if governed:
         if not a.vr_pos or not a.utb or a.quality_profile is None or not 4 <= a.validators <= 16:
             p.error('--governed-genesis needs VR PoS, UTB, an explicit quality profile and 4..16 validators')
+        try:
+            a.quality_stakes = vr_genesis.stake_parameters(a.quality_min_bond, a.quality_voting_limit)
+        except vr_genesis.VRGenesisError as e:
+            p.error(str(e))
         unit_text = a.quality_genesis_units or ','.join(['1'] * a.validators)
         units = unit_text.split(',')
         if len(units) != a.validators or any(not re.fullmatch(r'[1-9][0-9]{0,38}', u) for u in units):
@@ -796,7 +802,8 @@ def main():
         a.quality_principals = [int(u) * vr_genesis.POS_BOND_UNIT for u in units]
         if any(principal >= 2**128 for principal in a.quality_principals):
             p.error('each governed genesis principal must fit one custody lot')
-    elif a.quality_profile is not None or a.quality_genesis_units is not None:
+    elif any(value is not None for value in (a.quality_profile, a.quality_genesis_units,
+                                             a.quality_min_bond, a.quality_voting_limit)):
         p.error('quality inputs require --governed-genesis')
     else:
         a.quality_principals = None
@@ -945,7 +952,9 @@ def main():
         try:
             artifacts.checked_inputs(PINS)
             conversion = json.loads(subprocess.check_output([ubft, 'vr-genesis', 'quality-votes',
-                '--principals', ','.join(map(str, a.quality_principals)), '--bond-unit', str(vr_genesis.QUALITY_VOTE_UNIT)], text=True, timeout=30))
+                '--principals', ','.join(map(str, a.quality_principals)), '--bond-unit', str(vr_genesis.QUALITY_VOTE_UNIT),
+                '--min-bond', str(a.quality_stakes['min_bond']), '--voting-limit', str(a.quality_stakes['voting_limit'])],
+                text=True, timeout=30))
             quality_weights = conversion['votes']
         except (ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
             p.error(f'governed genesis weights: {error}')
@@ -1130,7 +1139,7 @@ def main():
             if vr_standing:
                 # #1511 Part C: every genesis seat's EVM key signs its standing statement inside its authority, under a standing deployment the
                 # authority pins at start; the custody and election it names are constants of the contracts build, read from a sample deployment
-                standing_sample = vr_genesis.pos_sample_deployment(a.pos_contracts.resolve(), home / 'standing-sample')
+                standing_sample = vr_genesis.pos_sample_deployment(a.pos_contracts.resolve(), home / 'standing-sample', a.quality_stakes)
                 for i in range(1, a.validators+1):
                     write(out/f'validator{i}/auth/registration-policy.json', vr_genesis.standing_policy(out.name, a.chain_id, network_id, root_genesis,
                         standing_sample['custody'], standing_sample['election']))
@@ -1206,6 +1215,7 @@ def main():
                 partition_params=','.join([partition_params,*bridge_receipts.partition_params(pins)])
             if governed:
                 partition_params += f',validator_coupling=true,validator_quality_profile={a.quality_profile},validator_quality_bond_unit={vr_genesis.QUALITY_VOTE_UNIT}'
+                partition_params += ''.join(f',validator_quality_{name}={value}' for name, value in a.quality_stakes.items())
             cli('shard-conf','generate','--home',home,'--network-id',str(network_id),'--partition-id','8','--partition-type-id','8',
                 '--shard-id','0x80','--epoch-start','1','--t2-timeout',str(shard_t2_ms),'--partition-params',partition_params,
                 *certified_interval_flags, *shard_conf_protocol,
