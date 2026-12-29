@@ -29,6 +29,18 @@ func TestGovernanceStakePreview(t *testing.T) {
 	require.Contains(t, text.String(), "would revert")
 }
 
+func TestGovernanceStakePreviewQuarterLimit(t *testing.T) {
+	uct := func(n int64) *big.Int { return new(big.Int).Mul(big.NewInt(n), big.NewInt(1e18)) }
+	var seats []vrclient.QualityStatusSeat
+	for i, stake := range []int64{100, 120, 120, 120, 140} {
+		weight := uint64(stake / 10)
+		seats = append(seats, vrclient.QualityStatusSeat{ID: uint64(i + 1), Principal: uct(stake).String(), Weight: weight, RawWeight: weight})
+	}
+	var text strings.Builder
+	require.NoError(t, printStakePreview(&text, seats, 4, uct(10), uct(120), uct(200)))
+	require.Contains(t, strings.Join(strings.Fields(text.String()), " "), "(140 UCT) 14 14 12 12 meets minimum")
+}
+
 func TestGovernanceStakeValues(t *testing.T) {
 	uct := func(n int64) string { return new(big.Int).Mul(big.NewInt(n), big.NewInt(1e18)).String() }
 	g := newGovNet(t)
