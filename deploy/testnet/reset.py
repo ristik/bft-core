@@ -37,6 +37,8 @@ try:
 except SystemExit:
     p.error('generate.py does not accept these generator arguments: nothing was torn down')
 if unknown: p.error(f'generate.py does not accept these generator arguments: {" ".join(unknown)}')
+if manifest.get('aggregator_proof') and not resolved.aggregator_proof:
+    args = [*args, '--aggregator-proof']
 outs=[arg for arg in args if arg=='--out' or arg.startswith('--out=')]
 if len(outs)>1: p.error(f'supply --out once: got {len(outs)} ({", ".join(map(repr,outs))})')
 if resolved.out is None: p.error('supply generator --out for a new generation')

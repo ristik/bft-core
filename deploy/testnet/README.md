@@ -46,10 +46,19 @@ The package sets `COMMITMENT_COUNT_ENABLED=false` so `get_block_height` returns
 only `blockNumber`. Java SDK versions 1.4.0–1.4.2 and 3.0.1 reject the extra
 `commitments` field.
 
-**The aggregator partition has no `proof_type`:** aggregator-go sends no SMT
-consistency proof, so the root checks only the aggregator's signature (one signer),
-not its SMT root transitions; rugregator's `aggregator_rsmt_v1` check is not in this
-package. EVM is partition 8/full range. This is PoA with profile-2 authenticated history,
+`generate.py --aggregator-proof` makes roots verify each partition 7 tree transition
+using `aggregator_rsmt_v1` proofs.
+For 20,000 requests, the measured proof size was 5.80 MB with one million
+existing leaves and 10.43 MB with 100 million.
+Proofs default to off for the next public testnet.
+
+On a governed network, prepare a successor to the current partition 7 configuration
+with the same validators, the next epoch and `epochStart` set to 0, then set
+`proof_type` to `aggregator_rsmt_v1` to enable proofs or remove it to disable them.
+Run `ubft vr-change update-partition --network NETWORK_ID --current CURRENT --successor SUCCESSOR`
+and queue the resulting kind 8 change through the Foundation multisig for activation at the next handoff.
+
+EVM is partition 8/full range. This is PoA with profile-2 authenticated history,
 the single B1 registry (permanent layout, one `ubft engine-api b1-profile` shared by genesis, ureth and the shard nodes) and no bridge or staking allocation. The registry bytecode and
 engine protocol are supplied by the pinned BFT/ureth builds.
 
@@ -1115,12 +1124,13 @@ CI also builds aggregator-go from `pins.json`'s revision and runs
 `validate-generation.py --aggregator <pinned-binary>`: a native three-root probe
 using generated keys, partition configurations and aggregator environment, with
 host paths and loopback transport addresses substituted, against the pinned MongoDB
-image started in Docker as a one-member replica set. It checks that the aggregator
-partition asks for no consistency proof, submits a real SDK request, waits for its certified inclusion proof, and requires the root's
+image started in Docker as a one-member replica set. It submits a real SDK request,
+waits for its certified inclusion proof, and requires the root's
 partition-7 certified round and state root to advance. HTTP admission or empty
 rounds alone cannot pass. No EVM validator or faucet is started by this probe;
 it does not supply the owner-server deployment, recovery or campaign evidence
-required above. Local validation is deferred to PR CI for this revision.
+required above. Add `--aggregator-proof` to repeat the
+probe on the UTB fixture and check the root's proof verification for the certified round.
 
 ### Signed trust-base history (UTB) profile
 

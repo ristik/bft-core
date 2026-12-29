@@ -16,6 +16,7 @@ import uuid
 from bridge_receipts import ISSUER_INITCODE_FILES, require_wallet_release
 from evm_keys import keccak256
 import handoff_ops
+import generate
 import root_keys
 import operator_rpc
 from public_routes import release_file
@@ -97,6 +98,8 @@ def stage_network_files(source, stage, manifest):
             matches = digest(target) == expected
         if not matches:
             raise ValueError(f'{name}: differs from the generation manifest')
+    if manifest.get('aggregator_proof'):
+        generate.aggregator_proof_mode(stage, manifest)
     utb_protocol.generation_pin(stage, utb)
 
 
