@@ -68,19 +68,24 @@ func reviewedStack(d vrDeploymentFile, alloc map[common.Address]vrAllocAccount) 
 			return fmt.Errorf("%w: unexpected %s storage", ErrVRGenesis, pin.role)
 		}
 	}
-	if err := checkQualityChild(alloc, "qualityLimits", vrGenesisAddress(12), d.QualityLimits, d.QualityLimitsCodeHash, reviewedQualityLimitsCodeHash); err != nil {
+	return checkQualityChildren(d, alloc, reviewedQualityLimitsCodeHash, reviewedSelectionCoreCodeHash)
+}
+
+func checkQualityChildren(d vrDeploymentFile, alloc map[common.Address]vrAllocAccount, limitsHash, coreHash string) error {
+	// The script runs the queue facet constructor at its fixed address, starting at nonce zero.
+	if err := checkQualityChild(alloc, "qualityLimits", vrGenesisAddress(12), 0, d.QualityLimits, d.QualityLimitsCodeHash, limitsHash); err != nil {
 		return err
 	}
 	if d.Pos {
-		return checkQualityChild(alloc, "selectionCore", common.HexToAddress(d.Selection), d.SelectionCore, d.SelectionCoreCodeHash, reviewedSelectionCoreCodeHash)
+		// The selection engine is itself deployed by CREATE and starts at nonce one.
+		return checkQualityChild(alloc, "selectionCore", common.HexToAddress(d.Selection), 1, d.SelectionCore, d.SelectionCoreCodeHash, coreHash)
 	}
 	return nil
 }
 
-// Each reviewed parent creates its child at nonce 1 and embeds its address.
-// The deployment report also commits to the child's runtime.
-func checkQualityChild(alloc map[common.Address]vrAllocAccount, role string, parent common.Address, address, hash, reviewed string) error {
-	child := ethcrypto.CreateAddress(parent, 1)
+// The parent embeds its child's address. The deployment report also commits to the child's runtime.
+func checkQualityChild(alloc map[common.Address]vrAllocAccount, role string, parent common.Address, createNonce uint64, address, hash, reviewed string) error {
+	child := ethcrypto.CreateAddress(parent, createNonce)
 	acct, ok := alloc[child]
 	code := common.FromHex(acct.Code)
 	nonce, valid := bigWord(cmpOr(acct.Nonce, "0x0"))

@@ -1,11 +1,13 @@
 package cmd
 
 import (
+	"compress/gzip"
+	"encoding/json"
 	"math/big"
+	"os"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
-	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 )
@@ -31,19 +33,46 @@ func TestGovernedElectionStakeSlot(t *testing.T) {
 }
 
 func TestGovernedChildAllocations(t *testing.T) {
-	for role, parent := range map[string]common.Address{
-		"qualityLimits": vrGenesisAddress(12),
-		"selectionCore": common.HexToAddress("0xd4650d6e4ee28e85749877bb7e589973a9c3a14d"),
+	// The deployment report and these four accounts come from a standalone
+	// script/vr-pos-genesis.sh run at unicity-pos-contracts b2df2a977.
+	f, err := os.Open("testdata/vr-genesis-pos16/quality-children.json.gz")
+	require.NoError(t, err)
+	defer f.Close()
+	z, err := gzip.NewReader(f)
+	require.NoError(t, err)
+	defer z.Close()
+	var sample struct {
+		Deployment vrDeploymentFile
+		Alloc      map[common.Address]vrAllocAccount
+	}
+	require.NoError(t, json.NewDecoder(z).Decode(&sample))
+	d := sample.Deployment
+	require.True(t, d.Pos)
+	require.NoError(t, checkQualityChildren(d, sample.Alloc, d.QualityLimitsCodeHash, d.SelectionCoreCodeHash))
+	for _, c := range []struct {
+		role          string
+		parent        common.Address
+		createNonce   uint64
+		address, hash string
+	}{
+		{"qualityLimits", vrGenesisAddress(12), 0, d.QualityLimits, d.QualityLimitsCodeHash},
+		{"selectionCore", common.HexToAddress(d.Selection), 1, d.SelectionCore, d.SelectionCoreCodeHash},
 	} {
-		child := ethcrypto.CreateAddress(parent, 1)
-		code := []byte{0x60, 0x01}
-		hash := ethcrypto.Keccak256Hash(code).Hex()
-		alloc := map[common.Address]vrAllocAccount{child: {Code: lowerHex(code), Nonce: "0x1"}}
-		require.NoError(t, checkQualityChild(alloc, role, parent, child.Hex(), hash, hash))
-		require.ErrorContains(t, checkQualityChild(alloc, role, parent, child.Hex(), hash, ""), "unreviewed")
-		require.ErrorIs(t, checkQualityChild(alloc, role, parent, child.Hex(), "", hash), ErrVRGenesis)
-		require.ErrorIs(t, checkQualityChild(alloc, role, parent, parent.Hex(), hash, hash), ErrVRGenesis)
-		alloc[child] = vrAllocAccount{Code: lowerHex(code), Nonce: "0x2"}
-		require.ErrorIs(t, checkQualityChild(alloc, role, parent, child.Hex(), hash, hash), ErrVRGenesis)
+		t.Run(c.role, func(t *testing.T) {
+			alloc := sample.Alloc
+			child := common.HexToAddress(c.address)
+			require.Contains(t, alloc, child)
+			require.Contains(t, alloc[c.parent].Code, lowerHex(child.Bytes())[2:])
+			require.ErrorContains(t, checkQualityChild(alloc, c.role, c.parent, c.createNonce, c.address, c.hash, ""), "unreviewed")
+			require.ErrorIs(t, checkQualityChild(alloc, c.role, c.parent, 1-c.createNonce, c.address, c.hash, c.hash), ErrVRGenesis)
+			require.ErrorIs(t, checkQualityChild(alloc, c.role, c.parent, c.createNonce, c.address, "", c.hash), ErrVRGenesis)
+			require.ErrorIs(t, checkQualityChild(alloc, c.role, c.parent, c.createNonce, c.parent.Hex(), c.hash, c.hash), ErrVRGenesis)
+			acct := alloc[child]
+			acct.Nonce = "0x2"
+			alloc[child] = acct
+			require.ErrorIs(t, checkQualityChild(alloc, c.role, c.parent, c.createNonce, c.address, c.hash, c.hash), ErrVRGenesis)
+			acct.Nonce = "0x1"
+			alloc[child] = acct
+		})
 	}
 }
