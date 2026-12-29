@@ -67,6 +67,9 @@ def start_mongo(name):
 
 def validate(generation, ubft, aggregator):
     cfg = json.loads((generation/'compose.yaml').read_text())
+    manifest = json.loads((generation/'manifest.json').read_text())
+    mode = generate.aggregator_proof_mode(generation/'network', manifest)
+    print(f'Native aggregator proof mode {mode}', flush=True)
     processes = []
     logs = []
     mongo = f'tn-probe-mongo-{os.getpid()}'
@@ -95,11 +98,12 @@ def validate(generation, ubft, aggregator):
         raise RuntimeError(f'certification probe timed out: {last}')
 
     try:
-        manifest = json.loads((generation/'manifest.json').read_text())
         n, bind = manifest['validators'], manifest['operator_rpc']['bind']
         for i in range(1,n+1):
             command = cfg['services'][f'root{i}']['entrypoint'].copy()
             command[0] = str(ubft)
+            if mode != 'off':
+                command.extend(['--log-level', 'DEBUG'])
             for j, arg in enumerate(command):
                 arg = arg.replace('/state',str(generation/f'validator{i}/root'))
                 arg = arg.replace('/network',str(generation/'network'))
@@ -108,11 +112,6 @@ def validate(generation, ubft, aggregator):
             launch(f'root{i}',command)
         generated = cfg['services']['aggregator']['environment']
         assert generated['SHARDING_MODE']=='standalone' and generated['BFT_ENABLED']=='true'
-        # aggregator-go sends no consistency proof: the partition must not ask the root for one (it would refuse every nonempty request)
-        conf = json.loads((generation/'network/aggregator-conf.json').read_text())
-        assert 'proof_type' not in (conf.get('partitionParams') or {})
-        # aggregator-go serves only its protocol constant (api.AggregationPartitionID)
-        assert conf['partitionId']==7, conf['partitionId']
         start_mongo(mongo)
         env = dict(os.environ)
         env.update(generated)
@@ -131,7 +130,7 @@ def validate(generation, ubft, aggregator):
         launch('aggregator',[str(aggregator)],env)
         root_url = 'http://127.0.0.1:23101/api/v1/roundInfo'
         def certified():
-            return next((row for row in get(root_url)['partitionShards'] if row['partitionId']==conf['partitionId'] and row['shardId'].lower()=='0x80'),None)
+            return next((row for row in get(root_url)['partitionShards'] if row['partitionId']==7 and row['shardId'].lower()=='0x80'),None)
         before = wait_for(certified)
         rpc_url = 'http://127.0.0.1:23200/'
         def submit():
@@ -149,9 +148,17 @@ def validate(generation, ubft, aggregator):
             after = certified()
             return after if after and int(after['roundNumber'])>int(before['roundNumber']) and after['stateRoot']!=before['stateRoot'] else False
         after = wait_for(advanced)
+        if mode != 'off':
+            # A changed root alone could be a genesis transition on an older verifier.
+            round_number = int(after['roundNumber'])
+            checks = [line for line in logs[0].read_text().splitlines()
+                      if 'Verifying ZK proof' in line and f'verifier_type={mode}' in line
+                      and re.search(rf'\bround={round_number}\b', line)]
+            if not any(int(size) > 4 for line in checks for size in re.findall(r'\bproof_size=(\d+)', line)):
+                raise RuntimeError(f'root1 did not check a nonempty {mode} proof for certified round {round_number}')
         # Exercise the generated settings after the aggregator has certified a nonempty block.
         check_height(get(rpc_url, {'jsonrpc':'2.0','id':3,'method':'get_block_height','params':{}}))
-        print(json.dumps({'native_aggregator_nonempty_certification':'PASS','before':before,'after':after}))
+        print(json.dumps({'native_aggregator_nonempty_certification':'PASS','aggregator_proof':mode,'before':before,'after':after}))
     except BaseException:
         for path in logs:
             print(f'--- {path.name} ---\n{path.read_text()[-24000:]}')
@@ -178,6 +185,7 @@ def validate_live(generation, ubft, rpc_url, evidence):
     if not generation_ports.same_address(rpc_url, gateway):
         raise RuntimeError(f'--rpc {rpc_url!r} is not the generation\'s own gateway {gateway!r}: refusing a live check against another network')
     manifest = json.loads((generation / 'manifest.json').read_text())
+    mode = generate.aggregator_proof_mode(generation/'network', manifest)
     headers = {'Content-Type': 'application/json', 'X-Forwarded-For': '198.51.100.45'}
     body = json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'get_block_height', 'params': {}}).encode()
     with urllib.request.urlopen(urllib.request.Request(rpc_url.rstrip('/') + '/aggregator', body, headers), timeout=20) as response:
@@ -191,7 +199,7 @@ def validate_live(generation, ubft, rpc_url, evidence):
     bundle.write_bytes(trust)
     pin = manifest['utb']['genesis_id']
     subprocess.run([str(ubft), 'trust-base', 'utb-verify', '--bundle', str(bundle), '--utb-genesis-id', pin], check=True)
-    print(json.dumps({'live_aggregator_and_utb': 'PASS', 'genesis_id': pin, 'aggregator': result['result']}))
+    print(json.dumps({'live_aggregator_and_utb': 'PASS', 'genesis_id': pin, 'aggregator_proof': mode, 'aggregator': result['result']}))
 
 
 if __name__ == '__main__':

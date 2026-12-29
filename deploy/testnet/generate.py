@@ -251,6 +251,35 @@ def funded_base_genesis(chain_id, max_gas, alloc, entropy):
 def evm_partition_params(chain_id):
     return f'proof_type=exec,chain_id={chain_id},continuity_max_distance={EVM_CONTINUITY_MAX_DISTANCE}'
 
+AGGREGATOR_PROOF = 'aggregator_rsmt_v1'
+
+
+def generate_aggregator_conf(cli, home, out, network_id, proof):
+    params = ['--partition-params', f'proof_type={AGGREGATOR_PROOF}'] if proof else []
+    cli('shard-conf','generate','--home',home/'agg-conf','--network-id',str(network_id),'--partition-id','7','--partition-type-id','7',
+        '--shard-id','0x80','--epoch','0','--epoch-start','1','--t2-timeout','5000','--node-info',out/'aggregator/node-info.json', *params)
+    return {'aggregator_proof': AGGREGATOR_PROOF} if proof else {}
+
+
+def aggregator_proof_mode(network, manifest):
+    """An absent manifest field and an absent proof_type are the original off mode."""
+    conf = json.loads((network / 'aggregator-conf.json').read_text())
+    mode = manifest.get('aggregator_proof')
+    params = conf.get('partitionParams') or {}
+    if conf['partitionId'] != 7 or mode not in (None, AGGREGATOR_PROOF) or params.get('proof_type') != mode:
+        raise ValueError('partition 7 proof_type differs from the generation manifest or is unsupported')
+    return mode or 'off'
+
+
+def require_aggregator_proof_image(image):
+    # Neither binary advertises this capability in build-info. Check the Go function
+    # names in the shipped executables before enrolling keys or retiring a network.
+    for binary, symbol in (('aggregator', 'CertificationRequestWithProof'), ('ubft', 'AggregatorRSMTVerifier).verify')):
+        check = subprocess.run(['docker', 'run', '--rm', '--network', 'none', '--entrypoint', 'grep', image,
+                                '-aFq', symbol, '/usr/local/bin/' + binary], timeout=120)
+        if check.returncode:
+            raise ValueError(f'--aggregator-proof requires a node image with {AGGREGATOR_PROOF} support in {binary}')
+
 # The one aggregator (owner decision 40): aggregator-go, partition 7 (the protocol constant every aggregator-go verifier requires) as one full-range shard, a single instance without high availability, its state in MongoDB.
 AGGREGATOR_PORT, AGGREGATOR_BFT_PORT = 8080, 9200   # in validator 1's namespace beside its root (8000, 8002), shard node (9000, 9101) and metrics relay (9102)
 # aggregator-go needs MongoDB as a replica set (transactions and change streams): one member, initiated by the healthcheck on its first run.
@@ -650,6 +679,7 @@ def build_parser(require_all=True):
     out=p.add_argument('--out',type=Path)
     p.add_argument('--public-project-name',action='store_true',help='allow a tn-public* --out: the published testnet is generated this way, on purpose. Every other caller must use a tn-cp-live* name, because the Compose project (-p) is the output directory\'s basename')
     p.add_argument('--validators',type=int,default=4)
+    p.add_argument('--aggregator-proof', action='store_true', help='require aggregator_rsmt_v1 consistency proofs on partition 7 (default off)')
     p.add_argument('--chain-id',type=chain_id_option,default=31337,help='EVM chain ID or random for a fresh draw excluding earlier generations')
     p.add_argument('--ubft',type=Path,default=REPO/'build/ubft')
     p.add_argument('--b1genesis',type=Path,default=REPO/'build/b1genesis',help='scripts/b1genesis built from the pinned BFT source: independent regeneration of the genesis registry')
@@ -942,6 +972,11 @@ def main():
         except (ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
             p.error(f'governed genesis weights: {error}')
     records=load_image_records(a, p.error)
+    if a.aggregator_proof and not (a.offline_validation or a.prepare_only):
+        try:
+            require_aggregator_proof_image(records['images']['node'])
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            p.error(str(error))
     if a.vr_pos and not a.offline_validation and not a.prepare_only:
         participant_runtime = subprocess.run(['docker', 'run', '--rm', '--network', 'none', '--entrypoint', 'python3',
                                               records['images']['node'], '--version'], stdin=subprocess.DEVNULL, capture_output=True)
@@ -1293,10 +1328,7 @@ def main():
                 except subprocess.TimeoutExpired: proc.kill(); proc.wait()
                 log.close()
         (home/'agg-conf').mkdir()
-        # No proof_type: aggregator-go sends no SMT consistency proof, and the root's aggregator_rsmt_v1 verifier would refuse every nonempty request
-        # (docs/operations/dnb/stage2-live-round-trip.md finding 2). The root checks the aggregator's signature only, as in the DN-B lanes (README).
-        cli('shard-conf','generate','--home',home/'agg-conf','--network-id',str(network_id),'--partition-id','7','--partition-type-id','7',
-            '--shard-id','0x80','--epoch','0','--epoch-start','1','--t2-timeout','5000','--node-info',out/'aggregator/node-info.json')
+        aggregator_proof = generate_aggregator_conf(cli, home, out, network_id, a.aggregator_proof)
         for name in ('trust-base.json','full-shard-conf.json','genesis.json','b1-profile.json','b1-identities.json','genesis-identities.json'):
             shutil.copy2(home/name,out/'network'/name)
         if vr_info:
@@ -1351,6 +1383,7 @@ def main():
             print('governed manifest sha256', hashlib.sha256(evidence).hexdigest())
         manifest={'offline_validation_only':a.offline_validation,'generation':out.name,'chain_id':a.chain_id,'network_id':network_id,'genesis_hash':'0x'+block,'validators':a.validators,'operator_rpc':{'bind':a.rpc_bind,'root_port':operator_rpc.ROOT_PORT,'shard_port':operator_rpc.SHARD_PORT},
             'genesis_uc_time':start_time,
+            **aggregator_proof,
             'faucet_address':faucet_address, 'funder_address':funder_address, 'artifacts':records,
             'bridge_receipts':({k:v for k,v in bridge.items() if k!='alloc'} if bridge else None),
             'faucet':{**faucet['network'],'genesis_balance_wei':str(faucet['balance_wei'])},'funder':{'genesis_balance_wei':str(funder_wei),'keys':'funder-secrets'},'networks':subnets,'root_cpus':a.root_cpus,
@@ -1377,7 +1410,9 @@ def main():
             manifest['evm_block']['certification'] = {
                 'policy': 'v1', 'minimum_ms': int(certified_interval_flags[1].removesuffix('ms')),
                 'ubft_revision': records['sources']['bft'], 'shard_image': records['images']['node']}
+        mode = aggregator_proof_mode(out/'network', manifest)
         write(out/'manifest.json',manifest)
+        print(f'Aggregator proof mode {mode}')
         print(json.dumps(manifest,indent=2))
         print(f"Certified genesis start {start_time} ({time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime(start_time))})")
         if a.offline_validation:
