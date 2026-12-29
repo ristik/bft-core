@@ -387,6 +387,25 @@ func TestStateAnswerAfterOtherRootsFillTheirShares(t *testing.T) {
 	}
 }
 
+func TestStateFollowerHasOwnSendPlace(t *testing.T) {
+	f := newStateIngressFixture(t)
+	f.in.SetStateFollowers([]peer.ID{"follower"})
+	limit := f.in.sendProtocols[reflect.TypeOf(abdrc.StateMsg{})].limit
+	for i := range RootStateStrangers {
+		send, err := limit.begin(peer.ID(fmt.Sprint(i)))
+		require.NoError(t, err)
+		defer send.end()
+	}
+	_, err := limit.begin("unknown")
+	require.ErrorIs(t, err, ErrSendLimit)
+	send, err := limit.begin("follower")
+	require.NoError(t, err)
+	defer send.end()
+	_, err = limit.begin("follower")
+	require.ErrorIs(t, err, ErrSendLimit)
+	require.False(t, f.in.rootGate.knownRoot("follower"))
+}
+
 // Every root has its own share of a budget whatever the others hold, and never more of the shared part than is still free.
 func TestSharedBudget(t *testing.T) {
 	const shared, own = 1000, 10

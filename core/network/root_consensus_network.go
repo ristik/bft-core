@@ -1,6 +1,7 @@
 package network
 
 import (
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -65,18 +66,18 @@ const defaultRoundTimeout = drctypes.DefaultRoundTimeoutMillis * time.Millisecon
 const OrdinaryProposalSize = uint64(rootProposalMinRate * drctypes.DefaultRoundTimeoutMillis * 2 / 3 / 1000)
 
 // State answers (#1819). Only an answer of a root this node asked is read, one for each request. Every root has RootStateOwnBytes for its
-// answer that no other root can use, which is enough for nearly all of them. Beyond that they share RootStateSharedBytes (NewSharedBudget),
-// where one root has room for an answer of the maximum size. The same limits hold for the answers this node sends. Reading and decoding a
-// large answer can take several times its size in memory for a moment.
+// answer that no other root can use, enough for three blocks with 15 MiB proofs and room for other state. Beyond that they share
+// RootStateSharedBytes (NewSharedBudget), where one root has room for an answer of the maximum size. The same limits hold for the
+// answers this node sends. Reading and decoding a large answer can take several times its size in memory for a moment.
 //
 // A large answer needs time: it may take RootStateGrace and as long as it needs at RootStateMinRate bytes per second. A fixed deadline would
 // keep a root out for good that is far from the others.
 const (
-	RootStateOwnBytes    = 4 << 20
+	RootStateOwnBytes    = 64 << 20
 	RootStateSharedBytes = 2 * abdrc.MaxStateFrame
 	RootStateGrace       = 5 * time.Second
 	RootStateMinRate     = 1 << 20
-	// RootStateStrangers is how many answers at a time go to peers that are no root of this or an adjacent epoch: followers, for instance.
+	// RootStateStrangers limits simultaneous answers to peers outside the known roots and configured followers.
 	RootStateStrangers = 2
 )
 
@@ -95,7 +96,13 @@ type RootConsensusGate interface {
 }
 
 type rootGate struct {
-	gate atomic.Pointer[RootConsensusGate]
+	gate      atomic.Pointer[RootConsensusGate]
+	followers atomic.Pointer[[]peer.ID]
+}
+
+func (g *rootGate) knownStateRecipient(id peer.ID) bool {
+	followers := g.followers.Load()
+	return g.knownRoot(id) || followers != nil && slices.Contains(*followers, id)
 }
 
 func (g *rootGate) knownRoot(id peer.ID) bool {
@@ -136,6 +143,14 @@ func (n *LibP2PNetwork) SetRootConsensusGate(g RootConsensusGate) {
 	}
 }
 
+// SetStateFollowers gives each configured follower its own place for outgoing state answers.
+func (n *LibP2PNetwork) SetStateFollowers(ids []peer.ID) {
+	if n.rootGate != nil {
+		followers := slices.Clone(ids)
+		n.rootGate.followers.Store(&followers)
+	}
+}
+
 // consensusSendRetries is the number of repeats of an undelivered proposal, vote or timeout vote to a connected root (#982).
 const consensusSendRetries = 2
 
@@ -162,7 +177,7 @@ func NewLibP2RootConsensusNetwork(self *Peer, capacity uint, sendTimeout time.Du
 		{ProtocolID: ProtocolRootTimeout, Timeout: sendTimeout, MsgType: abdrc.TimeoutMsg{}, Retries: consensusSendRetries},
 		{ProtocolID: ProtocolRootStateReq, Timeout: sendTimeout, MsgType: abdrc.StateRequestMsg{}},
 		{ProtocolID: ProtocolRootStateResp, Timeout: max(sendTimeout, RootStateGrace), MinRate: RootStateMinRate, MaxFrameSize: abdrc.MaxStateFrame,
-			Limit: NewSendLimit(n.rootGate.knownRoot, RootStateStrangers, NewSharedBudget(RootStateSharedBytes, RootStateOwnBytes)), MsgType: abdrc.StateMsg{}},
+			Limit: NewSendLimit(n.rootGate.knownStateRecipient, RootStateStrangers, NewSharedBudget(RootStateSharedBytes, RootStateOwnBytes)), MsgType: abdrc.StateMsg{}},
 		{ProtocolID: ProtocolRootCommitCertReq, Timeout: sendTimeout, MsgType: abdrc.CommitCertRequestMsg{}},
 		{ProtocolID: ProtocolRootCommitCertResp, Timeout: sendTimeout, MaxFrameSize: abdrc.MaxCommitCertFrame, MsgType: abdrc.CommitCertMsg{}},
 		{ProtocolID: ProtocolRootHandoffApproval, Timeout: approvalTimeout, MsgType: abdrc.HandoffApprovalMsg{}},

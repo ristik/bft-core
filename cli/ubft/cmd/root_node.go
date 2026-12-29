@@ -225,7 +225,7 @@ func rootNodeRunCmd(baseFlags *baseFlags) *cobra.Command {
 	cmd.Flags().BoolVar(&flags.RecordsPublicReads, "records-public-reads", true, "serve the retained source-log records (never the cuts) to any peer, under a bounded public budget: a root "+
 		"that is not a member of this root's committees (one that catches up several epochs behind) completes its checkpoints' record prefixes from it (--profile-3)")
 	cmd.Flags().StringSliceVar(&flags.CheckpointWitnessPeers, "checkpoint-witness-peer", nil,
-		"additional transport peer IDs allowed to fetch root witnesses for checkpoint following; they also have a place of their own when they ask for the rounds they missed")
+		"additional transport peer IDs allowed to fetch root witnesses for checkpoint following; each has its own place for state answers and missed rounds")
 	cmd.Flags().StringSliceVar(&flags.CheckpointSuffixSources, "checkpoint-suffix-source", nil,
 		"operator RPC URL of a root of the same chain (repeatable), rarely needed: a checkpoint-started root gets the rounds it missed from the other "+
 			"roots over its peer connections, and asks these addresses before them")
@@ -781,6 +781,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) (runErr error) {
 	// received proposals are admitted from, and prioritized for, the roots the manager names (#1113); the manager sets this itself on an
 	// unwrapped network, a wrapped one (q4shim) is set here
 	libp2pNet.SetRootConsensusGate(cm)
+	libp2pNet.SetStateFollowers(checkpointWitnessPeers)
 	if flags.VRDeploymentFile != "" {
 		if !flags.HandoffProfile || flags.GenesisIdentitiesFile == "" {
 			return fmt.Errorf("%w: --vr-deployment needs --profile-3 and --genesis-identities", ErrVRGenesis)
