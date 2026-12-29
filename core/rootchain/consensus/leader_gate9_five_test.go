@@ -133,6 +133,7 @@ func fiveOnLibp2p(t *testing.T, names []string, deadAt int) {
 		}
 		reference := view.Reference().Time
 		var hash, proof []byte
+		var count uint64
 		if f.s.batch != nil {
 			if pre := f.s.batch.PreRoot(); !bytes.Equal(view.PreviousStateHash(), pre[:]) {
 				return false
@@ -145,6 +146,7 @@ func fiveOnLibp2p(t *testing.T, names []string, deadAt int) {
 				t.Logf("shard %s: batch %+v, built in %s", f.s, stats, time.Since(at).Round(10*time.Microsecond))
 			}
 			hash, proof = next[:], env
+			count = uint64(stats.EnvelopeLeaves)
 		} else {
 			if _, last := lastCR(f); fresh && f.hash != nil && !bytes.Equal(last, f.hash) {
 				return false // the watched root has not yet stored the certificate the shard received
@@ -155,7 +157,7 @@ func fiveOnLibp2p(t *testing.T, names []string, deadAt int) {
 			h := sha256.Sum256(fmt.Appendf(nil, "%s %d", f.s, f.n))
 			hash = h[:]
 		}
-		req := signedShardRequest(t, r, f.s, view, hash, proof, reference)
+		req := signedShardRequest(t, r, f.s, view, hash, proof, reference, count)
 		for _, name := range up {
 			_ = transport.submit(name, req) // asynchronous: delivery is read at the shard's validators
 		}

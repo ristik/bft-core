@@ -25,6 +25,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/zkverifier"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/zkverifier/rsmt"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-core/internal/testutils/rsmtbatch"
 )
@@ -105,28 +106,43 @@ func shardRequest(t *testing.T, r *q3Replica, s liveShard, first, tamper bool) *
 		hash = bytes.Repeat([]byte{0x81}, 32)
 	}
 	var proof []byte
+	var count uint64
 	if s.rsmt {
-		var prev, next [32]byte
 		if s.batch != nil {
-			prev = s.batch.PreRoot()
-			proof, next, _, err = s.batch.Envelope(reference)
+			var next [32]byte
+			var stats rsmtbatch.Stats
+			if first {
+				proof, next, stats, err = s.batch.InitialEnvelope(reference)
+			} else {
+				proof, next, stats, err = s.batch.Envelope(reference)
+			}
 			require.NoError(t, err)
+			hash, count = next[:], uint64(stats.EnvelopeLeaves)
 		} else {
-			insert := newProofTransition(t, reference)
-			prev, next, proof = insert.prev, insert.next, insert.envelope
+			count = 1
+			tx := []byte("first transaction")
+			if first {
+				stored := rsmt.LeafValue(tx, reference)
+				root := rsmt.HashLeaf([32]byte{}, stored[:])
+				hash = root[:]
+				proof, err = rsmt.EncodeEnvelope([]rsmt.Leaf{{Value: tx}}, []byte{1})
+				require.NoError(t, err)
+			} else {
+				last := r.manager.blockStore().ShardInfo(s.partition, s.shard).LastCR
+				stored := rsmt.LeafValue(tx, last.UC.InputRecord.Timestamp)
+				insert := newProofTransitionFrom(t, reference, 0x80, stored[:])
+				hash, proof = insert.next[:], insert.envelope
+			}
 		}
-		hash = next[:]
-		if first {
-			hash, proof = prev[:], nil
-		} else if tamper {
+		if tamper {
 			proof = []byte{1, 2, 3}
 		}
 	}
-	return signedShardRequest(t, r, s, view, hash, proof, reference)
+	return signedShardRequest(t, r, s, view, hash, proof, reference, count)
 }
 
 // signedShardRequest is the request of every validator of the shard for the transition to hash under the view, each signed with its own key.
-func signedShardRequest(t *testing.T, r *q3Replica, s liveShard, view *storage.RequestRoundView, hash, proof []byte, reference uint64) *IRChangeRequest {
+func signedShardRequest(t *testing.T, r *q3Replica, s liveShard, view *storage.RequestRoundView, hash, proof []byte, reference, count uint64) *IRChangeRequest {
 	t.Helper()
 	tr := view.ExpectedTR()
 	out := &IRChangeRequest{RootEpoch: r.manager.InstalledRootEpoch(), Partition: s.partition, Shard: s.shard, Reason: Quorum}
@@ -135,7 +151,7 @@ func signedShardRequest(t *testing.T, r *q3Replica, s liveShard, view *storage.R
 		if s.partition != q3fixture.PartitionID {
 			signer = r.f.ExtraSigners[id]
 		}
-		bcr := &certification.BlockCertificationRequest{PartitionID: s.partition, ShardID: s.shard, NodeID: id, ZkProof: proof, InputRecord: &types.InputRecord{
+		bcr := &certification.BlockCertificationRequest{PartitionID: s.partition, ShardID: s.shard, NodeID: id, ZkProof: proof, BlockSize: count, InputRecord: &types.InputRecord{
 			Version: 1, Epoch: tr.Epoch, RoundNumber: tr.Round, PreviousHash: view.PreviousStateHash(), Hash: hash, BlockHash: bytes.Repeat([]byte{0x82}, 32),
 			SummaryValue: []byte{1}, Timestamp: reference}}
 		require.NoError(t, bcr.Sign(signer))
@@ -160,7 +176,7 @@ func watchedShardCertificate(m *ConsensusManager, s liveShard) (hash []byte, rou
 	return si.LastCR.UC.InputRecord.Hash, round
 }
 
-// establish certifies every shard's first state, so that an RSMT shard's next request is a proved transition from a certified root and not the first-state exception.
+// establish certifies every shard's first state, including the initial RSMT batch.
 func establish(t *testing.T, c *q4bLive, name string, shards []liveShard, submit func(name string, req *IRChangeRequest) error) {
 	t.Helper()
 	n := c.nodes[c.idx(name)]

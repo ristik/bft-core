@@ -49,7 +49,7 @@ func newLegacyProofRig(t *testing.T, prev [32]byte) *legacyProofRig {
 
 func (r *legacyProofRig) request(t *testing.T, i int, prev [32]byte, proof, hash []byte) *certification.BlockCertificationRequest {
 	t.Helper()
-	req := &certification.BlockCertificationRequest{PartitionID: partitionID1, NodeID: r.infos[i].NodeID, ZkProof: proof, InputRecord: &types.InputRecord{
+	req := &certification.BlockCertificationRequest{PartitionID: partitionID1, NodeID: r.infos[i].NodeID, ZkProof: proof, BlockSize: 1, InputRecord: &types.InputRecord{
 		Version: 1, PreviousHash: prev[:], Hash: hash, BlockHash: []byte{4, 4, 4}, SummaryValue: []byte{5, 5, 5}, RoundNumber: 2, Timestamp: 1}}
 	require.NoError(t, req.Sign(r.nodes[i].Signer))
 	return req
@@ -110,6 +110,7 @@ func TestNoQuorumChangeChecksTheProofsOfItsRequests(t *testing.T) {
 			build := func(i int, proof, hash []byte) *certification.BlockCertificationRequest {
 				req := v.request(t, i)
 				req.ZkProof, req.InputRecord.Hash = proof, hash
+				req.BlockSize = 1
 				require.NoError(t, req.Sign(v.nodes[i].Signer))
 				return req
 			}
