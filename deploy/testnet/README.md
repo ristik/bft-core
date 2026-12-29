@@ -170,14 +170,7 @@ them on the server and backup host. Local image IDs require image loading on a
 new host; this package does not assume a registry publication or signing service.
 Keep the PR checkout used for packaging too. Do not use CI fixture image IDs.
 
-The optional upstream-facing aggregator is an exception to the merge-commit
-pin policy. `pins.json` retains the single-parent `aggregator-go-upstream`
-revision `12ab9074b02dedf39b90b0bb49829ac77fb2da68` for
-`build-images.py --aggregator-variant upstream` and
-`generate.py --utb-aggregator upstream`. The nine-stage release rehearsal
-qualified the default integration aggregator at the #24 merge. Replacing the
-exception requires a merged upstream-facing build and rehearsal evidence for
-that variant. [Release evidence](evidence/release-manifest.md)
+[Release evidence](evidence/release-manifest.md)
 
 ## Host network setting
 
@@ -1131,4 +1124,4 @@ required above. Local validation is deferred to PR CI for this revision.
 
 ### Signed trust-base history (UTB) profile
 
-`generate.py --utb` (ON by default since the VR/UTB work; `--no-utb` generates the package without the profile, as the two legacy PoS jobs do) gives every root, shard node and the aggregator the signed-history profile with one pin (the genesis EntryID in `network/utb-genesis.id`, passed as its own argument). `--utb-aggregator integration` (default) is the integration aggregator (genesis entry file, own append-only store); `--utb-aggregator upstream` is the upstream-facing aggregator (a one-entry tagged bundle `network/utb-bundle.cbor`, `UTB_EXPECTED_NETWORK`, its history in its MongoDB). The images must be built with the matching `build-images.py --aggregator-variant` (pins `aggregator-go` / `aggregator-go-upstream`); `generate.py` refuses a mismatch. The hosted PoA rehearsal passes the pinned binary with `--ubft`. At startup and after reset it fetches the gateway's trust-base history and verifies the single genesis entry against the generation's pin. After the handoff stages, the rehearsal stage `utb-live` checks that the aggregator's history holds exactly the roots' epochs, each entry admitted once, nothing refused and no version 1 trust base consulted.
+`generate.py --utb` enables signed history by default. The aggregator reads the genesis entry from `network/utb-genesis.cbor`, checks its independently supplied EntryID and network, and keeps verified history in the persistent MongoDB service. Root and shard nodes retain their own stores. Use `--no-utb` for the legacy profile. The hosted PoA rehearsal passes the pinned binary with `--ubft`. At startup and after reset it fetches the gateway's trust-base history and verifies the single genesis entry against the generation's pin. After the handoff stages, the rehearsal stage `utb-live` checks that the aggregator's history holds exactly the roots' epochs, each entry admitted once, nothing refused and no version 1 trust base consulted.

@@ -56,9 +56,11 @@ def network_ok(generation, compose, manifest):
     assert json.loads((net / 'b1-profile.json').read_text())['network'] == network
     if manifest.get('utb'):
         assert json.loads((net / utb_protocol.MANIFEST).read_text())['inputs']['networkId'] == network
-        if manifest['utb']['aggregator'] == 'upstream':
-            env = compose['services']['aggregator']['environment']
-            assert env['UTB_EXPECTED_NETWORK'] == str(network)
+        env = compose['services']['aggregator']['environment']
+        assert env['UTB_EXPECTED_NETWORK'] == str(network)
+        assert env['UTB_GENESIS_FILE'] == '/network/utb-genesis.cbor'
+        assert env['UTB_GENESIS_ID'] == manifest['utb']['genesis_id']
+        assert 'UTB_ENTRIES_DB' not in env and 'UTB_BUNDLE_FILE' not in env
     for i in range(1, manifest['validators'] + 1):
         entry = compose['services'][f'authority{i}']['entrypoint']
         assert entry[entry.index('--network-id') + 1] == str(network)
@@ -180,17 +182,13 @@ with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
     if a.pos_contracts:
         import importlib.util
         generation=base/'tn-ceremony-pos'
-        def generate_pos(target, variant='integration', quality=str(a.quality_profile), units='20000,20000,20000,1,1'):
+        def generate_pos(target, quality=str(a.quality_profile), units='20000,20000,20000,1,1'):
             utb_flags = ['--governed-genesis','--quality-profile',quality,'--quality-genesis-units',units]
             records = json.loads(images.read_bytes())
-            if variant == 'upstream':
-                records['sources']['aggregator-go'] = records['sources']['aggregator-go-upstream']
-            selected = base/f'images-{variant}.json'
-            selected.write_text(json.dumps(records))
             subprocess.run([sys.executable,str(HERE/'generate.py'),'--out',str(target),'--validators',str(len(units.split(','))),
-                '--ubft',str(a.ubft.resolve()),'--keygen',str(a.keygen.resolve()),'--b1genesis',str(a.b1genesis.resolve()),'--images',str(selected),
+                '--ubft',str(a.ubft.resolve()),'--keygen',str(a.keygen.resolve()),'--b1genesis',str(a.b1genesis.resolve()),'--images',str(images),
                 '--offline-validation','--first-generation','--captcha-sitekey','fixture','--captcha-secret-file',str(base/'captcha'),
-                '--vr-pos','--utb','--utb-aggregator',variant,'--pos-contracts',str(a.pos_contracts.resolve()),
+                '--vr-pos','--utb','--pos-contracts',str(a.pos_contracts.resolve()),
                 '--vr-fresh-measurement',str(a.vr_fresh_measurement.resolve()),*utb_flags], check=True,stdout=subprocess.DEVNULL)
             document = json.loads((target/'manifest.json').read_bytes())
             evidence = json.loads((target/'network/governed-genesis.json').read_bytes())
@@ -240,10 +238,10 @@ with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
         vr_release.stage_network_files(generation/'network', release, document)
         # A fresh generation pins the participant helper and the retired root key list (empty for --first-generation).
         expected = {*vr_release.NETWORK_FILES, vr_release.root_keys.FILE, 'vr-participant.py'}
-        upstream_path = base/'tn-ceremony-upstream'
-        upstream = generate_pos(upstream_path, 'upstream', '2')
-        paced(upstream_path, upstream, {'interval_ms': 8000, 't2_ms': 18000}, minimum_s=8)
-        assert upstream['pos']['cadence_rounds'] == 302400 and upstream['pos']['cadence_seconds'] == 604800
+        paced_path = base/'tn-ceremony-profile-2'
+        paced_doc = generate_pos(paced_path, quality='2')
+        paced(paced_path, paced_doc, {'interval_ms': 8000, 't2_ms': 18000}, minimum_s=8)
+        assert paced_doc['pos']['cadence_rounds'] == 302400 and paced_doc['pos']['cadence_seconds'] == 604800
         expected.update(vr_release.GOVERNED_FILES)
         verified = base/'verified-public-deployment.json'
         vr_genesis.verify_compose_pos(a.ubft.resolve(), release, document['generation'], output=verified)

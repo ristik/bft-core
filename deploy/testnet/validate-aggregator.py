@@ -123,7 +123,11 @@ def validate(generation, ubft, aggregator):
                    BFT_BOOTSTRAP_ADDRESSES=re.sub(r'/dns4/root(\d+)/tcp/8000',lambda m:f'/ip4/127.0.0.1/tcp/{23000+int(m[1])}',generated['BFT_BOOTSTRAP_ADDRESSES']),
                    BFT_RPC_ADDRESS='http://127.0.0.1:23101',
                    BFT_SHARD_CONF_FILE=str(generation/'network/aggregator-conf.json'),
-                   BFT_TRUST_BASE_FILES=str(generation/'network/trust-base.json'))
+                   BFT_SHARD_CONF_CHECKPOINT_FILE=str(generation/'aggregator-conf/shard-conf-checkpoint.json'))
+        if 'UTB_GENESIS_FILE' in generated:
+            env['UTB_GENESIS_FILE'] = str(generation/'network/utb-genesis.cbor')
+        else:
+            env['BFT_TRUST_BASE_FILES'] = str(generation/'network/trust-base.json')
         launch('aggregator',[str(aggregator)],env)
         root_url = 'http://127.0.0.1:23101/api/v1/roundInfo'
         def certified():

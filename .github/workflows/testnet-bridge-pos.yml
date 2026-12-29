@@ -142,7 +142,7 @@ jobs:
           cache-on-failure: true
           workspaces: |
             pinned-ureth
-      - name: Build the node images from the pinned sources (aggregator A, the integration variant)
+      - name: Build the node images from the pinned sources
         if: ${{ steps.cache.outputs.cache-hit != 'true' }}
         run: python3 deploy/testnet/build-images.py --bft-source pinned-bft --ureth-source pinned-ureth --aggregator-go-source pinned-aggregator-go
       - name: Build the bridge tools image (dnb-tool from this checkout, contracts and plug-ins at bridge/pins.json)
@@ -245,7 +245,7 @@ jobs:
         if: steps.generation.outputs.generated == 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/evidence"
-          echo "{\"cadenceSeconds\": $CADENCE_SECONDS, \"cadenceRounds\": $CADENCE_ROUNDS, \"utbAggregator\": \"integration\"}" > "$RUNNER_TEMP/evidence/generation-recipe.json"
+          echo "{\"cadenceSeconds\": $CADENCE_SECONDS, \"cadenceRounds\": $CADENCE_ROUNDS}" > "$RUNNER_TEMP/evidence/generation-recipe.json"
           sudo -E env "PATH=$PATH" python3 deploy/testnet/rehearse.py --generation /srv/tn-bridge-pos --evidence "$RUNNER_TEMP/evidence/1-package" --ubft pinned-bft/build/ubft --stages up,identity,first-tx,pos-smoke
       - name: Wrap, bridge, return and partially unwrap WUCT in epoch 1
         if: matrix.profile == 'rest' && steps.generation.outputs.generated == 'true'

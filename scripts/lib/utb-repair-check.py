@@ -3,7 +3,7 @@
 
 The caller verifies the exact epoch 3 snapshot. The single worker fetches one
 successor at a time. A certification response can supply both entries while a
-page is in flight. The worker's added count can include an already held entry,
+page is in flight. The worker counts only its own appends,
 so neither summing counts nor ordering completion logs establishes provenance.
 """
 import json
@@ -12,7 +12,7 @@ from pathlib import Path
 
 lines = [json.loads(line) for line in Path(sys.argv[1]).read_text().splitlines() if line.strip()]
 target = 3
-if not lines or lines[0]['msg'] != 'Signed trust-base history loaded' or lines[0]['tipEpoch'] != 1:
+if not lines or lines[0]['msg'] != 'Serving the trust-base history' or lines[0]['tipEpoch'] != 1:
     raise SystemExit('expected a fresh history at epoch 1')
 if any(row['msg'] == 'dropping an invalid trust-base update' for row in lines):
     raise SystemExit('the aggregator dropped an invalid trust-base update')

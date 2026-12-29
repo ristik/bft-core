@@ -546,7 +546,7 @@ class PrePass(unittest.TestCase):
     """The pin pre-pass runs before the images exist: it needs no image records, and a real run still reads and checks them."""
 
     def args(self, prepare_only, images):
-        return type('Args', (), {'prepare_only': prepare_only, 'images': images, 'utb_aggregator': 'integration'})()
+        return type('Args', (), {'prepare_only': prepare_only, 'images': images})()
 
     def test_a_pre_pass_reads_no_images(self):
         error = self.fail
