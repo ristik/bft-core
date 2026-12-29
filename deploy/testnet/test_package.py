@@ -2849,12 +2849,12 @@ class Topology(unittest.TestCase):
         images = {k: 'sha256:' + 'a' * 64 for k in ('node', 'rpc', 'guard', 'signer')}
         images['mongo'] = mirror
         records = {'sources': generate.PINS, 'images': images}
-        self.assertIsNone(generate.image_sources_error(records, 'integration'))
+        self.assertIsNone(generate.image_sources_error(records))
         ids = {'root': ['r0', 'r1', 'r2'], 'evm': ['e0', 'e1', 'e2']}
         cfg = generate.topology(Path('/tmp/tn-fixture'), 3, ids, images, 'captcha')
         self.assertEqual(cfg['services']['mongo']['image'], mirror)
         images['mongo'] = 'mirror.gcr.io/library/mongo@sha256:' + '0' * 64
-        self.assertIn('does not match', generate.image_sources_error(records, 'integration'))
+        self.assertIn('does not match', generate.image_sources_error(records))
 
     def test_private_pods_and_limits(self):
         for n in [3,4,7]:
