@@ -61,22 +61,28 @@ def pace(blocks):
     return 1000 * (t1 - t0) / (n1 - n0)
 
 
-def check_pace(average, now, before):
-    """The interval in force is a least one. One second of rounding in a sample is allowed, and a faster setting has to be visible."""
+def check_pace(average, now, before=None):
+    """The interval in force is a least one: a block also takes the root rounds that certify it. So a change has to show against the average
+    measured before it, `before` = (interval, average). One second of rounding in a sample is allowed."""
     slack = 1000 / SAMPLE
-    return average >= now - slack and (now >= before or average < before - slack)
+    if average < now - slack:
+        return False
+    if before is None or before[0] == now:
+        return True
+    return average < before[1] - slack if now < before[0] else average > before[1] + slack
 
 
 def measure(r, first, now, before, label):
+    """The average block interval from the switch on. `before` is (interval, average) of the values before it."""
     start = first + SETTLE
-    r.wait(f'{SAMPLE} blocks after the switch', lambda: height(r, 1) >= start + SAMPLE, 300)
+    r.wait(f'{SAMPLE} blocks after the switch', lambda: height(r, 1) >= start + SAMPLE, 600)
     ends = []
     for number in (start, start + SAMPLE):
         block = r.ureth(1, 'eth_getBlockByNumber', [hex(number), False])
         ends.append((number, int(block['timestamp'], 16)))
     average = pace(ends)
-    r.expect(check_pace(average, now[2], before[2]), f'{label}: the blocks keep the interval in force',
-             f'average {average:.0f} ms, record {now[2]} ms, before {before[2]} ms')
+    r.expect(check_pace(average, now[2], before), f'{label}: the blocks keep the interval in force',
+             f'average {average:.0f} ms, record {now[2]} ms, before {before}')
     return average
 
 
@@ -133,7 +139,7 @@ def run(r):
     back = queue(r, home, START, '--after', there)
     r.expect(back == there + 1, 'the way back waits beside the change')
     report = {'genesis': dict(values=START, rootRound=root_rounds(transport),
-                              block=measure(r, height(r, 1), START, START, 'genesis values'))}
+                              block=measure(r, height(r, 1), START, None, 'genesis values'))}
 
     # Stop the validator just before the change is executed: the switch can follow within a minute.
     r.wait('the delay of the first change is nearly over', lambda: left(r.foundation_tool(home, 'show'), there) <= 20, 5400, every=10)
@@ -143,7 +149,7 @@ def run(r):
     try:
         r.foundation_tool(home, 'finish', there)
         first = switched(r, there, CHANGED, [i for i in everyone if i != DOWN])
-        report['changed'] = dict(values=CHANGED, first=first, block=measure(r, first, CHANGED, START, 'changed values'),
+        report['changed'] = dict(values=CHANGED, first=first, block=measure(r, first, CHANGED, (START[2], report['genesis']['block']), 'changed values'),
                                  rootRound=root_rounds(transport))
     finally:
         rec.dc('start', *reversed(services), timeout=300)
@@ -156,7 +162,7 @@ def run(r):
 
     r.foundation_tool(home, 'finish', back)
     first = switched(r, back, START, everyone)
-    report['back'] = dict(values=START, first=first, block=measure(r, first, START, CHANGED, 'the way back'),
+    report['back'] = dict(values=START, first=first, block=measure(r, first, START, (CHANGED[2], report['changed']['block']), 'the way back'),
                           rootRound=root_rounds(transport))
     r.funder_send('0x' + '55' * 20, 1)
 

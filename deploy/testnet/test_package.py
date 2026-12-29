@@ -1391,10 +1391,10 @@ class GovernedParameters(unittest.TestCase):
         for decoded in ({'data': ['(800,500,2000,8000)', '1', '0', '0']}, [[800, 500, 2000, 8000], 1, 0, 0]):
             self.assertEqual(stage.parse_record(decoded), want)
         fast, slow = stage.CHANGED[2], stage.START[2]
-        self.assertTrue(stage.check_pace(1000, fast, slow) and stage.check_pace(1500, fast, slow))
-        self.assertFalse(stage.check_pace(2000, fast, slow), 'the old interval still sets the pace')
-        self.assertTrue(stage.check_pace(2000, slow, fast) and stage.check_pace(2600, slow, slow))
-        self.assertFalse(stage.check_pace(1900, slow, fast), 'faster than the interval in force')
+        self.assertTrue(stage.check_pace(3080, slow) and stage.check_pace(1900, fast, (slow, 3080)) and stage.check_pace(3000, slow, (fast, 1900)))
+        self.assertFalse(stage.check_pace(3070, fast, (slow, 3080)), 'the old interval still sets the pace')
+        self.assertFalse(stage.check_pace(2100, slow, (fast, 2090)), 'the shorter interval still sets the pace')
+        self.assertFalse(stage.check_pace(1900, slow), 'faster than the interval in force')
         text = '1 Queued SetParameters(version=1) remaining progress and seconds 7 19\n2 Queued x remaining progress and seconds 9 40'
         self.assertEqual((stage.left(text, 1), stage.left(text, 2)), (19, 40))
         with self.assertRaises(ValueError):
