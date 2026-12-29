@@ -393,6 +393,28 @@ func TestBlockFrameLimit(t *testing.T) {
 	require.Len(t, b.Raw, MaxBlockBytes)
 }
 
+func TestShardPayloadPauseWithinWriteDeadline(t *testing.T) {
+	hosts, d := disseminators(t, 2, func([]*network.Peer) map[int]PeerLister { return nil })
+	raw := make([]byte, 636_000)
+	payload, err := types.Cbor.Marshal(&disseminatedBlock{Round: 1, Raw: raw})
+	require.NoError(t, err)
+	stream, err := hosts[0].CreateStream(t.Context(), hosts[1].ID(), ProtocolShardPayload)
+	require.NoError(t, err)
+	defer stream.Reset()
+
+	// A pause after the header exceeds the first chunk's budget (2.0625 s)
+	// but fits the sender's budget for this frame (about 2.61 s).
+	_, err = stream.Write(binary.AppendUvarint(nil, uint64(len(payload))))
+	require.NoError(t, err)
+	time.Sleep(2200 * time.Millisecond)
+	_, err = stream.Write(payload)
+	require.NoError(t, err)
+	require.NoError(t, stream.CloseWrite())
+	got, err := awaitWithin(d[1], time.Second, 1, hosts[0].ID())
+	require.NoError(t, err)
+	require.True(t, bytes.Equal(got.Raw, raw))
+}
+
 func TestShardPayloadOnSlowLink(t *testing.T) {
 	leader := testpeer.CreatePeer(t, testpeer.CreatePeerConfiguration(t))
 	follower := testpeer.CreatePeer(t, testpeer.CreatePeerConfiguration(t))
