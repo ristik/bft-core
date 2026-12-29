@@ -2001,10 +2001,15 @@ def join(a, pins):
                 value = rpc(RPC, 'eth_getBalance', [cfg['payee'], 'latest'])
                 return int(value, 16) >= ((bond or BOND_UNIT) + 1) * 10**18 or read(CONFIG).get('id')
             wait_for('funding', funded)
-            journal(progress, 'applying', **chosen)
-        if read(progress)['phase'] == 'applying':
+        if phase in ('waiting-funding', 'applying'):
             if certified:
                 wait_for('live checkpoint eligibility after funding', ready_checkpoint, limit=360)
+            _, minimum, _ = bond_terms()
+            if (bond or BOND_UNIT) < minimum:
+                raise ValueError(f'planned bond of {bond or BOND_UNIT} UCT is below the current minimum of {minimum} UCT. '
+                                 'Join stopped before applying.')
+            if phase == 'waiting-funding':
+                journal(progress, 'applying', **chosen)
             # #1323: one run. VR assigns the identity id at registration; apply pins the authority's PoS policy to it right before the
             # delegation possession, and admits the delegation before the first bond (the bond puts the identity in the election's live
             # index). Before, a bonded identity without its delegation was passed over by an election reserved between two runs, and that

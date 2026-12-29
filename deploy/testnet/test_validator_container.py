@@ -2786,6 +2786,27 @@ class JoinInOneRun(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'quality policy'):
                 validator.bond_terms()
 
+    def test_join_checks_the_minimum_again_before_applying(self):
+        for phase in ('waiting-funding', 'applying'):
+            with self.subTest(phase=phase):
+                progress = self.home/'join.json'
+                progress.write_text(json.dumps({'phase': phase, 'bond': 100}))
+                terms = (10, 100, 200) if phase == 'waiting-funding' else (10, 120, 200)
+
+                def funded(description, check):
+                    self.assertEqual(description, 'funding')
+                    self.assertTrue(check())
+                    policy.return_value = (10, 120, 200)
+
+                with patch.object(validator, 'bond_terms', return_value=terms) as policy, \
+                        patch.object(validator, 'wait_for', side_effect=funded), \
+                        patch.object(validator, 'rpc', return_value=hex(101 * 10**18)), \
+                        patch.object(validator, 'command') as command:
+                    with self.assertRaisesRegex(ValueError, '100 UCT.*current minimum of 120 UCT'):
+                        validator.join(SimpleNamespace(yes=True), {})
+                    command.assert_not_called()
+                self.assertEqual(json.loads(progress.read_text())['phase'], phase)
+
     def test_the_bond_of_a_started_join_is_fixed(self):
         for phase in ('applying', 'electing', 'activation', 'activated'):
             for recorded in (None, 300):
