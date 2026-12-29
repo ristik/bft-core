@@ -94,6 +94,12 @@ func NewMockOrchestrationForTest(confs func(uint64) (map[types.PartitionShardID]
 	return mockOrchestration{shardConfigs: confs, identities: ids}
 }
 
+// StoreOfBlockForTest is a store whose tree holds only b.
+func StoreOfBlockForTest(b *ExecutedBlock) *BlockStore {
+	root := newNode(b)
+	return withTree(&BlockStore{}, &BlockTree{root: root, roundToNode: map[uint64]*node{b.GetRound(): root}})
+}
+
 // AckVRForTest projects the VR acknowledgement of the pending handoffs of state over the VR root state vr: the records, and both states after.
 func AckVRForTest(state rootrecords.State, vr rootregistry.RootState, candidates interface{ HandoffCandidate([]byte) ([]byte, error) }, round, timestamp,
 	evmEpoch uint64) ([]rootrecords.Record, rootrecords.State, rootregistry.RootState, error) {

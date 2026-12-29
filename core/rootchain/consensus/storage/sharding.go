@@ -631,6 +631,10 @@ type ShardInfo struct {
 	// requestCtx is the immutable request quorum context derived from the installed configuration (Q2): unit-weighted in
 	// production. Like trustBase it is derived state, never serialised.
 	requestCtx *quorumweight.RequestContext
+	evm        bool // derived from the installed configuration, like requestCtx
+	// timing is the timing record in the state of the parent of the block that this state is prepared for, nil while the genesis values hold. It is
+	// set together with Reference, for each block, and never serialised.
+	timing *certification.Pace
 }
 
 // shardInfoRecord is the stored form of a ShardInfo. An entry of an earlier format has fewer fields (no Reference) and is refused.
@@ -783,6 +787,7 @@ func (si *ShardInfo) resetTrustBase(shardConf *types.PartitionDescriptionRecord,
 		}
 		si.requestCtx = reqCtx
 	}
+	si.evm = isEVM(shardConf)
 	si.nodeIDs = make([]string, 0, len(shardConf.Validators))
 	si.trustBase = make(map[string]abcrypto.Verifier)
 	for _, v := range shardConf.Validators {

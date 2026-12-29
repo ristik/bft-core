@@ -13,6 +13,7 @@ import (
 	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
 	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
 )
@@ -61,6 +62,13 @@ type RootState struct {
 	// request replaces it, a RejectResult consumes it, and the block end drops it once the backoff's epoch is another. It is encoded only
 	// while held (version 3), so a state without one keeps its version 2 encoding and digest.
 	Request *possession.PoPRequest
+	// Timing is the timing record in force, nil while the network runs with the values of its genesis configuration. PrecedingTiming is the one
+	// before it, nil until a first change is acknowledged. StagedTiming is the record the staged primary carries: its primary Boundary puts it in
+	// force, a recovered one drops it. A state in which these and PrepareSeconds are empty keeps its version 2 or 3 encoding.
+	Timing, PrecedingTiming, StagedTiming *certification.Pace
+	// PrepareSeconds is the window in certified seconds that the stored attempt's Prepare was ordered with (the control state holds its rounds). It is
+	// zero on a network without a timing record, where the window cannot change. It is reset with PrepareUCTime.
+	PrepareSeconds uint64
 }
 
 type activationWire struct {
@@ -205,8 +213,71 @@ func GenesisRootState(epoch uint64, n uint32) RootState {
 	return RootState{Backoff: backoff.GenesisBackoff(epoch, n), Acknowledged: GenesisResult}
 }
 
+// rootStateWireV4 is a version 2 or 3 encoding followed by the timing fields. A record is its four values in milliseconds.
+type rootStateWireV4 struct {
+	_              struct{} `cbor:",toarray"`
+	Domain         string
+	Version        uint64
+	State          hex.Bytes
+	Timing         []uint64
+	Preceding      []uint64
+	Staged         []uint64
+	PrepareSeconds uint64
+}
+
+func (s RootState) hasTiming() bool {
+	return s.Timing != nil || s.PrecedingTiming != nil || s.StagedTiming != nil || s.PrepareSeconds != 0
+}
+
+// encodeTiming is the empty array for no record.
+func encodeTiming(p *certification.Pace) ([]uint64, error) {
+	if p == nil {
+		return []uint64{}, nil
+	}
+	if err := p.Check(); err != nil {
+		return nil, errors.Join(ErrRootState, err)
+	}
+	return p.Millis(), nil
+}
+
+func decodeTiming(v []uint64) (*certification.Pace, error) {
+	if len(v) == 0 {
+		return nil, nil
+	}
+	if len(v) != 4 {
+		return nil, fmt.Errorf("%w: a timing record of %d values", ErrRootState, len(v))
+	}
+	p, err := certification.PaceOfMillis(v[0], v[1], v[2], v[3])
+	if err != nil {
+		return nil, errors.Join(ErrRootState, err)
+	}
+	return &p, nil
+}
+
 // Encode is the canonical encoding the control state carries.
 func (s RootState) Encode() ([]byte, error) {
+	if !s.hasTiming() {
+		return s.encodeBase()
+	}
+	if (s.PrecedingTiming != nil || s.StagedTiming != nil) && s.Timing == nil || s.StagedTiming != nil && s.StagedBody == [32]byte{} ||
+		s.PrepareSeconds != 0 && s.PrepareUCTime == 0 {
+		return nil, fmt.Errorf("%w: a timing record or window without what it belongs to", ErrRootState)
+	}
+	base, err := s.encodeBase()
+	if err != nil {
+		return nil, err
+	}
+	current, err1 := encodeTiming(s.Timing)
+	preceding, err2 := encodeTiming(s.PrecedingTiming)
+	staged, err3 := encodeTiming(s.StagedTiming)
+	if err := errors.Join(err1, err2, err3); err != nil {
+		return nil, err
+	}
+	return types.Cbor.Marshal(rootStateWireV4{Domain: rootStateDomain, Version: 4, State: base, Timing: current, Preceding: preceding, Staged: staged,
+		PrepareSeconds: s.PrepareSeconds})
+}
+
+func (s RootState) encodeBase() ([]byte, error) {
 	b, err := s.Backoff.Encode()
 	if err != nil {
 		return nil, err
@@ -268,8 +339,38 @@ func DecodeRootState(raw []byte) (RootState, error) {
 	if err := types.Cbor.Unmarshal(raw, &head); err == nil && len(head) >= 2 && head[0] == rootStateDomain {
 		if v, ok := head[1].(uint64); ok && v == 1 {
 			return RootState{}, ErrRootStateV1
+		} else if ok && v == 4 {
+			return decodeTimingState(raw)
 		}
 	}
+	return decodeBase(raw)
+}
+
+func decodeTimingState(raw []byte) (RootState, error) {
+	var w rootStateWireV4
+	if err := types.Cbor.Unmarshal(raw, &w); err != nil {
+		return RootState{}, fmt.Errorf("%w: encoding", ErrRootState)
+	}
+	s, err := decodeBase(w.State)
+	if err != nil {
+		return RootState{}, err
+	}
+	var err1, err2, err3 error
+	s.Timing, err1 = decodeTiming(w.Timing)
+	s.PrecedingTiming, err2 = decodeTiming(w.Preceding)
+	s.StagedTiming, err3 = decodeTiming(w.Staged)
+	if err := errors.Join(err1, err2, err3); err != nil {
+		return RootState{}, err
+	}
+	s.PrepareSeconds = w.PrepareSeconds
+	again, err := s.Encode()
+	if err != nil || !bytes.Equal(again, raw) {
+		return RootState{}, fmt.Errorf("%w: not canonical", ErrRootState)
+	}
+	return s, nil
+}
+
+func decodeBase(raw []byte) (RootState, error) {
 	var w rootStateWire
 	var request *possession.PoPRequest
 	if err := types.Cbor.Unmarshal(raw, &w); err != nil || w.Domain != rootStateDomain || w.Version != 2 {
@@ -391,6 +492,26 @@ func (s RootState) event(e backoff.BackoffEvent) (RootState, error) {
 	return s, nil
 }
 
+// StageTiming records at a Freeze the timing record that the primary carries, or that it carries none. The first record also writes down the
+// values in force, inForce, which came from the genesis configuration until then.
+func (s RootState) StageTiming(record *certification.Pace, inForce certification.Pace) RootState {
+	s.StagedTiming = record
+	if record != nil && s.Timing == nil {
+		s.Timing = &inForce
+	}
+	return s
+}
+
+// ResolveTiming ends the staging at the Boundary. A primary one puts the staged record in force, for the next block. A recovered one leaves the
+// record in force as it is.
+func (s RootState) ResolveTiming(recovered bool) RootState {
+	if s.StagedTiming != nil && !recovered {
+		s.PrecedingTiming, s.Timing = s.Timing, s.StagedTiming
+	}
+	s.StagedTiming = nil
+	return s
+}
+
 // EndBlock is the Open step, once at the end of every committed block after all records and controls: when the attempt identity of the
 // control state after the block is defined and differs from the stored one, the stored attempt settles and the state resets to the new
 // identity with the current committee size; the open time goes with the intent.
@@ -401,7 +522,7 @@ func (s RootState) EndBlock(epoch uint64, m backoff.Moment, after backoff.Contro
 		return s, err
 	}
 	if b.Epoch != s.Backoff.Epoch || b.Attempt != s.Backoff.Attempt {
-		s.OpenUCTime, s.PrepareUCTime = 0, 0
+		s.OpenUCTime, s.PrepareUCTime, s.PrepareSeconds = 0, 0, 0
 	}
 	s.Backoff = b
 	if s.Request != nil && s.Request.Epoch != b.Epoch {

@@ -317,7 +317,8 @@ var ErrScheduledTrustBase = errors.New("a root committee change needs the handof
 // the ordinary rounds of a root that keeps the network's pace. There are two exceptions: --target-block-interval replaces the pace of one root
 // for tests, and a certificate that follows from a timeout starts the next round at once, as DiemBFT requires.
 //
-// The manager takes both once, when it starts. That is enough while PaceAt returns the same values for every block.
+// These are the genesis values. A timing record replaces them: requests and timeouts are judged by the record in the parent of their block
+// (storage.ShardInfo.T2), and each round takes its lengths from the block it extends (roundLengths).
 func networkParameters(params Parameters, orchestration Orchestration) (*Parameters, time.Duration, error) {
 	pace, err := storage.PaceAt(orchestration, nil)
 	if err != nil || pace.RootRound == 0 {
@@ -333,6 +334,21 @@ func networkParameters(params Parameters, orchestration Orchestration) (*Paramet
 	}
 	params.BlockRate = 2 * pace.RootRound
 	return &params, pace.EarlyEnd, nil
+}
+
+// roundLengths gives the pacemaker the lengths of the round that starts, zero while the genesis values hold. The round's proposal extends the block
+// of the highest certificate, or the epoch anchor before there is one, and the record in the state of that block applies. A round length is no
+// validity rule: a root that doesn't have the block yet keeps the lengths of its last round.
+func (x *ConsensusManager) roundLengths() (length, short time.Duration) {
+	parent := x.blockStore().GetHighQc().GetRound()
+	if parent == 0 && x.epochAnchor != nil {
+		parent = x.epochAnchor.Slot
+	}
+	pace, ok := x.blockStore().TimingAfter(parent)
+	if !ok {
+		return 0, 0
+	}
+	return pace.RootRound, pace.EarlyEnd
 }
 
 // NewConsensusManager creates new "Atomic Broadcast" protocol based distributed consensus manager
@@ -727,6 +743,9 @@ func NewConsensusManager(
 		gated.SetRootConsensusGate(consensusManager)
 	}
 
+	if !optional.TargetBlockIntervalSet {
+		pm.roundLengths = consensusManager.roundLengths
+	}
 	if err := consensusManager.initMetrics(observe); err != nil {
 		return nil, fmt.Errorf("initializing metrics: %w", err)
 	}

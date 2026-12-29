@@ -91,7 +91,7 @@ func CheckRegistryChanges(rc []RegistryChange) error {
 }
 
 // CheckRegistryBounds: strictly ascending nonzero ids, at most 16 entries, at most 8 root-side, each payload at most 16 KiB and in
-// total at most 64 KiB, a bindable kind (never ModuleAction).
+// total at most 64 KiB, a bindable kind (never ModuleAction). A SetParameters is alone, because the registry makes a result of its own for it.
 func CheckRegistryBounds(rc []RegistryChange) error {
 	if len(rc) > MaxBoundTotal {
 		return fmt.Errorf("%w: %d registry changes", vrword.ErrOversize, len(rc))
@@ -101,8 +101,11 @@ func CheckRegistryBounds(rc []RegistryChange) error {
 		if i > 0 && rc[i-1].ID >= c.ID {
 			return vrword.ErrOrder
 		}
-		if c.ID == 0 || c.Kind == 0 || c.Kind > uint64(KindForceRemove) || c.Kind == uint64(KindModuleAction) {
+		if c.ID == 0 || c.Kind == 0 || c.Kind > uint64(KindSetParameters) || c.Kind == uint64(KindModuleAction) {
 			return fmt.Errorf("%w: change kind %d", vrword.ErrUnknownKind, c.Kind)
+		}
+		if c.Kind == uint64(KindSetParameters) && len(rc) != 1 {
+			return fmt.Errorf("%w: SetParameters beside another change", vrword.ErrRange)
 		}
 		if len(c.Payload) > MaxChangePayload {
 			return vrword.ErrOversize
