@@ -154,6 +154,7 @@ URETH_FREEZE_COMMIT_EXPIRY = frozenset({
     'f7344e86ef5e0aa69929a49a041374c697b60a57',  # Ureth #167 changes only the registry hook fixtures and tests.
     '0051cf6c2acaebda27e3e806ffa01eae99211c94',  # Ureth #167 refreshes those fixtures for one pending removal per member.
     'a8858af68ddb3f0d4bd23456bf5d0de0cec41bc0',  # the registry fixtures with the timing record. A block with the result for a timing record is accepted when the ordinary election is not due. The receipt rule, Freeze and Commit and Cargo.lock are unchanged.
+    '97e10e2c4a06e9db73ab34c44e5e0908b5e1ed36',  # the registry fixtures with stake values. The execution code and Cargo.lock are unchanged.
 })
 
 

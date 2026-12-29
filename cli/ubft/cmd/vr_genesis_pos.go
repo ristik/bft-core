@@ -44,14 +44,14 @@ var (
 	vrPosCustodyWriterAddress = common.HexToAddress("0xcD220EA34A9d650f58317411A2be2733e4F0c46f")
 	vrPosCustodyBuilds        = map[string]vrPosCustodyPair{
 		b1state.VRBuildPos16.Name: {
-			runtime: common.HexToHash("0x1cf3441e537128eb9cba58df23484a0df3eaabe7c91cb52f4e99062bb5c453c2"),
-			writer:  common.HexToHash("0x252b9765ddc18d0e3c85bc727929477a30e6c6bdc086b4ebf9d6e89da255733d"),
+			runtime: common.HexToHash("0x3e29c939347f6d4f02715ce4a8076843fb092d830744fd641201ca365a9634ed"),
+			writer:  common.HexToHash("0xc7c7af198a7be73d43eb940833450782faf0b37b8ea2e1b4d5d3ec2a8b35f518"),
 		},
 		// the standing build runs the plain build's custody and writer: contracts #122 and #123 change the VR core and facets only
 		// (git diff 98bd8b8 40e84b1 -- src touches src/vr alone), and the e2e verify of a plain and a standing genesis confirms it
 		b1state.VRBuildPos16Standing.Name: {
-			runtime: common.HexToHash("0x1cf3441e537128eb9cba58df23484a0df3eaabe7c91cb52f4e99062bb5c453c2"),
-			writer:  common.HexToHash("0x252b9765ddc18d0e3c85bc727929477a30e6c6bdc086b4ebf9d6e89da255733d"),
+			runtime: common.HexToHash("0x3e29c939347f6d4f02715ce4a8076843fb092d830744fd641201ca365a9634ed"),
+			writer:  common.HexToHash("0xc7c7af198a7be73d43eb940833450782faf0b37b8ea2e1b4d5d3ec2a8b35f518"),
 		},
 		b1state.VRBuildPos16Legacy.Name: {
 			runtime: common.HexToHash("0x0009cadd857d5a7dd4ba48d0cfd493692541864ef05ee226f6157748883cb5a5"),

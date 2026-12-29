@@ -15,8 +15,8 @@ import (
 
 // The joint contract review supplies these runtime pins. An empty pin fails closed.
 const (
-	reviewedQualityLimitsCodeHash = ""
-	reviewedSelectionCoreCodeHash = ""
+	reviewedQualityLimitsCodeHash = "0xdad25b24dbd12f48c5551e600e816711a5c552ee67d89da03994bc6f39dd34a1"
+	reviewedSelectionCoreCodeHash = "0x3bb079308ff4d5c3d7dd118a68c28b17bcc82a1346355bd19ee3cfadcf44ea62"
 )
 
 // The deployment script uses fixed CREATE senders and nonces. PosFactory
@@ -26,20 +26,20 @@ func reviewedStack(d vrDeploymentFile, alloc map[common.Address]vrAllocAccount) 
 		role, addr, hash, expectedAddr, expectedCode string
 		nonce                                        uint64
 	}{
-		{"views", d.Views, d.ViewsCodeHash, "0xd1efb1bda9bb8a295029ed74b2552b5892f7d6fb", "0x7e31fc841f62b3d960ec65e2bbc6e78d7352b745327e6fb7e8a07790b056c1c0", 1},
-		{"qualityFacet0", d.QualityFacet0, d.QualityFacet0CodeHash, "0xff0000000000000000000000000000000000000b", "0x1a749552cbdf56cbf05bf88b7ccb897b99df88d3cdd58a0c7a52cb0e85d616d9", 0},
-		{"qualityFacet1", d.QualityFacet1, d.QualityFacet1CodeHash, "0xff0000000000000000000000000000000000000c", "0x10f0cc5807badd6260afc9d2cfe133947eeb486d358316e5fd1d5464d3688d22", 1},
-		{"qualityFacet2", d.QualityFacet2, d.QualityFacet2CodeHash, "0xff0000000000000000000000000000000000000d", "0xcd7798c331cb818d8a1a49adb88c17a95996ca18d237c750348d7da50f5013c1", 0},
-		{"qualityFacet3", d.QualityFacet3, d.QualityFacet3CodeHash, "0xff0000000000000000000000000000000000000e", "0xb936543d53289a023a34aa798f5f2b2525d6ae81fa07321f3a074215e3786564", 0},
+		{"views", d.Views, d.ViewsCodeHash, "0xd1efb1bda9bb8a295029ed74b2552b5892f7d6fb", "0xb67ba45029d84ade66c4aa7c3bc7ceec28a2481cac6223fa241454687658c503", 1},
+		{"qualityFacet0", d.QualityFacet0, d.QualityFacet0CodeHash, "0xff0000000000000000000000000000000000000b", "0x7aa1c26ab8cfbfa7ffefc4c65ff4bf0436d25117c4328c9224a86d0a863705ca", 0},
+		{"qualityFacet1", d.QualityFacet1, d.QualityFacet1CodeHash, "0xff0000000000000000000000000000000000000c", "0x50a2fc926538093db64a06fc44cf3040b41f1ca70721d4a9c4d703e159f7cb18", 1},
+		{"qualityFacet2", d.QualityFacet2, d.QualityFacet2CodeHash, "0xff0000000000000000000000000000000000000d", "0x6895e977197e6d9c695ab23424741cc0082acf4542c4b6d8d51e1a4d0dc77767", 0},
+		{"qualityFacet3", d.QualityFacet3, d.QualityFacet3CodeHash, "0xff0000000000000000000000000000000000000e", "0x5392775358898fdb891a9e5a90b6791d3fd1116d5634edf6a2626d2cae54659c", 0},
 		{"module", d.Module, d.ModuleCodeHash, "0xff00000000000000000000000000000000000007", "0xb71347140923caa2174ef394f62d4d2873f6728f9205105486c3767469176bf0", 0},
 		{"identityImpl", d.IdentityImpl, d.IdentityImplCodeHash, "0x6f80810fc87ccff980a5377ae13e3ba0bca796d0", "0x69855541fb7b8ed011dec405e6deace4f05100ced957ca0b63751c105874a833", 1},
-		{"custody", d.Custody, d.CustodyCodeHash, "0xc399a50da6437b10e26aef8db67eb7f79f8f1d93", "0x1cf3441e537128eb9cba58df23484a0df3eaabe7c91cb52f4e99062bb5c453c2", 2},
-		{"genesisImpl", d.GenesisImpl, d.GenesisImplCodeHash, "0xcd220ea34a9d650f58317411a2be2733e4f0c46f", "0x252b9765ddc18d0e3c85bc727929477a30e6c6bdc086b4ebf9d6e89da255733d", 1},
-		{"evidence", d.Evidence, d.EvidenceCodeHash, "0x0436ae1d18f43e988e79066835ada48804614b54", "0x86d140a23d6b6891aecab8554c3bc02cf235a412262cea6c214aeb05c9ca31bb", 1},
-		{"selection", d.Selection, d.SelectionCodeHash, "0xd4650d6e4ee28e85749877bb7e589973a9c3a14d", "0xc2af4df977dec4942c9f6aca2f5ccfe42d00bb6c283569434a38f509eace3c44", 2},
+		{"custody", d.Custody, d.CustodyCodeHash, "0xc399a50da6437b10e26aef8db67eb7f79f8f1d93", "0x3e29c939347f6d4f02715ce4a8076843fb092d830744fd641201ca365a9634ed", 2},
+		{"genesisImpl", d.GenesisImpl, d.GenesisImplCodeHash, "0xcd220ea34a9d650f58317411a2be2733e4f0c46f", "0xc7c7af198a7be73d43eb940833450782faf0b37b8ea2e1b4d5d3ec2a8b35f518", 1},
+		{"evidence", d.Evidence, d.EvidenceCodeHash, "0x0436ae1d18f43e988e79066835ada48804614b54", "0x312107df3d2e99ebfbb8083edf97e1a9370ff2b2970c8442e26c035c23b4fc2e", 1},
+		{"selection", d.Selection, d.SelectionCodeHash, "0xd4650d6e4ee28e85749877bb7e589973a9c3a14d", "0x26982d6454c49bd5357354196ce161968a9cb5870b453455b23d4853ff82cd78", 2},
 		{"reader", d.Reader, d.ReaderCodeHash, "0x42bf584fd95bf48119f9fd1626efb9ea7ae11dad", "0xb22890004d9f0b12595678fdb21269f2ff1a087407f1cd317eb29ece7595a4b0", 1},
-		{"election", d.Election, d.ElectionCodeHash, "0x051a08c2e5262403690784a4ff712809d55a53c3", "0xc93106bee3ad6706fd25e88d3ab320e6cc5d411f29a60fdbe46e05d3952df01b", 2},
-		{"electionPublication", d.ElectionPublication, d.ElectionPublicationCodeHash, "0x08bdcce3b1c878e9162f118d47e826c782d521a3", "0xa0a57dc0f1a016a60c1b8faa179ca96d44f5c9246a38e148dcddaa741d2c153a", 1},
+		{"election", d.Election, d.ElectionCodeHash, "0x051a08c2e5262403690784a4ff712809d55a53c3", "0xaa1849aad77c6ada9eb7c73ad409a35906edc86434154fa860a9e178fa277657", 2},
+		{"electionPublication", d.ElectionPublication, d.ElectionPublicationCodeHash, "0x08bdcce3b1c878e9162f118d47e826c782d521a3", "0x089cef58031eb3b41b46b4097bf9e5d2ac6c864d1c04fb07b199889add8f849c", 1},
 		{"policy", d.Policy, d.PolicyCodeHash, "0x328e42012fbbf7c4f50fa303fbf802a90ff8db71", "0x754454ad33c6e9e82fd98ed2251c55cce48cff8e814e2a9fae5b3979e1e0d55c", 1},
 		{"rewardPool", d.RewardPool, d.RewardPoolCodeHash, "0x0b53591d38dcc0367938d4b2738a9bfc27ee7b48", "0x595bd6b03ac4f99af18faa773aa98c95d8cb91fa530dbad30635e078960beb1b", 1},
 		{"factory", d.Factory, d.FactoryCodeHash, "0x1e2f6dd5321bf5657c723f7b8bdf944b3d63f693", "0xabf4988326da68b8322babe11f9bb690fa2ebe6794e06bbe78294310ffd2257e", 3},
