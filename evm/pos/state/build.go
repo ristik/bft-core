@@ -219,11 +219,14 @@ func RPCBlockVisibility(client interface {
 	}
 }
 
+// Caller is a client of the execution client's JSON-RPC.
+type Caller interface {
+	CallContext(ctx context.Context, result any, method string, args ...any) error
+}
+
 // RPCProofSource is a ProofSource over an execution client's eth_getProof at one block hash.
 type RPCProofSource struct {
-	Client interface {
-		CallContext(ctx context.Context, result any, method string, args ...any) error
-	}
+	Client    Caller
 	BlockHash [32]byte
 	// RetryMissingBlock keeps a background proof read pinned to the same block until it is queryable or the read's budget ends.
 	RetryMissingBlock bool

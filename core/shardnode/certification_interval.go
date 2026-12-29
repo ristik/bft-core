@@ -77,34 +77,35 @@ func executionParentOf(ir *types.InputRecord) certifiedExecutionParent {
 }
 
 // certificationInterval holds local monotonic readings. The receive loop keeps recent observations
-// while the round retains the deadline of the parent it is handling, even if the cache turns over.
+// while the round retains the observation of the parent it is handling, even if the cache turns over.
 // The first verification of the same execution parent counts across a handover. The role lease
 // still gates every signature and send, but a new lease does not certify a new block.
 type certificationInterval struct {
-	wait time.Duration
+	wait time.Duration // zero: no wait. Only the round reads and replaces it, under Round.mu.
 	mu   sync.Mutex
 	seen map[certifiedExecutionParent]time.Time
 	keys [16]certifiedExecutionParent
 	next int
 
-	// Only the round accesses the held deadline, under Round.mu.
-	held         certifiedExecutionParent
-	heldDeadline time.Time
+	// Only the round accesses the held observation, under Round.mu.
+	held      certifiedExecutionParent
+	heldSince time.Time
 }
 
+// hold keeps the observation of the parent that the round handles and returns the deadline under the wait of this moment.
 func (i *certificationInterval) hold(parent certifiedExecutionParent, now time.Time) time.Time {
-	if i.heldDeadline.IsZero() || i.held != parent {
-		i.held = parent
-		i.heldDeadline = i.deadline(parent, now)
+	if i.heldSince.IsZero() || i.held != parent {
+		i.held, i.heldSince = parent, i.observe(parent, now)
 	}
-	return i.heldDeadline
+	return i.heldSince.Add(i.wait)
 }
 
-func (i *certificationInterval) deadline(parent certifiedExecutionParent, now time.Time) time.Time {
+// observe records the parent and returns when it was first observed.
+func (i *certificationInterval) observe(parent certifiedExecutionParent, now time.Time) time.Time {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	if first, ok := i.seen[parent]; ok {
-		return first.Add(i.wait)
+		return first
 	}
 	if i.seen == nil {
 		i.seen = make(map[certifiedExecutionParent]time.Time, len(i.keys))
@@ -115,12 +116,12 @@ func (i *certificationInterval) deadline(parent certifiedExecutionParent, now ti
 	i.keys[i.next] = parent
 	i.next = (i.next + 1) % len(i.keys)
 	i.seen[parent] = now
-	return now.Add(i.wait)
+	return now
 }
 
 func (r *Round) observeCertification(parent certifiedExecutionParent) {
 	if _, active := r.role.Load().current(); active {
-		r.certificationInterval.deadline(parent, time.Now())
+		r.certificationInterval.observe(parent, time.Now())
 	}
 }
 

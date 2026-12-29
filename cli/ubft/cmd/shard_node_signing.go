@@ -31,7 +31,7 @@ func (f *shardNodeSigningFlags) addSigningAuthorityFlags(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.SigningAuthorityCredential, "signing-authority-credential", "",
 		"with --signing-authority-socket: path to the client credential written by `signing-authority replace-session`")
 	cmd.Flags().DurationVar(&f.SigningAuthorityTimeout, "signing-authority-timeout", 0,
-		"with --signing-authority-socket: bound on one authority operation (default: the shard's T2 timeout)")
+		"with --signing-authority-socket: bound on one authority operation (default: the T2 of the registry's timing record; without a record, the T2 of the shard configuration)")
 }
 
 // certificationSigning is how this node signs certification requests. Exactly one of local and
@@ -118,16 +118,12 @@ func buildCertificationSigning(flags *shardNodeSigningFlags, keyConf *KeyConf, s
 		// The session is not needed to stage, and the authority issues none before its enrollment names its key (which happens after the
 		// Commit), so the credential is read when a request needs it: after a verified install binds the key. A node whose key is bound at
 		// start (a restart after the install) reads it at its first request, and fails that request, not its start, when it is missing.
-		timeout := flags.SigningAuthorityTimeout
-		if timeout <= 0 {
-			timeout = shardConf.T2Timeout
-		}
 		var (
 			provisionedMu sync.Mutex
 			provisioned   *service.ReloadingClient
 		)
 		deferred, err := shardnode.NewLazyDeferredAuthoritySigner(func() (shardnode.SigningAuthorityClient, error) {
-			client, err := reloadingAuthorityClient(flags, timeout)
+			client, err := reloadingAuthorityClient(flags, shardConf.T2Timeout)
 			if err != nil {
 				return nil, err
 			}
@@ -162,12 +158,7 @@ func buildCertificationSigning(flags *shardNodeSigningFlags, keyConf *KeyConf, s
 		return nil, ErrGenesisLocalKey
 	}
 
-	// A signature that arrives after T2 is of no use to this round, so T2 is the natural bound.
-	timeout := flags.SigningAuthorityTimeout
-	if timeout <= 0 {
-		timeout = shardConf.T2Timeout
-	}
-	client, err := reloadingAuthorityClient(flags, timeout)
+	client, err := reloadingAuthorityClient(flags, shardConf.T2Timeout)
 	if err != nil {
 		return nil, err
 	}
@@ -213,8 +204,15 @@ func localSigningKeyBytes(keyConf *KeyConf) []byte {
 
 // reloadingAuthorityClient connects to the signing authority under the credential file's current contents and follows a session replacement
 // (replace-session, advance-epoch) in-process: a fenced refusal re-reads the file. The shard process is not restarted for authority orders.
-func reloadingAuthorityClient(flags *shardNodeSigningFlags, timeout time.Duration) (*service.ReloadingClient, error) {
-	client, err := service.NewReloadingClient(service.ClientConfig{Dial: service.UnixDialer(flags.SigningAuthoritySocket), Timeout: timeout},
+//
+// A signature that arrives after T2 is of no use to its round. T2 can change in the registry, so the round sets the deadline of its requests. The
+// configured T2 bounds a request without a deadline, and a timeout from the flag bounds them all.
+func reloadingAuthorityClient(flags *shardNodeSigningFlags, configuredT2 time.Duration) (*service.ReloadingClient, error) {
+	conf := service.ClientConfig{Dial: service.UnixDialer(flags.SigningAuthoritySocket), Timeout: configuredT2, CallerDeadline: true}
+	if flags.SigningAuthorityTimeout > 0 {
+		conf.Timeout, conf.CallerDeadline = flags.SigningAuthorityTimeout, false
+	}
+	client, err := service.NewReloadingClient(conf,
 		func() ([]byte, error) {
 			credential, err := readCredentialFile(flags.SigningAuthorityCredential)
 			if err != nil {

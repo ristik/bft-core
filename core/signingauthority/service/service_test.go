@@ -957,6 +957,51 @@ func TestAReloadRetryStaysWithinOneConfiguredBudget(t *testing.T) {
 	require.Less(t, time.Since(started), 300*time.Millisecond)
 }
 
+// lateConn holds every answer back.
+type lateConn struct {
+	net.Conn
+	delay time.Duration
+}
+
+func (c lateConn) Read(b []byte) (int, error) {
+	time.Sleep(c.delay)
+	return c.Conn.Read(b)
+}
+
+// An answer after Timeout is taken if the caller's deadline is later and the client yields to it. Timeout still bounds a call without a deadline.
+func TestACallersLaterDeadlineReplacesTheTimeout(t *testing.T) {
+	const timeout = 300 * time.Millisecond
+	f := newFixture(t)
+	credential := f.admit(t).ex.credential
+	reserve := func(yield bool, delay, deadline time.Duration) (time.Duration, error) {
+		c, err := NewReloadingClient(ClientConfig{Timeout: timeout, CallerDeadline: yield, Dial: func(ctx context.Context) (net.Conn, error) {
+			conn, err := f.clientDir(ctx)
+			return lateConn{conn, delay}, err
+		}}, func() ([]byte, error) { return credential, nil })
+		require.NoError(t, err)
+		defer c.Close()
+		ctx := context.Background()
+		if deadline > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, deadline)
+			defer cancel()
+		}
+		started := time.Now()
+		_, err = c.Reserve(ctx, f.request())
+		return time.Since(started), err
+	}
+	took, err := reserve(true, 2*timeout, time.Minute)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, took, 2*timeout)
+	for name, tc := range map[string]struct {
+		yield    bool
+		deadline time.Duration
+	}{"no deadline": {yield: true}, "does not yield": {deadline: time.Minute}} {
+		_, err = reserve(tc.yield, 2*timeout, tc.deadline)
+		require.ErrorIs(t, err, signingauthority.ErrUnavailable, name)
+	}
+}
+
 // A fenced continuation (Sign, RetainResponse, Release) under a changed credential is reported, not retried, and the next operation uses
 // the new session; a cancelled caller does not reload; an older reload never replaces a newer installation.
 func TestReloadingClientContinuationsCancellationAndOrdering(t *testing.T) {

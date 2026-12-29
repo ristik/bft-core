@@ -720,6 +720,13 @@ bytes. The first accepted record also writes the genesis values as `inForce`. Th
 new one. The fold gives Invalid to a record that breaks relations 1 to 5 or 7, does not fit another installed shard (relation 6) or has a T2 above two minutes. A new or changed shard must fit the record in force and the preceding one. Its nodes must also be able to
 start: 3 and 4 with `E` for the round length of the shard's own configuration (5/8 of it, at least 100), or 450 without one. The genesis shards pass the same check.
 
+**The record at a shard node** is read for each block from the certified state root of its parent, with a proof against the pinned registry code. It
+sets the interval of builds and the least time between certified blocks (`I`), the wait for a silent leader, the bound for the signing authority and
+the time after which a node asks the roots or its peers for a certificate. A repeat certificate has the same parent and changes nothing. A node that
+cannot read the record makes no block. It handles the certificate again after 500 ms, or after the growing pause of the admission journal (1 to 8 s),
+unless a newer one has arrived. Without a record the shard configuration and `--target-block-interval` set these values; a node on a network with a
+registry needs one proof that the record is absent.
+
 ---
 
 ## 13. HolderRetirement witness

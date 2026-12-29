@@ -2,6 +2,7 @@ package configuredadmission
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"testing"
 	"time"
@@ -21,7 +22,43 @@ func TestPeerCatchUpFromGenesisWhenEveryCertifiedBlockWasMissed(t *testing.T) {
 	lateJoinerCatchUp(t, 3)
 }
 
-func lateJoinerCatchUp(t *testing.T, blocks int) {
+// The missed blocks can contain the one that changes the timing record. The round after the catch-up takes the values from the state of the block
+// that the node has reached, reads no older state, and builds nothing on other values.
+func TestTheRoundAfterACatchUpTakesTheNewTimingValues(t *testing.T) {
+	pace := func(interval, t2 uint64) certification.Pace {
+		p, err := certification.PaceOfMillis(800, 500, interval, t2)
+		require.NoError(t, err)
+		return p
+	}
+	before, after := pace(10_000, 18_000), pace(4_000, 16_000)
+	owner, uc, tr := lateJoinerCatchUp(t, 3)
+	var read []uint64
+	var used []certification.Pace
+	round := shardnode.NewRound("late", uc.UnicityTreeCertificate.Partition, types.ShardID{}, owner.Executor.(shardnode.Executor), silentLeader{}, nil, nil, nil)
+	round.SetJournalRecovery(owner)
+	round.SetPaceSource(func(_ context.Context, parent shardnode.BlockRef) (certification.Pace, bool, error) {
+		read = append(read, parent.Number)
+		if parent.Number < 2 { // block 2 has the change
+			return before, true, nil
+		}
+		return after, true, nil
+	}, func(p certification.Pace) { used = append(used, p) })
+	require.ErrorIs(t, round.HandleCertificate(context.Background(), uc, tr), errNoProposal)
+	require.Equal(t, []uint64{3}, read)
+	require.Equal(t, []certification.Pace{after}, used)
+}
+
+var errNoProposal = errors.New("no block from the leader")
+
+type silentLeader struct{}
+
+func (silentLeader) Publish(context.Context, uint64, shardnode.Block) error { return nil }
+func (silentLeader) Await(context.Context, uint64, string) (shardnode.Block, error) {
+	return shardnode.Block{}, errNoProposal
+}
+
+// lateJoinerCatchUp returns the recovery of the node that has caught up, with the certificate that it reached.
+func lateJoinerCatchUp(t *testing.T, blocks int) (*ExecutionRecovery, *types.UnicityCertificate, *certification.TechnicalRecord) {
 	chain, origin, journalCtx, id := adapterFixtureBlocks(t, blocks)
 	limits := configuredprogress.JournalLimits{Candidates: 16, Observations: 8, Bytes: 16 << 20}
 	open := func() *configuredprogress.Store {
@@ -71,4 +108,5 @@ func lateJoinerCatchUp(t *testing.T, blocks int) {
 	head, err := owner.Recover(context.Background(), uc[blocks])
 	require.NoError(t, err)
 	require.Equal(t, refs[blocks], head)
+	return owner, uc[blocks], tr[blocks]
 }
