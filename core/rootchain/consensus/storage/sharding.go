@@ -506,6 +506,7 @@ func (ss *ShardStates) UnmarshalCBOR(data []byte) error {
 }
 
 func NewShardInfo(shardConf *types.PartitionDescriptionRecord, hashAlg crypto.Hash, identities ...[]assignment.Identity) (*ShardInfo, error) {
+	shardConf = epochtrust.CanonicalPDR(shardConf)
 	shardConfHash, err := shardConf.Hash(hashAlg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to calculate shard conf hash: %w", err)
@@ -818,7 +819,7 @@ func weightedEVM(conf *types.PartitionDescriptionRecord) bool {
 // A state that was stored, recovered or imported under another rule (a switch not applied, an announced-but-not-installed epoch, an
 // edited or foreign configuration) fails here, before anything is published.
 func (si *ShardInfo) checkAppliedConfiguration(conf *types.PartitionDescriptionRecord, hashAlg crypto.Hash) error {
-	h, err := conf.Hash(hashAlg)
+	h, err := epochtrust.CanonicalPDR(conf).Hash(hashAlg)
 	if err != nil {
 		return fmt.Errorf("hashing the configuration: %w", err)
 	}
@@ -914,6 +915,7 @@ func advanceShardConfigurationHistory(parent *ShardInfo, target *types.Partition
 	if on != (parent.AssignmentStart != 0) {
 		return nil, false, ErrNetworkProfile
 	}
+	target = epochtrust.CanonicalPDR(target)
 	targetHash, err := target.Hash(hashAlg)
 	if err != nil {
 		return nil, false, fmt.Errorf("failed to calculate shard conf hash: %w", err)

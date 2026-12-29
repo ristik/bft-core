@@ -37,10 +37,20 @@ The package sets `COMMITMENT_COUNT_ENABLED=false` so `get_block_height` returns
 only `blockNumber`. Java SDK versions 1.4.0–1.4.2 and 3.0.1 reject the extra
 `commitments` field.
 
-**The aggregator partition has no `proof_type`:** aggregator-go sends no SMT
-consistency proof, so the root checks only the aggregator's signature (one signer),
-not its SMT root transitions; rugregator's `aggregator_rsmt_v1` check is not in this
-package. EVM is partition 8 with a single shard. The public governed profile uses revision 5 signed history, the registry, staking contracts and the bridge. The private PoA profile has no staking allocation. The registry bytecode and
+`generate.py --aggregator-proof` makes roots verify each partition 7 tree transition
+using `aggregator_rsmt_v1` proofs.
+For 20,000 requests, the measured proof size was 5.80 MB with one million
+existing leaves and 10.43 MB with 100 million.
+The option is off by default. The next public testnet starts with proofs on, and so do
+the governed and bridge rehearsals.
+
+On a governed network, prepare a successor to the current partition 7 configuration
+with the same validators, the next epoch and `epochStart` set to 0, then set
+`proof_type` to `aggregator_rsmt_v1` to enable proofs or remove it to disable them.
+Run `ubft vr-change update-partition --network NETWORK_ID --current CURRENT --successor SUCCESSOR`
+and queue the resulting kind 8 change through the Foundation multisig for activation at the next handoff.
+
+EVM is partition 8 with a single shard. The public governed profile uses revision 5 signed history, the registry, staking contracts and the bridge. The private PoA profile has no staking allocation. The registry bytecode and
 engine protocol are supplied by the pinned BFT/ureth builds.
 
 The generated `compose.yaml` is JSON (valid YAML), default N=4, with 4 to 16 validators for governed genesis.
@@ -131,14 +141,7 @@ them on the server and backup host. Local image IDs require image loading on a
 new host; this package does not assume a registry publication or signing service.
 Keep the PR checkout used for packaging too. Do not use CI fixture image IDs.
 
-The optional upstream-facing aggregator is an exception to the merge-commit
-pin policy. `pins.json` retains the single-parent `aggregator-go-upstream`
-revision `12ab9074b02dedf39b90b0bb49829ac77fb2da68` for
-`build-images.py --aggregator-variant upstream` and
-`generate.py --utb-aggregator upstream`. The nine-stage release rehearsal
-qualified the default integration aggregator at the pinned revision. Replacing the
-exception requires a merged upstream-facing build and rehearsal evidence for
-that variant. [Release evidence](evidence/release-manifest.md)
+[Release evidence](evidence/release-manifest.md)
 
 ## Host network setting
 
@@ -958,13 +961,14 @@ CI also builds aggregator-go from `pins.json`'s revision and runs
 `validate-generation.py --aggregator <pinned-binary>`: a native three-root probe
 using generated keys, partition configurations and aggregator environment, with
 host paths and loopback transport addresses substituted, against the pinned MongoDB
-image started in Docker as a one-member replica set. It checks that the aggregator
-partition asks for no consistency proof, submits a real SDK request, waits for its certified inclusion proof, and requires the root's
+image started in Docker as a one-member replica set. It submits a real SDK request,
+waits for its certified inclusion proof, and requires the root's
 partition-7 certified round and state root to advance. HTTP admission or empty
 rounds alone cannot pass. No EVM validator or faucet is started by this probe;
 it does not supply the owner-server deployment, recovery or campaign evidence
-required above. Local validation is deferred to PR CI for this revision.
+required above. Add `--aggregator-proof` to repeat the
+probe on the UTB fixture and check the root's proof verification for the certified round.
 
 ### Signed trust-base history (UTB) profile
 
-`generate.py --utb` (enabled by default) gives every root, shard node and the aggregator the signed-history profile with one pin (the genesis EntryID in `network/utb-genesis.id`, passed as its own argument). `--utb-aggregator integration` (default) is the integration aggregator (genesis entry file, own append-only store); `--utb-aggregator upstream` is the upstream-facing aggregator (a one-entry tagged bundle `network/utb-bundle.cbor`, `UTB_EXPECTED_NETWORK`, its history in its MongoDB). The images must be built with the matching `build-images.py --aggregator-variant` (pins `aggregator-go` / `aggregator-go-upstream`); `generate.py` refuses a mismatch. The hosted PoA rehearsal passes the pinned binary with `--ubft`. At startup and after reset it fetches the gateway's trust-base history and verifies the single genesis entry against the generation's pin. After the handoff stages, the rehearsal stage `utb-live` checks that the aggregator's history holds exactly the roots' epochs, each entry admitted once, nothing refused and no version 1 trust base consulted.
+`generate.py --utb` enables signed history by default. The aggregator reads the genesis entry from `network/utb-genesis.cbor`, checks its independently supplied EntryID and network, and keeps verified history in the persistent MongoDB service. Root and shard nodes retain their own stores. Use `--no-utb` for the legacy profile. The hosted PoA rehearsal passes the pinned binary with `--ubft`. At startup and after reset it fetches the gateway's trust-base history and verifies the single genesis entry against the generation's pin. After the handoff stages, the rehearsal stage `utb-live` checks that the aggregator's history holds exactly the roots' epochs, each entry admitted once, nothing refused and no version 1 trust base consulted.

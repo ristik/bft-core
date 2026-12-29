@@ -249,7 +249,7 @@ class Rehearsal:
         utb = self.manifest.get('utb')
         if not utb:
             return ['--no-utb']
-        args = ['--utb', '--utb-aggregator', utb.get('aggregator', 'integration')]
+        args = ['--utb']
         if rule := utb_protocol.generation_rule(utb):
             args.append(rule)
         return args
@@ -988,7 +988,7 @@ class Rehearsal:
         return tip, tip_id, path
 
     def utb_live(self):
-        """The live UTB source on the package built with --utb (the integration aggregator; the upstream one when its feeder is merged): the aggregator's SERVED history, not its
+        """The live UTB source on the package built with --utb: the aggregator's SERVED history, not its
         log lines, is the evidence. After the handoffs the roots certify at epoch E; the history the aggregator serves must (1) reach at least E (it may be ahead: a finalized
         future entry is allowed, so the tip is NOT compared with the active epoch), (2) verify offline from the pinned genesis EntryID to its tip: one entry per epoch,
         contiguous, each linked to its predecessor and signed by the predecessor's quorum, (3) answer a replay of the same history (snapshot = that tip and EntryID) with the
@@ -1039,7 +1039,7 @@ class Rehearsal:
         refused = [line for line in lines if line.get('msg') in ('dropping an invalid trust-base update',) or 'version 1' in str(line.get('error', ''))]
         self.expect(not refused, 'no trust-base update was refused and no version 1 trust base was consulted', json.dumps(refused)[:300])
         self.keep_redacted(self.evh() / 'utb-live-aggregator.log', '\n'.join(json.dumps(line) for line in lines if 'trust-base' in str(line.get('msg', ''))) + '\n')
-        (self.evh() / 'utb-live-steps.json').write_text(json.dumps({'rootsEpoch': epoch, 'tipEpoch': tip, 'tipEntryId': tip_id, 'genesisId': pin, 'aggregator': utb.get('aggregator', 'integration'),
+        (self.evh() / 'utb-live-steps.json').write_text(json.dumps({'rootsEpoch': epoch, 'tipEpoch': tip, 'tipEntryId': tip_id, 'genesisId': pin,
                                                                      'checked': ['verifies offline from the pinned genesis', 'contiguous, one entry per epoch', 'replay answers the same history', 'wrong-snapshot control', 'tampered-byte control']}, indent=1) + '\n')
 
     def utb_repair(self):
@@ -1047,11 +1047,6 @@ class Rehearsal:
         import governed_rehearsal
         governed_rehearsal.require_bridge(self)
         utb = self.manifest['utb']
-        self.expect(utb.get('aggregator_store') == 'aggregator-utb',
-                    'the bridge fixture uses the integration aggregator with a dedicated history store')
-        db = self.gen / 'aggregator-utb/utb-entries.db'
-        self.expect(db.is_file() and not db.is_symlink() and not db.parent.is_symlink(),
-                    'the history is a local database in the generated mount')
         pin = utb['genesis_id']
         tip, entry, original = self.utb_history('before-restart', pin)
         self.expect(tip == 3, 'both handovers are present before restarting the aggregator')
@@ -1068,7 +1063,7 @@ class Rehearsal:
                     if 'trust-base' in line and '{' in line:
                         lines.append(json.loads(line[line.index('{'):]))
                 # The container keeps the log of its earlier starts. Only the latest load counts.
-                starts = [i for i, row in enumerate(lines) if row.get('msg') == 'Signed trust-base history loaded']
+                starts = [i for i, row in enumerate(lines) if row.get('msg') == 'Serving the trust-base history']
                 if not starts or lines[starts[-1]]['tipEpoch'] != held:
                     return None
                 lines = lines[starts[-1]:]
@@ -1087,10 +1082,11 @@ class Rehearsal:
 
         self.compose('restart', 'aggregator')
         reloaded('retained', tip)
-        saved = db.with_name('empty-1.db')
-        self.expect(not saved.exists(), 'a fresh history fault')
+        # Keep the original collection in this disposable bridge project. Never
+        # replace a saved collection or move any of the other aggregator state.
         self.compose('stop', 'aggregator')
-        db.rename(saved)
+        self.compose('exec', '-T', 'mongo', 'mongosh', '--quiet', 'aggregator', '--eval',
+                     'db.trust_base_entries_v2.renameCollection("trust_base_entries_v2_before_repair", false)')
         self.compose('start', 'aggregator')
         log = reloaded('empty-1', self.utb_genesis_epoch())
         verdict = subprocess.run([sys.executable, '-I', checker, log, log.with_suffix('.txt')],
@@ -1334,6 +1330,7 @@ class Rehearsal:
                               '--captcha-sitekey', a['captcha_sitekey'], '--captcha-secret-file', a['captcha_secret_file'],
                               # the replacement keeps the selected signed-history profile (generate.py's default is on)
                               *self.reset_utb_args(),
+                              *(['--aggregator-proof'] if a.get('aggregator_proof') or self.manifest.get('aggregator_proof') else []),
                               # the new network keeps the old one's block interval (bft-core#1167): a generation from before it has none, the cadence it ran at
                               '--block-interval-ms', str(round(self.block_interval_s() * 1000))], check=True, text=True, capture_output=True), new).stdout
         self.say('  ' + out.strip().splitlines()[-1])
@@ -1393,6 +1390,7 @@ def main():
     p.add_argument('--pods', default='2,1', help='validator entities pod-restart stops and restarts, one at a time, in this order')
     for name in ('out', 'ubft', 'b1genesis', 'keygen', 'captcha-sitekey', 'captcha-secret-file'):
         p.add_argument('--reset-' + name, help='the reset stage passes this to generate.py as --' + name + ' (--out: the new generation directory)')
+    p.add_argument('--reset-aggregator-proof', action='store_true', help='enable partition 7 consistency proofs on reset (already enabled generations keep them)')
     p.add_argument('--ubft', type=Path, help='the pinned ubft binary, for the handoff stages (they write and read files with it)')
     p.add_argument('--foundation-dir', type=Path)
     p.add_argument('--foundation-replacement', type=Path)

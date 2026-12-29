@@ -19,7 +19,7 @@ const (
 	Disabled
 	// SkippedSync - both roots are empty: a handshake or subscription request, no transition.
 	SkippedSync
-	// SkippedGenesis - the previous root is empty: the first state-changing block is sent from heaven.
+	// SkippedGenesis - the verifier exempts the first transition from proof verification.
 	SkippedGenesis
 )
 
@@ -41,8 +41,8 @@ type Target struct {
 // VerifyRequest is the one place a request's configured consistency proof is judged. The root that receives the request (Node intake) and
 // every root that validates it again before voting (the IR change verifier, on the proposal and replay paths) call it, so no root takes
 // another's word that the proof held. The proof is checked against the request's own roots, block hash and reference time (the input
-// record's timestamp, which the signature covers). Disabled, sync and genesis requests are the explicit exceptions; a T2 repeat carries no
-// requests, so there is nothing to check.
+// record's timestamp, which the signature covers). RSMT also checks the signed batch size and the first certification.
+// A T2 repeat carries no requests, so there is nothing to check.
 func (r *Registry) VerifyRequest(req *certification.BlockCertificationRequest, t Target) (Result, error) {
 	ir := req.InputRecord
 	if ir == nil {
@@ -59,10 +59,13 @@ func (r *Registry) VerifyRequest(req *certification.BlockCertificationRequest, t
 	if len(ir.PreviousHash) == 0 && len(ir.Hash) == 0 {
 		return Result{Outcome: SkippedSync, ProofType: proofType}, nil
 	}
-	if len(ir.PreviousHash) == 0 {
+	rsmtVerifier, isRSMT := verifier.(*AggregatorRSMTVerifier)
+	if len(ir.PreviousHash) == 0 && !isRSMT {
 		return Result{Outcome: SkippedGenesis, ProofType: proofType}, nil
 	}
-	if rt, ok := verifier.(ReferenceTimeVerifier); ok {
+	if isRSMT {
+		err = rsmtVerifier.verify(req.ZkProof, ir.PreviousHash, ir.Hash, ir.Timestamp, &req.BlockSize)
+	} else if rt, ok := verifier.(ReferenceTimeVerifier); ok {
 		// the stored leaf values bind the round's reference time, which is the request's input record timestamp
 		err = rt.VerifyProofAt(req.ZkProof, ir.PreviousHash, ir.Hash, ir.BlockHash, ir.Timestamp)
 	} else {

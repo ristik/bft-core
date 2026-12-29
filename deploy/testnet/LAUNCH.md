@@ -8,7 +8,7 @@ Use Bash with `set -euo pipefail` from the reviewed package checkout. Keep the o
 python3 deploy/testnet/foundation.py init "$FOUNDATION"
 ```
 
-Set `ADDRESSES` to the received file and use it unchanged for both passes. Follow [build checks](README.md#build-artifacts-on-linux) and [governed genesis](../../docs/operations/testnet/OPERATOR.md#5a-governed-proof-of-stake). Set `umask 022` before checking out the sources so UID 10001 can read the runtime files. Use fresh paths for `CONTRACTS`, `GEN`, `PRE` and `KEYS`. Update contract submodules after selecting the pin. Keep Go, Forge and Cast on the host PATH and check it under sudo.
+Set `ADDRESSES` to the received file and use it unchanged for both passes. Follow [build checks](README.md#build-artifacts-on-linux) and [governed genesis](../../docs/operations/testnet/OPERATOR.md#5a-governed-proof-of-stake). Set `umask 022` before checking out the sources so UID 10001 can read the runtime files. Use fresh paths for `CONTRACTS`, `BRIDGE_CONTRACTS`, `GEN`, `PRE` and `KEYS`. The bridge keeps its own contracts pin. Update contract submodules after selecting the pin. Keep Go, Forge and Cast on the host PATH and check it under sudo.
 
 Set `BFT`, `URETH` and `AGG` to separate clean checkouts at the package pins. Set `PLUGINS` to the wallet plug-in checkout at the [bridge pin](bridge/pins.json) and `DEMO` to the reviewed demo checkout. Use absolute paths. Set `ORIGIN` to the public HTTPS origin without a trailing slash and `HOST` to its DNS name. Use the same host for both passes. Choose unused ports and subnets for the new generation. Set `N` to the validator count and `UNITS` to one positive integer per validator, comma-separated. The next network starts with `N=4` and `UNITS=1,1,1,1`; volunteers join after the launch. Equal stakes keep it running when one of the four fails. Each genesis unit locks 100 UCT. This launch starts with a 100 UCT minimum bond and a 200 UCT voting limit. The Foundation can change both after launch. Set `CAPTCHA` to the private site secret file owned by UID 10001 with mode 0400. Use a fresh public generation name starting with `tn-public` directly under the generations root. Use a separate unused pre-pass path with a private generation name starting with `tn-`.
 
@@ -27,8 +27,11 @@ Build the host binary with an empty checkpoint voting list. The check below must
 ```bash
 umask 022
 git clone --recurse-submodules https://github.com/ristik/unicity-pos-contracts.git "$CONTRACTS"
-git -C "$CONTRACTS" checkout --detach "$(jq -er .contracts deploy/testnet/bridge/pins.json)"
+git -C "$CONTRACTS" checkout --detach "$(jq -er '."vr-contracts"' deploy/testnet/pins.json)"
 git -C "$CONTRACTS" submodule update --init --recursive
+git clone --recurse-submodules https://github.com/ristik/unicity-pos-contracts.git "$BRIDGE_CONTRACTS"
+git -C "$BRIDGE_CONTRACTS" checkout --detach "$(jq -er .contracts deploy/testnet/bridge/pins.json)"
+git -C "$BRIDGE_CONTRACTS" submodule update --init --recursive
 python3 deploy/testnet/repin_governed.py --check --bft "$BFT" --contracts "$CONTRACTS" --ureth "$URETH"
 sudo env PATH="$PATH" bash -c 'command -v go forge cast'
 test -r deploy/testnet/faucet/relay.py
@@ -73,7 +76,7 @@ done
 **3. Bridge.** Check [finalized deployment](bridge/README.md). Check both issuer profiles against the reviewed package pins.
 
 ```bash
-python3 deploy/testnet/bridge/build-bridge-image.py --bft-source "$BFT" --contracts-source "$CONTRACTS" --nbp-source "$PLUGINS"
+python3 deploy/testnet/bridge/build-bridge-image.py --bft-source "$BFT" --contracts-source "$BRIDGE_CONTRACTS" --nbp-source "$PLUGINS"
 go build -o build/nb2-evidence ./scripts/nb2-evidence
 sudo python3 deploy/testnet/bridge/nb2/deploy_nb2.py "$GEN" --public --nb2-evidence "$PWD/build/nb2-evidence"
 PUBLIC="$GEN/bridge/nb2/public"

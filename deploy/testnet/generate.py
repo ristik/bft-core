@@ -251,19 +251,35 @@ def funded_base_genesis(chain_id, max_gas, alloc, entropy):
 def evm_partition_params(chain_id):
     return f'proof_type=exec,chain_id={chain_id},continuity_max_distance={EVM_CONTINUITY_MAX_DISTANCE}'
 
+AGGREGATOR_PROOF = 'aggregator_rsmt_v1'
+
+
+def generate_aggregator_conf(cli, home, out, network_id, proof):
+    params = ['--partition-params', f'proof_type={AGGREGATOR_PROOF}'] if proof else []
+    cli('shard-conf','generate','--home',home/'agg-conf','--network-id',str(network_id),'--partition-id','7','--partition-type-id','7',
+        '--shard-id','0x80','--epoch','0','--epoch-start','1','--t2-timeout','5000','--node-info',out/'aggregator/node-info.json', *params)
+    return {'aggregator_proof': AGGREGATOR_PROOF} if proof else {}
+
+
+def aggregator_proof_mode(network, manifest):
+    """An absent manifest field and an absent proof_type are the original off mode."""
+    conf = json.loads((network / 'aggregator-conf.json').read_text())
+    mode = manifest.get('aggregator_proof')
+    params = conf.get('partitionParams') or {}
+    if conf['partitionId'] != 7 or mode not in (None, AGGREGATOR_PROOF) or params.get('proof_type') != mode:
+        raise ValueError('partition 7 proof_type differs from the generation manifest or is unsupported')
+    return mode or 'off'
+
+
 # The one aggregator (owner decision 40): aggregator-go, partition 7 (the protocol constant every aggregator-go verifier requires) as one full-range shard, a single instance without high availability, its state in MongoDB.
 AGGREGATOR_PORT, AGGREGATOR_BFT_PORT = 8080, 9200   # in validator 1's namespace beside its root (8000, 8002), shard node (9000, 9101) and metrics relay (9102)
 # aggregator-go needs MongoDB as a replica set (transactions and change streams): one member, initiated by the healthcheck on its first run.
 MONGO_REPLICA_SET = "try { quit(rs.status().myState === 1 ? 0 : 1) } catch (e) { rs.initiate({_id: 'rs0', members: [{_id: 0, host: 'mongo:27017'}]}); quit(1) }"
 
-UTB_AGGREGATORS=('integration','upstream')
-
-def image_sources_error(records, variant):
-    """None when the image records were built from the pins of the aggregator VARIANT, else the refusal text (also used by reset.py before it tears anything down)."""
-    expected = dict(PINS)
-    if variant == 'upstream': expected['aggregator-go'] = PINS['aggregator-go-upstream']
-    if records['sources'] != expected:
-        return 'image source pins differ'+(' (build-images.py --aggregator-variant upstream for the upstream-facing aggregator)' if variant == 'upstream' else '')
+def image_sources_error(records):
+    """Check all pins before generation or reset."""
+    if records['sources'] != PINS:
+        return 'image source pins differ'
     if records.get('images', {}).get('mongo', PINS['mongo']) not in pinned_image_refs(PINS['mongo']):
         return 'images.json MongoDB reference does not match the MongoDB pin'
     return None
@@ -275,7 +291,7 @@ def load_image_records(a, error):
     if a.prepare_only:
         return {}
     records = json.loads(a.images.read_text())
-    sources = image_sources_error(records, a.utb_aggregator)
+    sources = image_sources_error(records)
     if sources:
         error(sources)
     if any(not re.fullmatch(r'sha256:[0-9a-f]{64}', records['images'].get(k, '')) for k in ('node','guard','signer','rpc')):
@@ -343,7 +359,7 @@ def check_checkpoint_voting(utb_pin, requested, permitted):
         raise SystemExit(f'the pinned ubft admits checkpoint-started voting in {permitted}: a generation made without '
                          '--checkpoint-voting-generation cannot run such a package build')
 
-def aggregator_environment(root_boot, rpc_bind, utb=None, utb_aggregator='integration', network_id=network_ids.PUBLIC_NETWORK_ID):
+def aggregator_environment(root_boot, rpc_bind, utb=None, network_id=network_ids.PUBLIC_NETWORK_ID):
     """aggregator-go reads its configuration from the environment. One full-range shard runs SHARDING_MODE=standalone with BFT (aggregator-go refuses
     bft-shard mode for the empty shard ID). Its signing key is the shard-node key file; BFT_RPC_ADDRESS is root 1's operator
     endpoint, which serves the trust bases of later root epochs and is loopback-only: hence the aggregator shares validator 1's namespace."""
@@ -355,24 +371,13 @@ def aggregator_environment(root_boot, rpc_bind, utb=None, utb_aggregator='integr
         'LOG_LEVEL':'info','LOG_FORMAT':'json','SIGNING_KEY_FILE':'/state/keys.json',
         'BFT_ENABLED':'true','BFT_ADDRESS':'/ip4/0.0.0.0/tcp/%d'%AGGREGATOR_BFT_PORT,'BFT_ANNOUNCE_ADDRESSES':'/dns4/aggregator/tcp/%d'%AGGREGATOR_BFT_PORT,
         'BFT_BOOTSTRAP_ADDRESSES':root_boot,'BFT_RPC_ADDRESS':'http://'+operator_rpc.listen(rpc_bind,operator_rpc.ROOT_PORT),
-        'BFT_SHARD_CONF_FILE':'/network/aggregator-conf.json','BFT_TRUST_BASE_FILES':'/network/trust-base.json',
+        'BFT_SHARD_CONF_FILE':'/network/aggregator-conf.json',
         # the newest shard configuration after a live validator-registry change, with its certificate, on the aggregator's own writable mount: a restart resumes from it
         'BFT_SHARD_CONF_CHECKPOINT_FILE':AGGREGATOR_CONF_DIR+'/shard-conf-checkpoint.json',
-        # the integration aggregator's UTB mode (enabled by the pin; the genesis entry file is the fresh chain's history; its own append-only store). In this mode it uses neither the V1
-        # trust-base files nor root REST for authority: the history it verifies and routes from comes from the roots (V3 attachments and GetTrustBase)
-        **(utb_aggregator_environment(utb,utb_aggregator,network_id) if utb else {})}
+        # The aggregator persists verified history in MongoDB. Only the V1 profile loads a trust-base file.
+        **({'UTB_GENESIS_FILE':UTB_GENESIS_FILE,'UTB_GENESIS_ID':utb,'UTB_EXPECTED_NETWORK':str(network_id)}
+           if utb else {'BFT_TRUST_BASE_FILES':'/network/trust-base.json'})}
 
-UTB_BUNDLE_FILE = '/network/utb-bundle.cbor'
-
-def utb_aggregator_environment(pin, variant, network_id=network_ids.PUBLIC_NETWORK_ID):
-    """The aggregator's side of the UTB profile. The integration aggregator (ristik/aggregator-go integration/enshrined-evm) starts from the genesis entry and keeps its own append-only
-    store. The upstream-facing aggregator (Mongo trust-base history, the fork's main) starts from a tagged BUNDLE (here the one-entry bundle of the genesis, pin passed separately) and
-    the network it expects; its history is the durable tail in its own MongoDB. The two read the same names with different meaning (owner-questions Q25): each is configured explicitly."""
-    if variant == 'upstream':
-        return {'UTB_BUNDLE_FILE':UTB_BUNDLE_FILE,'UTB_GENESIS_ID':pin,'UTB_EXPECTED_NETWORK':str(network_id)}
-    if variant == 'integration':
-        return {'UTB_GENESIS_FILE':UTB_GENESIS_FILE,'UTB_GENESIS_ID':pin,'UTB_ENTRIES_DB':UTB_AGGREGATOR_DIR+'/utb-entries.db'}
-    raise ValueError('unknown UTB aggregator variant '+repr(variant))
 
 def immutable(compose):
     """A generated compose document, refused if any service names its image by a tag (bft-core#1092): a tag can be moved by a later build, which
@@ -410,7 +415,6 @@ def write_monitoring(out, validators):
 UTB_GENESIS_FILE = '/network/utb-genesis.cbor'   # the mounted genesis entry; the pin below is passed separately, never read from it at runtime
 UTB_ENTRIES_DB = '/state/utb-entries.db'
 AGGREGATOR_CONF_DIR = '/shardconf'   # the aggregator's writable checkpoint mount (./aggregator-conf)
-UTB_AGGREGATOR_DIR = '/utb'   # the aggregator's own writable store (its /state is the read-only key mount)
 
 def utb_node_flags(pin, protocol_pin=None):
     """The signed trust-base entry (UTB) profile of a root or shard node: the genesis entry, its EntryID as the separately recorded pin, and the node's own entries store on its persistent
@@ -463,7 +467,7 @@ def check_shipped_ureth_flags(compose, path, n):
             raise RuntimeError(f'ureth{i} does not run the shipped ureth-flags.txt vector: {entry[-len(shipped):]} != {shipped}')
 
 
-def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, rpc_bind=operator_rpc.DEFAULT_BIND, utb=None, utb_aggregator='integration', *, network_id=network_ids.PUBLIC_NETWORK_ID,
+def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, rpc_bind=operator_rpc.DEFAULT_BIND, utb=None, *, network_id=network_ids.PUBLIC_NETWORK_ID,
              payout=FAUCET_PAYOUT, subnets=None, root_cpus=ROOT_CPUS, block_interval_ms=0, port_offset=0,
              vr_pos=False, vr_authority_follow=None, vr_paired_activation=None, captcha_secret_file='./faucet-secrets/hcaptcha-secret', public_p2p_ip=None,
              ureth_peers=None, require_certified_block_interval=False, utb_protocol_pin=None, vr_standing=False, vr_recovery_after=TESTNET_VR_RECOVERY_AFTER, governed_genesis=False, evidence_journal=True, evidence_budget=1 << 30):
@@ -610,8 +614,8 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, rpc
     services['mongo']['pids_limit']=256   # mongod runs ~85 threads idle, plus one per connection (the aggregator's pool is 20)
     services['mongo']['tmpfs'].append('/data/configdb:size=1m,mode=1777')   # the image declares it a volume: unused here, and no anonymous volume per recreate
     services['mongo']['stop_grace_period']='30s'   # a clean mongod shutdown before backup.py archives the stopped generation
-    service('aggregator',node,['aggregator'],['./aggregator:/state:ro',network,'./aggregator-conf:'+AGGREGATOR_CONF_DIR]+(['./aggregator-utb:'+UTB_AGGREGATOR_DIR] if utb and utb_aggregator == 'integration' else []),memory='512m',cpu=0.75,pod='pod1',
-        environment=aggregator_environment(root_boot,rpc_bind,utb,utb_aggregator,network_id),depends_on={'mongo':{'condition':'service_healthy'}})
+    service('aggregator',node,['aggregator'],['./aggregator:/state:ro',network,'./aggregator-conf:'+AGGREGATOR_CONF_DIR],memory='512m',cpu=0.75,pod='pod1',
+        environment=aggregator_environment(root_boot,rpc_bind,utb,network_id),depends_on={'mongo':{'condition':'service_healthy'}})
     service('rpc',images['rpc'],['python3','-u','gateway.py'],[network],memory='128m',networks=['validators','edge'],environment={'TRUSTED_PROXY_IP':subnets['edge']['gateway']},
         ports=[f"127.0.0.1:{HOST_PORTS['rpc']+port_offset}:8545"],healthcheck={'test':['CMD','python3','-c',"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8545/healthz', timeout=10)"],'interval':'30s','timeout':'12s','retries':3})
     service('relay',images['guard'],['python3','-u','-m','faucet.relay'],['./network/network.json:/config/network.json:ro'],memory='128m',networks=['validators','faucet'])
@@ -666,6 +670,7 @@ def build_parser(require_all=True):
     out=p.add_argument('--out',type=Path)
     p.add_argument('--public-project-name',action='store_true',help='allow a tn-public* --out: the published testnet is generated this way, on purpose. Every other caller must use a tn-cp-live* name, because the Compose project (-p) is the output directory\'s basename')
     p.add_argument('--validators',type=int,default=4)
+    p.add_argument('--aggregator-proof', action='store_true', help='require aggregator_rsmt_v1 consistency proofs on partition 7 (default off)')
     p.add_argument('--chain-id',type=chain_id_option,default=31337,help='EVM chain ID or random for a fresh draw excluding earlier generations')
     p.add_argument('--ubft',type=Path,default=REPO/'build/ubft')
     p.add_argument('--b1genesis',type=Path,default=REPO/'build/b1genesis',help='scripts/b1genesis built from the pinned BFT source: independent regeneration of the genesis registry')
@@ -704,7 +709,6 @@ def build_parser(require_all=True):
                    help='record root votes in each validator’s root/evidence.db (1 GiB encoded per root, default on)')
     p.add_argument('--utb',action=argparse.BooleanOptionalAction,default=True,help='the signed trust-base entry (UTB) profile, ON by default: the roots produce and serve the signed history, shard nodes and the aggregator verify it from the genesis entry pinned in the manifest. --no-utb is the escape hatch for the package without it (old tests)')
     utb_protocol.add_rule_args(p)
-    p.add_argument('--utb-aggregator',choices=UTB_AGGREGATORS,default='integration',help='with --utb: which aggregator the images carry (build-images.py --aggregator-variant): the integration aggregator (genesis entry file, own store) or the upstream-facing one (one-entry bundle, expected network, history in its MongoDB)')
     p.add_argument('--port-offset',type=int,default=0,help='added to every host-published port (RPC 8545, faucet 8088, Prometheus 9090) so a second generation can run on the same host; default 0: unchanged. Lane slot N uses 1000*N (scripts/lane-slot.sh); tooling derives the shifted ports from the generation\'s compose.yaml; TN_PUBLIC_RPC and TN_FAUCET, if set, must name the same addresses')
     p.add_argument('--prior-generation',action='append',default=[],type=Path,metavar='PATH',
                    help='an earlier root history this generation must not share a root key with (#1297, D5 section 2.1), repeatable: the verified UTB '
@@ -959,7 +963,6 @@ def main():
         except (ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
             p.error(f'governed genesis weights: {error}')
     records=load_image_records(a, p.error)
-    if a.utb_aggregator != 'integration' and not a.utb: p.error('--utb-aggregator needs --utb')
     if a.vr_pos and not a.offline_validation and not a.prepare_only:
         participant_runtime = subprocess.run(['docker', 'run', '--rm', '--network', 'none', '--entrypoint', 'python3',
                                               records['images']['node'], '--version'], stdin=subprocess.DEVNULL, capture_output=True)
@@ -1096,14 +1099,6 @@ def main():
                 root_genesis = json.loads((utb_dir/utb_protocol.MANIFEST).read_bytes())['derived']['rootGenesisId']
                 protocol_pin = utb_protocol.manifest_pin(utb_dir/utb_protocol.MANIFEST, utb_pin, a.utb_rule)
                 (out/'network/utb-genesis.id').write_text(utb_pin+'\n')
-                if a.utb_aggregator == 'upstream':
-                    # the one-entry release bundle (the genesis, tagged and verified against the pin) from the tool that owns the format; the aggregator's history is its MongoDB
-                    (home/'utb').mkdir(exist_ok=True)
-                    cli('trust-base','utb-export','--utb-genesis',utb_dir/'utb-genesis.cbor','--utb-genesis-id',utb_pin,'--utb-entries-db',home/'utb/export.db','--out',home/'utb/utb-bundle.cbor')
-                    cli('trust-base','utb-verify','--bundle',home/'utb/utb-bundle.cbor','--utb-genesis-id',utb_pin)
-                    shutil.copy2(home/'utb/utb-bundle.cbor',out/'network/utb-bundle.cbor')
-                else:
-                    (out/'aggregator-utb').mkdir()   # the aggregator's append-only history store (its other mount is read-only)
             # The build-time allowlist is the testnet package's voting trial: the package is built for exactly one
             # generation, and this generation must be that one. Both directions fail closed, so a production build (empty
             # allowlist) can never start a checkpoint-started voter and an allowlisted build cannot run another generation.
@@ -1147,7 +1142,7 @@ def main():
             # entrypoint takes, the UTB lineage pin included, must be known here already (bft-core#1091: started without --lineage-utb-genesis,
             # every authority of a --utb generation refused the first activation); main() checks the final compose names the same entrypoints
             topology_options=dict(evidence_journal=a.evidence_journal,evidence_budget=a.evidence_journal_budget_bytes,
-                network_id=network_id,utb=utb_pin,utb_aggregator=a.utb_aggregator,payout=a.faucet_payout,subnets=subnets,
+                network_id=network_id,utb=utb_pin,payout=a.faucet_payout,subnets=subnets,
                 utb_protocol_pin=protocol_pin,vr_standing=vr_standing,governed_genesis=governed,
                 require_certified_block_interval=bool(certified_interval_flags),
                 root_cpus=a.root_cpus,port_offset=check_port_offset(a.port_offset),
@@ -1319,10 +1314,7 @@ def main():
                 except subprocess.TimeoutExpired: proc.kill(); proc.wait()
                 log.close()
         (home/'agg-conf').mkdir()
-        # No proof_type: aggregator-go sends no SMT consistency proof, and the root's aggregator_rsmt_v1 verifier would refuse every nonempty request
-        # (docs/operations/dnb/stage2-live-round-trip.md finding 2). The root checks the aggregator's signature only, as in the DN-B lanes (README).
-        cli('shard-conf','generate','--home',home/'agg-conf','--network-id',str(network_id),'--partition-id','7','--partition-type-id','7',
-            '--shard-id','0x80','--epoch','0','--epoch-start','1','--t2-timeout','5000','--node-info',out/'aggregator/node-info.json')
+        aggregator_proof = generate_aggregator_conf(cli, home, out, network_id, a.aggregator_proof)
         for name in ('trust-base.json','full-shard-conf.json','genesis.json','b1-profile.json','b1-identities.json','genesis-identities.json'):
             shutil.copy2(home/name,out/'network'/name)
         if vr_info:
@@ -1377,6 +1369,7 @@ def main():
             print('governed manifest sha256', hashlib.sha256(evidence).hexdigest())
         manifest={'offline_validation_only':a.offline_validation,'generation':out.name,'chain_id':a.chain_id,'network_id':network_id,'genesis_hash':'0x'+block,'validators':a.validators,'operator_rpc':{'bind':a.rpc_bind,'root_port':operator_rpc.ROOT_PORT,'shard_port':operator_rpc.SHARD_PORT},
             'genesis_uc_time':start_time,
+            **aggregator_proof,
             'faucet_address':faucet_address, 'funder_address':funder_address, 'artifacts':records,
             'bridge_receipts':({k:v for k,v in bridge.items() if k!='alloc'} if bridge else None),
             'faucet':{**faucet['network'],'genesis_balance_wei':str(faucet['balance_wei'])},'funder':{'genesis_balance_wei':str(funder_wei),'keys':'funder-secrets'},'networks':subnets,'root_cpus':a.root_cpus,
@@ -1387,12 +1380,10 @@ def main():
             # the package build's checkpoint-voting allowlist this generation was made for (#1589): a run refuses a generation that records none
             **({'checkpoint_voting_generation':a.checkpoint_voting_generation} if a.checkpoint_voting_generation else {}),
             'utb':({'genesis_id':utb_pin,'genesis_sha256':hashlib.sha256((out/'network/utb-genesis.cbor').read_bytes()).hexdigest(),'genesis_file':'network/utb-genesis.cbor',
-                    'aggregator':a.utb_aggregator,
                     **({'protocol_config_id':protocol_pin, 'protocol_revision':utb_protocol.TUPLES[a.utb_rule][0],
                         **({'quorum_profile':utb_protocol.PROFILES[a.utb_rule]} if governed else {})}
                        if protocol_pin is not None else {}),
-                    **({'bundle_file':'network/utb-bundle.cbor','bundle_sha256':hashlib.sha256((out/'network/utb-bundle.cbor').read_bytes()).hexdigest(),'expected_network':network_id}
-                       if a.utb_aggregator == 'upstream' else {'aggregator_store':'aggregator-utb'})} if utb_pin else None),
+                    'expected_network':network_id} if utb_pin else None),
             'pos':vr_info,
             'authority_status':{str(i):json.loads(authority(i,'status','--operator-socket',out/f'validator{i}/auth/operator.sock','--operator-credential',out/f'validator{i}/auth/operator.cred')) for i in range(1,a.validators+1)} if not a.offline_validation else {},
             'root_signing_keys':root_identities,
@@ -1405,7 +1396,9 @@ def main():
             manifest['evm_block']['certification'] = {
                 'policy': 'v1', 'minimum_ms': int(certified_interval_flags[1].removesuffix('ms')),
                 'ubft_revision': records['sources']['bft'], 'shard_image': records['images']['node']}
+        mode = aggregator_proof_mode(out/'network', manifest)
         write(out/'manifest.json',manifest)
+        print(f'Aggregator proof mode {mode}')
         print(json.dumps(manifest,indent=2))
         print(f"Certified genesis start {start_time} ({time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime(start_time))})")
         if a.offline_validation:

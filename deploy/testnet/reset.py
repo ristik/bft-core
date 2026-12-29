@@ -23,8 +23,7 @@ if not manifest.get('genesis_hash') or not (old/'compose.yaml').is_file() or not
     p.error('old path must be a generated tn-* directory')
 args=a.generator_args
 if args[:1]==['--']: args=args[1:]
-# the image records must be the ones of the profile the replacement is generated with, for EVERY profile (--no-utb needs the integration images):
-# generate.py would refuse them only after the teardown. The variant choices are the generator's own.
+# Check the pinned image sources before tearing down the old generation.
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import compose_guard
 import generate
@@ -38,6 +37,8 @@ try:
 except SystemExit:
     p.error('generate.py does not accept these generator arguments: nothing was torn down')
 if unknown: p.error(f'generate.py does not accept these generator arguments: {" ".join(unknown)}')
+if manifest.get('aggregator_proof') and not resolved.aggregator_proof:
+    args = [*args, '--aggregator-proof']
 outs=[arg for arg in args if arg=='--out' or arg.startswith('--out=')]
 if len(outs)>1: p.error(f'supply --out once: got {len(outs)} ({", ".join(map(repr,outs))})')
 if resolved.out is None: p.error('supply generator --out for a new generation')
@@ -50,12 +51,10 @@ new=Path(resolved.out).resolve()
 q=argparse.ArgumentParser(add_help=False)
 q.add_argument('--images',type=Path,default=generate.HERE/'artifacts/images.json')
 q.add_argument('--utb',action=argparse.BooleanOptionalAction,default=True)
-q.add_argument('--utb-aggregator',choices=generate.UTB_AGGREGATORS,default='integration')
 utb_protocol.add_rule_args(q)
 q.add_argument('--ubft', type=Path)
 q.add_argument('--b1genesis', type=Path, default=generate.REPO/'build/b1genesis')
 known,_=q.parse_known_args(args)
-if not known.utb and known.utb_aggregator!='integration': p.error('--utb-aggregator needs --utb')
 try:
     old_utb = manifest.get('utb') or {}
     utb_protocol.generation_pin(old/'network', old_utb)
@@ -71,7 +70,7 @@ try:
 except (ValueError, OSError, KeyError, subprocess.SubprocessError) as err:
     p.error(str(err))
 if not known.images.is_file(): p.error(f'image records {known.images} not found')
-err=generate.image_sources_error(json.loads(known.images.read_text()),known.utb_aggregator if known.utb else 'integration')
+err=generate.image_sources_error(json.loads(known.images.read_text()))
 if err: p.error(err)
 # #1297: the replacement's retired-key inventory needs the old generation's signed UTB history (every epoch's root keys, joins and rotations
 # included): export and verify it BEFORE the teardown (deploy/testnet/README.md, "Retired root keys"); generate.py refuses only after it

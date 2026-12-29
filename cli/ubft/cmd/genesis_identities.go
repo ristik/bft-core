@@ -281,7 +281,7 @@ func readShardConf(path string) (*types.PartitionDescriptionRecord, error) {
 	if err := json.Unmarshal(raw, &conf); err != nil {
 		return nil, fmt.Errorf("decoding shard configuration %q: %w", path, err)
 	}
-	return &conf, nil
+	return epochtrust.CanonicalPDR(&conf), nil
 }
 
 // ---- the recovery authorization of the first coupled handoff ------------------------------------------------------------------------------
