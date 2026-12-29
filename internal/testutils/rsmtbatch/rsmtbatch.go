@@ -39,15 +39,32 @@ type Stats struct {
 // New derives distinct deterministic hash-distributed keys. keyBit fixes the first key bit to keep them in a shard's half of the key space; -1 leaves it free.
 func New(seed string, keyBit, preLeaves, inserted int) *Batch {
 	b := &Batch{seed: seed, keyBit: keyBit}
-	for i := range preLeaves {
-		tx := b.derive("pre-tx", i)
-		stored := rsmt.LeafValue(tx[:], preStateTime)
-		b.pre = append(b.pre, leaf{b.key("pre-key", i), stored[:]})
-	}
+	b.pre = make([]leaf, preLeaves)
+	b.preparePreState(preStateTime)
 	b.fresh = b.freshLeaves(inserted)
+	return b
+}
+
+// preparePreState derives the initial leaves under the seal time of their certification.
+func (b *Batch) preparePreState(referenceTime uint64) []leaf {
+	declared := make([]leaf, len(b.pre))
+	for i := range b.pre {
+		key, tx := b.key("pre-key", i), b.derive("pre-tx", i)
+		declared[i] = leaf{key, tx[:]}
+		stored := rsmt.LeafValue(tx[:], referenceTime)
+		b.pre[i] = leaf{key, stored[:]}
+	}
 	slices.SortFunc(b.pre, byKey)
 	b.preRoot = root(b.pre)
-	return b
+	return declared
+}
+
+// InitialEnvelope prepares the first certification from an empty tree. Call it
+// on a new batch, again on a retry if the reference time changed.
+func (b *Batch) InitialEnvelope(referenceTime uint64) ([]byte, [32]byte, Stats, error) {
+	initial := Batch{fresh: b.preparePreState(referenceTime)}
+	slices.SortFunc(initial.fresh, byKey)
+	return initial.Envelope(referenceTime)
 }
 
 // Next is the shard's following batch once this one is certified under referenceTime: its leaves join the pre-state with the values the

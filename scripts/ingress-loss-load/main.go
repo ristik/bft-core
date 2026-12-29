@@ -174,10 +174,10 @@ func run(ctx context.Context, confPath, keyPath, addresses, ready, start, stop s
 			continue
 		}
 		ref := last.UC.UnicitySeal.Timestamp
-		hash := pre
+		var hash [32]byte
 		var proof []byte
+		var stats rsmtbatch.Stats
 		if prepared {
-			var stats rsmtbatch.Stats
 			proof, hash, stats, err = batch.Envelope(ref)
 			if err != nil {
 				return err
@@ -185,9 +185,15 @@ func run(ctx context.Context, confPath, keyPath, addresses, ready, start, stop s
 			log.Printf("batch sent partition=%s shard=%s round=%d bytes=%d pre=%d inserted=%d state=%x",
 				conf.PartitionID, conf.ShardID, tr.Round, stats.Bytes, stats.PreLeaves, stats.Inserted, hash)
 			sent[string(hash[:])] = ref
+		} else {
+			proof, hash, stats, err = batch.InitialEnvelope(ref)
+			if err != nil {
+				return err
+			}
+			pre = hash
 		}
 		req := &certification.BlockCertificationRequest{
-			PartitionID: conf.PartitionID, ShardID: conf.ShardID, NodeID: id, ZkProof: proof,
+			PartitionID: conf.PartitionID, ShardID: conf.ShardID, NodeID: id, ZkProof: proof, BlockSize: uint64(stats.EnvelopeLeaves),
 			InputRecord: &types.InputRecord{Version: 1, Epoch: tr.Epoch, RoundNumber: tr.Round, Timestamp: ref,
 				PreviousHash: prev, Hash: hash[:], BlockHash: hash[:], SummaryValue: []byte{1}},
 		}

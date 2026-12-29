@@ -16,6 +16,22 @@ func verify(t *testing.T, env []byte, old, next [32]byte, tau uint64) error {
 }
 
 // The verifier accepts what this builds, at any size and in either half of the key space, and only for its own roots and reference time.
+func TestInitialCertification(t *testing.T) {
+	b := New("seed", 1, 100, 10)
+	for _, tau := range []uint64{1000, 1001} {
+		env, next, stats, err := b.InitialEnvelope(tau)
+		require.NoError(t, err)
+		require.Equal(t, b.PreRoot(), next)
+		require.Equal(t, 100, stats.EnvelopeLeaves)
+		decoded, err := rsmt.DecodeEnvelope(env)
+		require.NoError(t, err)
+		require.NoError(t, rsmt.Verify(decoded, rsmt.Root{}, rsmt.Root{Hash: next, Set: true}, tau))
+	}
+	env, next, _, err := b.Envelope(1002)
+	require.NoError(t, err)
+	require.NoError(t, verify(t, env, b.PreRoot(), next, 1002))
+}
+
 func TestEnvelopesVerify(t *testing.T) {
 	const tau = 1000
 	for _, c := range []struct {
