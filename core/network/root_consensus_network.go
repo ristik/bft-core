@@ -66,14 +66,14 @@ const defaultRoundTimeout = drctypes.DefaultRoundTimeoutMillis * time.Millisecon
 const OrdinaryProposalSize = uint64(rootProposalMinRate * drctypes.DefaultRoundTimeoutMillis * 2 / 3 / 1000)
 
 // State answers (#1819). Only an answer of a root this node asked is read, one for each request. Every root has RootStateOwnBytes for its
-// answer that no other root can use, enough for three blocks with 15 MiB proofs and room for other state. Beyond that they share
+// answer that no other root can use, enough for three blocks of about 2 MB each with room for other state. Beyond that they share
 // RootStateSharedBytes (NewSharedBudget), where one root has room for an answer of the maximum size. The same limits hold for the
 // answers this node sends. Reading and decoding a large answer can take several times its size in memory for a moment.
 //
 // A large answer needs time: it may take RootStateGrace and as long as it needs at RootStateMinRate bytes per second. A fixed deadline would
 // keep a root out for good that is far from the others.
 const (
-	RootStateOwnBytes    = 64 << 20
+	RootStateOwnBytes    = 16 << 20
 	RootStateSharedBytes = 2 * abdrc.MaxStateFrame
 	RootStateGrace       = 5 * time.Second
 	RootStateMinRate     = 1 << 20

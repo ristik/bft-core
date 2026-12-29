@@ -379,10 +379,10 @@ func TestStateAnswerAfterOtherRootsFillTheirShares(t *testing.T) {
 		}
 		defer b.release(c)
 	}
-	// Three blocks with 15 MiB proofs, with room for the rest of the answer.
+	// The sixth root can still use part of the shared pool for a larger answer.
 	answer := ingressCharge{peer: "next"}
 	defer func() { b.release(answer) }()
-	for range 48 {
+	for range 24 {
 		require.NoError(t, b.grow(&answer, chargeStep), "after %d bytes", answer.n)
 	}
 }
