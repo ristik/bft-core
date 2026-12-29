@@ -80,14 +80,15 @@ def measure(r, first, now, before, label):
     return average
 
 
-def root_rounds(r, transport, seconds=40):
+def root_rounds(transport, seconds=40):
     """Average root round in ms. Reported only: the links and the load decide it between the early end and the round length."""
-    a, start = r.q3_status(1, transport), time.monotonic()
+    a, start = transport.round_info(1), time.monotonic()
     time.sleep(seconds)
-    b, passed = r.q3_status(1, transport), time.monotonic() - start
-    if not a or not b or a['epoch'] != b['epoch'] or b['round'] <= a['round']:
+    b, passed = transport.round_info(1), time.monotonic() - start
+    if not a or not b or a['epochNumber'] != b['epochNumber']:
         return None
-    return round(1000 * passed / (b['round'] - a['round']))
+    rounds = int(b['roundNumber']) - int(a['roundNumber'])
+    return round(1000 * passed / rounds) if rounds > 0 else None
 
 
 def switched(r, change, values, validators):
@@ -131,7 +132,7 @@ def run(r):
     there = queue(r, home, CHANGED)
     back = queue(r, home, START, '--after', there)
     r.expect(back == there + 1, 'the way back waits beside the change')
-    report = {'genesis': dict(values=START, rootRound=root_rounds(r, transport),
+    report = {'genesis': dict(values=START, rootRound=root_rounds(transport),
                               block=measure(r, height(r, 1), START, START, 'genesis values'))}
 
     # Stop the validator just before the change is executed: the switch can follow within a minute.
@@ -143,7 +144,7 @@ def run(r):
         r.foundation_tool(home, 'finish', there)
         first = switched(r, there, CHANGED, [i for i in everyone if i != DOWN])
         report['changed'] = dict(values=CHANGED, first=first, block=measure(r, first, CHANGED, START, 'changed values'),
-                                 rootRound=root_rounds(r, transport))
+                                 rootRound=root_rounds(transport))
     finally:
         rec.dc('start', *reversed(services), timeout=300)
     target = height(r, 1)
@@ -156,7 +157,7 @@ def run(r):
     r.foundation_tool(home, 'finish', back)
     first = switched(r, back, START, everyone)
     report['back'] = dict(values=START, first=first, block=measure(r, first, START, CHANGED, 'the way back'),
-                          rootRound=root_rounds(r, transport))
+                          rootRound=root_rounds(transport))
     r.funder_send('0x' + '55' * 20, 1)
 
     def settled():

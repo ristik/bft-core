@@ -1400,6 +1400,13 @@ class GovernedParameters(unittest.TestCase):
         with self.assertRaises(ValueError):
             stage.left(text, 3)
 
+    def test_the_average_root_round_is_reported_within_one_epoch(self):
+        import governed_parameters as stage
+        info = [dict(roundNumber='100', epochNumber='2'), dict(roundNumber='150', epochNumber='2')]
+        for answers, want in ((info, 800), ([info[0], dict(info[1], epochNumber='3')], None), ([None, info[1]], None), ([info[0]] * 2, None)):
+            with patch.object(stage.time, 'sleep'), patch.object(stage.time, 'monotonic', side_effect=(10, 50)):
+                self.assertEqual(stage.root_rounds(Mock(round_info=Mock(side_effect=answers))), want)
+
     def test_the_start_values_are_what_the_generator_derives(self):
         import governed_parameters as stage
         self.assertEqual(generate.t2_for_block_interval(stage.START[2]), stage.START[3])
