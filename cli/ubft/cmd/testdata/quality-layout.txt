@@ -58,6 +58,7 @@ Quality.State.evaluatedExclusions 55:3 uint16 2
 Quality.State.evaluations 12:16 uint64 8
 Quality.State.evidence 10:0 address 20
 Quality.State.facets 0:0 address[4] 128
+Quality.State.fixedBondUnit 55:5 uint128 16
 Quality.State.frozen 25:0 bytes32 32
 Quality.State.gate 19:0 struct Gate 192
 Quality.State.hashes 4:0 bytes32[4] 128

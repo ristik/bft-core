@@ -753,7 +753,7 @@ after an accepted change. Both the Ack and the RecoveryAck move `accepted` to `i
 unit, minimum and limit of its policy are those in force.
 
 **Seats after a change:** in the new committee a seat with a principal below `m`, or with more votes than its principal gives under `l`, is allowed only
-for a member that sits already, keeps its keys and gains no votes. A member above a lowered limit keeps its votes or goes down to the limit; only the
+for a member that sits already, keeps its keys and gains neither raw weight nor votes. A member above a lowered limit keeps its votes or goes down to the limit; only the
 quarter cap may give a value between them. The committee to return to is the sitting one and is not measured. Vectors:
 `core/handoff/assignment/testdata/stake-values.json`, made in the contracts repository.
 
