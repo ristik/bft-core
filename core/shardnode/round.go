@@ -1119,12 +1119,14 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 		r.recordReadinessAbstained(ctx, readinessErr)
 		return nil
 	}
-	var signingWait time.Duration
+	var signingWait, parentWait time.Duration
 	if r.certificationInterval != nil && r.certificationInterval.wait > 0 {
 		endInterval := trace.Phase("certificationInterval")
 		waitStarted := time.Now()
 		err := r.waitToCertify(ctx, uc, r.certificationInterval.hold(certificationParent, waitStarted))
 		signingWait = time.Since(waitStarted)
+		// The parent may have been observed before building or verifying the child.
+		parentWait = time.Since(r.certificationInterval.heldSince)
 		trace.Excuse(signingWait) // the configured spacing of certified blocks
 		endInterval()
 		if err != nil {
@@ -1228,7 +1230,7 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 		}
 		r.log.InfoContext(ctx, "certification request signed", slog.Uint64("round", exp.Round),
 			slog.Uint64("shardRound", uc.GetRoundNumber()), slog.Uint64("rootRound", uc.GetRootRoundNumber()),
-			slog.Int64("signingWaitMs", signingWait.Milliseconds()),
+			slog.Int64("signingWaitMs", signingWait.Milliseconds()), slog.Int64("parentWaitMs", parentWait.Milliseconds()),
 			slog.String("parentHash", fmt.Sprintf("%x", params.Parent.Hash)), slog.String("childHash", fmt.Sprintf("%x", block.Hash)),
 			slog.String("snapshotID", proof.SnapshotID), slog.Time("verifiedAt", proof.VerifiedAt),
 			slog.String("requestDigest", requestDigest))
