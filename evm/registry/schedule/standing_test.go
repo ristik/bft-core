@@ -139,53 +139,11 @@ func testStandingPrepare(t *testing.T, native bool, acked ackedKind, mismatch bo
 		require.NoError(t, err)
 		f.intents.Sources = sources
 	}
-	members, err := vradmit.MembersOf(f.J)
-	require.NoError(t, err)
-	registry, seal := vrhandofffix.OutputContracts(t, f.pins, f.Out.State, 500)
-	custody := evmstatetest.Contract{Addr: [20]byte{1}, CodeHash: vrword.Keccak([]byte("pinned custody"))}
-	registry.Storage[vrschema.VRSlot(vrschema.SlotStandingCustody)] = vrword.AddrWord(custody.Addr)
-	roster := vrword.Keccak([]byte("UNICITY_STANDING_ROSTER_V1"))
-	for _, m := range members {
-		version := uint64(1)
-		id := vrword.U64(m.ID)
-		offer := vrword.Keccak(id[:])
-		registry.Storage[vrschema.OutputConsentSlot(f.R, m.ID)] = vrword.U64(version)
-		registry.Storage[vrschema.StandingOfferSlot(m.ID, version, 0)] = m.BindingRef()
-		registry.Storage[vrschema.StandingOfferSlot(m.ID, version, 1)] = offer
-		registry.Storage[vrschema.StandingOfferSlot(m.ID, version, 2)] = vrword.U64(m.Generation)
-		roster = vrword.Keccak(roster[:], id[:], offer[:])
-	}
-	registry.Storage[vrschema.StandingRosterSlot(f.R)] = roster
-	if native {
-		var incumbent vrword.Word
-		if custodyIncumbent != nil {
-			incumbent = *custodyIncumbent
-		} else {
-			// the genesis assignment, which custody's genesis acknowledges under the root's assignment hash
-			_, incumbent, err = f.Orchestration.AcknowledgedIdentities(f.RC.Installed.PartitionID, f.RC.Installed.ShardID, 0)
-			require.NoError(t, err)
-		}
-		active := [20]byte{3}
-		registry.Storage[vrschema.VRSlot(vrschema.SlotActiveModule)] = vrword.AddrWord(active)
-		h, err := (vrschema.Holder{Holder: custody.Addr, CodeHash: custody.CodeHash, Module: active}).Words()
-		require.NoError(t, err)
-		for i, w := range h {
-			registry.Storage[vrschema.HolderSlot(0, uint64(i))] = w
-		}
-		custody.Storage = nativeCustodyWords(f.R, f.Out.State.Output.MembersDigest, incumbent, f.Out.State.Output.Attempt)
-		f.world = evmstatetest.NewWorld(t, registry, seal, custody)
-	} else {
-		f.world = evmstatetest.NewWorld(t, registry, seal)
-	}
+	raw, custody := f.prepareStanding(t, native, custodyIncumbent)
 	f.store, f.parent = f.Executor(f.world.Root(), nil)
 	services := f.Services(f.pins, f.store)
 	services.Registry.Intents = f.intents
 	f.store.SetPosServices(services)
-	raw, err := vrstate.BuildStandingOutputWitness(t.Context(), f.world, f.pins, f.R, members)
-	require.NoError(t, err)
-	f.Out.State, err = vrstate.VerifyStandingOutput(raw, f.world.Root(), f.pins, f.R, members)
-	require.NoError(t, err)
-	f.intents.Outputs.Put(f.world.Root(), &f.Out)
 	d := f.derive(t, f.parent)
 	f.BC = d.Body
 	assembly := f.Assembly(d.Intent, d.Digest, 0, nil)
@@ -262,6 +220,55 @@ func testStandingPrepare(t *testing.T, native bool, acked ackedKind, mismatch bo
 }
 
 // These are the holder's storage openings, independently keyed as in Solidity.
+// prepareStanding supplies the registry's offers and, for a native result, the custody reservation of the acknowledged committee.
+func (f *registryExecutorFixture) prepareStanding(t *testing.T, native bool, custodyIncumbent *vrword.Word) ([]byte, evmstatetest.Contract) {
+	t.Helper()
+	members, err := vradmit.MembersOf(f.J)
+	require.NoError(t, err)
+	registry, seal := vrhandofffix.OutputContracts(t, f.pins, f.Out.State, 500)
+	custody := evmstatetest.Contract{Addr: [20]byte{1}, CodeHash: vrword.Keccak([]byte("pinned custody"))}
+	registry.Storage[vrschema.VRSlot(vrschema.SlotStandingCustody)] = vrword.AddrWord(custody.Addr)
+	roster := vrword.Keccak([]byte("UNICITY_STANDING_ROSTER_V1"))
+	for _, m := range members {
+		version := uint64(1)
+		id := vrword.U64(m.ID)
+		offer := vrword.Keccak(id[:])
+		registry.Storage[vrschema.OutputConsentSlot(f.R, m.ID)] = vrword.U64(version)
+		registry.Storage[vrschema.StandingOfferSlot(m.ID, version, 0)] = m.BindingRef()
+		registry.Storage[vrschema.StandingOfferSlot(m.ID, version, 1)] = offer
+		registry.Storage[vrschema.StandingOfferSlot(m.ID, version, 2)] = vrword.U64(m.Generation)
+		roster = vrword.Keccak(roster[:], id[:], offer[:])
+	}
+	registry.Storage[vrschema.StandingRosterSlot(f.R)] = roster
+	if native {
+		var incumbent vrword.Word
+		if custodyIncumbent != nil {
+			incumbent = *custodyIncumbent
+		} else {
+			// the genesis assignment, which custody's genesis acknowledges under the root's assignment hash
+			_, incumbent, err = f.Orchestration.AcknowledgedIdentities(f.RC.Installed.PartitionID, f.RC.Installed.ShardID, 0)
+			require.NoError(t, err)
+		}
+		active := [20]byte{3}
+		registry.Storage[vrschema.VRSlot(vrschema.SlotActiveModule)] = vrword.AddrWord(active)
+		h, err := (vrschema.Holder{Holder: custody.Addr, CodeHash: custody.CodeHash, Module: active}).Words()
+		require.NoError(t, err)
+		for i, w := range h {
+			registry.Storage[vrschema.HolderSlot(0, uint64(i))] = w
+		}
+		custody.Storage = nativeCustodyWords(f.R, f.Out.State.Output.MembersDigest, incumbent, f.Out.State.Output.Attempt)
+		f.world = evmstatetest.NewWorld(t, registry, seal, custody)
+	} else {
+		f.world = evmstatetest.NewWorld(t, registry, seal)
+	}
+	raw, err := vrstate.BuildStandingOutputWitness(t.Context(), f.world, f.pins, f.R, members)
+	require.NoError(t, err)
+	f.Out.State, err = vrstate.VerifyStandingOutput(raw, f.world.Root(), f.pins, f.R, members)
+	require.NoError(t, err)
+	f.intents.Outputs.Put(f.world.Root(), &f.Out)
+	return raw, custody
+}
+
 func nativeCustodyWords(result, roster, incumbent vrword.Word, attempt uint64) map[[32]byte][32]byte {
 	assignmentID := possign.PrimaryAssignmentID(result)
 	namespace := vrword.Keccak([]byte("unicity.p85.native-reservation.v1"))

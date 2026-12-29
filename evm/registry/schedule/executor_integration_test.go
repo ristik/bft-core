@@ -16,6 +16,8 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
+	vradmit "github.com/unicitynetwork/bft-core/evm/registry/admit"
+	vrhandoff "github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/evm/registry/state"
 	"github.com/unicitynetwork/bft-core/internal/testutils/vrhandofffix"
@@ -140,7 +142,11 @@ func (f *registryExecutorFixture) planned(t *testing.T) (PreparePlan, func(block
 	t.Helper()
 	d := f.derive(t, f.parent)
 	f.BC = d.Body
-	cert, body, _ := f.Certificate(d.Intent, f.Assembly(d.Intent, d.Digest, 0, f.PoPs(d.Intent)))
+	var pops []vrhandoff.PoPOffer
+	if !d.Intent.IsStanding() {
+		pops = f.PoPs(d.Intent)
+	}
+	cert, body, _ := f.Certificate(d.Intent, f.Assembly(d.Intent, d.Digest, 0, pops))
 	keys, _ := f.Incumbents()
 	plan, err := VerifyPlan(d, keys, 0, cert)
 	require.NoError(t, err)
@@ -148,6 +154,13 @@ func (f *registryExecutorFixture) planned(t *testing.T) (PreparePlan, func(block
 	return plan, func(block, root [32]byte) ([]byte, error) {
 		require.Equal(t, [32]byte(f.Src.EVMBlockHash), block)
 		require.Equal(t, f.world.Root(), root)
+		if d.Intent.IsStanding() {
+			members, err := vradmit.MembersOf(f.J)
+			if err != nil {
+				return nil, err
+			}
+			return vrstate.BuildStandingOutputWitness(t.Context(), f.world, f.pins, f.R, members)
+		}
 		w, _, err := vrstate.BuildOutputWitness(context.Background(), f.world, f.pins, f.R)
 		return w, err
 	}

@@ -189,7 +189,16 @@ func governedNative(t *testing.T, n nativeResult) (*registryExecutorFixture, gov
 			require.NoError(t, err)
 		}
 	}
-	f := newRegistryExecutorFixtureOver(t, nil, q3format.Q3ConfigDerived, setup, head)
+	f := newRegistryExecutorFixtureOver(t, nil, q3format.Q3ConfigGovernedGenesis, setup, head)
+	f.Dep.StandingConsent = true
+	f.RC.Deployment, f.intents.Deployment = f.Dep, f.Dep
+	f.prepareStanding(t, true, nil)
+	f.root = f.Root(f.world.Root(), 950, f.head)
+	f.Orchestration = f.root.Orchestration
+	f.open()
+	var err error
+	f.parent, err = f.store.Block(10)
+	require.NoError(t, err)
 	f.store.SetLeaderInputs(leaders)
 	return f, leaders
 }

@@ -18,6 +18,7 @@ import (
 	handoffassign "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
+	"github.com/unicitynetwork/bft-core/core/weightvalidation"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/internal/testutils/nodeid"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
@@ -289,9 +290,13 @@ func (w *world) certificate(slot uint64, cs map[uint64][]rulesupport.SupportComm
 
 func (w *world) admission() Admission {
 	cert := w.certificate(0, nil)
+	rules := epochtrust.UnitRules
+	if w.j[0].Weight > 1 {
+		rules = weightvalidation.EVMRules(weightvalidation.ModeWeighted)
+	}
 	return Admission{Deployment: w.dep, Candidate: w.cand, State: w.state, Acknowledged: rootregistry.GenesisResult,
 		Verify: handoffassign.VerifyContext{BindingContext: handoffassign.BindingContext{PoPContext: handoffassign.PoPContext{Network: fxNetwork, Predecessor: w.body},
-			SuccessorRoot: w.jRoot, ControlPartition: fxControl}, Current: w.current, CurrentRoot: w.kRoot},
+			SuccessorRoot: w.jRoot, ControlPartition: fxControl, Rules: rules}, Current: w.current, CurrentRoot: w.kRoot},
 		Lifecycle: handoffassign.LifecycleContext{Incumbent: w.k, IncumbentAssignment: w.baseHash, Policy: w.policy},
 		Fold: rootregistry.FoldContext{Network: fxNetwork, SuccessorRootEpoch: 2, Installed: map[types.PartitionShardID]*types.PartitionDescriptionRecord{
 			{PartitionID: fxEVMPartition}: w.current}, EVMPartition: fxEVMPartition, ControlPartition: fxControl}.Input(),

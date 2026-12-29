@@ -193,7 +193,7 @@ func TestGovernedQualityCandidatePrepareFreezeAndRecovery(t *testing.T) {
 	require.NoError(t, err)
 	pop := assignment.PoPContext{Network: fxNetwork, Attempt: 1, Predecessor: [32]byte{9}}
 	supersedes := &assignment.Supersession{SupersededH: bytes.Repeat([]byte{1}, 32), BaseRootEpoch: 1, BaseShardEpoch: 3, BaseActiveHash: bytes.Repeat([]byte{2}, 32), ChainLen: 1, ChainCommitment: bytes.Repeat([]byte{3}, 32)}
-	r, err := assignment.NewCandidateWith(epochtrust.UnitRules, pop, roots, installed, succ, nil, supersedes, bindings, lc, nil)
+	r, err := assignment.NewCandidateWith(a.Verify.Rules, pop, roots, installed, succ, nil, supersedes, bindings, lc, nil)
 	require.NoError(t, err)
 	require.Equal(t, uint64(assignment.QualityRecoveryVersion), r.Version)
 	rb, err := r.Encode()
@@ -513,7 +513,7 @@ func TestParameterResultKeepsTheCommittee(t *testing.T) {
 			require.NoError(t, err)
 			supersedes := &assignment.Supersession{SupersededH: bytes.Repeat([]byte{1}, 32), BaseRootEpoch: 1, BaseShardEpoch: 3,
 				BaseActiveHash: bytes.Repeat([]byte{2}, 32), ChainLen: 1, ChainCommitment: bytes.Repeat([]byte{3}, 32)}
-			back, err := assignment.NewCandidateWith(epochtrust.UnitRules, assignment.PoPContext{Network: fxNetwork, Attempt: 1, Predecessor: [32]byte{9}},
+			back, err := assignment.NewCandidateWith(a.Verify.Rules, assignment.PoPContext{Network: fxNetwork, Attempt: 1, Predecessor: [32]byte{9}},
 				roots, installed, succ, nil, supersedes, bindings, lc, nil)
 			require.NoError(t, err)
 			ctx := a.Lifecycle
