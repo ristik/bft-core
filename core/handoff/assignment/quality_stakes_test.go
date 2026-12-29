@@ -39,10 +39,14 @@ func TestSharedStakeValues(t *testing.T) {
 	seats := func(rows [][]int64) (out []QualitySeat) {
 		for _, r := range rows {
 			key := int64(0)
-			if len(r) == 4 {
+			if len(r) >= 4 {
 				key = r[3]
 			}
-			out = append(out, QualitySeat{Id: uint64(r[0]), Generation: 1, Principal: uct(r[1]), Weight: uint64(r[2]), RawWeight: uint64(r[2]),
+			votes := r[2]
+			if len(r) == 5 {
+				votes = r[4]
+			}
+			out = append(out, QualitySeat{Id: uint64(r[0]), Generation: 1, Principal: uct(r[1]), Weight: uint64(votes), RawWeight: uint64(r[2]),
 				RootNodeWord: word(1, r[0], 0), RootKeyHash: word(2, r[0], key), EvmNodeWord: word(3, r[0], 0), EvmKeyHash: word(4, r[0], 0)})
 		}
 		return out

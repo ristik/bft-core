@@ -239,7 +239,7 @@ func (p QualityPolicy) votingUnits(principal *big.Int, limited bool) uint64 {
 }
 
 // checkStakeValues measures the seats of the new committee against the minimum bond and the voting limit of the policy. After a change of these
-// values a seat below the minimum or above the limit can only stay as it is: the member sits already, keeps its keys and gains no votes.
+// values a seat below the minimum or above the limit can only stay if the member keeps its keys and neither raw weight nor votes increase.
 func (r QualityResult) checkStakeValues() error {
 	if !r.posAuthority() {
 		return nil
@@ -253,7 +253,8 @@ func (r QualityResult) checkStakeValues() error {
 			continue
 		}
 		o, ok := sitting[s.Id]
-		if !ok || o.RootNodeWord != s.RootNodeWord || o.RootKeyHash != s.RootKeyHash || o.EvmNodeWord != s.EvmNodeWord || o.EvmKeyHash != s.EvmKeyHash || s.Weight > o.Weight {
+		if !ok || o.RootNodeWord != s.RootNodeWord || o.RootKeyHash != s.RootKeyHash || o.EvmNodeWord != s.EvmNodeWord || o.EvmKeyHash != s.EvmKeyHash ||
+			s.RawWeight > o.RawWeight || s.Weight > o.Weight {
 			return fmt.Errorf("%w: seat %d is below the minimum bond or above the voting limit", ErrQualityResult, j)
 		}
 	}
