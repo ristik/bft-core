@@ -50,7 +50,6 @@ RPC = 'http://127.0.0.1:18485'
 CHECKPOINT_DUTY = 'http://127.0.0.1:29453'
 CHECKPOINT_HEAD_LAG = 2
 BOND_UNIT = 100  # UCT, the default stake of a new identity (vr_genesis.POS_BOND_UNIT)
-VOTING_CEILING = 200  # UCT, the most stake that counts for voting (vr_genesis.QUALITY_MAX_VOTING_STAKE)
 UTB = ['--utb-genesis', RELEASE/'utb-genesis.cbor']
 MAX_RELEASE_FILE = 32 << 20
 FILES = frozenset({
@@ -1930,15 +1929,25 @@ def incumbent(a, _pins):
 
 
 def bond_terms():
-    """(vote unit, minimum, voting ceiling) of a new stake in whole UCT, as the release's genesis plan states them; a release without one counts in
-    BOND_UNIT. The ceiling is None where the plan is not a governed one."""
-    plan = RELEASE/'vr-input.json'
-    plan = read(plan) if plan.exists() else {}
+    """Vote unit, minimum and voting limit in whole UCT for a new stake."""
+    plan_path = RELEASE/'vr-input.json'
+    plan = read(plan_path) if plan_path.exists() else {}
+    path = RELEASE/'deployment.json'
+    deployment = read(path) if path.exists() else {}
+    if deployment and (plan.get('qualityProfile') or deployment.get('qualityProfile')):
+        # qualityPolicy() is the registry's current policy. Custody and ElectionPolicy keep genesis values.
+        raw = rpc(RPC, 'eth_call', [{'to': deployment['registry'], 'data': '0x42e822d4'}, 'latest'])
+        if not isinstance(raw, str) or not re.fullmatch(r'0x[0-9a-fA-F]+', raw) or len(raw) != 2 + 38 * 64:
+            raise ValueError('invalid quality policy from the registry')
+        words = bytes.fromhex(raw[2:])
+        amounts = [int.from_bytes(words[i*32:(i+1)*32], 'big') for i in (18, 19, 20)]
+        if not 0 < amounts[0] <= amounts[1] <= amounts[2] or any(v % 10**18 for v in amounts):
+            raise ValueError('invalid stake values in the registry quality policy')
+        return tuple(v // 10**18 for v in amounts)
     pos = plan.get('pos')
     if not pos:
         return BOND_UNIT, BOND_UNIT, None
-    # some packaged plans state no minimum: there it is one unit
-    ceiling = VOTING_CEILING if plan.get('qualityProfile') else None
+    ceiling = int(pos['maxVotingStake']) // 10**18 if pos.get('maxVotingStake') else None
     return int(pos['bondUnit']) // 10**18, int(pos.get('minBond') or pos['bondUnit']) // 10**18, ceiling
 
 
@@ -1962,18 +1971,20 @@ def join(a, pins):
                 wait_return(certified)
             show_status(a, pins)
             return 0
-        if given:
+        progress = HOME/'join.json'
+        saved = read(progress) if progress.exists() else {'phase': 'waiting-funding'}
+        phase, recorded = saved['phase'], saved.get('bond')
+        if phase == 'waiting-funding':
             unit, minimum, ceiling = bond_terms()
+            given = given or recorded or (minimum if ceiling else None)
+        if given and phase == 'waiting-funding':
             if given < minimum or given % unit:
                 raise ValueError(f'--bond is at least {minimum} UCT in steps of {unit} UCT')
             if ceiling and given > ceiling:
                 print(f'Note: stake above {ceiling} UCT is accepted but does not count for voting.', flush=True)
-        progress = HOME/'join.json'
         if not progress.exists():
             journal(progress, 'waiting-funding')
-        phase = read(progress)['phase']
-        # the chosen bond is kept, so that a repeated join without --bond goes on with it; from 'applying' on it may be on-chain
-        recorded = read(progress).get('bond')
+        # From 'applying' on the chosen bond may already be on-chain.
         if given and phase != 'waiting-funding' and given != (recorded or BOND_UNIT):
             raise ValueError(f'this join already bonds {recorded or BOND_UNIT} UCT: --bond can no longer change it')
         bond = given or recorded
@@ -2395,7 +2406,7 @@ def main():
     p.add_argument('--root-epoch', type=int, help='override the initial root epoch hint')
     p.add_argument('--shard-epoch', type=int, help='override the successor shard epoch hint')
     p.add_argument('--yes', action='store_true')
-    p.add_argument('--bond', type=int, metavar='UCT', help=f'with join: the stake of a new identity, at least the minimum and in steps of the vote unit (default {BOND_UNIT})')
+    p.add_argument('--bond', type=int, metavar='UCT', help=f'with join: the stake of a new identity, at least the minimum and in steps of the vote unit (default the current minimum on governed networks, otherwise {BOND_UNIT})')
     p.add_argument('--resume-paused', action='store_true', help='with join: apply again although this identity was paused on purpose')
     p.add_argument('--claim', action='store_true')
     p.add_argument('--check-stop', action='store_true', help='with exit: only check that the containers can be stopped')
