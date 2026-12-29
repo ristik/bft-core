@@ -61,7 +61,7 @@ func (c *Chain) refreshQuality(id uint64) {
 	}
 }
 
-// quality serves qualityPolicy() (the profile only) and qualityOffer(id) of a governed registry.
+// quality serves qualityPolicy() (the profile and the stake values only) and qualityOffer(id) of a governed registry.
 func (c *Chain) quality(data []byte) ([]byte, bool) {
 	if c.Pos == nil || c.Pos.Quality == nil {
 		return nil, false
@@ -76,6 +76,9 @@ func (c *Chain) quality(data []byte) ([]byte, bool) {
 	case bytes.Equal(data, policy[:4]):
 		words := make([]vrword.Word, vrclient.QualityPolicyWords)
 		words[3] = vrword.U64(1)
+		c.bondUnit().FillBytes(words[18][:])
+		c.MinBond.FillBytes(words[19][:])
+		c.votingLimit().FillBytes(words[20][:])
 		return vrword.Encode(words...), true
 	case len(data) == 36 && bytes.Equal(data[:4], offer[:4]):
 		id := new(big.Int).SetBytes(data[4:]).Uint64()
@@ -99,6 +102,12 @@ func (c *Chain) quality(data []byte) ([]byte, bool) {
 		return vrword.Encode(words...), true
 	}
 	return nil, false
+}
+
+// bondUnit and votingLimit follow the minimum bond as in a genesis that gives no values: 10 and 200 UCT at 100 UCT.
+func (c *Chain) bondUnit() *big.Int { return new(big.Int).Quo(c.MinBond, big.NewInt(10)) }
+func (c *Chain) votingLimit() *big.Int {
+	return new(big.Int).Lsh(c.MinBond, 1)
 }
 
 // Position is custody's position of one identity; the owner is the VR identity's unless Owner is set.

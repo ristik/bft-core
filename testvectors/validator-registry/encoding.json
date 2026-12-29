@@ -20,6 +20,150 @@
    }
   },
   {
+   "name": "0 of 4 below the minimum, smallest committee 4",
+   "op": "change.minimum",
+   "input": {
+    "below": 0,
+    "members": 4,
+    "nMin": 4
+   },
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "name": "1 of 4 below the minimum, smallest committee 4",
+   "op": "change.minimum",
+   "input": {
+    "below": 1,
+    "members": 4,
+    "nMin": 4
+   },
+   "expect": {
+    "ok": false
+   }
+  },
+  {
+   "name": "1 of 5 below the minimum, smallest committee 4",
+   "op": "change.minimum",
+   "input": {
+    "below": 1,
+    "members": 5,
+    "nMin": 4
+   },
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "name": "1 of 7 below the minimum, smallest committee 4",
+   "op": "change.minimum",
+   "input": {
+    "below": 1,
+    "members": 7,
+    "nMin": 4
+   },
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "name": "2 of 7 below the minimum, smallest committee 4",
+   "op": "change.minimum",
+   "input": {
+    "below": 2,
+    "members": 7,
+    "nMin": 4
+   },
+   "expect": {
+    "ok": false
+   }
+  },
+  {
+   "name": "2 of 8 below the minimum, smallest committee 4",
+   "op": "change.minimum",
+   "input": {
+    "below": 2,
+    "members": 8,
+    "nMin": 4
+   },
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "name": "2 of 8 below the minimum, smallest committee 7",
+   "op": "change.minimum",
+   "input": {
+    "below": 2,
+    "members": 8,
+    "nMin": 7
+   },
+   "expect": {
+    "ok": false
+   }
+  },
+  {
+   "name": "2 of 9 below the minimum, smallest committee 7",
+   "op": "change.minimum",
+   "input": {
+    "below": 2,
+    "members": 9,
+    "nMin": 7
+   },
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "name": "3 of 8 below the minimum, smallest committee 4",
+   "op": "change.minimum",
+   "input": {
+    "below": 3,
+    "members": 8,
+    "nMin": 4
+   },
+   "expect": {
+    "ok": false
+   }
+  },
+  {
+   "name": "4 of 16 below the minimum, smallest committee 12",
+   "op": "change.minimum",
+   "input": {
+    "below": 4,
+    "members": 16,
+    "nMin": 12
+   },
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "name": "4 of 16 below the minimum, smallest committee 13",
+   "op": "change.minimum",
+   "input": {
+    "below": 4,
+    "members": 16,
+    "nMin": 13
+   },
+   "expect": {
+    "ok": false
+   }
+  },
+  {
+   "name": "5 of 16 below the minimum, smallest committee 4",
+   "op": "change.minimum",
+   "input": {
+    "below": 5,
+    "members": 16,
+    "nMin": 4
+   },
+   "expect": {
+    "ok": false
+   }
+  },
+  {
    "name": "AddPartition",
    "op": "change.payload",
    "input": {
@@ -401,6 +545,54 @@
    }
   },
   {
+   "name": "SetStakeValues",
+   "op": "change.payload",
+   "input": {
+    "fields": [
+     "minimumBond",
+     "votingLimit"
+    ],
+    "kind": 12,
+    "types": [
+     "uint128",
+     "uint128"
+    ],
+    "values": [
+     "150000000000000000000",
+     "200000000000000000000"
+    ]
+   },
+   "expect": {
+    "payload": "0x00000000000000000000000000000000000000000000000821ab0d441498000000000000000000000000000000000000000000000000000ad78ebc5ac6200000",
+    "payloadHash": "0x7c4f80286ec10fc56750e3ede2ac29d7a909fe4f641a470ecb2fb8c7fdf99ee2",
+    "size": 64
+   }
+  },
+  {
+   "name": "SetStakeValues minimum above uint128",
+   "op": "change.payload",
+   "input": {
+    "kind": 12,
+    "payload": "0x00000000000000000000000000000001000000000000000821ab0d441498000000000000000000000000000000000000000000000000000ad78ebc5ac6200000"
+   },
+   "expect": {
+    "error": "vrschema: non-canonical narrow field (nonzero high bytes)",
+    "ok": false
+   }
+  },
+  {
+   "name": "SetStakeValues with a third word",
+   "op": "change.payload",
+   "input": {
+    "kind": 12,
+    "payload": "0x00000000000000000000000000000000000000000000000821ab0d441498000000000000000000000000000000000000000000000000000ad78ebc5ac62000000000000000000000000000000000000000000000000000000000000000000000"
+   },
+   "expect": {
+    "error": "vrschema: wrong length",
+    "ok": false
+   }
+  },
+  {
    "name": "UpdatePartition",
    "op": "change.payload",
    "input": {
@@ -443,14 +635,14 @@
    }
   },
   {
-   "name": "unknown kind 12",
+   "name": "unknown kind 13",
    "op": "change.payload",
    "input": {
-    "kind": 12,
+    "kind": 13,
     "payload": "0x000000000000000000000000000000000000000000000000000000000000000400000000000000000000000000000000000000000000000000000000000000050000000000000000000000000000000000000000000000000000000000000007"
    },
    "expect": {
-    "error": "vrschema: unknown kind: change kind 12",
+    "error": "vrschema: unknown kind: change kind 13",
     "ok": false
    }
   },
@@ -458,6 +650,7 @@
    "name": "queue AddPartition with a readable PDR head",
    "op": "change.queue",
    "input": {
+    "bondUnit": "10000000000000000000",
     "committee": [
      1,
      2,
@@ -474,6 +667,7 @@
     "pendingForceRemove": 1,
     "pendingParameters": 0,
     "removalPending": false,
+    "stakeValuesPending": false,
     "systemGas": 2000000,
     "ucTime": 10000
    },
@@ -486,6 +680,7 @@
    "name": "queue AddPartition with an unreadable partition id (FD-25)",
    "op": "change.queue",
    "input": {
+    "bondUnit": "10000000000000000000",
     "committee": [
      1,
      2,
@@ -502,6 +697,7 @@
     "pendingForceRemove": 1,
     "pendingParameters": 0,
     "removalPending": false,
+    "stakeValuesPending": false,
     "systemGas": 2000000,
     "ucTime": 10000
    },
@@ -514,6 +710,7 @@
    "name": "queue empty module action (no rule)",
    "op": "change.queue",
    "input": {
+    "bondUnit": "10000000000000000000",
     "committee": [
      1,
      2,
@@ -530,6 +727,7 @@
     "pendingForceRemove": 1,
     "pendingParameters": 0,
     "removalPending": false,
+    "stakeValuesPending": false,
     "systemGas": 2000000,
     "ucTime": 10000
    },
@@ -542,6 +740,7 @@
    "name": "queue fees denominator 0",
    "op": "change.queue",
    "input": {
+    "bondUnit": "10000000000000000000",
     "committee": [
      1,
      2,
@@ -558,6 +757,7 @@
     "pendingForceRemove": 1,
     "pendingParameters": 0,
     "removalPending": false,
+    "stakeValuesPending": false,
     "systemGas": 2000000,
     "ucTime": 10000
    },
@@ -570,6 +770,7 @@
    "name": "queue fees floor 1<<62",
    "op": "change.queue",
    "input": {
+    "bondUnit": "10000000000000000000",
     "committee": [
      1,
      2,
@@ -586,6 +787,7 @@
     "pendingForceRemove": 1,
     "pendingParameters": 0,
     "removalPending": false,
+    "stakeValuesPending": false,
     "systemGas": 2000000,
     "ucTime": 10000
    },
@@ -598,6 +800,7 @@
    "name": "queue fees floor 1<<62 + 1",
    "op": "change.queue",
    "input": {
+    "bondUnit": "10000000000000000000",
     "committee": [
      1,
      2,
@@ -614,6 +817,7 @@
     "pendingForceRemove": 1,
     "pendingParameters": 0,
     "removalPending": false,
+    "stakeValuesPending": false,
     "systemGas": 2000000,
     "ucTime": 10000
    },
@@ -626,6 +830,7 @@
    "name": "queue fees odd ordinary capacity",
    "op": "change.queue",
    "input": {
+    "bondUnit": "10000000000000000000",
     "committee": [
      1,
      2,
@@ -642,6 +847,7 @@
     "pendingForceRemove": 1,
     "pendingParameters": 0,
     "removalPending": false,
+    "stakeValuesPending": false,
     "systemGas": 2000000,
     "ucTime": 10000
    },
@@ -654,6 +860,7 @@
    "name": "queue fees zero collector",
    "op": "change.queue",
    "input": {
+    "bondUnit": "10000000000000000000",
     "committee": [
      1,
      2,
@@ -670,6 +877,7 @@
     "pendingForceRemove": 1,
     "pendingParameters": 0,
     "removalPending": false,
+    "stakeValuesPending": false,
     "systemGas": 2000000,
     "ucTime": 10000
    },
@@ -682,6 +890,7 @@
    "name": "queue force remove fifth pending",
    "op": "change.queue",
    "input": {
+    "bondUnit": "10000000000000000000",
     "committee": [
      1,
      2,
@@ -698,6 +907,7 @@
     "pendingForceRemove": 4,
     "pendingParameters": 0,
     "removalPending": false,
+    "stakeValuesPending": false,
     "systemGas": 2000000,
     "ucTime": 10000
    },
@@ -710,6 +920,7 @@
    "name": "queue force remove fifth pending of a member with a removal pending",
    "op": "change.queue",
    "input": {
+    "bondUnit": "10000000000000000000",
     "committee": [
      1,
      2,
@@ -726,6 +937,7 @@
     "pendingForceRemove": 4,
     "pendingParameters": 0,
     "removalPending": true,
+    "stakeValuesPending": false,
     "systemGas": 2000000,
     "ucTime": 10000
    },
@@ -738,6 +950,7 @@
    "name": "queue force remove member",
    "op": "change.queue",
    "input": {
+    "bondUnit": "10000000000000000000",
     "committee": [
      1,
      2,
@@ -754,6 +967,7 @@
     "pendingForceRemove": 1,
     "pendingParameters": 0,
     "removalPending": false,
+    "stakeValuesPending": false,
     "systemGas": 2000000,
     "ucTime": 10000
    },
@@ -766,6 +980,7 @@
    "name": "queue force remove member with a removal pending",
    "op": "change.queue",
    "input": {
+    "bondUnit": "10000000000000000000",
     "committee": [
      1,
      2,
@@ -782,6 +997,7 @@
     "pendingForceRemove": 1,
     "pendingParameters": 0,
     "removalPending": true,
+    "stakeValuesPending": false,
     "systemGas": 2000000,
     "ucTime": 10000
    },
@@ -794,6 +1010,7 @@
    "name": "queue force remove non-member",
    "op": "change.queue",
    "input": {
+    "bondUnit": "10000000000000000000",
     "committee": [
      1,
      2,
@@ -810,6 +1027,7 @@
     "pendingForceRemove": 1,
     "pendingParameters": 0,
     "removalPending": false,
+    "stakeValuesPending": false,
     "systemGas": 2000000,
     "ucTime": 10000
    },
@@ -822,6 +1040,7 @@
    "name": "queue limits nMax 17",
    "op": "change.queue",
    "input": {
+    "bondUnit": "10000000000000000000",
     "committee": [
      1,
      2,
@@ -838,6 +1057,7 @@
     "pendingForceRemove": 1,
     "pendingParameters": 0,
     "removalPending": false,
+    "stakeValuesPending": false,
     "systemGas": 2000000,
     "ucTime": 10000
    },
@@ -850,6 +1070,7 @@
    "name": "queue limits nMin 0",
    "op": "change.queue",
    "input": {
+    "bondUnit": "10000000000000000000",
     "committee": [
      1,
      2,
@@ -866,6 +1087,7 @@
     "pendingForceRemove": 1,
     "pendingParameters": 0,
     "removalPending": false,
+    "stakeValuesPending": false,
     "systemGas": 2000000,
     "ucTime": 10000
    },
@@ -878,6 +1100,7 @@
    "name": "queue limits nTarget below nMin",
    "op": "change.queue",
    "input": {
+    "bondUnit": "10000000000000000000",
     "committee": [
      1,
      2,
@@ -894,6 +1117,7 @@
     "pendingForceRemove": 1,
     "pendingParameters": 0,
     "removalPending": false,
+    "stakeValuesPending": false,
     "systemGas": 2000000,
     "ucTime": 10000
    },
@@ -906,6 +1130,7 @@
    "name": "queue limits valid",
    "op": "change.queue",
    "input": {
+    "bondUnit": "10000000000000000000",
     "committee": [
      1,
      2,
@@ -922,6 +1147,7 @@
     "pendingForceRemove": 1,
     "pendingParameters": 0,
     "removalPending": false,
+    "stakeValuesPending": false,
     "systemGas": 2000000,
     "ucTime": 10000
    },
@@ -934,6 +1160,7 @@
    "name": "queue parameters in a full queue",
    "op": "change.queue",
    "input": {
+    "bondUnit": "10000000000000000000",
     "committee": [
      1,
      2,
@@ -950,6 +1177,7 @@
     "pendingForceRemove": 1,
     "pendingParameters": 1,
     "removalPending": false,
+    "stakeValuesPending": false,
     "systemGas": 2000000,
     "ucTime": 10000
    },
@@ -962,6 +1190,7 @@
    "name": "queue parameters version 0",
    "op": "change.queue",
    "input": {
+    "bondUnit": "10000000000000000000",
     "committee": [
      1,
      2,
@@ -978,6 +1207,7 @@
     "pendingForceRemove": 1,
     "pendingParameters": 0,
     "removalPending": false,
+    "stakeValuesPending": false,
     "systemGas": 2000000,
     "ucTime": 10000
    },
@@ -990,6 +1220,7 @@
    "name": "queue parameters version 2",
    "op": "change.queue",
    "input": {
+    "bondUnit": "10000000000000000000",
     "committee": [
      1,
      2,
@@ -1006,6 +1237,7 @@
     "pendingForceRemove": 1,
     "pendingParameters": 0,
     "removalPending": false,
+    "stakeValuesPending": false,
     "systemGas": 2000000,
     "ucTime": 10000
    },
@@ -1018,6 +1250,7 @@
    "name": "queue parameters with a T2 too short",
    "op": "change.queue",
    "input": {
+    "bondUnit": "10000000000000000000",
     "committee": [
      1,
      2,
@@ -1034,6 +1267,7 @@
     "pendingForceRemove": 1,
     "pendingParameters": 0,
     "removalPending": false,
+    "stakeValuesPending": false,
     "systemGas": 2000000,
     "ucTime": 10000
    },
@@ -1046,6 +1280,7 @@
    "name": "queue parameters without a genesis record",
    "op": "change.queue",
    "input": {
+    "bondUnit": "10000000000000000000",
     "committee": [
      1,
      2,
@@ -1062,6 +1297,7 @@
     "pendingForceRemove": 1,
     "pendingParameters": 0,
     "removalPending": false,
+    "stakeValuesPending": false,
     "systemGas": 2000000,
     "ucTime": 10000
    },
@@ -1074,6 +1310,7 @@
    "name": "queue schedule label of 65 bytes (no label cap)",
    "op": "change.queue",
    "input": {
+    "bondUnit": "10000000000000000000",
     "committee": [
      1,
      2,
@@ -1090,6 +1327,7 @@
     "pendingForceRemove": 1,
     "pendingParameters": 0,
     "removalPending": false,
+    "stakeValuesPending": false,
     "systemGas": 2000000,
     "ucTime": 10000
    },
@@ -1102,6 +1340,7 @@
    "name": "queue schedule notBefore = ucTime + 3599",
    "op": "change.queue",
    "input": {
+    "bondUnit": "10000000000000000000",
     "committee": [
      1,
      2,
@@ -1118,6 +1357,7 @@
     "pendingForceRemove": 1,
     "pendingParameters": 0,
     "removalPending": false,
+    "stakeValuesPending": false,
     "systemGas": 2000000,
     "ucTime": 10000
    },
@@ -1130,6 +1370,7 @@
    "name": "queue schedule rootEpoch = known + 2",
    "op": "change.queue",
    "input": {
+    "bondUnit": "10000000000000000000",
     "committee": [
      1,
      2,
@@ -1146,6 +1387,7 @@
     "pendingForceRemove": 1,
     "pendingParameters": 0,
     "removalPending": false,
+    "stakeValuesPending": false,
     "systemGas": 2000000,
     "ucTime": 10000
    },
@@ -1158,6 +1400,7 @@
    "name": "queue schedule rootEpoch = known + 3",
    "op": "change.queue",
    "input": {
+    "bondUnit": "10000000000000000000",
     "committee": [
      1,
      2,
@@ -1174,6 +1417,7 @@
     "pendingForceRemove": 1,
     "pendingParameters": 0,
     "removalPending": false,
+    "stakeValuesPending": false,
     "systemGas": 2000000,
     "ucTime": 10000
    },
@@ -1186,6 +1430,7 @@
    "name": "queue schedule zero ruleId (FD-24)",
    "op": "change.queue",
    "input": {
+    "bondUnit": "10000000000000000000",
     "committee": [
      1,
      2,
@@ -1202,6 +1447,7 @@
     "pendingForceRemove": 1,
     "pendingParameters": 0,
     "removalPending": false,
+    "stakeValuesPending": false,
     "systemGas": 2000000,
     "ucTime": 10000
    },
@@ -1214,6 +1460,7 @@
    "name": "queue set module zero code hash",
    "op": "change.queue",
    "input": {
+    "bondUnit": "10000000000000000000",
     "committee": [
      1,
      2,
@@ -1230,6 +1477,7 @@
     "pendingForceRemove": 1,
     "pendingParameters": 0,
     "removalPending": false,
+    "stakeValuesPending": false,
     "systemGas": 2000000,
     "ucTime": 10000
    },
@@ -1239,9 +1487,340 @@
    }
   },
   {
+   "name": "queue stake values",
+   "op": "change.queue",
+   "input": {
+    "bondUnit": "10000000000000000000",
+    "committee": [
+     1,
+     2,
+     3,
+     4,
+     5
+    ],
+    "kind": 12,
+    "knownRootEpoch": 4,
+    "maxGas": 30000000,
+    "parametersVersion": 1,
+    "payload": "0x00000000000000000000000000000000000000000000000821ab0d441498000000000000000000000000000000000000000000000000000ad78ebc5ac6200000",
+    "pending": 3,
+    "pendingForceRemove": 1,
+    "pendingParameters": 0,
+    "removalPending": false,
+    "stakeValuesPending": false,
+    "systemGas": 2000000,
+    "ucTime": 10000
+   },
+   "expect": {
+    "error": "",
+    "ok": true
+   }
+  },
+  {
+   "name": "queue stake values: another one is pending",
+   "op": "change.queue",
+   "input": {
+    "bondUnit": "10000000000000000000",
+    "committee": [
+     1,
+     2,
+     3,
+     4,
+     5
+    ],
+    "kind": 12,
+    "knownRootEpoch": 4,
+    "maxGas": 30000000,
+    "parametersVersion": 1,
+    "payload": "0x00000000000000000000000000000000000000000000000821ab0d441498000000000000000000000000000000000000000000000000000ad78ebc5ac6200000",
+    "pending": 3,
+    "pendingForceRemove": 1,
+    "pendingParameters": 0,
+    "removalPending": false,
+    "stakeValuesPending": true,
+    "systemGas": 2000000,
+    "ucTime": 10000
+   },
+   "expect": {
+    "error": "TooManyPending",
+    "ok": false
+   }
+  },
+  {
+   "name": "queue stake values: fixed by the genesis",
+   "op": "change.queue",
+   "input": {
+    "bondUnit": "0",
+    "committee": [
+     1,
+     2,
+     3,
+     4,
+     5
+    ],
+    "kind": 12,
+    "knownRootEpoch": 4,
+    "maxGas": 30000000,
+    "parametersVersion": 1,
+    "payload": "0x00000000000000000000000000000000000000000000000821ab0d441498000000000000000000000000000000000000000000000000000ad78ebc5ac6200000",
+    "pending": 3,
+    "pendingForceRemove": 1,
+    "pendingParameters": 0,
+    "removalPending": false,
+    "stakeValuesPending": false,
+    "systemGas": 2000000,
+    "ucTime": 10000
+   },
+   "expect": {
+    "error": "NoStakeValues",
+    "ok": false
+   }
+  },
+  {
+   "name": "queue stake values: highest limit",
+   "op": "change.queue",
+   "input": {
+    "bondUnit": "10000000000000000000",
+    "committee": [
+     1,
+     2,
+     3,
+     4,
+     5
+    ],
+    "kind": 12,
+    "knownRootEpoch": 4,
+    "maxGas": 30000000,
+    "parametersVersion": 1,
+    "payload": "0x0000000000000000000000000000000000000000000000056bc75e2d631000000000000000000000000000000000000000000000000008ac7230489e80000000",
+    "pending": 3,
+    "pendingForceRemove": 1,
+    "pendingParameters": 0,
+    "removalPending": false,
+    "stakeValuesPending": false,
+    "systemGas": 2000000,
+    "ucTime": 10000
+   },
+   "expect": {
+    "error": "",
+    "ok": true
+   }
+  },
+  {
+   "name": "queue stake values: limit below the minimum",
+   "op": "change.queue",
+   "input": {
+    "bondUnit": "10000000000000000000",
+    "committee": [
+     1,
+     2,
+     3,
+     4,
+     5
+    ],
+    "kind": 12,
+    "knownRootEpoch": 4,
+    "maxGas": 30000000,
+    "parametersVersion": 1,
+    "payload": "0x00000000000000000000000000000000000000000000000821ab0d441498000000000000000000000000000000000000000000000000000796e3ea3f8ab00000",
+    "pending": 3,
+    "pendingForceRemove": 1,
+    "pendingParameters": 0,
+    "removalPending": false,
+    "stakeValuesPending": false,
+    "systemGas": 2000000,
+    "ucTime": 10000
+   },
+   "expect": {
+    "error": "StakeValues",
+    "ok": false
+   }
+  },
+  {
+   "name": "queue stake values: limit of 19.5 votes",
+   "op": "change.queue",
+   "input": {
+    "bondUnit": "10000000000000000000",
+    "committee": [
+     1,
+     2,
+     3,
+     4,
+     5
+    ],
+    "kind": 12,
+    "knownRootEpoch": 4,
+    "maxGas": 30000000,
+    "parametersVersion": 1,
+    "payload": "0x0000000000000000000000000000000000000000000000056bc75e2d6310000000000000000000000000000000000000000000000000000a922b2ad8812c0000",
+    "pending": 3,
+    "pendingForceRemove": 1,
+    "pendingParameters": 0,
+    "removalPending": false,
+    "stakeValuesPending": false,
+    "systemGas": 2000000,
+    "ucTime": 10000
+   },
+   "expect": {
+    "error": "StakeValues",
+    "ok": false
+   }
+  },
+  {
+   "name": "queue stake values: limit too high",
+   "op": "change.queue",
+   "input": {
+    "bondUnit": "10000000000000000000",
+    "committee": [
+     1,
+     2,
+     3,
+     4,
+     5
+    ],
+    "kind": 12,
+    "knownRootEpoch": 4,
+    "maxGas": 30000000,
+    "parametersVersion": 1,
+    "payload": "0x0000000000000000000000000000000000000000000000056bc75e2d631000000000000000000000000000000000000000000000000008acfcf76ba309e80000",
+    "pending": 3,
+    "pendingForceRemove": 1,
+    "pendingParameters": 0,
+    "removalPending": false,
+    "stakeValuesPending": false,
+    "systemGas": 2000000,
+    "ucTime": 10000
+   },
+   "expect": {
+    "error": "StakeValues",
+    "ok": false
+   }
+  },
+  {
+   "name": "queue stake values: lowest minimum, equal limit",
+   "op": "change.queue",
+   "input": {
+    "bondUnit": "10000000000000000000",
+    "committee": [
+     1,
+     2,
+     3,
+     4,
+     5
+    ],
+    "kind": 12,
+    "knownRootEpoch": 4,
+    "maxGas": 30000000,
+    "parametersVersion": 1,
+    "payload": "0x0000000000000000000000000000000000000000000000056bc75e2d631000000000000000000000000000000000000000000000000000056bc75e2d63100000",
+    "pending": 3,
+    "pendingForceRemove": 1,
+    "pendingParameters": 0,
+    "removalPending": false,
+    "stakeValuesPending": false,
+    "systemGas": 2000000,
+    "ucTime": 10000
+   },
+   "expect": {
+    "error": "",
+    "ok": true
+   }
+  },
+  {
+   "name": "queue stake values: minimum of 10.5 votes",
+   "op": "change.queue",
+   "input": {
+    "bondUnit": "10000000000000000000",
+    "committee": [
+     1,
+     2,
+     3,
+     4,
+     5
+    ],
+    "kind": 12,
+    "knownRootEpoch": 4,
+    "maxGas": 30000000,
+    "parametersVersion": 1,
+    "payload": "0x000000000000000000000000000000000000000000000005b12aefafa804000000000000000000000000000000000000000000000000000ad78ebc5ac6200000",
+    "pending": 3,
+    "pendingForceRemove": 1,
+    "pendingParameters": 0,
+    "removalPending": false,
+    "stakeValuesPending": false,
+    "systemGas": 2000000,
+    "ucTime": 10000
+   },
+   "expect": {
+    "error": "StakeValues",
+    "ok": false
+   }
+  },
+  {
+   "name": "queue stake values: nine votes",
+   "op": "change.queue",
+   "input": {
+    "bondUnit": "10000000000000000000",
+    "committee": [
+     1,
+     2,
+     3,
+     4,
+     5
+    ],
+    "kind": 12,
+    "knownRootEpoch": 4,
+    "maxGas": 30000000,
+    "parametersVersion": 1,
+    "payload": "0x000000000000000000000000000000000000000000000004e1003b28d928000000000000000000000000000000000000000000000000000ad78ebc5ac6200000",
+    "pending": 3,
+    "pendingForceRemove": 1,
+    "pendingParameters": 0,
+    "removalPending": false,
+    "stakeValuesPending": false,
+    "systemGas": 2000000,
+    "ucTime": 10000
+   },
+   "expect": {
+    "error": "StakeValues",
+    "ok": false
+   }
+  },
+  {
+   "name": "queue stake values: thirty-first change",
+   "op": "change.queue",
+   "input": {
+    "bondUnit": "10000000000000000000",
+    "committee": [
+     1,
+     2,
+     3,
+     4,
+     5
+    ],
+    "kind": 12,
+    "knownRootEpoch": 4,
+    "maxGas": 30000000,
+    "parametersVersion": 1,
+    "payload": "0x00000000000000000000000000000000000000000000000821ab0d441498000000000000000000000000000000000000000000000000000ad78ebc5ac6200000",
+    "pending": 30,
+    "pendingForceRemove": 1,
+    "pendingParameters": 0,
+    "removalPending": false,
+    "stakeValuesPending": false,
+    "systemGas": 2000000,
+    "ucTime": 10000
+   },
+   "expect": {
+    "error": "TooManyPending",
+    "ok": false
+   }
+  },
+  {
    "name": "queue third pending parameters",
    "op": "change.queue",
    "input": {
+    "bondUnit": "10000000000000000000",
     "committee": [
      1,
      2,
@@ -1258,6 +1837,7 @@
     "pendingForceRemove": 1,
     "pendingParameters": 2,
     "removalPending": false,
+    "stakeValuesPending": false,
     "systemGas": 2000000,
     "ucTime": 10000
    },
@@ -1270,6 +1850,7 @@
    "name": "queue thirtieth change of another kind",
    "op": "change.queue",
    "input": {
+    "bondUnit": "10000000000000000000",
     "committee": [
      1,
      2,
@@ -1286,6 +1867,7 @@
     "pendingForceRemove": 1,
     "pendingParameters": 2,
     "removalPending": false,
+    "stakeValuesPending": false,
     "systemGas": 2000000,
     "ucTime": 10000
    },
@@ -1298,6 +1880,7 @@
    "name": "queue thirty-first change of another kind",
    "op": "change.queue",
    "input": {
+    "bondUnit": "10000000000000000000",
     "committee": [
      1,
      2,
@@ -1314,6 +1897,7 @@
     "pendingForceRemove": 1,
     "pendingParameters": 0,
     "removalPending": false,
+    "stakeValuesPending": false,
     "systemGas": 2000000,
     "ucTime": 10000
    },
@@ -1326,6 +1910,7 @@
    "name": "queue thirty-third pending change",
    "op": "change.queue",
    "input": {
+    "bondUnit": "10000000000000000000",
     "committee": [
      1,
      2,
@@ -1342,11 +1927,216 @@
     "pendingForceRemove": 1,
     "pendingParameters": 0,
     "removalPending": false,
+    "stakeValuesPending": false,
     "systemGas": 2000000,
     "ucTime": 10000
    },
    "expect": {
     "error": "TooManyPending",
+    "ok": false
+   }
+  },
+  {
+   "name": "minimum 10, limit 4096, unit 1 UCT",
+   "op": "change.stakeValues",
+   "input": {
+    "limit": "4096000000000000000000",
+    "minimum": "10000000000000000000",
+    "unit": "1000000000000000000"
+   },
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "name": "minimum 10, limit 4097, unit 1 UCT",
+   "op": "change.stakeValues",
+   "input": {
+    "limit": "4097000000000000000000",
+    "minimum": "10000000000000000000",
+    "unit": "1000000000000000000"
+   },
+   "expect": {
+    "ok": false
+   }
+  },
+  {
+   "name": "minimum 100, limit 100, unit 10 UCT",
+   "op": "change.stakeValues",
+   "input": {
+    "limit": "100000000000000000000",
+    "minimum": "100000000000000000000",
+    "unit": "10000000000000000000"
+   },
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "name": "minimum 100, limit 150, unit 10 UCT",
+   "op": "change.stakeValues",
+   "input": {
+    "limit": "150000000000000000000",
+    "minimum": "100000000000000000000",
+    "unit": "10000000000000000000"
+   },
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "name": "minimum 100, limit 195, unit 10 UCT",
+   "op": "change.stakeValues",
+   "input": {
+    "limit": "195000000000000000000",
+    "minimum": "100000000000000000000",
+    "unit": "10000000000000000000"
+   },
+   "expect": {
+    "ok": false
+   }
+  },
+  {
+   "name": "minimum 100, limit 200, unit 0 UCT",
+   "op": "change.stakeValues",
+   "input": {
+    "limit": "200000000000000000000",
+    "minimum": "100000000000000000000",
+    "unit": "0"
+   },
+   "expect": {
+    "ok": false
+   }
+  },
+  {
+   "name": "minimum 100, limit 200, unit 1 UCT",
+   "op": "change.stakeValues",
+   "input": {
+    "limit": "200000000000000000000",
+    "minimum": "100000000000000000000",
+    "unit": "1000000000000000000"
+   },
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "name": "minimum 100, limit 200, unit 10 UCT",
+   "op": "change.stakeValues",
+   "input": {
+    "limit": "200000000000000000000",
+    "minimum": "100000000000000000000",
+    "unit": "10000000000000000000"
+   },
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "name": "minimum 100, limit 200, unit 100 UCT",
+   "op": "change.stakeValues",
+   "input": {
+    "limit": "200000000000000000000",
+    "minimum": "100000000000000000000",
+    "unit": "100000000000000000000"
+   },
+   "expect": {
+    "ok": false
+   }
+  },
+  {
+   "name": "minimum 100, limit 40960, unit 10 UCT",
+   "op": "change.stakeValues",
+   "input": {
+    "limit": "40960000000000000000000",
+    "minimum": "100000000000000000000",
+    "unit": "10000000000000000000"
+   },
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "name": "minimum 100, limit 40970, unit 10 UCT",
+   "op": "change.stakeValues",
+   "input": {
+    "limit": "40970000000000000000000",
+    "minimum": "100000000000000000000",
+    "unit": "10000000000000000000"
+   },
+   "expect": {
+    "ok": false
+   }
+  },
+  {
+   "name": "minimum 1000, limit 409600, unit 100 UCT",
+   "op": "change.stakeValues",
+   "input": {
+    "limit": "409600000000000000000000",
+    "minimum": "1000000000000000000000",
+    "unit": "100000000000000000000"
+   },
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "name": "minimum 105, limit 200, unit 10 UCT",
+   "op": "change.stakeValues",
+   "input": {
+    "limit": "200000000000000000000",
+    "minimum": "105000000000000000000",
+    "unit": "10000000000000000000"
+   },
+   "expect": {
+    "ok": false
+   }
+  },
+  {
+   "name": "minimum 150, limit 140, unit 10 UCT",
+   "op": "change.stakeValues",
+   "input": {
+    "limit": "140000000000000000000",
+    "minimum": "150000000000000000000",
+    "unit": "10000000000000000000"
+   },
+   "expect": {
+    "ok": false
+   }
+  },
+  {
+   "name": "minimum 40960, limit 40960, unit 10 UCT",
+   "op": "change.stakeValues",
+   "input": {
+    "limit": "40960000000000000000000",
+    "minimum": "40960000000000000000000",
+    "unit": "10000000000000000000"
+   },
+   "expect": {
+    "ok": true
+   }
+  },
+  {
+   "name": "minimum 40970, limit 40970, unit 10 UCT",
+   "op": "change.stakeValues",
+   "input": {
+    "limit": "40970000000000000000000",
+    "minimum": "40970000000000000000000",
+    "unit": "10000000000000000000"
+   },
+   "expect": {
+    "ok": false
+   }
+  },
+  {
+   "name": "minimum 90, limit 200, unit 10 UCT",
+   "op": "change.stakeValues",
+   "input": {
+    "limit": "200000000000000000000",
+    "minimum": "90000000000000000000",
+    "unit": "10000000000000000000"
+   },
+   "expect": {
     "ok": false
    }
   },

@@ -134,6 +134,7 @@ type vrGenesisInput struct {
 type vrInputPos struct {
 	BondUnit         string `json:"bondUnit"`
 	MinBond          string `json:"minBond"`
+	MaxVotingStake   string `json:"maxVotingStake,omitempty"` // the voting limit of a governed committee
 	MinTopUp         string `json:"minTopUp"`
 	Treasury         string `json:"treasury"`
 	RootNetwork      uint64 `json:"rootNetwork"`
@@ -486,6 +487,7 @@ func vrPlan(in vrPlanInput) (vrGenesisInput, []assignment.Identity, error) {
 	}
 	var q []uint64
 	var principals []*big.Int
+	var stakes assignment.StakeValues
 	if profile != 0 {
 		if in.pos == nil || in.conf.PartitionParams[assignment.QualityGenesisBondUnitParam] != in.pos.BondUnit || len(in.principals) != len(bindings) {
 			return out, nil, fmt.Errorf("%w: governed genesis needs the pinned bond unit and one principal per root in ascending node ID order", ErrVRGenesis)
@@ -494,8 +496,10 @@ func vrPlan(in vrPlanInput) (vrGenesisInput, []assignment.Identity, error) {
 		if err != nil {
 			return out, nil, err
 		}
-		unit, _ := new(big.Int).SetString(in.pos.BondUnit, 10)
-		raw, q, err = assignment.QualityGenesisVotes(principals, unit)
+		if stakes, err = assignment.GenesisStakeValues(in.conf); err != nil {
+			return out, nil, errors.Join(ErrVRGenesis, err)
+		}
+		raw, q, err = assignment.QualityGenesisVotes(principals, stakes)
 	} else {
 		if len(in.principals) != 0 || in.authorQualityPin {
 			return out, nil, fmt.Errorf("%w: principal input requires governed genesis", ErrVRGenesis)
@@ -535,8 +539,10 @@ func vrPlan(in vrPlanInput) (vrGenesisInput, []assignment.Identity, error) {
 		if err := vrCheckPos(&pos, in.tb); err != nil {
 			return out, nil, err
 		}
-		unit, _ := new(big.Int).SetString(pos.BondUnit, 10)
-		pos.MinBond = vrMinimumBond(profile, unit).String()
+		pos.MinBond, pos.MaxVotingStake = pos.BondUnit, ""
+		if profile != 0 {
+			pos.MinBond, pos.MaxVotingStake = stakes.MinBond.String(), stakes.VotingLimit.String()
+		}
 		pos.MinTopUp = strconv.FormatUint(vrMinTopUp, 10)
 		out.Pos = &pos
 	}
@@ -641,6 +647,8 @@ type vrDeploymentFile struct {
 	QualityFacet0         string `json:"qualityFacet0,omitempty"`
 	QualityFacet0CodeHash string `json:"qualityFacet0CodeHash,omitempty"`
 	QualityFacet1         string `json:"qualityFacet1,omitempty"`
+	QualityLimits         string `json:"qualityLimits,omitempty"`
+	QualityLimitsCodeHash string `json:"qualityLimitsCodeHash,omitempty"`
 	QualityFacet1CodeHash string `json:"qualityFacet1CodeHash,omitempty"`
 	QualityFacet2         string `json:"qualityFacet2,omitempty"`
 	QualityFacet2CodeHash string `json:"qualityFacet2CodeHash,omitempty"`
@@ -650,6 +658,8 @@ type vrDeploymentFile struct {
 	IdentityImplCodeHash  string `json:"identityImplCodeHash,omitempty"`
 	FactoryCodeHash       string `json:"factoryCodeHash,omitempty"`
 	EvidenceCodeHash      string `json:"evidenceCodeHash,omitempty"`
+	SelectionCore         string `json:"selectionCore,omitempty"`
+	SelectionCoreCodeHash string `json:"selectionCoreCodeHash,omitempty"`
 	SelectionCodeHash     string `json:"selectionCodeHash,omitempty"`
 	ReaderCodeHash        string `json:"readerCodeHash,omitempty"`
 

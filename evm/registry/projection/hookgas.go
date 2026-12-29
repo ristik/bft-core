@@ -197,18 +197,18 @@ func (b VRBuild) CustodyRepairElect() uint64 {
 var (
 	VRBuildPoA = VRBuild{
 		Name: "poa", Caps: VRCaps,
-		RegistryCodeHash: mustHash32("a19bc7573d203ff75f53928841fbf50d1446319ac45b7cf210ca43a3cd92ddca"),
-		GovernanceFacet:  mustHash32("1f5030d14f85ede5e612c18d6b08a58272cbc37b783797f72756805e549995b9"),
+		RegistryCodeHash: mustHash32("7703327be440196fe147b2902939dc66fa0036445de8d4dc904fb97363133a47"),
+		GovernanceFacet:  mustHash32("d9e7c0ee23b7c665f86fcd568f5e81186134022472b61fe4bc9dafbfa38de830"),
 		RepairFacet:      mustHash32("d787cc99bceb64240040d842fc96bc5d2da8b062b7dbf9e07dbe85bd5a9addce"),
-		RecordsFacet:     mustHash32("494ac00e1c5cf25186ea7ccde7bbc87119a3d940f733171d48eded47a7c7752e"),
+		RecordsFacet:     mustHash32("5e5584d5648e53b4c71c0ad73357d479a52ce7ca1bf674dda0f93342b624ccea"),
 		NativeVRGas:      7_500_000,
 	}
 	VRBuildPos16 = VRBuild{
 		Name: "pos16", Caps: VRCapsPos16, Pos: true,
-		RegistryCodeHash: mustHash32("d957381e548aa88c17fe5b146e31b8b6e5dbf72b03c038926757fc09f21ef282"),
-		GovernanceFacet:  mustHash32("3a472bd59c2524ee521ec5319feae442ff5ccef58b23c858e5194907d676a9ac"),
+		RegistryCodeHash: mustHash32("535947fb1af38b0b708d7f5d7606f7514c6a1d6ff2d6c4577d47fc0aab6c303a"),
+		GovernanceFacet:  mustHash32("b7667171dbf087a7d9bbb87cdcad5de53ce3c244f2b62e2ace11621bff6f09bf"),
 		RepairFacet:      mustHash32("108a37dfd1073d05b0536a1da2cb90ce1ed11d25a9a9b3d21f9989ebb9b58f85"),
-		RecordsFacet:     mustHash32("9a1f3464de9552491160f9b0279931872dee9378299750ca279dad8ad3eef20e"),
+		RecordsFacet:     mustHash32("f3c7b2996e337d8265a14562b16fdf52f39d422e73c6bb1313fd02c38ac11c19"),
 		NativeVRGas:      7_500_000,
 	}
 	// VRBuildPos16Standing is the sixteen-seat PoS build with standing consent: its own core (the standing facet's address is an immutable
@@ -216,10 +216,10 @@ var (
 	// batch at CAP_RECORD, so its measured hook envelope is far larger than the plain build's.
 	VRBuildPos16Standing = VRBuild{
 		Name: "pos16-standing", Caps: VRCapsPos16, Pos: true,
-		RegistryCodeHash: mustHash32("1aaaf4349f5b7747589e35214ab4a441a1e65004f2108606a17effa9745f00c4"),
-		GovernanceFacet:  mustHash32("3a472bd59c2524ee521ec5319feae442ff5ccef58b23c858e5194907d676a9ac"),
+		RegistryCodeHash: mustHash32("43961bc2447bf67b8dda9ecf01d44c8a384e635972b3fe590d8d23bbdb76b2a8"),
+		GovernanceFacet:  mustHash32("b7667171dbf087a7d9bbb87cdcad5de53ce3c244f2b62e2ace11621bff6f09bf"),
 		RepairFacet:      mustHash32("108a37dfd1073d05b0536a1da2cb90ce1ed11d25a9a9b3d21f9989ebb9b58f85"),
-		RecordsFacet:     mustHash32("9a1f3464de9552491160f9b0279931872dee9378299750ca279dad8ad3eef20e"),
+		RecordsFacet:     mustHash32("f3c7b2996e337d8265a14562b16fdf52f39d422e73c6bb1313fd02c38ac11c19"),
 		StandingFacet:    mustHash32("b1202bff3fd5c9de282650ebbc991941fa71404a07caaec6d9dd3fff2611831a"),
 		NativeVRGas:      7_500_000,
 	}

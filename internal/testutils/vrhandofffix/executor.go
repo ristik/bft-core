@@ -14,6 +14,7 @@ import (
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
+	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
@@ -97,7 +98,7 @@ func (f *Fixture) root(stateRoot [32]byte, timestamp uint64, prepare func(*stora
 	for _, id := range f.K {
 		nodes = append(nodes, &types.NodeInfo{NodeID: id.RootNodeID, SigKey: id.RootKey, Stake: id.Weight})
 	}
-	tb, err := types.NewTrustBase(pdr.NetworkID, nodes)
+	tb, err := quorumweight.NewTrustBase(pdr.NetworkID, nodes, types.WithEpochStart(1))
 	require.NoError(t, err)
 	for _, id := range f.K {
 		require.NoError(t, tb.Sign(id.RootNodeID, f.ByStaking(id.StakingID).RK.Signer))
@@ -187,6 +188,7 @@ func (f *Fixture) Open(r Root) *storage.BlockStore {
 	rt, err := q3active.New(q3active.Config{DB: memorydb.New(), Genesis: r.Trust, Protocol: protocol})
 	require.NoError(t, err)
 	requests, err := rt.RequestHistory(q3active.RequestHistoryConfig{Candidates: store, HashAlg: crypto.SHA256, Network: Network, Version: 1,
+		GenesisIdentities: r.Orchestration.AcknowledgedIdentities,
 		Anchor: func(p types.PartitionID, s types.ShardID) (*types.PartitionDescriptionRecord, error) {
 			return r.Orchestration.ShardConfigByEpoch(p, s, 0)
 		}})

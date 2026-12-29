@@ -141,6 +141,27 @@ func (c *Client) QualityProfile(ctx context.Context) (uint8, error) {
 	return uint8(profile), nil
 }
 
+// StakeValues reads the minimum bond and the voting limit in force, with the bond unit. They are nil if the registry has no stakes. The custody
+// contract and the election contract keep the values of the genesis.
+func (c *Client) StakeValues(ctx context.Context) (*assignment.StakeValues, error) {
+	if profile, err := c.QualityProfile(ctx); err != nil || profile == 0 {
+		return nil, err
+	}
+	raw, err := c.qualityWords(ctx, "qualityPolicy()", QualityPolicyWords*32)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) != QualityPolicyWords*32 {
+		return nil, fmt.Errorf("qualityPolicy: invalid length")
+	}
+	word := func(i int) *big.Int { w := vrword.At(raw, i); return new(big.Int).SetBytes(w[:]) }
+	v := &assignment.StakeValues{BondUnit: word(18), MinBond: word(19), VotingLimit: word(20)}
+	if v.BondUnit.Sign() == 0 {
+		return nil, nil
+	}
+	return v, nil
+}
+
 // QualityOffer reads the governed registry's eligibility, which uses both
 // certified progress and time rather than the old election's parkedUntil.
 func (c *Client) QualityOffer(ctx context.Context, id uint64) (*QualityOfferStatus, error) {

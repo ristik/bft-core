@@ -221,7 +221,15 @@ func UnsignedCandidate(rc RootContext, o Output) (rootregistry.CandidateV6, erro
 	if commit != out.OutputCommit {
 		return c, fmt.Errorf("%w: outputCommit does not recompute", ErrIntent)
 	}
-	verdicts, err := vrschema.FoldVerdicts(rc.Fold, changes)
+	fold := rc.Fold
+	if len(o.Quality) != 0 {
+		q, err := assignment.DecodeQualityResult(o.Quality)
+		if err != nil {
+			return c, errors.Join(ErrIntent, err)
+		}
+		fold.Quality = &q
+	}
+	verdicts, err := vrschema.FoldVerdicts(fold, changes)
 	if err != nil {
 		return c, errors.Join(ErrIntent, err)
 	}

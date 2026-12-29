@@ -260,7 +260,15 @@ func VerifyRegistryOutput(a Admission) (Verified, error) {
 	}
 	v5 := rootregistry.V5Of(c)
 	// (6)
-	verdicts, err := vrschema.FoldVerdicts(a.Fold, c.RegistryChanges)
+	fold := a.Fold
+	if len(c.Quality) != 0 {
+		q, err := assignment.DecodeQualityResult(c.Quality)
+		if err != nil {
+			return out, errors.Join(ErrVerdicts, err)
+		}
+		fold.Quality = &q
+	}
+	verdicts, err := vrschema.FoldVerdicts(fold, c.RegistryChanges)
 	if err != nil {
 		return out, errors.Join(ErrVerdicts, err)
 	}

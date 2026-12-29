@@ -18,6 +18,7 @@ import (
 	handoffassign "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
+	"github.com/unicitynetwork/bft-core/core/weightvalidation"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/internal/testutils/nodeid"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
@@ -181,10 +182,12 @@ func (w *world) build() {
 	}
 	w.commit()
 	members := epochtrust.WeightSet{}
+	var total uint64
 	for _, i := range w.j {
+		total += i.Weight
 		members = append(members, epochtrust.Member{StakingID: string(i.StakingID), NodeID: i.RootNodeID, ConsensusKey: i.RootKey, Weight: i.Weight})
 	}
-	w.q3 = q3format.BodyV3{Network: fxNetwork, Epoch: 2, EarliestActivation: 50, Members: members, RootThreshold: 3, PredecessorHash: w.body[:],
+	w.q3 = q3format.BodyV3{Network: fxNetwork, Epoch: 2, EarliestActivation: 50, Members: members, RootThreshold: 2*total/3 + 1, PredecessorHash: w.body[:],
 		Config: q3format.Q3Config(fxNetwork, [32]byte{0x99})}
 	w.intent = sha256.Sum256([]byte("intent"))
 	w.tb = []byte("successor trust base")
@@ -287,9 +290,13 @@ func (w *world) certificate(slot uint64, cs map[uint64][]rulesupport.SupportComm
 
 func (w *world) admission() Admission {
 	cert := w.certificate(0, nil)
+	rules := epochtrust.UnitRules
+	if w.j[0].Weight > 1 {
+		rules = weightvalidation.EVMRules(weightvalidation.ModeWeighted)
+	}
 	return Admission{Deployment: w.dep, Candidate: w.cand, State: w.state, Acknowledged: rootregistry.GenesisResult,
 		Verify: handoffassign.VerifyContext{BindingContext: handoffassign.BindingContext{PoPContext: handoffassign.PoPContext{Network: fxNetwork, Predecessor: w.body},
-			SuccessorRoot: w.jRoot, ControlPartition: fxControl}, Current: w.current, CurrentRoot: w.kRoot},
+			SuccessorRoot: w.jRoot, ControlPartition: fxControl, Rules: rules}, Current: w.current, CurrentRoot: w.kRoot},
 		Lifecycle: handoffassign.LifecycleContext{Incumbent: w.k, IncumbentAssignment: w.baseHash, Policy: w.policy},
 		Fold: rootregistry.FoldContext{Network: fxNetwork, SuccessorRootEpoch: 2, Installed: map[types.PartitionShardID]*types.PartitionDescriptionRecord{
 			{PartitionID: fxEVMPartition}: w.current}, EVMPartition: fxEVMPartition, ControlPartition: fxControl}.Input(),
