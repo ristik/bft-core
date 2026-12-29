@@ -13,6 +13,12 @@ import (
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
+// The joint contract review supplies these runtime pins. An empty pin fails closed.
+const (
+	reviewedQualityLimitsCodeHash = ""
+	reviewedSelectionCoreCodeHash = ""
+)
+
 // The deployment script uses fixed CREATE senders and nonces. PosFactory
 // also embeds a per-generation manifest hash, checked before normalization.
 func reviewedStack(d vrDeploymentFile, alloc map[common.Address]vrAllocAccount) error {
@@ -62,18 +68,18 @@ func reviewedStack(d vrDeploymentFile, alloc map[common.Address]vrAllocAccount) 
 			return fmt.Errorf("%w: unexpected %s storage", ErrVRGenesis, pin.role)
 		}
 	}
-	if err := checkQualityChild(alloc, "qualityLimits", vrGenesisAddress(12), d.QualityLimits, d.QualityLimitsCodeHash); err != nil {
+	if err := checkQualityChild(alloc, "qualityLimits", vrGenesisAddress(12), d.QualityLimits, d.QualityLimitsCodeHash, reviewedQualityLimitsCodeHash); err != nil {
 		return err
 	}
 	if d.Pos {
-		return checkQualityChild(alloc, "selectionCore", common.HexToAddress(d.Selection), d.SelectionCore, d.SelectionCoreCodeHash)
+		return checkQualityChild(alloc, "selectionCore", common.HexToAddress(d.Selection), d.SelectionCore, d.SelectionCoreCodeHash, reviewedSelectionCoreCodeHash)
 	}
 	return nil
 }
 
 // Each reviewed parent creates its child at nonce 1 and embeds its address.
 // The deployment report also commits to the child's runtime.
-func checkQualityChild(alloc map[common.Address]vrAllocAccount, role string, parent common.Address, address, hash string) error {
+func checkQualityChild(alloc map[common.Address]vrAllocAccount, role string, parent common.Address, address, hash, reviewed string) error {
 	child := ethcrypto.CreateAddress(parent, 1)
 	acct, ok := alloc[child]
 	code := common.FromHex(acct.Code)
@@ -81,6 +87,9 @@ func checkQualityChild(alloc map[common.Address]vrAllocAccount, role string, par
 	if !ok || !valid || nonce != vrword.U64(1) || len(code) == 0 || len(acct.Storage) != 0 ||
 		!strings.EqualFold(address, child.Hex()) || !strings.EqualFold(hash, ethcrypto.Keccak256Hash(code).Hex()) {
 		return fmt.Errorf("%w: invalid %s allocation or code hash", ErrVRGenesis, role)
+	}
+	if !strings.EqualFold(hash, reviewed) {
+		return fmt.Errorf("%w: unreviewed %s runtime", ErrVRGenesis, role)
 	}
 	return nil
 }

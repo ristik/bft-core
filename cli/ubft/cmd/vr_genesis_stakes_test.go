@@ -38,11 +38,12 @@ func TestGovernedChildAllocations(t *testing.T) {
 		child := ethcrypto.CreateAddress(parent, 1)
 		code := []byte{0x60, 0x01}
 		hash := ethcrypto.Keccak256Hash(code).Hex()
-		alloc := map[common.Address]vrAllocAccount{child: {Code: common.ToHex(code), Nonce: "0x1"}}
-		require.NoError(t, checkQualityChild(alloc, role, parent, child.Hex(), hash))
-		require.ErrorIs(t, checkQualityChild(alloc, role, parent, child.Hex(), ""), ErrVRGenesis)
-		require.ErrorIs(t, checkQualityChild(alloc, role, parent, parent.Hex(), hash), ErrVRGenesis)
-		alloc[child] = vrAllocAccount{Code: common.ToHex(code), Nonce: "0x2"}
-		require.ErrorIs(t, checkQualityChild(alloc, role, parent, child.Hex(), hash), ErrVRGenesis)
+		alloc := map[common.Address]vrAllocAccount{child: {Code: lowerHex(code), Nonce: "0x1"}}
+		require.NoError(t, checkQualityChild(alloc, role, parent, child.Hex(), hash, hash))
+		require.ErrorContains(t, checkQualityChild(alloc, role, parent, child.Hex(), hash, ""), "unreviewed")
+		require.ErrorIs(t, checkQualityChild(alloc, role, parent, child.Hex(), "", hash), ErrVRGenesis)
+		require.ErrorIs(t, checkQualityChild(alloc, role, parent, parent.Hex(), hash, hash), ErrVRGenesis)
+		alloc[child] = vrAllocAccount{Code: lowerHex(code), Nonce: "0x2"}
+		require.ErrorIs(t, checkQualityChild(alloc, role, parent, child.Hex(), hash, hash), ErrVRGenesis)
 	}
 }
