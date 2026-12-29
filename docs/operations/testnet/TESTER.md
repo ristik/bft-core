@@ -6,31 +6,15 @@ There is a single aggregator, and the root trusts its signature: it does not ver
 
 ## Public testnet (current generation)
 
-| Field | Value |
-|---|---|
-| Generation | `tn-public-regen12` |
-| RPC | `https://pos.staging.unicity.network/rpc/1451541132` |
-| Faucet | [Get test UCT](https://pos.staging.unicity.network/faucet/) |
-| EVM chain ID | `1451541132` (`0x5684c28c`) |
-| EVM block-zero hash | `0x750fe4c6e92e067101d428d1a753b9bf027e76dd78c556d7b3052f85e49bba4b` |
-| Signed UTB genesis EntryID | `0xeccee8b870b02a78a8fb24f4e71e51a74b95cb6e55e51a39e086577485fd6d69` |
-| NB2 release SHA-256 | `5a54561deae6b96f0f84cf347984e9f02faff9341632a9dfd6de8a73c653e13d` |
-| EVM block interval | 1 s target and 1 s certified minimum |
-| [Validator container inventory](https://pos.staging.unicity.network/release/validator-container/SHA256SUMS) SHA-256 | `6904a4206799f0817584e4e8a761c517b9ea40dd01fb8566387336b6255d2678` |
-| Validator image ID | `sha256:dbd0212f280327e3750ad4ab627ea04322147be3f28b6d515634e4b2dfdd0f27` |
-| Checkpoint runtime revision | `f5d99402854afc436ef753f18a4acfa6b226c449` |
-| PoS election cadence | 1,334 units of certified progress and 1,200 seconds of certified time |
-
-Compare the [validator announcement](https://pos.staging.unicity.network/release/validator-container/announcement.json), [public manifest](https://pos.staging.unicity.network/release/manifest.json) and [NB2 release digest](https://pos.staging.unicity.network/release/SHA256SUMS) with the operator’s authenticated announcement. Stop on any mismatch. After a reset, obtain fresh pins and add a new wallet profile with the generation-specific RPC above.
+Start with the [release checks](NEXT-NETWORK.md). Use the same shell for the commands below. The checked manifest supplies the chain ID, block-zero hash, RPC URL, trust pin and contract addresses. Compare them with the [release page](RELEASE.md). After a reset, start again with a fresh account and a new wallet profile.
 
 ## 1. Check that the endpoint is the published network
 
-Run from the bft-core checkout.
+Set `PACKAGE` to the checkout of the published package. From the directory holding the checked manifest, run:
 
 ```bash
-export ETH_RPC_URL=https://pos.staging.unicity.network/rpc/1451541132
-python3 deploy/testnet/tester-check.py --rpc "$ETH_RPC_URL" --chain-id 1451541132 \
-  --genesis-hash 0x750fe4c6e92e067101d428d1a753b9bf027e76dd78c556d7b3052f85e49bba4b
+export ETH_RPC_URL="$RPC"
+python3 "$PACKAGE/deploy/testnet/tester-check.py" --rpc "$ETH_RPC_URL" --manifest manifest.json
 ```
 
 It needs only Python 3 and sends no transaction. `ok` on chain ID, `net_version` and block-zero hash means the endpoint serves the published network. Exit status 1
@@ -44,9 +28,9 @@ Any EVM wallet works. Add a custom network with:
 
 | field | value |
 |---|---|
-| network name | Unicity testnet 1451541132 |
-| RPC URL | `https://pos.staging.unicity.network/rpc/1451541132` |
-| chain ID | `1451541132` |
+| network name | Unicity testnet followed by the chain ID |
+| RPC URL | `$RPC` from the checked manifest |
+| chain ID | Decimal `$CHAIN_ID` |
 | currency symbol | `UCT` (18 decimals) |
 
 Create a **new** account for it. The gateway does not serve `eth_feeHistory`, so a wallet that cannot estimate fees without it needs a legacy (gas-price) transaction: choose that option, or set the gas price by hand (`eth_gasPrice` returns it). A wallet that pinned a previous generation's chain ID or block-zero hash is wrong after a reset; remove that network and add it again.
@@ -54,15 +38,13 @@ Create a **new** account for it. The gateway does not serve `eth_feeHistory`, so
 With command-line tools (Foundry's `cast`):
 
 ```sh
-cast wallet new                      # prints an address and a private key; keep the key private
-cast chain-id                        # must print 1451541132
-cast block 0 --field hash            # compare with the block-zero hash above
+test "$(cast chain-id)" = "$CHAIN_ID"
+test "$(cast block 0 --field hash)" = "$GENESIS_HASH"
 ```
 
 ## 3. Get test UCT
 
-Open the [faucet](https://pos.staging.unicity.network/faucet/), connect a wallet on the current generation, solve the captcha and claim. New generations also offer a recipient address field for claiming without connecting a wallet. A claim gives 200 test UCT, once per address every 24 hours, subject to
-availability. The faucet verifies the address, chain ID and block-zero hash. If MetaMask reports an RPC conflict when adding the network, remove the old entry named in the error. The legacy faucet used the name `Unicity testnet` and the unversioned `/rpc` URL. Wait for the transaction
+Open the faucet at `${RELEASE%/release}/faucet/`. Use the recipient address field or connect a wallet on this network. Solve the captcha and claim. The default is 200 test UCT per address every 24 hours, subject to the daily limit and available balance. If the wallet reports an RPC conflict, remove the old network entry. Wait for the transaction
 it reports to have a successful receipt:
 
 ```bash
@@ -83,8 +65,7 @@ cast send "$RECIPIENT" --value 1000000000000000wei --legacy --interactive
 
 The gateway accepts the ordinary read methods and `eth_sendRawTransaction`; it refuses signing, admin and Engine methods, batches and bodies over 16 KiB (a raw
 transaction, `eth_call` or `eth_estimateGas` may be up to 4.5 MiB, so a bridge redemption fits), and answers `429`
-above 10 requests per second per client IP, and the gateway also has a 100 requests per second budget for everyone together, so a busy network can answer `429` below your own 10 per second. Wait a second and retry. A receipt with status 1 means the transaction is in a block. To check that the block is certified by the network, compare a
-block's hash on your endpoint with the operator's status page for the same height.
+when a rate limit is reached. The sustained RPC budgets are 20 requests per second per address and 400 overall. Logs, block receipts, account proofs and block history proofs also share a limit of 4 per address and 40 overall. Wait a second and retry. A receipt with status 1 means the transaction is in a block. To check that the block is certified by the network, compare the receipt's block hash with the block at that height and check that the finalized head has reached it.
 
 Explorers and indexers: the protocol's own calls at the start of a block have no receipt, so events emitted during them (for example `OutputReserved` or `ModuleStalled` of the validator registry) are not in `eth_getLogs`, receipts or the logs bloom. Events of ordinary transactions are. See [registry events that no log shows](../validator-handbook.md#registry-events-that-no-log-shows) for what to read instead.
 
@@ -95,14 +76,12 @@ or request you sent, the response you got, and the output of `tester-check.py`. 
 
 ## 6. If the network runs the proof-of-stake profile
 
-Regen12 runs the `vr-pos16` profile. The release manifest lists the contract addresses under `pos`. Everything in [NOTICE](../../../deploy/testnet/NOTICE.txt) applies, and **stake and reward credits are test value that vanishes on reset**.
+The governed network uses the `vr-pos16` profile. The verified manifest lists the contract addresses under `pos`.
 
-The following commands read the current contracts without registering a validator. To run your own validator, follow the [validator handbook](../validator-handbook.md#public-testnet-current-generation).
+The following commands read the current contracts without registering a validator. To run your own validator, follow the [validator handbook](../validator-handbook.md#quick-start-with-the-validator-container).
 
 ```bash
-POS=$(curl -fsS https://pos.staging.unicity.network/release/manifest.json | jq -e --arg genesis \
-  0x750fe4c6e92e067101d428d1a753b9bf027e76dd78c556d7b3052f85e49bba4b \
-  'select(.genesis_hash == $genesis) | .pos')
+POS=$(jq -e --arg genesis "$GENESIS_HASH" 'select(.genesis_hash == $genesis) | .pos' manifest.json)
 REG=0xff00000000000000000000000000000000000002
 CUSTODY=$(jq -er .custody <<< "$POS")
 ELECTION=$(jq -er .election <<< "$POS")
@@ -116,13 +95,13 @@ cast call "$REWARD_POOL" 'available()(uint256)'       # funded balance yet to al
 cast balance "$REWARD_POOL"
 ```
 
-A `progress` that stops rising, or `recordCursor` staying below `recordCount` for long, is worth reporting (section 5). Anyone can call the reward pool's permissionless `closeInterval()` (it closes the next interval and credits the committee's payees; it fails with `NothingToDo` when none is due); only a payee can claim its credit, so a tester cannot claim anyone's reward. For staking, retirement and withdrawal see the [validator handbook](../validator-handbook.md#4-apply-stake-and-join).
+A `progress` that stops rising, or `recordCursor` staying below `recordCount` for long, is worth reporting (section 5). Anyone can call the reward pool's permissionless `closeInterval()` (it closes the next interval and credits the committee's payees; it fails with `NothingToDo` when none is due); only a payee can claim its credit, so a tester cannot claim anyone's reward. For staking, retirement and withdrawal see [install and join](UPGRADE.md#validator-operators).
 
 
 ## 7. Integrate with the wallet or NB2
 
-To verify proofs on the next public testnet, use the State Transition SDK 4.0.0 API from the [upstream JavaScript, Rust or Java commits we test](../../../deploy/testnet/sdk-clients/pins.json).
-For JavaScript, npm publishes the same build as the prerelease `@unicitylabs/state-transition-sdk@4.0.0-rc.4152485`.
+Proof verification requires the stake-weighted checks in SDK 4.0.0. See the [release page](RELEASE.md) for availability and the [pinned SDK revisions](../../../deploy/testnet/sdk-clients/pins.json) for the acceptance clients.
+The JavaScript acceptance client and the demo use commit `4152485abd609b9fb6937289088a83f1a3ac37a6`. The demo uses the npm release candidate `4.0.0-rc.4152485`.
 SDK 3.0.1 can send requests and decode proofs, but it cannot verify them on this network because it counts signatures while the network weights votes by stake.
 It also cannot verify the signed history of root committee changes across epochs.
 
@@ -131,4 +110,4 @@ verifies the vault, recovery and ERC20 factory against the certified genesis
 table. Keep the release SHA-256 for the transaction limits and the UTB pin for
 the chain. See the [operator checks](../validator-handbook.md#native-bridge).
 
-Use the [browser wallet](https://pos.staging.unicity.network/demo/) or the [pinned NB2 CLI setup](https://github.com/ristik/native-bridge-plugins/blob/main/docs/nb2-wallet-guide.md#connect-the-cli-to-the-public-testnet). Use the SHA-256 and UTB EntryID above to pin the [NB2 manifest](https://pos.staging.unicity.network/release/nb2-release.json) and trust history. The [aggregator endpoint](https://pos.staging.unicity.network/aggregator) and [UTB history endpoint](https://pos.staging.unicity.network/api/v1/trustbases) share the RPC origin.
+Open `${RELEASE%/release}/demo/` or follow the [wallet CLI guide](https://github.com/ristik/native-bridge-plugins/blob/98a6100ec7425c5010fe9d5088310b892be11d55/docs/nb2-wallet-guide.md). Use the `nb2-release.json` digest from `release.sums` and `$PIN` for trust history. The aggregator at `/aggregator` and signed history at `/api/v1/trustbases` share the RPC origin.
