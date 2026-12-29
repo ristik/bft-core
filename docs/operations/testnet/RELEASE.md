@@ -30,7 +30,7 @@ Compare these values with the authenticated announcement. Follow the [release ch
 | Validator page | {{ORIGIN}}/demo/pos.html |
 | Faucet | {{ORIGIN}}/faucet/ |
 | Checkpoint catalog | {{RELEASE}}/checkpoints/index.json |
-| Reporting channel | {{REPORTING_URL}} |
+| Problem reports | [Unicity Labs Discord](https://discord.gg/PGzNZT5uVp) or [GitHub issues](https://github.com/ristik/bft-core/issues) |
 
 The [verified manifest](NEXT-NETWORK.md) gives the remaining deployment details. The wallet verifies the bridge addresses against the certified genesis table.
 
@@ -40,7 +40,7 @@ Open the wallet in Firefox or Chromium. Get test UCT from the faucet. Review the
 
 Proof verification needs the stake-weighted checks and signed committee history in SDK 4.0.0. SDK 3.0.1 counts signatures and cannot verify these proofs.
 
-SDK 4.0.0 is pending. Use the pinned release candidate `4.0.0-rc.4152485` or the browser demo.
+SDK 4.0.0 is not released yet, and testing does not need to wait for it. For JavaScript install `@unicitylabs/state-transition-sdk@4.0.0-rc.4152485` from npm; the suffix is the Git commit. For Java and Rust build the `main` branch of [state-transition-sdk-java](https://github.com/unicitynetwork/state-transition-sdk-java) or [state-transition-sdk-rust](https://github.com/unicitynetwork/state-transition-sdk-rust). The browser demo needs no SDK.
 
 ## Validator operators
 

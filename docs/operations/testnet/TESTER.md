@@ -81,7 +81,7 @@ Explorers and indexers: the protocol's own calls at the start of a block have no
 
 ## 5. What to report
 
-Use the reporting channel on the [release page](RELEASE.md): the chain ID and block-zero hash you used, the UTC time, the transaction hash
+Report problems on the [Unicity Labs Discord](https://discord.gg/PGzNZT5uVp) or as a [GitHub issue](https://github.com/ristik/bft-core/issues). Include the chain ID and block-zero hash you used, the UTC time, the transaction hash
 or request you sent, the response you got, and the output of `tester-check.py`. Do not send private keys.
 
 ## 6. If the network runs the proof-of-stake profile
