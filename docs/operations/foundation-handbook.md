@@ -33,22 +33,43 @@ foundation finish reward-1
 
 Use the returned ID. Each change directory holds the proposal, approval files, bundle and reviewed digest. Repeat the same command after an interruption. `finish` without an ID walks the saved changes. Use `--once` to check a single step and return. `cancel ID` requires its own approval. For replacement, initialize another directory and fund its signers before running `replace-signers NEWDIR` from the old directory. Repeat it to resume the staged set. Use the new directory for later changes.
 
-The timing values of the network (root round, early end, EVM block interval and T2 of the EVM) change with `parameters`, in whole milliseconds. A value that is not given stays as it is. The command shows the values in force, the proposed ones and how far each could move alone, and refuses what the roots would refuse. `ubft governance propose parameters --dry-run` prints the steps for a larger change.
-
-```bash
-foundation change parameters --block-interval 1000 --t2 7000
-foundation change parameters --block-interval 2000 --t2 8000 --after 1
-foundation finish 1
-foundation finish 2
-```
-
-With `--after` the next step or the way back waits at the same time as the change it follows, so both share one governance delay. Finish them in order: a later change that is executed first replaces the earlier one for good. `finish` returns when the chain has the new values.
-
 For a disposable five-validator rehearsal, use `rehearse.py --stages up,governed-foundation` with the usual generation, evidence and ubft arguments. Pass `--foundation-dir` and `--foundation-replacement` for two fresh test sets and `--foundation-rpc` for the private loopback adapter. Use the first set's addresses at generation. This opt-in stage approves and sends real test transactions and funds the replacement set. Allow at least two hours for the two successive contract delays.
 
 The Foundation owns the Validator Registry governance workflow. The default governor is a three-of-five multisig. Signers independently check the chain ID, multisig, nonce, decoded call and intended effect. Keep signer keys offline. Any funded account can submit a complete approval bundle or execute a matured queue item.
 
 For reward changes use the release manifest or add `--deployment RELEASE/network/deployment.json` to the explicit pins. The rate is in UCT per 1,000 certified seconds, from 0 to 10. One UCT per 1,000 seconds is 86.4 UCT a day. Use the returned `reward-N` for finish or cancel. Signing requires an online check against the deployment. Finish waits for both clocks, executes and verifies the rate after the next eligible election. Show estimates pool lifetime at the current rate assuming full distribution and no top-ups.
+
+## Changing network timings
+
+Three of five Foundation signers approve one record for the whole network. The registry must already have a timing record at genesis. Use `foundation show` to see the values in milliseconds and the block they apply from. The [operator guide](testnet/OPERATOR.md#5-verify-before-opening-to-the-public) shows how to check them independently.
+
+After the change enters the queue, wait for **both** 2,000 units of root progress and 3,600 certified seconds. The waits run together. Once someone executes the mature change, the registry gives it an epoch boundary of its own. It need not wait for an ordinary election. The roots switch together at the first certified successor block, which acknowledges the handoff. The shard uses the new values from the next EVM block. The registry reports that block as `firstBlock`. Operators keep their nodes running.
+
+### Rules for a change
+
+- The early end is the shortest round when a shard request is waiting. It must be at least 100 ms and at most the root round length. The root round must be shorter than 1,500 ms. The early end starts at five eighths of the round at genesis. The two can change independently.
+- The EVM interval sets both the build target and the certified minimum. Use positive whole seconds. Three intervals must fit in 120 root rounds. The Prepare window lasts three intervals of certified time and at least 24 rounds, rounding the three intervals up to whole rounds.
+- The shard timeout (T2) must cover both waits below. A proposal can set at most 120 s, except for an exact return to the preceding record.
+  - Signing needs the interval, a 100 ppm clock margin, four times the early end and one second for delivery, execution and collection.
+  - A follower needs the interval, half of T2 (at least 200 ms and at most 5 s) and twice the early end. Round a fractional millisecond up when choosing T2. At launch this adds up to 8 + 5 + 1 = 14 s. The generator allows 18 s.
+- A step can change the interval by at most a factor of three in either direction. Both waits must also fit while the roots and shard use different records. Check each direction using the shard's interval and follower wait with the roots' early end and T2. Other installed shards with an interval must still fit their own T2 with the new early end. Repeat `--shard-conf` for their configurations when checking the proposal.
+
+### Rehearse a change
+
+Use the `foundation` function above on a disposable network starting at the public launch values. The dry run previews a shorter interval. Omitted values stay as they are. The script takes whole milliseconds. With `ubft governance propose parameters` directly, include units such as `6000ms`. A dry run shows the current values, the proposal and the range each value can move on its own. For a larger change the builder can print intermediate steps.
+
+```bash
+foundation show
+foundation change parameters --block-interval 6000 --t2 14000 --dry-run
+foundation change parameters --block-interval 6000 --t2 14000
+foundation change parameters --block-interval 8000 --t2 18000 --after 1
+foundation finish 1
+foundation show
+foundation finish 2
+foundation show
+```
+
+Substitute the returned IDs for 1 and 2. Here the second change restores the launch values. With `--after` it can wait alongside the first, so the two delays overlap. Finish them in order. Executing a later change first supersedes the earlier one. Check the values and first block with `foundation show` after each step.
 
 ## Governing a generation
 
