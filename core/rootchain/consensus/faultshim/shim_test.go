@@ -756,10 +756,11 @@ func TestUndescribableReceiveIsRecordedNotAFault(t *testing.T) {
 }
 
 // Both role-specific shims must retain the real network's consumer-facing
-// methods. The underlying owner handles lifecycle and registration. SendMsgs
-// would bypass the fault rules, and the root and partition transports have
-// different protocol-specific capabilities. RefuseSize is for the consumer of
-// shard blocks, which these networks do not carry.
+// methods. The underlying owner handles lifecycle and registration. The root
+// node calls SetStateFollowers directly on the inner network. SendMsgs would
+// bypass the fault rules. The root and partition transports have different
+// protocol-specific capabilities. RefuseSize is for the consumer of shard
+// blocks, which these networks do not carry.
 func TestNetworkShimCapabilities(t *testing.T) {
 	for _, tc := range []struct {
 		wrapper  any
@@ -770,7 +771,7 @@ func TestNetworkShimCapabilities(t *testing.T) {
 	} {
 		excluded := map[string]bool{
 			"SendMsgs": true, "SetSendFault": true, "Delivered": true, "RefuseSize": true, "SetShardValidators": true,
-			"RegisterReceiveProtocols": true, "RegisterSendProtocols": true,
+			"RegisterReceiveProtocols": true, "RegisterSendProtocols": true, "SetStateFollowers": true,
 		}
 		for _, name := range tc.roleOnly {
 			excluded[name] = true
