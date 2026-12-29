@@ -37,6 +37,9 @@ try:
 except SystemExit:
     p.error('generate.py does not accept these generator arguments: nothing was torn down')
 if unknown: p.error(f'generate.py does not accept these generator arguments: {" ".join(unknown)}')
+if manifest.get('aggregator_proof') and not resolved.aggregator_proof:
+    args = [*args, '--aggregator-proof']
+    resolved.aggregator_proof = True
 outs=[arg for arg in args if arg=='--out' or arg.startswith('--out=')]
 if len(outs)>1: p.error(f'supply --out once: got {len(outs)} ({", ".join(map(repr,outs))})')
 if resolved.out is None: p.error('supply generator --out for a new generation')
@@ -68,8 +71,14 @@ try:
 except (ValueError, OSError, KeyError, subprocess.SubprocessError) as err:
     p.error(str(err))
 if not known.images.is_file(): p.error(f'image records {known.images} not found')
-err=generate.image_sources_error(json.loads(known.images.read_text()))
+records=json.loads(known.images.read_text())
+err=generate.image_sources_error(records)
 if err: p.error(err)
+if resolved.aggregator_proof:
+    try:
+        generate.require_aggregator_proof_image(records['images']['node'])
+    except (ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
+        p.error(str(error))
 # #1297: the replacement's retired-key inventory needs the old generation's signed UTB history (every epoch's root keys, joins and rotations
 # included): export and verify it BEFORE the teardown (deploy/testnet/README.md, "Retired root keys"); generate.py refuses only after it
 import root_keys

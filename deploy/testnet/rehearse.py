@@ -1330,6 +1330,7 @@ class Rehearsal:
                               '--captcha-sitekey', a['captcha_sitekey'], '--captcha-secret-file', a['captcha_secret_file'],
                               # the replacement keeps the selected signed-history profile (generate.py's default is on)
                               *self.reset_utb_args(),
+                              *(['--aggregator-proof'] if a.get('aggregator_proof') or self.manifest.get('aggregator_proof') else []),
                               # the new network keeps the old one's block interval (bft-core#1167): a generation from before it has none, the cadence it ran at
                               '--block-interval-ms', str(round(self.block_interval_s() * 1000))], check=True, text=True, capture_output=True), new).stdout
         self.say('  ' + out.strip().splitlines()[-1])
@@ -1389,6 +1390,7 @@ def main():
     p.add_argument('--pods', default='2,1', help='validator entities pod-restart stops and restarts, one at a time, in this order')
     for name in ('out', 'ubft', 'b1genesis', 'keygen', 'captcha-sitekey', 'captcha-secret-file'):
         p.add_argument('--reset-' + name, help='the reset stage passes this to generate.py as --' + name + ' (--out: the new generation directory)')
+    p.add_argument('--reset-aggregator-proof', action='store_true', help='enable partition 7 consistency proofs on reset (already enabled generations keep them)')
     p.add_argument('--ubft', type=Path, help='the pinned ubft binary, for the handoff stages (they write and read files with it)')
     p.add_argument('--foundation-dir', type=Path)
     p.add_argument('--foundation-replacement', type=Path)
