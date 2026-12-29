@@ -71,6 +71,45 @@ class PortOffset(unittest.TestCase):
             with self.assertRaises(SystemExit): generate.check_port_offset(bad)
 
 
+class AggregatorProof(unittest.TestCase):
+    def test_default_preserves_shard_command_and_manifest_bytes(self):
+        args = generate.build_parser(require_all=False).parse_args([])
+        cli = Mock()
+        home, out = Path('home'), Path('out')
+        extra = generate.generate_aggregator_conf(cli, home, out, 5, args.aggregator_proof)
+        cli.assert_called_once_with(
+            'shard-conf', 'generate', '--home', home/'agg-conf', '--network-id', '5',
+            '--partition-id', '7', '--partition-type-id', '7', '--shard-id', '0x80',
+            '--epoch', '0', '--epoch-start', '1', '--t2-timeout', '5000',
+            '--node-info', out/'aggregator/node-info.json')
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'manifest.json'
+            original = {'genesis_uc_time': 1, 'validators': 3}
+            generate.write(path, original)
+            before = path.read_bytes()
+            generate.write(path, {'genesis_uc_time': 1, **extra, 'validators': 3})
+            self.assertEqual(path.read_bytes(), before)
+
+    def test_opt_in_matches_partition_and_manifest(self):
+        args = generate.build_parser(require_all=False).parse_args(['--aggregator-proof'])
+        cli = Mock()
+        manifest = generate.generate_aggregator_conf(cli, Path('home'), Path('out'), 5, args.aggregator_proof)
+        self.assertEqual(cli.call_args.args[-2:], ('--partition-params', 'proof_type=aggregator_rsmt_v1'))
+        self.assertEqual(manifest, {'aggregator_proof': 'aggregator_rsmt_v1'})
+        with tempfile.TemporaryDirectory() as tmp:
+            net = Path(tmp)
+            generate.write(net/'aggregator-conf.json', {'partitionId': 7, 'partitionParams': {'proof_type': 'aggregator_rsmt_v1'}})
+            self.assertEqual(generate.aggregator_proof_mode(net, manifest), 'aggregator_rsmt_v1')
+            with self.assertRaisesRegex(ValueError, 'proof_type'):
+                generate.aggregator_proof_mode(net, {})
+
+    def test_image_must_support_both_ends(self):
+        for results, missing in (([1], 'aggregator'), ([0, 1], 'ubft')):
+            with patch('generate.subprocess.run', side_effect=[Mock(returncode=rc) for rc in results]):
+                with self.assertRaisesRegex(ValueError, missing):
+                    generate.require_aggregator_proof_image('node')
+
+
 class ChurnBudget(unittest.TestCase):
     def test_the_generated_evm_configuration_commits_the_testnet_churn_budget(self):
         params=dict(item.split('=',1) for item in generate.evm_partition_params(1337).split(','))
