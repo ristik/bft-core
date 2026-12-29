@@ -20,7 +20,7 @@ import (
 
 func qualityPolicy() assignment.QualityPolicy {
 	return assignment.QualityPolicy{PolicyId: 1, ModuleTag: posModuleTag, EconomicDigest: vrword.Keccak([]byte("economics")), Profile: 1, Turns: 8, CollectorMin: 4, TurnMin: 4, HorizonFactor: 2, GapFactor: 4, GapOffset: 4,
-		Regular: assignment.QualityInterval{Rounds: 600, UcSeconds: 1200}, EmergencyMin: assignment.QualityInterval{Rounds: 600, UcSeconds: 1200}, MinSeats: 4, MaxSeats: 7, MaxOffers: 20, MaxLots: 1, BondUnit: big.NewInt(1), MinBond: big.NewInt(1), MaxVotingStake: big.NewInt(1), MaxVotes: 65536,
+		Regular: assignment.QualityInterval{Rounds: 600, UcSeconds: 1200}, EmergencyMin: assignment.QualityInterval{Rounds: 600, UcSeconds: 1200}, MinSeats: 4, MaxSeats: 7, MaxOffers: 20, MaxLots: 1, BondUnit: big.NewInt(1), MinBond: big.NewInt(10), MaxVotingStake: big.NewInt(10), MaxVotes: 65536,
 		ShareCap: assignment.QualityRate{Num: 1, Den: 4}, PoorRate: assignment.QualityRate{Num: 1, Den: 2}, HealthyRate: assignment.QualityRate{Num: 7, Den: 8}, Turnover: assignment.QualityRate{Num: 1, Den: 4}, OtherPoorMax: 1, RoutineDistance: assignment.QualityRate{Num: 1, Den: 2}, RepairDistance: assignment.QualityRate{Num: 2, Den: 3}, FirstExclusion: 2, MaxExclusion: 8, NewcomerDeferral: 1}
 }
 
@@ -35,27 +35,35 @@ func qualitySeats(t *testing.T, ids []assignment.Identity) []assignment.QualityS
 }
 
 func governedWorld(t *testing.T, repairShrink ...bool) (*world, assignment.QualityResult) {
+	return governedWorldWithWeight(t, 10, len(repairShrink) != 0 && repairShrink[0])
+}
+
+func governedWorldWithWeight(t *testing.T, weight uint64, shrink bool) (*world, assignment.QualityResult) {
 	w := newWorld(t)
 	w.current.PartitionParams[assignment.QualityProfileParam] = "1"
 	var err error
 	validators := w.succ.Validators
-	shrink := len(repairShrink) != 0 && repairShrink[0]
 	if shrink {
 		w.k = append(w.k, w.identity(5))
 		w.j = append([]assignment.Identity(nil), w.k[:4]...)
-		w.kRoot, w.jRoot = w.roots(w.k), w.roots(w.j)
 		validators = append([]*types.NodeInfo(nil), w.current.Validators...)
 		m := w.members[5]
 		w.current.Validators = append(w.current.Validators, &types.NodeInfo{NodeID: m.evm, SigKey: m.ek.pub, Stake: 1})
 	}
+	for _, set := range [][]*types.NodeInfo{w.current.Validators, validators} {
+		for _, v := range set {
+			v.Stake = weight
+		}
+	}
+	for _, ids := range [][]assignment.Identity{w.k, w.j} {
+		for i := range ids {
+			ids[i].Weight, ids[i].RawWeight = weight, weight
+			ids[i].Principal = new(big.Int).SetUint64(weight)
+		}
+	}
+	w.kRoot, w.jRoot = w.roots(w.k), w.roots(w.j)
 	w.succ, err = epochtrust.NewSuccessor(w.current, validators)
 	require.NoError(t, err)
-	for i := range w.k {
-		w.k[i].Principal = big.NewInt(1)
-	}
-	for i := range w.j {
-		w.j[i].Principal = big.NewInt(1)
-	}
 	kd, err := assignment.IdentitiesDigest(w.k)
 	require.NoError(t, err)
 	w.baseHash, err = assignment.AssignmentHash(w.current, kd)
@@ -122,7 +130,6 @@ func TestGovernedNativeRangeRepair(t *testing.T) {
 			require.NoError(t, err)
 			w.native = true
 			w.build()
-			w.q3.RootThreshold = uint64(2*len(w.j)/3 + 1)
 			w.state.Limits = vrschema.CommitteeLimits{NMin: uint32(tc.minimum), NTarget: uint32(tc.minimum), NMax: uint32(tc.maximum)}
 			w.cand.RegistryChanges[0].Payload, err = rootregistry.EncodeChange(rootregistry.KindCommitteeLimits, uint64(4), uint64(7), uint64(7))
 			require.NoError(t, err)
@@ -151,7 +158,7 @@ func TestGovernedNativeRangeRepair(t *testing.T) {
 
 			// A changed full bid can retain exactly the same capped votes. The
 			// range exception still requires the acknowledged principal.
-			q.Primary[0].Principal = big.NewInt(2)
+			q.Primary[0].Principal = big.NewInt(20)
 			publishQuality(t, w, q)
 			a = w.admission()
 			require.Error(t, rootregistry.VerifyCandidateRules(a.Candidate, a.Verify, a.Lifecycle))
@@ -227,7 +234,7 @@ func TestGovernedQualityRefusalAtBothAdmissionBoundaries(t *testing.T) {
 	// A four-seat conversion clips the changed full principal back to the same
 	// capped raw and effective votes. The acknowledged snapshot must still win.
 	w, q = governedWorld(t)
-	q.Recovery[0].Principal = big.NewInt(2)
+	q.Recovery[0].Principal = big.NewInt(20)
 	publishQuality(t, w, q)
 	a = w.admission()
 	err = rootregistry.VerifyCandidateRules(a.Candidate, a.Verify, a.Lifecycle)
@@ -328,7 +335,7 @@ func TestGovernedStandingCodecAndProfile(t *testing.T) {
 }
 
 func TestGovernedPoAUsesUnitWeightsAndNoStake(t *testing.T) {
-	w, q := governedWorld(t)
+	w, q := governedWorldWithWeight(t, 1, false)
 	q.Authority = uint8(continuity.PoA)
 	q.Mode = uint8(continuity.Routine)
 	q.StatHash, q.EvidenceDigest, q.QueueDigest = vrword.Word{}, vrword.Word{}, vrword.Word{}
@@ -354,16 +361,17 @@ func TestGovernedPoAUsesUnitWeightsAndNoStake(t *testing.T) {
 func TestGovernedGenesisAndFullWidthPrincipal(t *testing.T) {
 	w, q := governedWorld(t)
 	unit := new(big.Int).Lsh(big.NewInt(1), 100)
-	q.Policy.BondUnit, q.Policy.MinBond, q.Policy.MaxVotingStake = unit, unit, unit
+	minimum := new(big.Int).Mul(unit, big.NewInt(10))
+	q.Policy.BondUnit, q.Policy.MinBond, q.Policy.MaxVotingStake = unit, minimum, minimum
 	for i := range w.k {
-		w.k[i].Principal = new(big.Int).Set(unit)
-		q.Recovery[i].Principal = new(big.Int).Set(unit)
+		w.k[i].Principal = new(big.Int).Set(minimum)
+		q.Recovery[i].Principal = new(big.Int).Set(minimum)
 	}
 	for i := range q.Primary {
-		q.Primary[i].Principal = new(big.Int).Set(unit)
+		q.Primary[i].Principal = new(big.Int).Set(minimum)
 	}
 	// The full bid does not fit u64. Its quotient fits, but the four-seat cap
-	// leaves precisely one backing unit and one effective vote for every seat.
+	// leaves precisely ten backing units and ten effective votes for every seat.
 	q.Primary[3].Principal = new(big.Int).Add(new(big.Int).Lsh(big.NewInt(1), 150), big.NewInt(123))
 	var err error
 	q.PolicyDigest, err = q.Policy.Digest()
@@ -415,7 +423,7 @@ func TestParameterResultKeepsTheCommittee(t *testing.T) {
 	parameterWorld := func(t *testing.T, change func(w *world, q *assignment.QualityResult)) (*world, Admission) {
 		w, q := governedWorld(t)
 		for i := range w.k {
-			w.k[i].Principal = big.NewInt(9)
+			w.k[i].Principal = big.NewInt(19)
 		}
 		w.j = append([]assignment.Identity(nil), w.k...)
 		w.jRoot = w.roots(w.j)
@@ -423,9 +431,8 @@ func TestParameterResultKeepsTheCommittee(t *testing.T) {
 		w.succ, err = epochtrust.NewSuccessor(w.current, w.current.Validators)
 		require.NoError(t, err)
 		w.native = true
-		w.j[1].Principal = big.NewInt(3)
+		w.j[1].Principal = big.NewInt(13)
 		w.build()
-		w.q3.RootThreshold = uint64(2*len(w.j)/3 + 1)
 		w.state.Limits = vrschema.CommitteeLimits{NMin: 6, NTarget: 6, NMax: 7} // four sit
 		payload, err := rootregistry.EncodeChange(rootregistry.KindSetParameters, uint64(1), uint64(900), uint64(500), uint64(1_000), uint64(6_000))
 		require.NoError(t, err)
@@ -463,7 +470,7 @@ func TestParameterResultKeepsTheCommittee(t *testing.T) {
 	c, err := assignment.DecodeCommittedCandidate(raw)
 	require.NoError(t, err)
 	require.True(t, c.Parameters)
-	require.EqualValues(t, 3, c.Identities[1].Principal.Uint64())
+	require.EqualValues(t, 13, c.Identities[1].Principal.Uint64())
 
 	for name, change := range map[string]func(w *world, q *assignment.QualityResult){
 		"another change with the same seats": func(w *world, _ *assignment.QualityResult) {
@@ -472,7 +479,7 @@ func TestParameterResultKeepsTheCommittee(t *testing.T) {
 			w.cand.RegistryChanges = []rootregistry.RegistryChange{{ID: 4, Kind: uint64(rootregistry.KindCommitteeLimits), Payload: payload}}
 		},
 		"a larger principal": func(w *world, q *assignment.QualityResult) {
-			q.Primary[1].Principal, w.cand.Identities[1].Principal = big.NewInt(10), big.NewInt(10)
+			q.Primary[1].Principal, w.cand.Identities[1].Principal = big.NewInt(20), big.NewInt(20)
 		},
 		"a departure":             func(_ *world, q *assignment.QualityResult) { q.Departures[1] = uint8(continuity.VoluntaryExit) },
 		"double signing unproven": func(_ *world, q *assignment.QualityResult) { q.DoubleSigned = 0b0010 },
@@ -518,7 +525,7 @@ func TestParameterResultKeepsTheCommittee(t *testing.T) {
 			require.NoError(t, err)
 			require.False(t, back.Parameters)
 			require.NoError(t, assignment.VerifyCommittedKind(raw, back, succ, standing))
-			require.EqualValues(t, 9, back.Identities[1].Principal.Uint64())
+			require.EqualValues(t, 19, back.Identities[1].Principal.Uint64())
 		})
 	}
 }

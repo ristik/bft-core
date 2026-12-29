@@ -123,14 +123,14 @@ func testFreshnessActivation(t *testing.T, governed bool) {
 	if governed {
 		// Three capped bids and two minimum bonds. The heavy trio
 		// alone can certify, the mixed trio below cannot.
-		unit := new(big.Int).Mul(big.NewInt(100), big.NewInt(1e18))
+		unit := new(big.Int).Mul(big.NewInt(10), big.NewInt(1e18))
 		var principals []*big.Int
-		for _, units := range []int64{20000, 20000, 20000, 1, 1} {
+		for _, units := range []int64{200000, 200000, 200000, 10, 10} {
 			principals = append(principals, new(big.Int).Mul(big.NewInt(units), unit))
 		}
-		raw, votes, err := assignment.QualityGenesisVotes(principals, assignment.StakeValues{BondUnit: unit, MinBond: unit, VotingLimit: assignment.QualityMaxVotingStake()})
+		raw, votes, err := assignment.QualityGenesisVotes(principals, assignment.StakeValues{BondUnit: unit, MinBond: new(big.Int).Mul(unit, big.NewInt(10)), VotingLimit: assignment.QualityMaxVotingStake()})
 		require.NoError(t, err)
-		require.Equal(t, []uint64{2, 2, 2, 1, 1}, votes)
+		require.Equal(t, []uint64{20, 20, 20, 10, 10}, votes)
 		for i, root := range rootInfos {
 			evm := shardInfos[i]
 			root.Stake, evm.Stake = votes[i], votes[i]
@@ -274,8 +274,8 @@ func testFreshnessActivation(t *testing.T, governed bool) {
 	}
 	if governed {
 		// One heavy and two light peers are three authors, but their
-		// signed weight (4) is less than the required 6.
-		require.EqualValues(t, 6, trust.QuorumThreshold)
+		// signed weight (40) is less than the required 54.
+		require.EqualValues(t, 54, trust.QuorumThreshold)
 		opener.mu.Lock()
 		opener.blocked = map[peer.ID]bool{roots[0].PeerConf.ID: true, roots[1].PeerConf.ID: true}
 		opener.mu.Unlock()

@@ -86,7 +86,7 @@ func (p QualityPolicy) validate(pos bool) error {
 	if !uintFits(p.BondUnit, 128) || !uintFits(p.MinBond, 128) || !uintFits(p.MaxVotingStake, 128) {
 		return fmt.Errorf("%w: PoS amounts", ErrQualityResult)
 	}
-	if !coarseVotes(p.MaxVotingStake, p.BondUnit) && !StakeValuesValid(p.MinBond, p.MaxVotingStake, p.BondUnit) {
+	if !StakeValuesValid(p.MinBond, p.MaxVotingStake, p.BondUnit) {
 		return fmt.Errorf("%w: minimum bond and voting limit", ErrQualityResult)
 	}
 	// The root judges service with these thresholds and the contract accepts
@@ -95,7 +95,7 @@ func (p QualityPolicy) validate(pos bool) error {
 	if p.Profile == 2 {
 		l = 64
 	}
-	if p.Turns != l || p.CollectorMin != l/2 || p.TurnMin != l/2 || p.HorizonFactor != 2 || p.GapFactor != 4 || p.GapOffset != 4 || p.MaxOffers != 20 || p.MaxLots != 1 || p.BondUnit.Sign() == 0 || p.MinBond.Sign() == 0 || p.MaxVotingStake.Cmp(p.MinBond) < 0 || p.MaxVotingStake.Cmp(p.BondUnit) < 0 ||
+	if p.Turns != l || p.CollectorMin != l/2 || p.TurnMin != l/2 || p.HorizonFactor != 2 || p.GapFactor != 4 || p.GapOffset != 4 || p.MaxOffers != 20 || p.MaxLots != 1 ||
 		p.PoorRate != (QualityRate{1, 2}) || p.HealthyRate != (QualityRate{7, 8}) || p.OtherPoorMax != 1 || p.FirstExclusion != 2 || p.MaxExclusion != 8 || p.NewcomerDeferral != 1 || p.Regular.Rounds == 0 || p.Regular.Rounds > p.Regular.UcSeconds/2 || p.Regular != p.EmergencyMin {
 		return fmt.Errorf("%w: PoS policy", ErrQualityResult)
 	}

@@ -58,7 +58,7 @@ func TestExecutionGenesisDerivesTheBlockHashFromTheLocalFile(t *testing.T) {
 }
 
 func TestGovernedExecutionGenesisDerivation(t *testing.T) {
-	f := q3fixture.New(t, q3fixture.Options{Governed: true, Assignment: true, Weights: []uint64{2, 2, 2, 2}})
+	f := q3fixture.New(t, q3fixture.Options{Governed: true, Assignment: true, Weights: []uint64{20, 20, 20, 20}})
 	profile := b1fixture.New(t).Pair.Profile
 	profile.RootGenesisID = f.Genesis
 	f.ShardConf.PartitionParams[registrygenesis.ChainIDParam] = "1337"

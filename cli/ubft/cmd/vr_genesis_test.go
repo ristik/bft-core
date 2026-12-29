@@ -671,12 +671,11 @@ func TestGovernedGenesisVotingCeiling(t *testing.T) {
 }
 
 func TestGovernedGenesisPlanRetainsFullPrincipalAndCappedVotes(t *testing.T) {
-	t.Run("legacy", func(t *testing.T) { checkGovernedGenesisPlan(t, 100, []uint64{2, 2, 2, 1, 1}) })
-	t.Run("fine", func(t *testing.T) { checkGovernedGenesisPlan(t, 10, []uint64{20, 20, 20, 10, 10}) })
-	t.Run("a lower limit", func(t *testing.T) { checkGovernedGenesisPlan(t, 10, []uint64{16, 16, 16, 10, 10}, 160) })
+	t.Run("default limit", func(t *testing.T) { checkGovernedGenesisPlan(t, []uint64{20, 20, 20, 10, 10}) })
+	t.Run("a lower limit", func(t *testing.T) { checkGovernedGenesisPlan(t, []uint64{16, 16, 16, 10, 10}, 160) })
 }
 
-func checkGovernedGenesisPlan(t *testing.T, voteUCT int64, votes []uint64, limitUCT ...int64) {
+func checkGovernedGenesisPlan(t *testing.T, votes []uint64, limitUCT ...int64) {
 	t.Helper()
 	v := vrFixtureInput(t)
 	nodes, _ := testutils.CreateTestNodes(t, 5)
@@ -686,7 +685,7 @@ func checkGovernedGenesisPlan(t *testing.T, voteUCT int64, votes []uint64, limit
 	})
 	units := []string{"20000", "20000", "20000", "1", "1"}
 	minimum := new(big.Int).Mul(big.NewInt(100), big.NewInt(1e18))
-	unit := new(big.Int).Mul(big.NewInt(voteUCT), big.NewInt(1e18))
+	unit := new(big.Int).Mul(big.NewInt(10), big.NewInt(1e18))
 	var principalText []string
 	for _, text := range units {
 		u, _ := new(big.Int).SetString(text, 10)
@@ -756,12 +755,11 @@ func checkGovernedGenesisPlan(t *testing.T, voteUCT int64, votes []uint64, limit
 	}
 	require.NoError(t, checkGenesisIdentities(ids, tb, v.full))
 	plan.authorQualityPin = false
-	plan.pos.BondUnit = new(big.Int).Mul(big.NewInt(20), big.NewInt(1e18)).String() // one vote behind the minimum, ten at the limit
-	v.full.PartitionParams[assignment.QualityGenesisBondUnitParam] = plan.pos.BondUnit
-	_, _, err = vrPlan(plan)
-	if len(limitUCT) == 0 {
-		require.ErrorContains(t, err, "do not fit a bond unit")
-	} else {
+	for _, voteUCT := range []int64{20, 50, 100} {
+		plan.pos.BondUnit = new(big.Int).Mul(big.NewInt(voteUCT), big.NewInt(1e18)).String()
+		v.full.PartitionParams[assignment.QualityGenesisBondUnitParam] = plan.pos.BondUnit
+		_, _, err = vrPlan(plan)
+		require.ErrorIs(t, err, ErrVRGenesis)
 		require.ErrorContains(t, err, "genesis minimum bond and voting limit")
 	}
 	plan.pos.BondUnit = unit.String()

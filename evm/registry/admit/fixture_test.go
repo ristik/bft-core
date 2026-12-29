@@ -181,10 +181,12 @@ func (w *world) build() {
 	}
 	w.commit()
 	members := epochtrust.WeightSet{}
+	var total uint64
 	for _, i := range w.j {
+		total += i.Weight
 		members = append(members, epochtrust.Member{StakingID: string(i.StakingID), NodeID: i.RootNodeID, ConsensusKey: i.RootKey, Weight: i.Weight})
 	}
-	w.q3 = q3format.BodyV3{Network: fxNetwork, Epoch: 2, EarliestActivation: 50, Members: members, RootThreshold: 3, PredecessorHash: w.body[:],
+	w.q3 = q3format.BodyV3{Network: fxNetwork, Epoch: 2, EarliestActivation: 50, Members: members, RootThreshold: 2*total/3 + 1, PredecessorHash: w.body[:],
 		Config: q3format.Q3Config(fxNetwork, [32]byte{0x99})}
 	w.intent = sha256.Sum256([]byte("intent"))
 	w.tb = []byte("successor trust base")

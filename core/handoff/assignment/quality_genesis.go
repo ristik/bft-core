@@ -21,25 +21,12 @@ const (
 	QualityGenesisVotingLimitParam = "validator_quality_voting_limit"
 )
 
-func fineVoteUnit() *big.Int { return new(big.Int).Mul(big.NewInt(10), big.NewInt(1e18)) }
-
 // QualityMaxVotingStake is the voting limit of a genesis that gives none: 200 UCT.
 func QualityMaxVotingStake() *big.Int { return new(big.Int).Mul(big.NewInt(200), big.NewInt(1e18)) }
-
-// QualityMinBond keeps admission at 100 UCT when votes use 10 UCT increments.
-func QualityMinBond(unit *big.Int) *big.Int {
-	if unit.Cmp(fineVoteUnit()) == 0 {
-		return new(big.Int).Mul(big.NewInt(100), big.NewInt(1e18))
-	}
-	return new(big.Int).Set(unit)
-}
 
 // StakeValues are the minimum bond and the voting limit in force, with the bond unit of the genesis, which never changes. The zero value is that of
 // a network without stakes.
 type StakeValues struct{ BondUnit, MinBond, VotingLimit *big.Int }
-
-// coarseVotes tells whether a member has at most four votes. Such a network is of the older kind, and StakeValuesValid does not apply to it.
-func coarseVotes(limit, unit *big.Int) bool { return limit.Cmp(new(big.Int).Lsh(unit, 2)) <= 0 }
 
 // GenesisStakeValues are the stake values of the EVM genesis configuration, zero if it has no bond unit.
 func GenesisStakeValues(conf *types.PartitionDescriptionRecord) (StakeValues, error) {
@@ -58,17 +45,16 @@ func GenesisStakeValues(conf *types.PartitionDescriptionRecord) (StakeValues, er
 	if err != nil {
 		return StakeValues{}, err
 	}
-	v := StakeValues{BondUnit: unit, MinBond: QualityMinBond(unit), VotingLimit: QualityMaxVotingStake()}
+	v := StakeValues{BondUnit: unit, MinBond: new(big.Int).Mul(big.NewInt(100), big.NewInt(1e18)), VotingLimit: QualityMaxVotingStake()}
 	_, hasMinimum := conf.PartitionParams[QualityGenesisMinBondParam]
 	_, hasLimit := conf.PartitionParams[QualityGenesisVotingLimitParam]
-	if !hasMinimum && !hasLimit {
-		return v, nil
-	}
-	var err1, err2 error
-	v.MinBond, err1 = amount(QualityGenesisMinBondParam)
-	v.VotingLimit, err2 = amount(QualityGenesisVotingLimitParam)
-	if err := errors.Join(err1, err2); err != nil {
-		return StakeValues{}, err
+	if hasMinimum || hasLimit {
+		var err1, err2 error
+		v.MinBond, err1 = amount(QualityGenesisMinBondParam)
+		v.VotingLimit, err2 = amount(QualityGenesisVotingLimitParam)
+		if err := errors.Join(err1, err2); err != nil {
+			return StakeValues{}, err
+		}
 	}
 	if !v.Valid() {
 		return StakeValues{}, fmt.Errorf("%w: genesis minimum bond and voting limit", ErrQualityResult)
@@ -76,10 +62,9 @@ func GenesisStakeValues(conf *types.PartitionDescriptionRecord) (StakeValues, er
 	return v, nil
 }
 
-// Valid tells whether the values can be those of a genesis. Only a network of the older kind is exempt from the relations.
+// Valid tells whether the values can be those of a governed genesis.
 func (v StakeValues) Valid() bool {
-	return v.BondUnit != nil && v.BondUnit.Sign() > 0 && v.MinBond.Cmp(v.BondUnit) >= 0 && v.VotingLimit.Cmp(v.MinBond) >= 0 &&
-		(coarseVotes(v.VotingLimit, v.BondUnit) || StakeValuesValid(v.MinBond, v.VotingLimit, v.BondUnit))
+	return v.BondUnit != nil && v.MinBond != nil && v.VotingLimit != nil && StakeValuesValid(v.MinBond, v.VotingLimit, v.BondUnit)
 }
 
 // CheckPolicy requires that a result was made with the values in force.
@@ -110,8 +95,8 @@ func StakeValuesValid(minimum, limit, unit *big.Int) bool {
 
 func QualityGenesisVotes(principals []*big.Int, v StakeValues) (raw, votes []uint64, err error) {
 	bondUnit, minimum, cap := v.BondUnit, v.MinBond, v.VotingLimit
-	if !uintFits(bondUnit, 128) || bondUnit.Sign() == 0 || minimum == nil || cap == nil {
-		return nil, nil, fmt.Errorf("%w: genesis bond unit", ErrQualityResult)
+	if !uintFits(bondUnit, 128) || !v.Valid() {
+		return nil, nil, fmt.Errorf("%w: genesis minimum bond and voting limit", ErrQualityResult)
 	}
 	units := make([]uint64, len(principals))
 	for i, principal := range principals {
