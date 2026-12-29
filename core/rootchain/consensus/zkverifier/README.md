@@ -30,9 +30,10 @@ ubft shard-conf generate \
   --partition-params "proof_type=aggregator_rsmt_v1"
 ```
 
-Once set, `node.verifyZKProof()` rejects any `BlockCertificationRequest` whose
-`ZkProof` envelope does not recompute `InputRecord.PreviousHash →
-InputRecord.Hash` for the carried batch — no UC is issued.
+Intake, voting and replay check the envelope against both input record roots
+and require its leaf count to equal the signed `BlockSize`. This includes the
+first certification and empty batches. An absent root or a 32-byte zero digest
+denotes the empty tree here. Sync with both roots absent remains exempt.
 
 **Wire format of `ZkProof`** (no version tag; the format is selected by
 `proof_type`):
@@ -48,10 +49,12 @@ Opcodes (post-order stack machine):
 - `0x00 || h[32]`  — `S`: unchanged subtree hash
 - `0x01`           — `L`: pop next leaf from the wire batch
 - `0x02 || depth`  — `N`: inner node at `depth ∈ 0..=255`, pops 2 children
+- `0x03 || depth || region[32] || left[32] || right[32]` — opened junction
+- `0x04 || key[32] || value_len (u16 BE) || value` — opened leaf
 
 Invariants enforced by the verifier:
-- Leaves MUST be pre-sorted by `SortKey` (per-byte bit-reversal, LSB-first
-  lexicographic order). Unsorted or duplicate leaves → `ErrLeavesUnsorted`.
+- Leaves must be strictly increasing in unsigned lexicographic byte order
+  (MSB first). Unsorted or duplicate leaves → `ErrLeavesUnsorted`.
 - Empty batch ⇒ empty proof and `prev == new`; otherwise `ErrEmptyBatchNonEmptyProof` /
   `ErrEmptyBatchRootChange`.
 - After stream consumption: stack size 1, leaves fully consumed, bytes fully
@@ -61,7 +64,7 @@ Invariants enforced by the verifier:
 
 Hash functions (SHA-256, matching `crates/rsmt/src/hash.rs`):
 - `HashLeaf(key, value) = SHA256(0x00 || key[32] || value)`
-- `HashNode(left, right, depth) = SHA256(0x01 || depth || left[32] || right[32])`
+- `HashNode(left, right, depth, region) = SHA256(0x01 || depth || region[32] || left[32] || right[32])`
 
 ## Build Configurations
 

@@ -513,7 +513,7 @@ func rootsGoOnWhileALargeRequestWaits(t *testing.T, round, short, timeout, wait 
 		for _, name := range []string{"H", "a"} {
 			r := c.nodes[c.idx(name)].r
 			if view, enabled, err := r.manager.RequestView(s.partition, s.shard); err == nil && enabled {
-				_ = r.manager.RequestCertification(t.Context(), *signedShardRequest(t, r, s, view, hash, proof, view.Reference().Time))
+				_ = r.manager.RequestCertification(t.Context(), *signedShardRequest(t, r, s, view, hash, proof, view.Reference().Time, 0))
 			}
 		}
 	}

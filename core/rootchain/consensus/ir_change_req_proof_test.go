@@ -38,9 +38,13 @@ func newProofTransition(t *testing.T, tau uint64) proofTransition {
 
 // newProofTransitionOf inserts the leaf of key first byte newKey: another key is another transition from the same previous root.
 func newProofTransitionOf(t *testing.T, tau uint64, newKey byte) proofTransition {
+	return newProofTransitionFrom(t, tau, newKey, []byte("stored value of the earlier round"))
+}
+
+func newProofTransitionFrom(t *testing.T, tau uint64, newKey byte, vOld []byte) proofTransition {
 	t.Helper()
 	kOld, kNew := [32]byte{0x00}, [32]byte{newKey}
-	vOld, declared := []byte("stored value of the earlier round"), bytes.Repeat([]byte{0x77}, 32)
+	declared := bytes.Repeat([]byte{0x77}, 32)
 	hOld := rsmt.HashLeaf(kOld, vOld)
 	stored := rsmt.LeafValue(declared, tau)
 	hNew := rsmt.HashLeaf(kNew, stored[:])
@@ -83,6 +87,7 @@ func TestVerifyIRChangeReqViewJudgesTheConfiguredProof(t *testing.T) {
 	build := func(v *viewTarget, i int, proof, hash []byte) *certification.BlockCertificationRequest {
 		req := v.request(t, i)
 		req.ZkProof, req.InputRecord.Hash = proof, hash
+		req.BlockSize = 1
 		require.NoError(t, req.Sign(v.nodes[i].Signer))
 		return req
 	}
@@ -96,6 +101,17 @@ func TestVerifyIRChangeReqViewJudgesTheConfiguredProof(t *testing.T) {
 		res, err := ver.VerifyIRChangeReqView(v.view, change(v, build(v, 1, valid.envelope, valid.next[:])))
 		require.NoError(t, err)
 		require.Equal(t, valid.next[:], []byte(res.IR.Hash))
+	})
+	t.Run("the signed batch size matches the proof", func(t *testing.T) {
+		v := newViewTargetWith(t, 12, storage.PurposeCertify, rsmtParams, valid.prev[:])
+		req := change(v, build(v, 1, valid.envelope, valid.next[:]))
+		for i, signed := range req.Requests {
+			signed.BlockSize = 2
+			require.NoError(t, signed.Sign(v.nodes[i].Signer))
+		}
+		_, err := ver.VerifyIRChangeReqView(v.view, req)
+		require.ErrorIs(t, err, ErrProofInvalid)
+		require.ErrorIs(t, err, zkverifier.ErrProofVerificationFailed)
 	})
 	for name, c := range proofCases(t, ts, valid) {
 		t.Run(name+" is refused, in any carried request", func(t *testing.T) {
@@ -159,7 +175,7 @@ func TestVerifyIRChangeReqJudgesTheConfiguredProof(t *testing.T) {
 		return ver
 	}
 	change := func(proof, hash []byte) *abtypes.IRChangeReq {
-		req := &certification.BlockCertificationRequest{PartitionID: partitionID1, NodeID: tn.PeerConf.ID.String(), ZkProof: proof, InputRecord: &types.InputRecord{
+		req := &certification.BlockCertificationRequest{PartitionID: partitionID1, NodeID: tn.PeerConf.ID.String(), ZkProof: proof, BlockSize: 1, InputRecord: &types.InputRecord{
 			Version: 1, PreviousHash: valid.prev[:], Hash: hash, BlockHash: []byte{4, 4, 4}, SummaryValue: []byte{5, 5, 5}, RoundNumber: 2, Timestamp: ts}}
 		require.NoError(t, req.Sign(tn.Signer))
 		return &abtypes.IRChangeReq{Partition: partitionID1, CertReason: abtypes.Quorum, Requests: []*certification.BlockCertificationRequest{req}}

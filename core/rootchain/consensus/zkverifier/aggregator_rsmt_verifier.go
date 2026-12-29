@@ -23,17 +23,7 @@ func NewAggregatorRSMTVerifier() *AggregatorRSMTVerifier {
 	return &AggregatorRSMTVerifier{}
 }
 
-// VerifyProof decodes the zk_proof envelope and verifies the
-// previousStateRoot → newStateRoot transition. The blockHash argument is
-// unused: the aggregator's state transition is validated independently of
-// the block header hash, which is covered by the normal InputRecord rules.
-//
-// An empty previousStateRoot (len == 0) is reserved for genesis / sync UCs
-// and is filtered out earlier in Node.verifyZKProof, so both roots are
-// expected to be 32 bytes here in practice.
-//
-// The stored leaf values depend on the round's reference time, so the verification needs it: callers go through VerifyProofAt. VerifyProof
-// refuses rather than verify against a guessed reference time.
+// VerifyProof requires the caller to supply the round's reference time via VerifyProofAt.
 func (v *AggregatorRSMTVerifier) VerifyProof(_ []byte, _ []byte, _ []byte, _ []byte) error {
 	return ErrReferenceTimeRequired
 }
@@ -41,9 +31,17 @@ func (v *AggregatorRSMTVerifier) VerifyProof(_ []byte, _ []byte, _ []byte, _ []b
 // VerifyProofAt is VerifyProof with the round's reference time (InputRecord.Timestamp), from which the stored values of the new leaves are
 // derived (rsmt.LeafValue).
 func (v *AggregatorRSMTVerifier) VerifyProofAt(proof []byte, previousStateRoot []byte, newStateRoot []byte, _ []byte, referenceTime uint64) error {
+	return v.verify(proof, previousStateRoot, newStateRoot, referenceTime, nil)
+}
+
+// The request path supplies the signed count. Standalone verification has only the envelope.
+func (v *AggregatorRSMTVerifier) verify(proof, previousStateRoot, newStateRoot []byte, referenceTime uint64, blockSize *uint64) error {
 	env, err := rsmt.DecodeEnvelope(proof)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidProofFormat, err)
+	}
+	if blockSize != nil && uint64(len(env.Leaves)) != *blockSize {
+		return fmt.Errorf("%w: envelope has %d leaves, request block size is %d", ErrProofVerificationFailed, len(env.Leaves), *blockSize)
 	}
 	oldRoot, err := rsmt.RootFromBytes(previousStateRoot)
 	if err != nil {
@@ -52,6 +50,14 @@ func (v *AggregatorRSMTVerifier) VerifyProofAt(proof []byte, previousStateRoot [
 	newRoot, err := rsmt.RootFromBytes(newStateRoot)
 	if err != nil {
 		return fmt.Errorf("%w: new state root: %v", ErrInvalidProofFormat, err)
+	}
+	// The aggregator represents an empty tree by a zero digest. Keep the signed
+	// bytes intact and translate only at the RSMT verification boundary.
+	if oldRoot.Hash == [32]byte{} {
+		oldRoot.Set = false
+	}
+	if newRoot.Hash == [32]byte{} {
+		newRoot.Set = false
 	}
 	if err := rsmt.Verify(env, oldRoot, newRoot, referenceTime); err != nil {
 		return fmt.Errorf("%w: %v", ErrProofVerificationFailed, err)
