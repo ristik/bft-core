@@ -123,7 +123,7 @@ jobs:
         run: >-
           python3 "$CEREMONY_PACKAGE/validate-generation.py"
           --ubft "$CEREMONY_UBFT" --keygen /tmp/tn-keygen --b1genesis /tmp/tn-b1genesis
-          --check-prometheus --aggregator /tmp/tn-aggregator
+          --check-prometheus --aggregator /tmp/tn-aggregator --aggregator-proof
           --pos-contracts pinned-contracts --governed-genesis --quality-profile 1
           --vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json
         env:
