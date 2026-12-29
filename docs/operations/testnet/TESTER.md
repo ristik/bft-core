@@ -2,7 +2,7 @@
 
 **Test value only.** UCT here is disposable gas. The network operator may reset the network at any time, without notice, compatibility or migration, and
 every balance and transaction is then gone ([NOTICE](../../../deploy/testnet/NOTICE.txt)). Never use a key that guards anything valuable; make a new one for this network.
-There is a single aggregator, and the root trusts its signature: it does not verify the aggregator's tree (no consistency proof).
+There is a single aggregator. In every round the roots verify a consistency proof that it only added entries to its tree and changed or removed none. It can still delay or refuse requests.
 
 ## Public testnet (current generation)
 
