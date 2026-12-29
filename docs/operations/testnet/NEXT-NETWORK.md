@@ -68,7 +68,7 @@ jq -e --arg rpc "$RPC" --argjson chain "$CHAIN_ID" --arg hash "$GENESIS_HASH" --
 jq -e --slurpfile release manifest.json '
   . as $deployment | $release[0].pos as $pos |
   ["registry","custody","election","rewardPool"] |
-  all(. as $key | $pos[$key] != null and $pos[$key] == $deployment[$key])
+  all(. as $key | $pos[$key] != null and ($pos[$key] | ascii_downcase) == ($deployment[$key] | ascii_downcase))
 ' deployment.json
 mkdir seed
 fetch_checked "$RELEASE" seed/manifest.json release.sums
