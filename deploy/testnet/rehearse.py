@@ -713,8 +713,9 @@ class Rehearsal:
         governance(old, 'cancel', queue('fee-params', '--base-fee-floor', 3000000, *fees))
         fee = queue('fee-params', '--base-fee-floor', 2000000, *fees)
         pending = [limits, fee]
-        # The stake election leaves seven equal voters. Removing another one
-        # would move 2/7 of the normalized weight, above the 1/4 limit.
+        # The stake election leaves seven equal voters. The group rule keeps a
+        # healthy member among them until a replacement applies: two members
+        # would hold 30 votes, and six members of 15 votes tolerate 29.
         if self.n == 5:
             pending.append(queue('force-remove', '--id', 5))
         governance(old, 'replace-signers', new, '--once')

@@ -18,6 +18,8 @@
 
 With four members holding 4,096 votes each and twelve holding 1,000 each, the group safety rule blocks cutting all four to 2,000 votes at once, so they keep their votes and the Foundation must lower the limit in steps.
 
+The same rule applies to `force-remove`. A healthy member of a committee of 7, 10, 13 or 16 equal members stays until a replacement has applied, because the smaller committee would tolerate fewer faulty votes. The change remains scheduled and can be cancelled. A silent member, or one proven to have signed conflicting votes, does not need a replacement for this rule.
+
 ## One-person testnet rehearsal
 
 Run `python3 deploy/testnet/foundation.py init "$HOME/foundation-testnet"` with the matching `ubft` on PATH. Give the generator only `signers.txt`. Back up the entire private directory to encrypted offline storage and keep the backup separate from the machine.
