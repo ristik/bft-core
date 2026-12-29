@@ -432,7 +432,15 @@ def work(args, state, root):
     if rotation and state['nextSigners']:
         if sorted(a.lower() for a in state['nextSigners']) != next_set:
             raise ValueError('another signer set is staged')
-        path = root / ('signers-' + str(state['nonce'] - 1))
+        # Other approvals can consume nonces between staging and applying.
+        # Resume the last reviewed rotation with its original transaction journal.
+        staged = [p for p in root.iterdir() if re.fullmatch(r'signers-[0-9]+', p.name)
+                  and int(p.name[8:]) < state['nonce'] and (p / 'approved').exists()]
+        if not staged:
+            raise ValueError('missing approved signer proposal')
+        path = max(staged, key=lambda p: int(p.name[8:]))
+        if read(path / 'proposal.json')['nonce'] != int(path.name[8:]):
+            raise ValueError('saved signer proposal nonce differs from directory')
     proposal = path / 'proposal.json'
     saved = path / 'plan.json'
     if saved.exists() and read(saved) != plan:
@@ -478,7 +486,7 @@ def work(args, state, root):
         raise ValueError('reviewed digest differs')
     if p['nonce'] == state['nonce']:
         approve(args, path, state, rotation)
-    elif p['nonce'] + 1 != state['nonce']:
+    elif p['nonce'] + 1 != state['nonce'] and not (rotation and state['nextSigners']):
         raise ValueError('stale proposal nonce')
     if rotation:
         while True:
