@@ -45,7 +45,7 @@ next step or the way back can wait at the same time; execute it only when the fi
 			}
 			defer gc.close()
 			w := cmd.ErrOrStderr()
-			in, err := timingInput(cmd.Context(), w, gc, shardConfs)
+			in, history, err := timingInput(cmd.Context(), w, gc, shardConfs)
 			if err != nil {
 				return err
 			}
@@ -57,7 +57,7 @@ next step or the way back can wait at the same time; execute it only when the fi
 				if err := in.CheckTiming(first); err != nil {
 					return fmt.Errorf("%w: the roots would refuse change %d itself: %w", ErrGovernance, after, err)
 				}
-				in.Timing = rootregistry.Timing{Current: first, Preceding: in.Timing.Current}
+				in.Timing, history = rootregistry.Timing{Current: first, Preceding: in.Timing.Current}, nil
 				fmt.Fprintf(w, "judged as if change %d were in force\n", after)
 			}
 			current := in.Timing.Current
@@ -82,6 +82,14 @@ next step or the way back can wait at the same time; execute it only when the fi
 				return fmt.Errorf("%w: these are the values in force", ErrGovernance)
 			}
 			if err := in.CheckTiming(proposed); err != nil {
+				if history != nil {
+					back := in
+					back.Timing.Preceding = proposed
+					if back.CheckTiming(proposed) == nil {
+						return fmt.Errorf("%w: not known whether the roots would accept the change. %w. They accept it only as the return to the values before those in force, "+
+							"which this node does not have (%w). Try a node with older states", ErrGovernance, err, history)
+					}
+				}
 				if proposed.Check() == nil {
 					printSteps(w, timingSteps(in, proposed))
 				}
@@ -121,39 +129,40 @@ func waitingTiming(ctx context.Context, gc *govChain, id uint64) (certification.
 	return vrclient.PaceOfPayload(ch.Payload)
 }
 
-// timingInput is what the roots judge a timing record by: the record in force, the one before it, and the other installed shards.
-func timingInput(ctx context.Context, w io.Writer, gc *govChain, shardConfs []string) (rootregistry.FoldInput, error) {
-	in := rootregistry.FoldInput{Installed: map[rootregistry.ShardKey]*types.PartitionDescriptionRecord{}}
+// timingInput is what the roots judge a timing record by: the record in force, the one before it, and the other installed shards. history is why
+// the one before it is not known, else nil. The record in force then stands in for it.
+func timingInput(ctx context.Context, w io.Writer, gc *govChain, shardConfs []string) (in rootregistry.FoldInput, history, err error) {
+	in = rootregistry.FoldInput{Installed: map[rootregistry.ShardKey]*types.PartitionDescriptionRecord{}}
 	v, err := gc.vr.Parameters(ctx)
 	if err != nil {
-		return in, fmt.Errorf("%w: reading the timing values (does this registry have them?): %w", ErrGovernance, err)
+		return in, nil, fmt.Errorf("%w: reading the timing values (does this registry have them?): %w", ErrGovernance, err)
 	}
 	if v.Version != rootregistry.ParametersVersion {
-		return in, fmt.Errorf("%w: the registry has a timing record of version %d, want %d (0: its genesis has none and it accepts no change)",
+		return in, nil, fmt.Errorf("%w: the registry has a timing record of version %d, want %d (0: its genesis has none and it accepts no change)",
 			ErrGovernance, v.Version, rootregistry.ParametersVersion)
 	}
 	if in.Timing.Current, err = v.Timing.Pace(); err != nil {
-		return in, err
+		return in, nil, err
 	}
 	if err := in.Timing.Current.Check(); err != nil {
-		return in, err
+		return in, nil, err
 	}
-	old, err := gc.vr.PrecedingParameters(ctx, v)
-	if err == nil {
-		in.Timing.Preceding, err = old.Timing.Pace()
+	old, history := gc.vr.PrecedingParameters(ctx, v)
+	if history == nil {
+		in.Timing.Preceding, history = old.Timing.Pace()
 	}
-	if err != nil { // only a return to a preceding T2 above the limit depends on it
+	if history != nil { // only a return to a preceding T2 above the limit depends on it
 		in.Timing.Preceding = in.Timing.Current
-		fmt.Fprintf(w, "the values before those in force are not known: %v\n", err)
+		fmt.Fprintf(w, "the values before those in force are not known: %v\n", history)
 	}
 	for _, path := range shardConfs {
 		conf, err := readShardConf(path)
 		if err != nil {
-			return in, err
+			return in, nil, err
 		}
 		in.Installed[rootregistry.ShardKey{Partition: uint32(conf.PartitionID), Shard: string(conf.ShardID.Bytes())}] = conf
 	}
-	return in, nil
+	return in, history, nil
 }
 
 func printTiming(w io.Writer, in rootregistry.FoldInput, proposed certification.Pace) error {

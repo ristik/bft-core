@@ -88,6 +88,19 @@ func governedSeats(t *testing.T, ids []assignment.Identity) []assignment.Quality
 	return out
 }
 
+// windowAssignment is the assignment that the service windows of a committee are kept for.
+func windowAssignment(t *testing.T, ids []assignment.Identity) *quality.Assignment {
+	t.Helper()
+	var members []continuity.Member
+	for _, id := range ids {
+		members = append(members, continuity.Member{ID: continuity.StakingID(id.StakingID), RootNodeID: id.RootNodeID, RootKey: id.RootKey, EVMNodeID: id.EVMNodeID,
+			EVMKey: id.EVMKey, Weight: id.Weight})
+	}
+	a, err := quality.NewAssignment(members)
+	require.NoError(t, err)
+	return a
+}
+
 // The backing principals of the members, and that of the member that has withdrawn a part.
 const sitting, lowered = 9, 3
 
@@ -114,13 +127,7 @@ func governedTiming(t *testing.T, interval string, payload []byte) (*registryExe
 		publishNative(t, f, payload)
 	}
 	head := func(f *vrhandofffix.Fixture, b *storage.ExecutedBlock) {
-		var members []continuity.Member
-		for _, id := range f.K {
-			members = append(members, continuity.Member{ID: continuity.StakingID(id.StakingID), RootNodeID: id.RootNodeID, RootKey: id.RootKey, EVMNodeID: id.EVMNodeID,
-				EVMKey: id.EVMKey, Weight: id.Weight})
-		}
-		a, err := quality.NewAssignment(members)
-		require.NoError(t, err)
+		a := windowAssignment(t, f.K)
 		state, err := quality.NewState(quality.TestProfile, b.BlockData.Epoch, a)
 		require.NoError(t, err)
 		summary, err := state.Summary(0, 0).Encode()

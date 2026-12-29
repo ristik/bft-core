@@ -1086,6 +1086,12 @@ without an operator, once a progress deadline has passed.
   rehearsal generation uses `0`). Both are to be settled by measurement. `0` turns
   the automation off. The value is policy only: block validity, voting,
   replay and the protocol tuple never read it.
+- **Longer waits.** A root waits longer than `N` if the timeout of the EVM shard
+  (T2) in force needs it: at least three times T2, divided by the early end of a
+  root round. Two lost EVM turns and an ordinary block then fit before the
+  recovery. With T2 of 18 s and an early end of 500 ms this is 108 units, so 240
+  stays. The root logs the wait in use when it enters an epoch (`afterProgress`)
+  and shows it as `recoveryAfter` in `/api/v1/q3/status`.
 - **One value per generation.** Every root of a generation should use the same
   value. Different values are safe, but a root with a shorter deadline can
   start a Prepare that the others will not yet endorse, which causes repeated
