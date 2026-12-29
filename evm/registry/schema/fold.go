@@ -29,7 +29,7 @@ func decodePDR(b []byte) (*types.PartitionDescriptionRecord, error) {
 	if err != nil || !bytes.Equal(again, b) {
 		return nil, vrword.ErrCanonical
 	}
-	return &p, nil
+	return epochtrust.CanonicalPDR(&p), nil
 }
 
 // decodePoPs accepts exactly the canonical CBOR array of PoPs; null (0xf6) is not an array and re-encodes to 0x80, so it is refused.

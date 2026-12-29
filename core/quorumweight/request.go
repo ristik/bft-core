@@ -166,7 +166,7 @@ func newContext(pdr *types.PartitionDescriptionRecord, hashAlg crypto.Hash, comm
 	if pdr == nil {
 		return nil, fmt.Errorf("%w: missing configuration", ErrRequestContext)
 	}
-	h, err := pdr.Hash(hashAlg)
+	h, err := trust.CanonicalPDR(pdr).Hash(hashAlg)
 	if err != nil {
 		return nil, fmt.Errorf("hashing configuration: %w", err)
 	}

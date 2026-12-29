@@ -316,6 +316,12 @@ func TestHandoffProfileFixesTheGenesisShardConfigurations(t *testing.T) {
 		o := seeded(t)
 		require.NoError(t, o.InitGenesisShardConfigs(evm, aggregator))
 		require.NoError(t, o.InitGenesisShardConfigs(aggregator), "a subset reload is idempotent too")
+		empty := *aggregator
+		empty.PartitionParams = map[string]string{}
+		empty.SummaryTrustBase = []byte{}
+		require.NoError(t, o.InitGenesisShardConfigs(&empty))
+		require.NotNil(t, empty.PartitionParams)
+		require.NotNil(t, empty.SummaryTrustBase)
 		require.NoError(t, o.AddShardConfig(aggregator), "AddShardConfig is the same rule")
 		stored, err := o.ShardConfigs(100)
 		require.NoError(t, err)
@@ -387,6 +393,8 @@ func TestInstallDerivedShardConfigsIsAtomic(t *testing.T) {
 		return &n
 	}
 	evmNext, aggNext := next(evm, 7), next(agg, 7)
+	aggNext.PartitionParams = map[string]string{}
+	aggNext.FeeCreditBill = &types.FeeCreditBill{UnitID: []byte{}, OwnerPredicate: []byte{}}
 	aggBroken := *aggNext
 	aggBroken.Epoch = 5 // a gap in the epoch chain: refused
 	require.ErrorIs(t, o.InstallDerivedShardConfigs([]*types.PartitionDescriptionRecord{evmNext, &aggBroken}, provenance), ErrDerivedConflict)
@@ -399,6 +407,16 @@ func TestInstallDerivedShardConfigsIsAtomic(t *testing.T) {
 	require.EqualValues(t, 1, confs[types.PartitionShardID{PartitionID: 8, ShardID: types.ShardID{}.Key()}].Epoch)
 	require.EqualValues(t, 1, confs[types.PartitionShardID{PartitionID: 9, ShardID: types.ShardID{}.Key()}].Epoch)
 	require.NoError(t, o.InstallDerivedShardConfigs([]*types.PartitionDescriptionRecord{evmNext, aggNext}, provenance), "idempotent")
+	stored := confs[types.PartitionShardID{PartitionID: 9, ShardID: types.ShardID{}.Key()}]
+	require.Nil(t, stored.PartitionParams)
+	require.Equal(t, &types.FeeCreditBill{}, stored.FeeCreditBill)
+	require.NotNil(t, aggNext.FeeCreditBill.UnitID)
+	require.NotNil(t, aggNext.FeeCreditBill.OwnerPredicate)
+	want, err := epochtrust.PDRHash(aggNext)
+	require.NoError(t, err)
+	got, err := stored.Hash(crypto.SHA256)
+	require.NoError(t, err)
+	require.Equal(t, want[:], got)
 }
 
 // VT-06d: a committed AddPartition installs the first configuration of a new non-EVM partition as a derived entry, at the activation

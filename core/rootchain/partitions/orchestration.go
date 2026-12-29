@@ -343,7 +343,7 @@ func equalsGenesisEntry(bucket *bolt.Bucket, conf *types.PartitionDescriptionRec
 }
 
 func confHash(conf *types.PartitionDescriptionRecord) ([]byte, error) {
-	return conf.Hash(crypto.SHA256)
+	return epochtrust.CanonicalPDR(conf).Hash(crypto.SHA256)
 }
 
 // sameStoredShardConf fails when an entry already stored at the configuration's
@@ -721,7 +721,7 @@ func getShardConf(tx *bolt.Tx, partitionID types.PartitionID, shardID types.Shar
 }
 
 func storeShardConf(tx *bolt.Tx, shardConf *types.PartitionDescriptionRecord) error {
-	shardConfBytes, err := json.Marshal(shardConf)
+	shardConfBytes, err := json.Marshal(epochtrust.CanonicalPDR(shardConf))
 	if err != nil {
 		return fmt.Errorf("failed to marshal shard conf to json: %w", err)
 	}

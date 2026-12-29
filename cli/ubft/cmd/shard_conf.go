@@ -8,6 +8,7 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/util"
 
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
 )
 
@@ -62,6 +63,7 @@ func (f *shardConfFlags) loadShardConfs(baseFlags *baseFlags) ([]*types.Partitio
 		if err := baseFlags.loadConf(shardConfFile, shardConfFileName, &shardConfs[i]); err != nil {
 			return nil, err
 		}
+		shardConfs[i] = epochtrust.CanonicalPDR(shardConfs[i])
 	}
 	return shardConfs, nil
 }

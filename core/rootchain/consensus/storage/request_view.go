@@ -96,7 +96,7 @@ func (a *RequestActivation) PDRHash() []byte { return bytes.Clone(a.confHash) }
 func (a *RequestActivation) RootBody() []byte { return bytes.Clone(a.rootBody) }
 
 func clonePDR(pdr *types.PartitionDescriptionRecord) (*types.PartitionDescriptionRecord, error) {
-	raw, err := types.Cbor.Marshal(pdr)
+	raw, err := types.Cbor.Marshal(epochtrust.CanonicalPDR(pdr))
 	if err != nil {
 		return nil, err
 	}
@@ -280,8 +280,8 @@ func referenceDigest(parent *ShardInfo) ([]byte, error) {
 
 // samePDR reports whether two configurations have the same canonical encoding.
 func samePDR(a, b *types.PartitionDescriptionRecord) bool {
-	x, errA := types.Cbor.Marshal(a)
-	y, errB := types.Cbor.Marshal(b)
+	x, errA := types.Cbor.Marshal(epochtrust.CanonicalPDR(a))
+	y, errB := types.Cbor.Marshal(epochtrust.CanonicalPDR(b))
 	return errA == nil && errB == nil && bytes.Equal(x, y)
 }
 

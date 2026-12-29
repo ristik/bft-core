@@ -64,7 +64,7 @@ func EncodeReplaceShardValidators(partition types.PartitionID, shard types.Shard
 	if err != nil {
 		return Change{}, err
 	}
-	raw, err := types.Cbor.Marshal(succ)
+	raw, err := types.Cbor.Marshal(epochtrust.CanonicalPDR(succ))
 	if err != nil {
 		return Change{}, err
 	}
@@ -96,7 +96,7 @@ func DecodeReplaceShardValidators(payload []byte) (ReplaceShardValidators, *type
 	if succ.PartitionID != types.PartitionID(r.Partition) || !bytes.Equal(succ.ShardID.Bytes(), r.Shard) {
 		return r, nil, fmt.Errorf("%w: successor names another shard", ErrChange)
 	}
-	return r, &succ, nil
+	return r, epochtrust.CanonicalPDR(&succ), nil
 }
 
 // DecodedChange is a validated ReplaceShardValidators with its parsed successor.

@@ -245,6 +245,7 @@ func TestVRDisablePartitionProofsAcrossRestart(t *testing.T) {
 			first, err := f.activate(t, checkpoint, record, retained)
 			require.NoError(t, err)
 			agg := first.ShardState.States[vxAgg]
+			require.Equal(t, installed.PartitionParams, agg.PartitionParams)
 			require.Equal(t, zkverifier.ProofTypeNone, zkverifier.ParseProofTypeFromParams(agg.PartitionParams))
 			previous, err := storage.NewRequestAnchor(f.agg, crypto.SHA256, record.Epoch, record.PredecessorBodyID, 1)
 			require.NoError(t, err)
@@ -253,6 +254,12 @@ func TestVRDisablePartitionProofsAcrossRestart(t *testing.T) {
 			require.True(t, ok)
 			_, err = storage.NewRequestSnapshot(vxNetwork, crypto.SHA256, agg, first.RootHash, previous, next)
 			require.NoError(t, err)
+
+			// Startup reconciliation replays the original retained bytes.
+			require.NoError(t, storage.InstallCommittedForTest(retained, reopened, checkpoint, record))
+			replay, err := f.activate(t, checkpoint, record, retained)
+			require.NoError(t, err)
+			require.Equal(t, first.RootHash, replay.RootHash)
 		})
 	}
 }
