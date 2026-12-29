@@ -130,6 +130,7 @@ func NewNetDisseminatorFrom(p *network.Peer, obs network.Observability, peers Pe
 		MinRate:        shardPayloadRate,
 		ReadLimit:      func() time.Duration { return DefaultAwaitTimeout },
 		OneFrame:       true,
+		FrameDeadline:  true,
 		Ingress:        network.NewIngressBudget(math.MaxInt64, shardPayloadPerPeer),
 	}}); err != nil {
 		return nil, fmt.Errorf("shardnode: registering dissemination receive protocol: %w", err)
