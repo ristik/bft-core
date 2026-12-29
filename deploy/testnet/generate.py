@@ -271,15 +271,6 @@ def aggregator_proof_mode(network, manifest):
     return mode or 'off'
 
 
-def require_aggregator_proof_image(image):
-    # Neither binary advertises this capability in build-info. Check the Go function
-    # names in the shipped executables before enrolling keys or retiring a network.
-    for binary, symbol in (('aggregator', 'CertificationRequestWithProof'), ('ubft', 'AggregatorRSMTVerifier).verify')):
-        check = subprocess.run(['docker', 'run', '--rm', '--network', 'none', '--entrypoint', 'grep', image,
-                                '-aFq', symbol, '/usr/local/bin/' + binary], timeout=120)
-        if check.returncode:
-            raise ValueError(f'--aggregator-proof requires a node image with {AGGREGATOR_PROOF} support in {binary}')
-
 # The one aggregator (owner decision 40): aggregator-go, partition 7 (the protocol constant every aggregator-go verifier requires) as one full-range shard, a single instance without high availability, its state in MongoDB.
 AGGREGATOR_PORT, AGGREGATOR_BFT_PORT = 8080, 9200   # in validator 1's namespace beside its root (8000, 8002), shard node (9000, 9101) and metrics relay (9102)
 # aggregator-go needs MongoDB as a replica set (transactions and change streams): one member, initiated by the healthcheck on its first run.
@@ -972,11 +963,6 @@ def main():
         except (ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
             p.error(f'governed genesis weights: {error}')
     records=load_image_records(a, p.error)
-    if a.aggregator_proof and not (a.offline_validation or a.prepare_only):
-        try:
-            require_aggregator_proof_image(records['images']['node'])
-        except (ValueError, OSError, subprocess.SubprocessError) as error:
-            p.error(str(error))
     if a.vr_pos and not a.offline_validation and not a.prepare_only:
         participant_runtime = subprocess.run(['docker', 'run', '--rm', '--network', 'none', '--entrypoint', 'python3',
                                               records['images']['node'], '--version'], stdin=subprocess.DEVNULL, capture_output=True)

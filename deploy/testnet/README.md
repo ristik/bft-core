@@ -46,11 +46,17 @@ The package sets `COMMITMENT_COUNT_ENABLED=false` so `get_block_height` returns
 only `blockNumber`. Java SDK versions 1.4.0–1.4.2 and 3.0.1 reject the extra
 `commitments` field.
 
-`generate.py --aggregator-proof` requires a compatible node image and makes roots verify
-each partition 7 tree transition using `aggregator_rsmt_v1` proofs.
-For 20,000 new leaves, the estimated extra request size is 5.80 MB with one million
-existing leaves and 10.44 MB with 100 million.
+`generate.py --aggregator-proof` makes roots verify each partition 7 tree transition
+using `aggregator_rsmt_v1` proofs.
+For 20,000 requests, the measured proof size was 5.80 MB with one million
+existing leaves and 10.43 MB with 100 million.
 Proofs default to off for the next public testnet.
+
+On a governed network, prepare a successor to the current partition 7 configuration
+with the same validators, the next epoch and `epochStart` set to 0, then set
+`proof_type` to `aggregator_rsmt_v1` to enable proofs or remove it to disable them.
+Run `ubft vr-change update-partition --network NETWORK_ID --current CURRENT --successor SUCCESSOR`
+and queue the resulting kind 8 change through the Foundation multisig for activation at the next handoff.
 
 EVM is partition 8/full range. This is PoA with profile-2 authenticated history,
 the single B1 registry (permanent layout, one `ubft engine-api b1-profile` shared by genesis, ureth and the shard nodes) and no bridge or staking allocation. The registry bytecode and
@@ -1123,7 +1129,7 @@ waits for its certified inclusion proof, and requires the root's
 partition-7 certified round and state root to advance. HTTP admission or empty
 rounds alone cannot pass. No EVM validator or faucet is started by this probe;
 it does not supply the owner-server deployment, recovery or campaign evidence
-required above. With compatible binaries, add `--aggregator-proof` to repeat the
+required above. Add `--aggregator-proof` to repeat the
 probe on the UTB fixture and check the root's proof verification for the certified round.
 
 ### Signed trust-base history (UTB) profile

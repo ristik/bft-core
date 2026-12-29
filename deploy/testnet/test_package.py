@@ -103,12 +103,6 @@ class AggregatorProof(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'proof_type'):
                 generate.aggregator_proof_mode(net, {})
 
-    def test_image_must_support_both_ends(self):
-        for results, missing in (([1], 'aggregator'), ([0, 1], 'ubft')):
-            with patch('generate.subprocess.run', side_effect=[Mock(returncode=rc) for rc in results]):
-                with self.assertRaisesRegex(ValueError, missing):
-                    generate.require_aggregator_proof_image('node')
-
 
 class ChurnBudget(unittest.TestCase):
     def test_the_generated_evm_configuration_commits_the_testnet_churn_budget(self):
