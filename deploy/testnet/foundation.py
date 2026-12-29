@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import time
 
 
@@ -408,28 +409,34 @@ def work(args, state, root):
         path = root / ('signers-' + str(state['nonce'] - 1))
     path.mkdir(parents=True, exist_ok=True)
     proposal = path / 'proposal.json'
+    saved = path / 'plan.json'
+    if saved.exists() and read(saved) != plan:
+        raise ValueError('saved plan differs from this request')
     if not proposal.exists():
-        if not (path / 'plan.json').exists():
-            write(path / 'plan.json', json.dumps(plan))
-        if read(path / 'plan.json') != plan:
-            raise ValueError('saved plan differs from this request')
-        preview = run(*command, *args.pins, '--out', proposal)
+        with tempfile.TemporaryDirectory(dir=path) as temp:
+            candidate = Path(temp) / 'proposal.json'
+            preview = run(*command, *args.pins, '--out', candidate)
+            p = read(candidate)
+            verify_proposal(args, p)
+            if not saved.exists():
+                write(saved, json.dumps(plan))
+            candidate.rename(proposal)
         write(path / 'preview.txt', preview)
-    p = read(proposal)
-    verify_proposal(args, p)
+    else:
+        p = read(proposal)
+        verify_proposal(args, p)
+        if not saved.exists():
+            raise ValueError('missing plan for saved proposal')
     if not rotation and not cancel and not change_id(path.name):
         target = root / ('reward-' + str(p['reward']['Nonce']) if p.get('reward') else str(p['predictedChangeId']))
         if target.exists():
             raise ValueError('change directory already exists')
         path.rename(target)
         path = target
-    if read(path / 'plan.json') != plan:
-        raise ValueError('saved plan differs from this request')
     if not (path / 'approved').exists():
         if not (path / 'preview.txt').exists():
             # A crash can leave a complete proposal but no preview. Recreate
             # the preview only if the builder produces the exact same call.
-            import tempfile
             with tempfile.TemporaryDirectory(dir=path) as temp:
                 check = Path(temp) / 'proposal.json'
                 preview = run(*command, *args.pins, '--out', check)

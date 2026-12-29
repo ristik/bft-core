@@ -202,6 +202,28 @@ class Foundation(unittest.TestCase):
             with self.assertRaises(ValueError):
                 effect(change, values, 90, 99)
 
+    def test_refused_proposal_allows_corrected_plan_at_same_nonce(self):
+        args = SimpleNamespace(command='change', kind='parameters', block_interval=1, root_round=None, early_end=None, t2=None,
+                               after=None, shard_conf=None,
+                               dry_run=False, pins=[], chain_id=1, registry='registry', multisig='multisig')
+        state = dict(nonce=7, timing=dict(Version=1, Timing=dict(RootRound=800, EarlyEnd=500, BlockInterval=2000, T2=8000)))
+
+        def propose(*command):
+            if '1ms' in command:
+                raise ValueError('refused: the roots would refuse')
+            foundation.write(command[-1], json.dumps(dict(chainId=1, registry='registry', multisig='multisig',
+                                                          nonce=7, predictedChangeId=42)))
+            return 'preview'
+
+        with patch.object(foundation, 'run', propose), patch('builtins.input', return_value='n'), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(ValueError, 'the roots would refuse'):
+                foundation.work(args, state, self.root)
+            self.assertFalse((self.root / 'proposal-7' / 'plan.json').exists())
+            args.block_interval = 1500
+            foundation.work(args, state, self.root)
+        self.assertEqual(foundation.read(self.root / '42' / 'plan.json')['values'], [800, 500, 1500, 8000])
+
     def test_approval_restarts(self):
         args = type('Args', (), dict(chain_id=3, registry=self.addresses[0], directory=self.home,
                     multisig=self.addresses[1], pins=[]))()
