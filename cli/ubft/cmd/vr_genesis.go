@@ -447,9 +447,8 @@ func vrPlan(in vrPlanInput) (vrGenesisInput, []assignment.Identity, error) {
 		unit, _ := new(big.Int).SetString(pos.BondUnit, 10)
 		minimum := vrMinimumBond(profile, unit)
 		limit := assignment.QualityMaxVotingStake()
-		// As the election contract: a member with at most four votes is of the older, coarse kind.
-		if profile != 0 && limit.Cmp(new(big.Int).Lsh(unit, 2)) > 0 && !assignment.StakeValuesValid(minimum, limit, unit) {
-			return out, nil, fmt.Errorf("%w: minimum bond and voting limit do not fit a bond unit of %s", ErrVRGenesis, unit)
+		if profile != 0 && !assignment.StakeValuesValid(minimum, limit, unit) {
+			return out, nil, fmt.Errorf("%w: governed genesis requires whole votes, at least 10 at the minimum bond and at most %d at the voting limit, with the limit at least the minimum (bond unit %s, minimum %s, limit %s)", ErrVRGenesis, assignment.MaxSeatVotes, unit, minimum, limit)
 		}
 		pos.MinBond = minimum.String()
 		pos.MinTopUp = strconv.FormatUint(vrMinTopUp, 10)

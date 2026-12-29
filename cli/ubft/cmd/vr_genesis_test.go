@@ -669,12 +669,7 @@ func TestGovernedGenesisVotingCeiling(t *testing.T) {
 }
 
 func TestGovernedGenesisPlanRetainsFullPrincipalAndCappedVotes(t *testing.T) {
-	t.Run("legacy", func(t *testing.T) { checkGovernedGenesisPlan(t, 100, []uint64{2, 2, 2, 1, 1}) })
-	t.Run("fine", func(t *testing.T) { checkGovernedGenesisPlan(t, 10, []uint64{20, 20, 20, 10, 10}) })
-}
-
-func checkGovernedGenesisPlan(t *testing.T, voteUCT int64, votes []uint64) {
-	t.Helper()
+	votes := []uint64{20, 20, 20, 10, 10}
 	v := vrFixtureInput(t)
 	nodes, _ := testutils.CreateTestNodes(t, 5)
 	shards, _ := testutils.CreateTestNodes(t, 5)
@@ -683,7 +678,7 @@ func checkGovernedGenesisPlan(t *testing.T, voteUCT int64, votes []uint64) {
 	})
 	units := []string{"20000", "20000", "20000", "1", "1"}
 	minimum := new(big.Int).Mul(big.NewInt(100), big.NewInt(1e18))
-	unit := new(big.Int).Mul(big.NewInt(voteUCT), big.NewInt(1e18))
+	unit := new(big.Int).Mul(big.NewInt(10), big.NewInt(1e18)) // ten votes at the minimum
 	var principalText []string
 	for _, text := range units {
 		u, _ := new(big.Int).SetString(text, 10)
@@ -743,10 +738,13 @@ func checkGovernedGenesisPlan(t *testing.T, voteUCT int64, votes []uint64) {
 	}
 	require.NoError(t, checkGenesisIdentities(ids, tb, v.full))
 	plan.authorQualityPin = false
-	coarse := new(big.Int).Mul(big.NewInt(20), big.NewInt(1e18)).String() // one vote behind the minimum, ten at the limit
-	plan.pos.BondUnit, v.full.PartitionParams[assignment.QualityGenesisBondUnitParam] = coarse, coarse
-	_, _, err = vrPlan(plan)
-	require.ErrorContains(t, err, "do not fit a bond unit")
+	for _, voteUCT := range []int64{50, 20} { // one vote at the minimum, four or ten at the limit
+		coarse := new(big.Int).Mul(big.NewInt(voteUCT), big.NewInt(1e18)).String()
+		plan.pos.BondUnit, v.full.PartitionParams[assignment.QualityGenesisBondUnitParam] = coarse, coarse
+		_, _, err = vrPlan(plan)
+		require.ErrorIs(t, err, ErrVRGenesis)
+		require.ErrorContains(t, err, "at least 10 at the minimum bond")
+	}
 	plan.pos.BondUnit, v.full.PartitionParams[assignment.QualityGenesisBondUnitParam] = unit.String(), unit.String()
 	plan.pos.MinBond, plan.pos.MinTopUp = "1", "1" // rederive both from the profile
 	again, _, err := vrPlan(plan)
