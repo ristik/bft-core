@@ -1,5 +1,5 @@
 {
-  "boundary": 18315607,
+  "boundary": 18316722,
   "caps": {
     "adopt": 1000000,
     "attach": 3000000,
@@ -22,25 +22,25 @@
     {
       "name": "mixed-first",
       "records": 32,
-      "reservation": 68092160
+      "reservation": 68094446
     },
     {
       "name": "mixed-middle",
       "records": 32,
-      "reservation": 67360770
+      "reservation": 67363056
     },
     {
       "name": "mixed-last",
       "records": 32,
-      "reservation": 66682092
+      "reservation": 66684459
     }
   ],
-  "elect": 8786109,
+  "elect": 8790933,
   "h": 32,
   "invariant": "vr-v1-single-live-output",
   "moduleCodeHash": "0xec8631d377d52e70914439a8d47b50faa4d000bcd4ac18baea5785e4d16c865c",
-  "records": 52295039,
+  "records": 52295406,
   "registry": "0xff00000000000000000000000000000000000003",
-  "registryCodeHash": "0xbbf2b011457c4cef4bb635bde20358bb0f957e66c8267a1b4a5eb1ea7aad41f6",
-  "source": "ureth tests/vr_hook.rs over testdata/vr-hook.json sha256 0x126b2089f5a6d3e90935874bf6e5b3ebeb1f6d9d636e97b6e04907b43e4b3825 (unicity-pos-contracts caac919c131605ee985bb60b2caea84fb63dee25 (one pending removal per member, PoA))"
+  "registryCodeHash": "0xa19bc7573d203ff75f53928841fbf50d1446319ac45b7cf210ca43a3cd92ddca",
+  "source": "ureth tests/vr_hook.rs over testdata/vr-hook.json sha256 0x780e6bfa73cc54da63df9389146e76be45f5f51b7c1733e4625687bd544f263a (unicity-pos-contracts f0520a8b219e7fe9318b272edf010866cd8de155 (timing record, PoA))"
 }
