@@ -565,12 +565,12 @@ func atRate(n, rate uint64) time.Duration {
 // pacedReader budgets for the bytes read so far and one more chunk.
 type pacedReader struct {
 	libp2pNetwork.Stream
-	start     time.Time
-	grace     time.Duration
-	rate      uint64
-	n         uint64
-	limit     time.Time
-	eligible  func(peer.ID) bool
+	start    time.Time
+	grace    time.Duration
+	rate     uint64
+	n        uint64
+	limit    time.Time
+	eligible func(peer.ID) bool
 }
 
 func (r *pacedReader) Read(p []byte) (int, error) {

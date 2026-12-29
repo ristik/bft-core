@@ -67,7 +67,7 @@ const (
 type NetDisseminator struct {
 	net   *network.LibP2PNetwork
 	log   *slog.Logger
-	peers PeerLister // the shard's other validators, excluding this node, as of each publish
+	peers PeerLister   // the shard's other validators, excluding this node, as of each publish
 	wait  atomic.Int64 // follower wait in nanoseconds, sampled once per send or incoming stream
 
 	mu sync.Mutex
@@ -113,7 +113,7 @@ func NewNetDisseminatorFrom(p *network.Peer, obs network.Observability, peers Pe
 			ProtocolID: ProtocolShardPayload, MsgType: disseminatedBlock{},
 			MaxFrameSize: maxShardPayloadFrame,
 			MaxTime:      d.followerWait,
-			Retries: 1, OnlyLatest: true,
+			Retries:      1, OnlyLatest: true,
 		},
 	}); err != nil {
 		return nil, fmt.Errorf("shardnode: registering dissemination send protocol: %w", err)
