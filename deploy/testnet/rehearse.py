@@ -712,10 +712,13 @@ class Rehearsal:
         fees = ['--change-denominator', 8, '--fee-collector', '0x' + '00' * 19 + 'fe']
         governance(old, 'cancel', queue('fee-params', '--base-fee-floor', 3000000, *fees))
         fee = queue('fee-params', '--base-fee-floor', 2000000, *fees)
-        member = governed_rehearsal.quality(self)['seats'][-1]['id'] if self.n == 8 else 5
-        removal = queue('force-remove', '--id', member)
+        pending = [limits, fee]
+        # The stake election leaves seven equal voters. Removing another one
+        # would move 2/7 of the normalized weight, above the 1/4 limit.
+        if self.n == 5:
+            pending.append(queue('force-remove', '--id', 5))
         governance(old, 'replace-signers', new, '--once')
-        for change in (limits, fee, removal):
+        for change in pending:
             governance(old, 'finish', change)
         governance(old, 'replace-signers', new)
         governance(new, 'change', 'fee-params', '--base-fee-floor', 1000000, *fees)

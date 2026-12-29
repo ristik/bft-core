@@ -119,6 +119,27 @@ class Foundation(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'active Foundation'):
                 foundation.sender(args, state)
 
+    def test_rotation_resumes_after_an_intervening_approval(self):
+        args = SimpleNamespace(command='replace-signers', new=self.home, rpc='http://127.0.0.1:1234',
+                               chain_id=3, registry=self.addresses[0], multisig=self.addresses[1],
+                               pins=[], dry_run=False, once=True)
+        next_set = sorted(self.addresses)
+        state = dict(signers=[f'0x{x:040x}' for x in range(6, 11)], nextSigners=next_set,
+                     nonce=8, signerProgress=1, signerTime=1)
+        path = self.root / 'signers-6'
+        path.mkdir()
+        proposal = dict(chainId=3, registry=args.registry, multisig=args.multisig, nonce=6, digest='reviewed')
+        foundation.write(path / 'proposal.json', json.dumps(proposal))
+        foundation.write(path / 'approved', proposal['digest'])
+        foundation.write(path / 'plan.json', json.dumps(dict(kind='replace-signers', values=next_set)))
+        with patch.object(foundation, 'addresses', return_value=self.addresses), \
+                patch.object(foundation, 'funded_key'), patch.object(foundation, 'live', return_value=state), \
+                patch.object(foundation, 'wait_delay', return_value=True), \
+                patch.object(foundation, 'sender', return_value='payer'), patch.object(foundation, 'run') as run:
+            foundation.work(args, state, self.root)
+            run.assert_called_once_with('signers', 'apply', '--proposal', path / 'proposal.json',
+                                        '--sender-key', 'payer', '--data-dir', path)
+
     def test_unfunded_replacement_stops_before_prompt(self):
         args = SimpleNamespace(command='replace-signers', new=self.home, rpc='http://127.0.0.1:1234')
         state = dict(signers=[f'0x{x:040x}' for x in range(6, 11)])
