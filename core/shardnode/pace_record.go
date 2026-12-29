@@ -64,7 +64,7 @@ func (r *Round) followPace(ctx context.Context, parent BlockRef) error {
 	}
 	r.pace = pace
 	r.pacer.interval = pace.BlockInterval
-	r.awaitTimeout = certification.FollowerWait(pace.T2)
+	r.setAwaitTimeoutLocked(AwaitTimeoutForT2(pace.T2))
 	r.certificationInterval.wait = wait
 	if r.onPace != nil {
 		r.onPace(pace)

@@ -360,7 +360,15 @@ const nonVotingFollower = "non-active follower: follows certified blocks, does n
 func (r *Round) SetAwaitTimeout(d time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.setAwaitTimeoutLocked(d)
+}
+
+// Network handlers cannot take the round lock while the round is waiting for them.
+func (r *Round) setAwaitTimeoutLocked(d time.Duration) {
 	r.awaitTimeout = d
+	if net, ok := r.disseminator.(*NetDisseminator); ok {
+		net.wait.Store(int64(d))
+	}
 }
 
 // SetSupersessionWatch installs the signal that ends a follower's wait for the leader's block when a repeat UC of the certificate being handled arrives.

@@ -9,6 +9,7 @@ import (
 	"math"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -39,9 +40,6 @@ type disseminatedBlock struct {
 }
 
 const (
-	// Allow the same transfer rate as a root state response, within the follower's maximum wait.
-	shardPayloadRate  = network.RootStateMinRate
-	shardPayloadGrace = 2 * time.Second
 	// maxShardPayloadFrame bounds one block message: the largest body and the fields around it.
 	maxShardPayloadFrame = MaxBlockBytes + 4<<10
 	// shardPayloadPerPeer bounds what one validator may have in transit to this node, and separately what is kept of its blocks: two of
@@ -69,7 +67,8 @@ const (
 type NetDisseminator struct {
 	net   *network.LibP2PNetwork
 	log   *slog.Logger
-	peers PeerLister // the shard's other validators, excluding this node, as of each publish
+	peers PeerLister   // the shard's other validators, excluding this node, as of each publish
+	wait  atomic.Int64 // follower wait in nanoseconds, sampled once per send or incoming stream
 
 	mu sync.Mutex
 	// kept are the blocks received and not taken yet, by sender (its node ID) and round
@@ -107,13 +106,14 @@ func NewNetDisseminatorFrom(p *network.Peer, obs network.Observability, peers Pe
 		return nil, fmt.Errorf("shardnode: creating dissemination network: %w", err)
 	}
 
+	d := &NetDisseminator{net: net, log: obs.Logger(), peers: peers, kept: make(map[string]map[uint64]Block), arrived: make(chan struct{})}
+	d.wait.Store(int64(DefaultAwaitTimeout))
 	if err := net.RegisterSendProtocols([]network.SendProtocolDescription{
 		{
 			ProtocolID: ProtocolShardPayload, MsgType: disseminatedBlock{},
 			MaxFrameSize: maxShardPayloadFrame,
-			Timeout:      shardPayloadGrace, MinRate: shardPayloadRate,
-			MaxTime: func() time.Duration { return DefaultAwaitTimeout },
-			Retries: 1, OnlyLatest: true,
+			MaxTime:      d.followerWait,
+			Retries:      1, OnlyLatest: true,
 		},
 	}); err != nil {
 		return nil, fmt.Errorf("shardnode: registering dissemination send protocol: %w", err)
@@ -126,17 +126,18 @@ func NewNetDisseminatorFrom(p *network.Peer, obs network.Observability, peers Pe
 		AdmitPeer:      admits,
 		RevalidatePeer: admits,
 		MaxFrameSize:   maxShardPayloadFrame,
-		Grace:          shardPayloadGrace,
-		MinRate:        shardPayloadRate,
-		ReadLimit:      func() time.Duration { return DefaultAwaitTimeout },
+		ReadLimit:      d.followerWait,
 		OneFrame:       true,
-		FrameDeadline:  true,
 		Ingress:        network.NewIngressBudget(math.MaxInt64, shardPayloadPerPeer),
 	}}); err != nil {
 		return nil, fmt.Errorf("shardnode: registering dissemination receive protocol: %w", err)
 	}
 
-	return &NetDisseminator{net: net, log: obs.Logger(), peers: peers, kept: make(map[string]map[uint64]Block), arrived: make(chan struct{})}, nil
+	return d, nil
+}
+
+func (d *NetDisseminator) followerWait() time.Duration {
+	return time.Duration(d.wait.Load())
 }
 
 // admitsShardPeer decides whose blocks are received, asked for every message: the validators of the installed assignment and of the
