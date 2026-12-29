@@ -251,7 +251,10 @@ with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
         evidence = json.loads((release/'governed-genesis.json').read_bytes())
         assert evidence['genesisHash'] == document['genesis_hash']
         assert evidence['clocks'] == {'cadence': [600,1200], 'emergency': [600,1200]}
-        assert len(evidence['contracts']) == 24
+        # every contract the deployment report gives a code hash for, and the SealRegistry
+        report = json.loads((release/'deployment.json').read_bytes())
+        deployed = {k.removesuffix('CodeHash') for k, v in report.items() if k.endswith('CodeHash') and v}
+        assert evidence['contracts'].keys() == deployed | {'sealRegistry'}
         accounts = json.loads((release/'genesis-identities.json').read_bytes())
         assert sorted((int(row['rawWeight']),int(row['weight'])) for row in accounts) == [
             (10,10),(10,10),*[(20,20)]*3]
