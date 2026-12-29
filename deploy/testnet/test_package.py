@@ -1281,7 +1281,7 @@ class HistoryRepair(unittest.TestCase):
         page = line('trust-base catch-up started', **{'from': 2})
         page += line('trust-base catch-up page', **{'from': 2}, status='OK', entries=1)
         response = line('trust-base entries appended from certification response', added=2, tip=3)
-        complete = empty + page + response + line(done, tip=3, added=1)
+        complete = empty + page + response + line(done, tip=3, added=0)
         logs = iter([retained, empty, complete])
         with tempfile.TemporaryDirectory() as tmp:
             r = unittest.mock.MagicMock(gen=Path(tmp), manifest={'utb': {'genesis_id': '0x01'}})
@@ -1348,6 +1348,11 @@ class HistoryRepair(unittest.TestCase):
             probe = [fetch(4)[0], dict(fetch(4)[1], status='NotYetAvailable', entries=0),
                      dict(fetch(4)[2], tip=3, added=0)]
             self.assertEqual(check([loaded, response] + probe).returncode, 0)
+            overtaken = [fetch(2)[0], fetch(2)[1], response, dict(fetch(2)[2], tip=3, added=0)]
+            self.assertEqual(check([loaded] + overtaken + probe).returncode, 0)
+            self.assertNotEqual(check([loaded] + overtaken[:-1] + [dict(overtaken[-1], error='failed')] + probe).returncode, 0)
+            unanswered = [fetch(2)[0], dict(fetch(2)[1], status='NotYetAvailable', entries=0), response, overtaken[-1]]
+            self.assertNotEqual(check([loaded] + unanswered + probe).returncode, 0)
             refused = [fetch(2)[0], dict(fetch(2)[1], status='Unavailable', entries=0),
                        dict(fetch(2)[2], error='failed')]
             self.assertNotEqual(check([loaded] + refused + [response] + probe).returncode, 0)

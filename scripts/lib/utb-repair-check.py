@@ -37,7 +37,8 @@ for row in lines:
             page = True
     elif msg == 'trust-base catch-up finished' and start is not None:
         if 'error' not in row:
-            if page and row['added'] > 0 and row['tip'] >= start:
+            # added is 0 when a response stored the page's entry first.
+            if page and row['tip'] >= start:
                 fetched.add(start)
             if row['tip'] == target:
                 finished = True
