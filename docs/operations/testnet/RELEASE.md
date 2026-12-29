@@ -4,6 +4,8 @@ This network starts from a fresh genesis. Use fresh keys and test UCT only. Old 
 
 ## Verify the release
 
+**Draft for launch.** Fill in the marked fields and remove this notice before publication.
+
 Compare these values with the authenticated announcement. Follow the [release checks](NEXT-NETWORK.md) before using the RPC or starting a validator.
 
 | Value | Published release |
@@ -17,10 +19,24 @@ Compare these values with the authenticated announcement. Follow the [release ch
 | RPC | `{{RPC}}` |
 | Validator image ID | `{{IMAGE_ID}}` |
 | Node revision | `{{HANDOFF_REVISION}}` |
+| Root network ID | `{{NETWORK_ID}}` |
+| Validator registry | `{{REGISTRY}}` |
+| Seal registry | `{{SEAL_REGISTRY}}` |
+| Stake custody | `{{CUSTODY}}` |
+| Election | `{{ELECTION}}` |
+| Reward pool | `{{REWARD_POOL}}` |
+| Election interval | `{{CADENCE_ROUNDS}}` root rounds and `{{CADENCE_SECONDS}}` certified seconds |
+| Wallet | {{ORIGIN}}/demo/ |
+| Validator page | {{ORIGIN}}/demo/pos.html |
+| Faucet | {{ORIGIN}}/faucet/ |
+| Checkpoint catalog | {{RELEASE}}/checkpoints/index.json |
+| Reporting channel | {{REPORTING_URL}} |
+
+The [verified manifest](NEXT-NETWORK.md) gives the remaining deployment details. The wallet verifies the bridge addresses against the certified genesis table.
 
 ## Testers
 
-Open the [wallet]({{ORIGIN}}/demo/) in Firefox or Chromium. Get test UCT from the [faucet]({{ORIGIN}}/faucet/). Review the fee budget before a return. The [validator registry]({{ORIGIN}}/demo/pos.html) shows stake, votes and election results. See the [upgrade instructions](UPGRADE.md#developers) for existing applications.
+Open the wallet in Firefox or Chromium. Get test UCT from the faucet. Review the fee budget before a return. The validator registry shows stake, votes and election results. See the [upgrade instructions](UPGRADE.md#developers) for existing applications.
 
 Proof verification needs the stake-weighted checks and signed committee history in SDK 4.0.0. SDK 3.0.1 counts signatures and cannot verify these proofs.
 
@@ -28,4 +44,4 @@ SDK 4.0.0 is pending. Use the pinned release candidate `4.0.0-rc.4152485` or the
 
 ## Validator operators
 
-If you serve the old network, keep it running until your duties end. Follow the [install and join guide](UPGRADE.md#validator-operators) with a new volume and identity. Verify the checkpoint selected from the [catalog]({{RELEASE}}/checkpoints/index.json) against the genesis EntryID. The default bond is 100 test UCT. Allow another 1 UCT for gas. Joining requires an election.
+If you serve the old network, keep it running until your duties end. Follow the [install and join guide](UPGRADE.md#validator-operators) with a new volume and identity. Verify the checkpoint selected from the catalog above against the genesis EntryID. The default bond is 100 test UCT. Allow another 1 UCT for gas. Joining requires an election.

@@ -4,7 +4,7 @@ A logical validator runs a Consensus validator (the root node), an EVM Engine AP
 
 ## Public testnet
 
-Use fresh keys and test UCT only. Start with the [authenticated release checks](testnet/NEXT-NETWORK.md). The manifest gives the chain ID, RPC URL, trust pin and election intervals. The [tester guide](testnet/TESTER.md) covers the wallet and faucet.
+Use fresh keys and test UCT only. Start with the [authenticated release checks](testnet/NEXT-NETWORK.md). The manifest gives the chain ID, RPC URL, trust pin and election intervals. The public launch uses 800 ms root rounds. A round can end after 500 ms when a shard request is waiting. The network fixes the round length at genesis. A change would require governance. Expect EVM blocks about 9 s apart, with finality typically under 2 s once a block is ready. The [tester guide](testnet/TESTER.md) covers the wallet and faucet.
 
 ## Quick start with the validator container
 
@@ -13,6 +13,8 @@ Use a Linux amd64 Docker host with Bash, Python 3.11 or later, curl, jq and GNU 
 We recommend a hosted server with a public address. If you run behind a router, forward TCP 27652 for the root and TCP 29252 for the shard. Check both ports from outside your network. Budget upload bandwidth for a separate copy of each proposal to every other root when you lead.
 
 On a testnet, a home root without port forwarding can join, vote and lead over connections it opens to reachable roots. Other home nodes behind routers may be unreachable directly. Check that your shard can reach its archive sources and that fresh certificates arrive after a restart.
+
+Use a persistent local SSD, preferably NVMe, and synchronize the host clock. Check [disk speed](#disk-speed), [disk space](#disk-space-for-long-epochs) and [TCP congestion control](#tcp-congestion-control) before starting. The reference host has 6 cores, 12 threads, 64 GB RAM and two 1 TB NVMe drives. Size the disk for your retention policy and allow space for the checkpoint import and catch-up.
 
 The minimum supported CPU for a portable release is **x86-64-v2** (for example, Intel Nehalem or Ivy Bridge). ADX, BMI2 and AVX2 are optional. The launcher warns and continues if `/proc/cpuinfo` omits the flags or lacks x86-64-v2 features. It refuses to start if any CPU exposes ADX without BMI2.
 
@@ -451,7 +453,7 @@ fi
 NETWORK_WORD=$(jq -er '.networkWord' release/vr-deployment.json)
 ELECTION=$(jq -er '.election' release/deployment.json)
 CUSTODY=$(jq -er '.custody' release/deployment.json)
-REGISTRY=0xff00000000000000000000000000000000000003
+REGISTRY=$(jq -er .registry release/deployment.json)
 ubft validator init --rpc "$RPC_URL" --chain-id "$CHAIN_ID" --shard-rpc http://127.0.0.1:28352 --ports 26652,28152,30303
 OPERATOR=$(jq -er '.payee' validator.json)
 ROOT_EPOCH=$(ubft validator status --sample 0 --json | jq -er '.rootEpoch | select(. >= 1)')
@@ -710,13 +712,13 @@ For a new identity, one `validator apply` run submits the following transactions
 
 On a deployment that supports top-ups, every 10 UCT of stake gives one vote, up to 20 votes for 200 UCT. You may start with fewer votes than your stake gives. Later elections can add votes, but how many depends on the other members, so some of your stake may stay without votes. `ubft validator status` prints the votes and the stake (`principal`, in base units) of every seat.
 
-To increase an existing bond on a deployment that supports top-ups, read the live principal from `validator status`. For example, to raise 100 UCT to 110 UCT, preview the payment first.
+To raise stake, use `validator top-up` on your open bond before requesting retirement. Use the `live` value under `stake (base units)` in `validator status --custody "$CUSTODY" --quality-profile 1`. In JSON use `stake.live`. The installed seat can still show an earlier amount. The initial minimum addition is 1 UCT. A 10 UCT step can add one vote. To raise 100 UCT to 110 UCT, preview the payment first.
 
 ```bash
 "$HANDOFF_UBFT" validator top-up --expected-principal 100000000000000000000 --amount 10000000000000000000 --dry-run
 ```
 
-Check the before and after amounts, then remove `--dry-run` to send. Funds lock immediately. Votes can increase at the next epoch at the earliest, possibly only in part or later. If the receipt is missing, use `validator tx status` and `validator tx resolve` with the same home. Confirmation completes the payment. Keep the original expected principal on retries. Changing it authorizes another payment.
+For a container installation, read the live amount with `docker exec unicity-node ubft-validator status | jq -er .stake.live`. Run the same preview with `docker exec unicity-node handoff-ubft` in place of `"$HANDOFF_UBFT"`. Check the before and after amounts, then remove `--dry-run` to send. Funds lock immediately. Votes can increase at the next epoch at the earliest, possibly only in part or later. If the receipt is missing, use `validator tx status` and `validator tx resolve` with the same home. Confirmation completes the payment. Keep the original expected principal on retries. Changing it authorizes another payment.
 
 An election already in progress can omit a new applicant. Keep the authority running and wait for a later eligible result. After retirement, a new bond opens the next custody generation before its delegation can be admitted. Check for live consent covering that generation and binding. A new generation or changed binding needs its own standing offer.
 
@@ -881,9 +883,9 @@ The root database retains the recovery boundaries. Its `.signing` companion reta
 
 ### Disk space for long epochs
 
-The table gives additional GiB per node for one epoch. Root storage assumes 1.7 root rounds per second on both networks, the rate of 800 ms root rounds that mostly end early for waiting shard requests. The sizes are scaled from a measurement at 1.055 rounds per second. They assume one committing evidence observation per validator per round, one local ordinary signing decision per round and one control cut per round. Execution sizing uses one finalized block every 10 seconds on mainnet and every second on the faster testnet. Companion sizes include their witnesses and indexes.
+The table gives additional GiB per node for one epoch. Root storage assumes 1.7 root rounds per second on both networks, the rate of 800 ms root rounds that mostly end early for waiting shard requests. The sizes are scaled from a measurement at 1.055 rounds per second. They assume one committing evidence observation per validator per round, one local ordinary signing decision per round and one control cut per round. The companion columns model one finalized block every 10 seconds and every second respectively. For the public testnet, use about 9 seconds per block and adjust the estimate to the observed growth. Companion sizes include their witnesses and indexes.
 
-| Epoch | Root validators | Evidence budget, GiB encoded | Evidence disk, GiB allocated | Signing decisions, GiB allocated | Control cuts, GiB allocated | Mainnet companions, GiB allocated | Testnet companions, GiB allocated |
+| Epoch | Root validators | Evidence budget, GiB encoded | Evidence disk, GiB allocated | Signing decisions, GiB allocated | Control cuts, GiB allocated | 10 s companions, GiB allocated | 1 s companions, GiB allocated |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 7 days | 4 | 2.22 | 6.26 | 1.99 | 4.01 | 0.24 | 2.43 |
 | 7 days | 21 | 11.65 | 32.89 | 5.92 | 7.93 | 0.24 | 2.43 |
@@ -1086,8 +1088,8 @@ without an operator, once a progress deadline has passed.
 - **The flag.** `ubft root-node run --vr-recovery-after N` sets `N`, counted in
   canonical root progress units (about one per root round). The built-in
   default is 1200, a trial value for 10 s EVM blocks: 10 to 18 minutes with
-  root rounds of 500 to 800 ms. The testnet packages pass 240, a trial value for 1 s EVM
-  blocks: about 2 to 4 minutes (`generate.py --vr-recovery-after`; the manual exact-K
+  root rounds of 500 to 800 ms. The testnet packages pass 240, a trial value for the 1 s EVM
+  default. At 500 to 800 ms per round this is about 2 to 4 minutes (`generate.py --vr-recovery-after`; the manual exact-K
   rehearsal generation uses `0`). Both are to be settled by measurement. `0` turns
   the automation off. The value is policy only: block validity, voting,
   replay and the protocol tuple never read it.
@@ -1306,16 +1308,20 @@ The committee has 4 to 16 seats.
 
 - Bond at least 100 UCT. The container uses 100 UCT unless you add `--bond` with an amount in whole UCT divisible by 10. For a manual installation supply the amount in base units. Use the same amount on every retry.
 - The full stake stays locked and determines your place in the application queue. Each 10 UCT gives up to one vote. Stake above 200 UCT adds no votes.
-- The root and EVM committees use the same weights. Each validator can hold at most one quarter of the total votes. With four seats the weights are equal. A new validator or one changing keys can start with fewer votes and earn more after serving.
+- The root and EVM committees use the same weights. Each validator can hold at most one quarter of the total votes. With four seats the weights are equal. With five or more seats they can differ. The root quorum needs more than two thirds of the installed votes and the EVM threshold needs more than half. A new validator or one changing keys can start with fewer votes and earn more after serving.
 - You can add stake with [top-up](#4-apply-stake-and-join). It locks immediately. Check the installed weight after the next election. A pending result keeps its original weights.
+
+### Rewards
+
+The initial committee rate is 2 UCT per 1,000 certified seconds. For each settled interval the pool multiplies the rate by the elapsed certified seconds and divides by 1,000, up to the available balance. Each operator payee receives a share based on installed voting weight. For example, 15 of 60 votes earn 0.5 UCT over 1,000 certified seconds at the initial rate with sufficient funding. See [settlement](testnet/UPGRADE.md#6-check-membership-and-signing).
 
 ### How service is measured
 
-The network uses only certified data. Nothing needs to be renewed or submitted. These are the test network's numbers.
+The network uses certified data. The test profile measures service at each election. No periodic application renewal is required.
 
 **Votes**
 
-1. A full window of 8 certificates per seat is needed (32 with four seats).
+1. A full window of 8 certificates per seat is needed (32 with four seats). A good rating requires collectors holding more than half the votes.
 2. Each validator that collected at least 4 of them has its own inclusion rate for you.
 3. The network uses the lower and upper estimates from the collectors. A lower estimate of at least 7/8 qualifies for good service. An upper estimate of at most 1/2 counts as poor service. Late votes count as missing.
 
@@ -1333,7 +1339,7 @@ Reliable service needs all three to be reliable. One unreliable duty is enough f
 At an election the first case that applies decides what can happen:
 
 1. **Hold.** The committee stays in place if reliable validators hold half the votes or less. An election can proceed if the certified evidence shows that one small group of observers accounts for the missed root turns and the validators counted on that basis hold more than half the votes.
-2. **Repair.** A validator is silent if it has poor service, none of its votes were included in a full window, it had no successful leader turn and at least 4 EVM turns. If the silent validators have used up so much of the fault margin that what is left is smaller than the smallest member's vote weight, only silent validators can be removed, with at most one replacement each. The committee does not grow, and it can stay unchanged if no permitted change exists.
+2. **Repair.** A validator counts as silent only with a full sample and collectors holding more than half the votes. It must have poor service, zero included votes, no successful root or EVM turn and at least 4 EVM turns. If the silent validators have used up so much of the fault margin that what is left is smaller than the smallest member's vote weight, only silent validators can be removed, with at most one replacement each. The committee does not grow, and it can stay unchanged if no permitted change exists.
 3. **Regular.** Removals that are mandatory or already scheduled come first. Then silent validators, largest vote weight first. Then at most one other validator with poor service. A removal that the limits do not permit waits.
 
 **What removal means:**
@@ -1382,7 +1388,7 @@ At some committee sizes a replacement must take your place before you can leave.
 For the commands, see [Retire and stop](#retire-and-stop) and [section 6](#6-exit-and-retire).
 
 - Asking to exit does not remove a seated validator. Its duties, consent and locked stake stay until an election accepts the departure.
-- A regular election handles exits after removals for poor service, in the order requested. It can be delayed by Hold, by a repair election or by the limits, for example when there is no applicant to take your place. Even a larger committee may need a replacement.
+- A regular election handles exits after removals for poor service, in the order requested. If the election records a wait after a complete assessment, a later regular election can accept the exit without a replacement, subject to the committee limits. It can be delayed by Hold, by a repair election or by the limits, for example when there is no applicant to take your place. Even a larger committee may need a replacement.
 - A pending exit does not protect you from removal for poor service.
 - If you are not seated, asking to exit cancels your application at once.
 - Keep your nodes running and serving until `exit --check-stop` succeeds, and complete the usual retirement and claim steps.

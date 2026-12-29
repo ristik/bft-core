@@ -14,12 +14,13 @@ Set `PACKAGE` to the checkout of the published package. From the directory holdi
 
 ```bash
 export ETH_RPC_URL="$RPC"
+# Set PACKAGE to the checked-out bft-core repository at the release revision.
 python3 "$PACKAGE/deploy/testnet/tester-check.py" --rpc "$ETH_RPC_URL" --manifest manifest.json
 ```
 
 It needs only Python 3 and sends no transaction. `ok` on chain ID, `net_version` and block-zero hash means the endpoint serves the published network. Exit status 1
 and a line starting `FAIL` means it does not (a wrong URL, or the network was reset since you copied the values): stop and do not sign anything for it. Exit status 2 means the
-endpoint or the values could not be read. Add `--wait 30` to require a new block within 30 seconds. Certification and handoffs can delay block production past the target.
+endpoint or the values could not be read. Add `--wait 30` to require a new block within 30 seconds. Expect an EVM block about every 9 s. The 8 s minimum separates certifications. Once a block is ready, finality typically takes under 2 s. A transaction can wait for the next block, and handoffs can take longer.
 The check proves identity, not safety: it cannot tell a malicious endpoint that repeats the published values from the real one, so take the values from the operator's channel, not from the endpoint.
 
 ## 2. Make a wallet for this network
@@ -71,7 +72,7 @@ Explorers and indexers: the protocol's own calls at the start of a block have no
 
 ## 5. What to report
 
-Report to the operator's published reporting channel (the incident owner role answers it): the chain ID and block-zero hash you used, the UTC time, the transaction hash
+Use the reporting channel on the [release page](RELEASE.md): the chain ID and block-zero hash you used, the UTC time, the transaction hash
 or request you sent, the response you got, and the output of `tester-check.py`. Do not send private keys.
 
 ## 6. If the network runs the proof-of-stake profile
@@ -82,11 +83,12 @@ The following commands read the current contracts without registering a validato
 
 ```bash
 POS=$(jq -e --arg genesis "$GENESIS_HASH" 'select(.genesis_hash == $genesis) | .pos' manifest.json)
-REG=0xff00000000000000000000000000000000000002
+REG=$SEAL_REGISTRY
 CUSTODY=$(jq -er .custody <<< "$POS")
 ELECTION=$(jq -er .election <<< "$POS")
 REWARD_POOL=$(jq -er .rewardPool <<< "$POS")
 cast call "$REG" 'progress()(uint64)'                 # ordinary root rounds
+cast call "$REG" 'ucTime()(uint64)'                   # certified seconds
 cast call "$REG" 'recordCount()(uint64)'              # root records
 cast call "$CUSTODY" 'recordCursor()(uint64)'         # applied records
 cast call "$ELECTION" 'thresholds()(uint256,uint256)' # round and UC second
@@ -94,6 +96,8 @@ cast call "$ELECTION" 'openResult()(bytes32)'         # open election result
 cast call "$REWARD_POOL" 'available()(uint256)'       # funded balance yet to allocate
 cast balance "$REWARD_POOL"
 ```
+
+The election requires both thresholds. The reward rate is in UCT per 1,000 certified seconds. The pool divides rewards by installed voting weight.
 
 A `progress` that stops rising, or `recordCursor` staying below `recordCount` for long, is worth reporting (section 5). Anyone can call the reward pool's permissionless `closeInterval()` (it closes the next interval and credits the committee's payees; it fails with `NothingToDo` when none is due); only a payee can claim its credit, so a tester cannot claim anyone's reward. For staking, retirement and withdrawal see [install and join](UPGRADE.md#validator-operators).
 
@@ -110,4 +114,4 @@ verifies the vault, recovery and ERC20 factory against the certified genesis
 table. Keep the release SHA-256 for the transaction limits and the UTB pin for
 the chain. See the [operator checks](../validator-handbook.md#native-bridge).
 
-Open `${RELEASE%/release}/demo/` or follow the [wallet CLI guide](https://github.com/ristik/native-bridge-plugins/blob/98a6100ec7425c5010fe9d5088310b892be11d55/docs/nb2-wallet-guide.md). Use the `nb2-release.json` digest from `release.sums` and `$PIN` for trust history. The aggregator at `/aggregator` and signed history at `/api/v1/trustbases` share the RPC origin.
+Open `${RELEASE%/release}/demo/` or follow the [wallet CLI guide](https://github.com/ristik/native-bridge-plugins/blob/4e5a00fd50bfe18027dbef0de3c6a07083f033f9/docs/nb2-wallet-guide.md). Use the `nb2-release.json` digest from `release.sums` and `$PIN` for trust history. The aggregator at `/aggregator` and signed history at `/api/v1/trustbases` share the RPC origin.

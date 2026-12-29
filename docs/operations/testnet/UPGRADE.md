@@ -10,7 +10,7 @@ A new operator can join from a separate machine with the published release and v
 - Seat rules, vote weights and the status output change. See [Seats, stake and service on the next network](../validator-handbook.md#seats-stake-and-service-on-the-next-network).
 - The order of root leaders varies from cycle to cycle. There is nothing to configure.
 - A validator started from a checkpoint can take part in ordinary root rounds while some registry records are still waiting to be applied.
-- The test profile uses a one-second minimum between certified EVM blocks. Actual block times vary.
+- The public launch sets an 8 s minimum between certified EVM blocks. Expect about 9 s between blocks, with finality typically under 2 s once a block is ready.
 
 ## Developers
 
@@ -18,7 +18,7 @@ Use the [release values](NEXT-NETWORK.md). Add the new chain ID and RPC URL to y
 
 ## Validator operators
 
-Use a Linux amd64 host with Docker, Python 3.11 or later, Bash, curl, jq and GNU coreutils. Synchronize the clock and use a persistent local SSD. Check the [CPU requirements](../validator-handbook.md#quick-start-with-the-validator-container) and [disk speed](../validator-handbook.md#disk-speed). Allow outbound HTTPS and peer connections. Make TCP ports 27652 and 29252 reachable on your public IPv4 address. Keep the operator, execution and Engine listeners private. The containers use host networking.
+Use a Linux amd64 host with Docker, Python 3.11 or later, Bash, curl, jq and GNU coreutils. Synchronize the clock and use a persistent local SSD. Follow the [BBR setup](../validator-handbook.md#tcp-congestion-control) before starting. Check the [CPU requirements](../validator-handbook.md#quick-start-with-the-validator-container) and [disk speed](../validator-handbook.md#disk-speed). Allow outbound HTTPS and peer connections. Make TCP ports 27652 and 29252 reachable on your public IPv4 address. Keep the operator, execution and Engine listeners private. The containers use host networking.
 
 ### 1. Get and verify the new release
 
@@ -156,7 +156,7 @@ From now on:
 
 ### 5. Fund and join
 
-1. Read [Stake and votes](../validator-handbook.md#stake-and-votes) and choose your bond. It is 100 UCT unless you add `--bond` with a higher amount in steps of 10 UCT. You can change the amount until `join` starts applying. Later additions use `validator top-up`.
+1. Read [Stake and votes](../validator-handbook.md#stake-and-votes) and choose your bond. It is 100 UCT unless you add `--bond` with a higher amount in steps of 10 UCT. You can change the amount until `join` starts applying. To raise your stake later, use [validator top-up](../validator-handbook.md#4-apply-stake-and-join) with the live principal.
 2. Fund only the new payee printed by `init`. Use the recipient field at `${RELEASE%/release}/faucet/` or a funded account. The container waits for your bond plus 1 UCT for gas: 101 test UCT by default.
 3. Join.
 
@@ -198,7 +198,7 @@ The report counts missed turns. To check a led block, look for a submitted certi
 docker logs --since 10m unicity-node 2>&1 | grep -E 'submitting block certification request|accepted certificate'
 ```
 
-Check the payee's settled credit in wei. The amount can stay at zero until the pool settles an interval.
+The pool pays by certified time. Its initial rate is 2 UCT per 1,000 certified seconds for the committee, divided by installed voting weight. Check the payee's settled credit in wei. The amount can stay at zero until the pool settles an interval.
 
 ```bash
 POOL=$(jq -er .pos.rewardPool manifest.json)

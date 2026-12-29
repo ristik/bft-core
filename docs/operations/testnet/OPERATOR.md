@@ -64,9 +64,11 @@ Run the launch CPU check on the host. Retain the output and `deploy/testnet/arti
 
 ## 4. Generate a fresh generation and start it
 
+Follow the [host network setting](../../../deploy/testnet/README.md#host-network-setting) before generating the network.
+
 Follow the [launch sequence](../../../deploy/testnet/LAUNCH.md) for the public network. Keep the signing authorities live. The guarded public startup leaves the faucet signer stopped until the preview checks.
 
-The roots and shard nodes serve the operator endpoints, which accept only the configured operator sources (`--operator-allowed-sources`, default **loopback only**: 127.0.0.0/8 and ::1; the generated testnet leaves it at the default, see `docs/operations/root-rpc-exposure.md`), and their operator listeners **bind to the `--rpc-bind` loopback address, 127.0.0.1 by default** (8002 root, 9101 shard; the examples below and the wrapper use that default, the wrapper and the metrics relay read the value from the generated Compose file): nothing on the shared Docker network can reach them, including their unguarded write endpoints. Each validator entity's root and shard node share one network namespace, owned by a small holder container `pod<i>` (it carries the DNS names `root<i>` and `shard<i>`; a `metrics<i>` relay in it serves only `/root/metrics` and `/shard/metrics` to Prometheus). Reach the operator endpoints with `docker compose exec root<i>` / `shard<i>` (either one: both see the same loopback), as the examples below do. **Lifecycle:** never restart `pod<i>` alone (the containers in its namespace would be left with a dead one): `docker compose up -d --force-recreate pod<i> root<i> shard<i> metrics<i>`. Recreating only `root<i>` (the install restart) or restarting only `shard<i>` is safe, and the install override of `handoff.py install-override` replaces only the root's entrypoint, so the recreated root stays in the entity's namespace. **After a host reboot or a Docker daemon restart** a container that joins another's namespace can fail to start before its holder is up: recover with the same `--force-recreate pod<i> root<i> shard<i> metrics<i>` (never the authorities), and include it in the rehearsal checks beside the root recreation. The holder runs under `init: true`, so stopping it does not wait out the grace period. Authorities stay outside (unix sockets) and are never recreated.
+Use `docker compose exec` inside the validator pod for local operator checks. The root and shard share a network namespace. Keep the signing authority running throughout maintenance.
 Check the generation's chain ID, genesis hash and service status. If setup fails, preserve the logs and check for live authorities before starting over with fresh paths and keys. Use the nginx routes from `public_routes.py`.
 
 **Root round timeout.** All profiles start at **3 s**. Use the same pinned build on all roots.
@@ -82,81 +84,19 @@ start at 3 s. Early votes can shorten the wait. Repeated votes in the same round
 Live evidence fetches have half the current deadline, from 1.5 s to 5 s. Recovery and background
 prefetch have a 5 s budget throughout.
 
-The length of a root round is a property of the network: `nominal_root_round_duration` in the genesis EVM shard configuration, 800 ms
-in a new governed genesis. It cannot be changed on a running network yet; a governed change is planned. All roots read it from there,
-for their pace and for the number of rounds that make up a shard's T2. A round may end after 5/8 of this length, 500 ms, while a shard
+The EVM shard configuration sets `nominal_root_round_duration` to 800 ms at governed genesis. All roots use this value for their pace and for the round count of a shard's T2. A single validator cannot change it. A network change would require governance. This release fixes it at genesis. A round may end after 5/8 of this length, 500 ms, while a shard
 request waits to be proposed or committed. At 800 ms a T2 of 5 s or 18 s is at least 7 or 23 rounds, and never less than 5 s or 18 s
 of certified time. The exact return to the previous committee has three block intervals, 24 s at 8 s blocks, to collect its
 signatures, also when rounds are short. A network whose genesis does not set the length keeps rounds of 450 ms (12 and 41 rounds).
-`--target-block-interval` overrides the pace of one root for a test. It must be at least 100 ms and strictly below 1.5 s, and does not
-change T2.
 
-One missed leader can cost two timers, for collection and proposal. Several misses or a restart can pause commits for longer.
+**Service and removal.** The election uses certified service records. A missed turn alone does not remove a validator. Check the [service and removal rules](../validator-handbook.md#how-service-is-measured) and the last assessment in section 5b.
 
-**Silent roots.** With root reputation, a root doesn't wait for a proposer or collector it believes to be off. It sends its
-timeout vote on entering the round if two things hold: the newest max(8, n) certificates lack the member's vote, and the root itself
-has heard nothing from it for more than 2n rounds, with n roots. Once such votes exceed the fault allowance, the other roots
-join. A root whose last commit is more than 4n + 4 rounds old always waits for the timer.
+**EVM block interval.** For the public testnet use `--block-interval-ms 8000 --min-certified-block-interval-ms 8000` with profile 1. Check `evm_block.interval_ms`, `evm_block.certification.minimum_ms` and `evm_block.t2_ms` in the manifest. Expect 8000, 8000 and 18000 respectively. The 8 s minimum plus certification gives about 9 s between blocks. Finality typically takes under 2 s once the block is ready. This is an estimate, and handoffs can take longer.
 
-A root that changes epoch in its running process keeps this knowledge for members who stay with the same node ID and signing key. The
-last certificates of the old epoch then count too, and the start of the new epoch counts as a commit. Rounds skipped between
-the epochs don't count as silence. Any verified message from the member in the new epoch, or its vote in a new certificate, ends the
-suspicion. A new member, or one with a new key, gets a full observation window. So does everybody at a root that only followed the old
-epoch, because a follower gets no votes. If the committee shrinks, a carried silence is judged by the old, longer window.
-
-This is local to each root. It changes neither the leader schedule nor messages, blocks or state. A root that restarted or recovered its
-state starts without this knowledge: its certificates show who is missing from them, but not whether that root is off or just far away. If
-so many roots restart around an epoch change that those who remember don't exceed the fault allowance, a silent member costs full timeouts
-again until the others have learnt.
-
-**Faulty EVM leaders.** The roots pass over a validator when they name the next EVM leader. This starts after one failed EVM turn if the
-newest max(8, n) or more certificates also lack its root vote, and after two failed turns in a row if it still votes. The next
-validator in the cycle's order that isn't faulty leads instead. If the faulty ones exceed the fault allowance by weight, nobody is
-passed over and the count of failures starts again.
-
-- One successful block restores all turns. A vote alone doesn't clear the failures.
-- A validator whose root votes were missing leads again at its next own turn after its first vote in a certificate, if it failed only once. After more failures it waits for a trial like the voting ones.
-- A validator that votes gets a trial after 2, 4 and then 8 of its own turns passed over.
-- One without votes gets a trial after every 2 turns passed over with the test profile and every 8 with the main profile, because a distant one may work although its votes arrive too late.
-
-All roots decide this from the same agreed record, and it carries over to the next epoch for members with the same IDs and keys. The
-root logs `EVM round N: validator X is passed over, Y leads`. In the validator summary, turns passed over count as turns without
-success at once if the validator's root votes are missing. If it
-votes, they count only when its next trial has failed too. The next success deletes them.
-
-**Measured range.** In private four- and sixteen-root trials with 1,500 warm rounds per case, the 3 s timer
-had no false timeout at 0 or 150 ms one way, with one distant root or all links delayed, 10% normal jitter
-on delayed links and no added loss. At 300 ms on all links with 1% packet loss, timeout votes appeared in
-42 and 89 rounds respectively (35 and 70 with 10 s). Even without loss at 300 ms, shared storage stalls
-triggered timeouts and a distant healthy validator could miss turns. Treat 150 ms without loss as the
-tested operating range on one host. Multi-host validation is pending.
-
-**EVM block interval.** The public testnet uses a 1 s target, a 1 s certified minimum and a 5 s shard T2. The generation's `manifest.json` records these values under `evm_block`. [Public network identity](TESTER.md#public-testnet-current-generation)
-
-The default outside governed genesis is 10 s. Governed profile 1 defaults to 1 s. `--block-interval-ms` sets the target used by each shard node's `--target-block-interval`.
-Target pacing is best effort and per node. The leader waits until the interval has passed since its previous block, and a follower gives it that much longer.
-The certified minimum is enforced separately by shard signers using their first local verification of the execution parent. The shard conf's T2 must cover
-both waits (a 10 s target gives 20 s:
-`shard-node run` refuses an interval its T2 cannot cover, and `shard-node doctor --target-block-interval` reports the same rule). A larger T2 also means a
-silent leader's round times out after 20 s instead of 5 s, and a transaction waits up to one interval plus a round trip for its block when it reaches
-every validator (the gateway and the faucet relay send to all). The genesis execution clients also gossip pending transactions among themselves: each
-trusts the others by `--trusted-peers`, so a transaction sent to one genesis client reaches the
-others' pools within a few seconds. A joiner's execution client has no such peers. A transaction sent only to it waits for that validator to lead, up to
-the committee size times the interval (measured 6 to 69 s at four validators), so give tools that take one `--eth-rpc` the comma-separated list of every
-validator. The governed test profile uses the one-second target.
-
-Two thresholds move with the interval. **Peer fetch:** a shard node that has received no certificate for `--uc-relay-after` (1 s) asks two shard peers
-for theirs; with an interval the wait is `--uc-relay-after` plus the interval, so the node does not poll its peers through every expected paced gap. The
-cost is that a certificate that really is missing (the roots' push lost to this node only) is fetched from peers after about 11 s at a 10 s interval
-instead of about 1 s. The block stays valid; that node only votes later. **Inactivity:** a node that has adopted no certificate for
-`--inactivity-timeout` (30 s) re-handshakes with the roots. A healthy paced gap is up to the interval plus the follower wait and one root round (about
-16 s at 10 s); a silent leader's round ends with the repeat certificate after T2 (about 21 s at T2 20 s). The margin is therefore about 14 s, or about
-9 s with a silent leader. Crossing it costs a re-handshake, not a rejected block. `shard-node doctor --target-block-interval` warns when the interval
-plus the follower wait and one root round leaves less than 10 s below `--inactivity-timeout` (from an interval of about 14 s at the defaults); the remedy
-is a larger `--inactivity-timeout` on the shard nodes.
+The test profile defaults to 1 s if you omit the launch arguments. See the [timing table](../../../deploy/testnet/README.md#vr-proof-of-stake-package) for other profiles. The 8 s launch setting gives a Prepare window of 30 rounds and 24 certified seconds.
 
 ## 5. Verify before opening to the public
-**The gateway refuses a request that did not come through the trusted proxy:** a direct `eth_*` call to `127.0.0.1:8545` answers `400 {"error": "invalid proxy address"}` (`/healthz` is exempt), and so does `tester-check.py` (exit 2). Until nginx is in front, send the header the proxy would set: `-H 'X-Forwarded-For: 203.0.113.9'`; `observe.py` and `loadgen.py` do.
+Use the configured proxy for JSON-RPC. Use the local health endpoints for the following checks.
 ```sh
 curl -fsS "http://127.0.0.1:$((8545 + OFFSET))/healthz"
 # Check faucet health after enabling the signer in the preview.
@@ -222,14 +162,15 @@ ID, genesis hash, signed history pin and the assignment in
 
 After the checks in section 5, use the public RPC through the configured
 proxy. Confirm the registry, custody, election and reward pool have code at
-the addresses in `network/deployment.json`. Check that registry progress rises
+the addresses in `network/deployment.json`. Check that seal registry progress rises
 and custody has applied the records. The `pos-smoke` and `pos-observe` stages
 run these checks on the governed removal rehearsal.
 
 ```sh
 D=network/deployment.json
-REG=$(jq -r .registry "$D")
+REG=$(jq -er .sealRegistry network/vr-deployment.json)
 CUSTODY=$(jq -r .custody "$D")
+cast code "$REG" --rpc-url "$RPC"
 for name in registry custody election rewardPool; do
   cast code "$(jq -r ".$name" "$D")" --rpc-url "$RPC"
 done
@@ -238,7 +179,7 @@ cast call "$REG" 'recordCount()(uint64)' --rpc-url "$RPC"
 cast call "$CUSTODY" 'recordCursor()(uint64)' --rpc-url "$RPC"
 ```
 
-Set `RPC` to the proxied chain endpoint. Repeat after a minute. Check the
+Set `RPC` to the proxied chain endpoint before running the commands. Repeat after a minute. Check the
 assignment and both election clocks using the quality status in section 5b.
 
 ## 5b. Governed handoffs and exact recovery
@@ -337,7 +278,7 @@ activation proofs through each authority and restarts the shard clients.
 ## 5c. Owner operations
 
 Use the operator's own validator home and the [validator handbook](../validator-handbook.md).
-For a seated validator use `ubft validator top-up` with the expected principal
+To raise stake for a seated validator use `ubft validator top-up` with the expected principal
 and the additional amount. Preview with `--dry-run` and verify the live stake
 after the payment. The installed weight changes only at an election boundary.
 
@@ -346,14 +287,13 @@ in `ubft validator status` or `stake.reason` in JSON. An `exit pending` message
 can say the last election found no feasible change. Keep serving and earning
 rewards until exclusion takes effect.
 
-**Proposed rule.** A routine election can accept your retirement request if a suitable replacement is available and the committee stays within its limits. If you stay, the election records your wait when it has a complete measurement, reports from a majority of voting weight and a valid result. A recorded refusal counts. Once the wait is recorded, a later routine election can release you without a replacement. Exclusions and scheduled removals take priority, and committee limits can still delay your departure. Your bond remains subject to the usual waiting period.
 
 Use `ubft validator exit` to request retirement. Keep the validator available
 through the handoff. Check the successor and wait for the retirement record,
 term anchors and maturity gates before withdrawing with `ubft validator claim`.
 Use `validator exit --check-stop` before stopping services.
 
-Reward credits belong to the payee. Use `ubft pos-relayer tx reward` with
+The pool pays by installed voting weight at a rate in UCT per 1,000 certified seconds. Reward credits belong to the payee. Use `ubft pos-relayer tx reward` with
 the execution RPC, the pool deployment pins and the sender's key file.
 See the [reward pool instructions](../../../deploy/testnet/README.md#reward-pool-pos-profile)
 for funding, permissionless settlement and claims. The governed raise
@@ -419,20 +359,9 @@ For a public reset, use the [launch sequence](../../../deploy/testnet/LAUNCH.md)
 | `FileNotFoundError: ... 'go'` although the images were built in a container | The host needs `go` too (`generate.py` runs `go version -m`): install the Go 1.27.4 tarball and link it into `/usr/local/bin`. |
 | `observe.py` alerts every minute `signer has no container` and `the faucet /healthz answered 503` | The rehearsal never starts the faucet signer (no hCaptcha key); start `observe.py` with `--no-faucet` for a package without it. |
 
-### 8a. A shard's request is lost at every root, or certification does not progress
+### 8a. Certification progress
 
-Nothing at the roots replays a shard request after every root that held it (the per-validator buffer, the retained aggregated request, the leader's buffer: all in memory) has restarted or been replaced, and nothing detects the loss. What recovers the shard, when the **premises** hold, is the roots' own T2 timer, which does not depend on a request: a repeat of the shard's last input record is certified from `u + floor(T2 / (block rate / 2)) + 1` root rounds after the shard's last certificate `u`, and the shard then builds and sends a **new** request. The original signed request is not delivered: a repeat supersedes its authorization. The shard's unchanged re-send (on a duplicate of the certificate it holds, for example after the 30 s inactivity handshake) is a second path (T2 is 20 s on a package paced to 10 s blocks, 5 s unpaced: see §4) with its own limits: at most 10 re-sends, at least 5 s apart, to the same two ingress roots; 30 s is an inactivity threshold polled every 5 s, not a delivery deadline.
-
-**Premises:** a responsive root quorum, a live shard leader and shard quorum, a working executor and subscription, and reachable ingress roots. No finite bound holds when they do not (the default root timeout is 3 s and several turns can be missed, quorum loss halts advancement, a pending change or configuration switch suppresses T2 proposals, and the first proposal of a recovery run carries no repeat). Account for the recovery as `time to an eligible repeat proposal + its commit + shard delivery, application and fresh-request acceptance (R) + the fresh request's certification`; R was measured on the package at about 1 s only on successful cycles, and a paused next shard leader can prevent a fresh request.
-
-**What the shard reports** (in memory, reset by a restart; thresholds are operational, not a T2 deadline; set `PendingWarnAfter` negative to silence the warning):
-- `shardnode.request.outstanding_age` (s): time since the first submission of the pending request on the certificate the shard still holds; zero when none is pending. A re-send does not restart it; a certificate that advances the round, or a repeat, retires it.
-- `shardnode.uc.consecutive_repeats`: repeats accepted since the last non-repeat certificate.
-- `shardnode.request.size`: size in bytes of the pending request, or of the latest one while the shard rebuilds after a repeat.
-- `shardnode.certification.no_progress_age` (s): time since the last non-repeat certificate while work remains. Rebuilt attempts do not reset it.
-- A warning `certification work has not progressed` (once per minute) when either age passes 60 s or 3 repeats follow each other.
-
-A rising `no_progress_age` with repeats is a shard that is rebuilding without being certified: check the roots' quorum and the shard leader first, not the request.
+Compare the certified heights and root rounds in section 5. Check the [monitoring runbooks](../monitoring/runbooks.md) and report the last certified height, epoch and time to the operator.
 
 ## 9. Rehearsal evidence to record
 - Date, package revision, host specifications, Docker and Compose versions, `images.json` and `manifest.json`.

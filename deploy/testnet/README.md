@@ -142,22 +142,7 @@ that variant. [Release evidence](evidence/release-manifest.md)
 
 ## Host network setting
 
-Set BBR as the host's TCP congestion control before `generate.py`. The first
-containers it starts create the validators' network namespaces, and each namespace
-copies the host's value at that moment. Restarting a node does not change it.
-
-```sh
-echo tcp_bbr | sudo tee /etc/modules-load.d/bbr.conf
-echo 'net.ipv4.tcp_congestion_control = bbr' | sudo tee /etc/sysctl.d/90-bbr.conf
-sudo modprobe tcp_bbr
-sudo sysctl -p /etc/sysctl.d/90-bbr.conf
-cat /proc/sys/net/ipv4/tcp_congestion_control   # bbr
-```
-
-The two files keep the setting over a reboot. It applies to all new connections
-of the host. `start_generation.py` reads the value in validator 1's namespace and
-warns if it is not `bbr`; the network starts anyway. See the
-[validator handbook](../../docs/operations/validator-handbook.md#tcp-congestion-control).
+Follow the [validator handbook's BBR setup](../../docs/operations/validator-handbook.md#tcp-congestion-control) before running `generate.py`. Validator network namespaces inherit the host setting when created. `start_generation.py` checks the first validator and warns if it finds a different setting.
 
 ## Generate and deploy
 
@@ -318,8 +303,7 @@ bond. Votes use 10 UCT increments up to 200 UCT. The initial minimum top-up is 1
 Set `FOUNDRY_BIN` to an absolute Foundry
 bin directory if the system PATH excludes it. The default pairs are 600 rounds and 1200
 UC seconds each. Override both using `--pos-cadence-rounds` and `--pos-cadence-seconds`
-for a compressed private trial. The genesis planner reports whether each validator can be
-removed on its own if silent, assuming healthy peers and no applicants. Warnings are advisory.
+for a compressed private trial. Check the genesis planner’s warnings and the [removal rules](../../docs/operations/validator-handbook.md#removal-and-return).
 
 The release includes `network/governed-genesis.json` with source pins, contract code and
 layout hashes, gas reservations, protocol, clocks and public file digests. The PoS genesis
@@ -434,16 +418,15 @@ For the testnet profile pass `--vr-pos --validators 4 --utb --governed-genesis -
 `--pos-contracts` checkout at `pins.json`'s `vr-contracts` commit, and
 `--vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json`.
 The initial target equals the genesis validator count, with a ceiling of sixteen.
-The public testnet uses
-`--block-interval-ms 1000`, a 1-second certified minimum and a 5-second shard T2.
-Governed genesis uses these defaults for the build target and certified minimum.
+The [public launch](LAUNCH.md) uses test profile 1 with `--block-interval-ms 8000 --min-certified-block-interval-ms 8000`. The table distinguishes those settings from the generator defaults.
 
 | Quality profile | Target and minimum | Shard T2 | Prepare window, and the pause after it | Expected block time |
 |---|---:|---:|---:|---:|
-| Test (1) | 1 s | 5 s | 24 rounds and 3 s | 2.1 s |
+| Public testnet (1) | 8 s | 18 s | 30 rounds and 24 s | 9.1 s |
+| Test default (1) | 1 s | 5 s | 24 rounds and 3 s | 2.1 s |
 | Main (2, provisional) | 8 s | 18 s | 30 rounds and 24 s | 9.1 s |
 
-The estimates include 1.1 s for certification in the private run. Revision 5
+Allow about 9 s between EVM blocks on the public profile. Certification typically takes under 2 s after a block is ready. The estimates use 1.1 s for certification from a private run. Revision 5
 derives the window from three certified intervals rounded up to nominal root
 rounds (800 ms in a governed genesis), with a floor of 24. The window ends when
 these rounds and three intervals of certified time have both passed. Root block
@@ -501,7 +484,7 @@ seconds. This pairing changes neither root nor EVM timing. A slow EVM block
 can cross many intervals but triggers at most one attempt. For a shorter
 private run use `--pos-cadence-rounds 150 --pos-cadence-seconds 300`.
 
-Before opening a newly generated network, record `pos.cadence_rounds` and
+Before opening a newly generated network, check `pos.cadence_rounds` and
 `pos.cadence_seconds` from `manifest.json`, and the corresponding
 `pos.cadenceRounds` and `pos.cadenceSeconds` from `network/vr-input.json`.
 Read back the deployed election from the private RPC at genesis and at a
@@ -808,6 +791,8 @@ A reset loses all assets. For a public network follow the [launch sequence](LAUN
 ## Reward pool (PoS profile)
 
 The governed deployment record in `network/deployment.json` carries the funded reward pool (`rewardPool`, `rewardPoolCodeHash`). The generation's `manifest.json` publishes the address as `pos.rewardPool` for clients such as the PoS visualizer.
+The default rate is 2 UCT per 1,000 certified seconds for the whole committee. The pool divides the interval's budget by installed voting weight among the operator payees, up to the available balance.
+
 The pool's commands are the relayer's `ubft pos-relayer tx reward` (each takes `--eth-rpc`, `--pos-deployment` and `--sender-key`,
 the account that pays for the transaction). The relayer takes a restricted
 deployment file. See [the reward example](../../docs/operations/testnet/UPGRADE.md#6-check-membership-and-signing) for the required fields. The deployment option belongs to the reward relayer.

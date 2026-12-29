@@ -12,6 +12,8 @@ Set `ADDRESSES` to the received file and use it unchanged for both passes. Follo
 
 Set `BFT`, `URETH` and `AGG` to separate clean checkouts at the package pins. Set `PLUGINS` to the wallet plug-in checkout at the [bridge pin](bridge/pins.json) and `DEMO` to the reviewed demo checkout. Use absolute paths. Set `ORIGIN` to the public HTTPS origin without a trailing slash and `HOST` to its DNS name. Use the same host for both passes. Choose unused ports and subnets for the new generation. Set `N` to the validator count and `UNITS` to one positive integer per validator, comma-separated. Each unit locks 100 UCT. Set `CAPTCHA` to the private site secret file owned by UID 10001 with mode 0400. Use a fresh public generation name starting with `tn-public` directly under the generations root. Use a separate unused pre-pass path with a private generation name starting with `tn-`.
 
+Follow the [host network setting](README.md#host-network-setting) before generating either network. Use the same timing arguments for both passes. The public launch uses test profile 1 with an explicit 8 s EVM target and certified minimum.
+
 Before the first pre-pass, check all five Docker networks together. The pool check creates temporary networks and removes them. Expect `Docker address pools OK: faucet, edge and 3 automatic networks`. Stop on any error. Free ports and two unused subnets alone cannot guarantee capacity for the three automatic networks.
 
 ```bash
@@ -36,7 +38,7 @@ make -C "$BFT" build UBFT_LDFLAGS=
 sudo python3 deploy/testnet/root_keys.py "$OLD" --public --ubft "$BFT/build/ubft" --utb-genesis-id "$OLD_PIN" --out "$PRIOR"
 HISTORY="$PRIOR/history-keys.json"
 RETIRED="$PRIOR/retired-root-keys.json"
-ARGS=(--vr-pos --utb --bridge-receipt-rule --governed-genesis --quality-profile 1 --validators "$N" --quality-genesis-units "$UNITS" --governor-signers "$ADDRESSES" --governor-threshold 3 --public-rpc-url "$ORIGIN" --public-p2p-ip "$P2P" --port-offset "$OFFSET" --edge-subnet "$EDGE" --faucet-subnet "$FAUCET" --captcha-sitekey "$SITEKEY" --captcha-secret-file "$CAPTCHA" --prior-generation "$HISTORY" --prior-generation "$RETIRED" --pos-contracts "$CONTRACTS" --vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json --ubft "$BFT/build/ubft" --keygen "build/tn-keygen" --b1genesis "$BFT/build/b1genesis" --keys-dir "$KEYS")
+ARGS=(--vr-pos --utb --bridge-receipt-rule --governed-genesis --quality-profile 1 --block-interval-ms 8000 --min-certified-block-interval-ms 8000 --validators "$N" --quality-genesis-units "$UNITS" --governor-signers "$ADDRESSES" --governor-threshold 3 --public-rpc-url "$ORIGIN" --public-p2p-ip "$P2P" --port-offset "$OFFSET" --edge-subnet "$EDGE" --faucet-subnet "$FAUCET" --captcha-sitekey "$SITEKEY" --captcha-secret-file "$CAPTCHA" --prior-generation "$HISTORY" --prior-generation "$RETIRED" --pos-contracts "$CONTRACTS" --vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json --ubft "$BFT/build/ubft" --keygen "build/tn-keygen" --b1genesis "$BFT/build/b1genesis" --keys-dir "$KEYS")
 sudo -E env PATH="$PATH" python3 deploy/testnet/generate.py "${ARGS[@]}" --prepare-only --prepare-for "$GEN" --out "$PRE" --chain-id random
 PIN=$(sudo jq -er .utb_genesis_id "$PRE/utb-pin.json")
 ```
@@ -86,12 +88,14 @@ BUNDLE="$RELEASE/validator-container"
 BUNDLE_DIGEST=$(sha256sum "$BUNDLE/SHA256SUMS" | cut -d' ' -f1)
 jq --arg sha "$BUNDLE_DIGEST" '{bundleSha256:$sha,imageId,handoffUbftRevision,sourceReleaseSha256,chainId,genesisHash,utbGenesisId}' "$BUNDLE/manifest.json" | sudo tee "$BUNDLE/announcement.json" >/dev/null
 (cd "$RELEASE" && sha256sum -c SHA256SUMS && cd validator-container && sha256sum -c SHA256SUMS)
+test "$(jq -er '.bridge.sources["native-bridge-plugins"]' "$RELEASE/nb2-release.json")" = "$(jq -er .commit "$DEMO/vendor/native-bridge-plugin.provenance.json")"
+jq -e '.evm_block | .interval_ms == 8000 and .certification.minimum_ms == 8000 and .t2_ms == 18000' "$RELEASE/manifest.json"
 npm --prefix "$DEMO/wallet" ci
 npm --prefix "$DEMO/wallet" run build:release -- "$RELEASE" "$DIGEST"
 sudo cp -R "$DEMO/wallet/dist" "$WEB/demo"
 ```
 
-**5. Preview.** Include the staged zones in the preview HTTP block and the routes in its TLS server block. Set `RESOLVE` to `hostname:port:address` for that listener. Start the isolated preview before verifying the served release. The first checkpoint needs 72 finalized blocks. Check the [catalog](../../docs/operations/sync-seed.md#publishing-execution-checkpoints) and [restore a checkpoint](../../docs/operations/validator-handbook.md#start-from-a-snapshot) on a separate host with a fresh follower volume. Check the signed history and keep the follower out of the election. Use a certificate trusted by both browsers for the preview. Check the release and the preview's RPC before enabling the signer. Test the faucet, gateway and demo in Firefox and Chromium. Connect, fund, burn, save the return backup, reload, redeem and reload again. Check that the paid result persists and Redeem is disabled.
+**5. Preview.** Include the staged zones in the preview HTTP block and the routes in its TLS server block. Set `RESOLVE` to `hostname:port:address` for that listener. Start the isolated preview before verifying the served release. The first checkpoint needs 72 finalized blocks. Check the [catalog](../../docs/operations/sync-seed.md#publishing-execution-checkpoints) and [restore a checkpoint](../../docs/operations/validator-handbook.md#start-from-a-snapshot) on a separate host with a fresh follower volume. Check the signed history and keep the follower out of the election. Compare the validator page with the installed weights and both election clocks. Use a certificate trusted by both browsers for the preview. Check the release and the preview's RPC before enabling the signer. Test the faucet, gateway and demo in Firefox and Chromium. Connect, fund, burn, save the return backup, reload, redeem and reload again. Check that the paid result persists and Redeem is disabled.
 
 ```bash
 sudo nginx -t
@@ -112,7 +116,7 @@ curl -fsS --resolve "$RESOLVE" "$ORIGIN/api/network" | jq -e --argjson id "$CHAI
 curl -fsS --resolve "$RESOLVE" "$ORIGIN/demo/" >/dev/null
 ```
 
-**6. Switch.** Fill in the [release page](../../docs/operations/testnet/RELEASE.md) and [announcement](../../docs/operations/testnet/ANNOUNCEMENT.md) from the verified files. Use the public URL `$ORIGIN/release` for `RELEASE`. Use the staging values of `DIGEST` for `RELEASE_DIGEST` and `BUNDLE_DIGEST` for the validator inventory. The shell's `$RELEASE` still names the local staging directory. Read `CHAIN_ID`, `GENESIS_HASH`, `PIN` and `RPC` from the checked release manifest and `IMAGE_ID` and `HANDOFF_REVISION` from the container manifest as in [release checks](../../docs/operations/testnet/NEXT-NETWORK.md). Use the announcement’s publication date as the launch date.
+**6. Switch.** Fill the placeholders only in the [release page](../../docs/operations/testnet/RELEASE.md). Use the public URL `$ORIGIN/release` for `RELEASE`, the staging digests for `RELEASE_DIGEST` and `BUNDLE_DIGEST`, and the verified manifest values from the [release checks](../../docs/operations/testnet/NEXT-NETWORK.md). The shell's `$RELEASE` still names the staging directory. Use the owner's reporting link. Copy the completed verification table into the [announcement](../../docs/operations/testnet/ANNOUNCEMENT.md) and date it on publication.
 
 Check whether SDK 4.0.0 has shipped. If it has, replace the single pending line on the release page with “SDK 4.0.0 is available. Use the released version or the browser demo.” The demo keeps its pinned candidate.
 
@@ -152,7 +156,7 @@ foundation show
 foundation change reward-rate --rate "$RATE" --dry-run
 ```
 
-Set `RATE` in UCT per 1,000 progress units, from 0 to 10. Only for an approved change, repeat without `--dry-run` and review the preview before answering yes. The script saves the proposal and collects three approvals. Record the printed ID, including the `reward-` prefix for a rate change. Use `foundation finish "$ID" --once` for one pass, which can execute a due proposal, or `foundation finish "$ID"` to wait for both delays, execute when due and check activation. Use `foundation cancel "$ID" --dry-run` to preview cancellation of a queued or scheduled change. Preserve the directory and use `show` after interruptions. See `foundation change --help` for committee limits, fees, removals and activation.
+Set `RATE` in UCT per 1,000 certified seconds, from 0 to 10. Only for an approved change, repeat without `--dry-run` and review the preview before answering yes. The script saves the proposal and collects three approvals. Record the printed ID, including the `reward-` prefix for a rate change. Use `foundation finish "$ID" --once` for one pass, which can execute a due proposal, or `foundation finish "$ID"` to wait for both delays, execute when due and check activation. Use `foundation cancel "$ID" --dry-run` to preview cancellation of a queued or scheduled change. Preserve the directory and use `show` after interruptions. See `foundation change --help` for committee limits, fees, removals and activation.
 
 **Before launch, confirm these decisions and inputs.**
 

@@ -30,7 +30,9 @@ CHAIN_ID=$(jq -er .chain_id manifest.json)
 GENESIS_HASH=$(jq -er .genesis_hash manifest.json)
 PIN=$(jq -er .utb.genesis_id manifest.json)
 RPC=$(jq -er .rpc_url manifest.json)
-jq -e '{network_id, election: .pos.election, custody: .pos.custody, rounds: .pos.cadence_rounds, seconds: .pos.cadence_seconds}' manifest.json
+jq -e '{network_id, evm_block, registry: .pos.registry, election: .pos.election,
+        custody: .pos.custody, rewardPool: .pos.rewardPool,
+        rounds: .pos.cadence_rounds, seconds: .pos.cadence_seconds}' manifest.json
 IMAGE_ID=$(jq -er .imageId validator.json)
 HANDOFF_REVISION=$(jq -er .handoffUbftRevision validator.json)
 test "$PIN" = "$(cat utb-genesis.id)"
@@ -55,10 +57,19 @@ The checked manifest gives the root network ID, election intervals and contract 
 ```bash
 fetch_checked "$RELEASE" nb2-release.json release.sums
 fetch_checked "$RELEASE" deployment.json release.sums
+fetch_checked "$RELEASE" vr-deployment.json release.sums
+SEAL_REGISTRY=$(jq -er .sealRegistry vr-deployment.json)
+test "$(jq -er .registry vr-deployment.json)" = "$(jq -er .pos.registry manifest.json)"
+printf 'Seal registry %s\n' "$SEAL_REGISTRY"
 jq -e --arg rpc "$RPC" --argjson chain "$CHAIN_ID" --arg hash "$GENESIS_HASH" --arg pin "$PIN" '
   .package.rpcUrl == $rpc and .package.chainId == $chain and .package.genesisHash == $hash and
   .trust.genesisEntryId == $pin
 ' nb2-release.json
+jq -e --slurpfile release manifest.json '
+  . as $deployment | $release[0].pos as $pos |
+  ["registry","custody","election","rewardPool"] |
+  all(. as $key | $pos[$key] != null and $pos[$key] == $deployment[$key])
+' deployment.json
 mkdir seed
 fetch_checked "$RELEASE" seed/manifest.json release.sums
 ```
