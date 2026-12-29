@@ -476,7 +476,7 @@ jobs:
           sudo -E env "PATH=$PATH" python3 deploy/testnet/generate.py --first-generation --out /srv/tn-rehearsal-pos --validators "$VALIDATORS" --chain-id 31337 \
             --ubft pinned-bft/build/ubft --b1genesis /tmp/tn-b1genesis --keygen /tmp/tn-keygen --port-offset 1000 \
             --captcha-sitekey rehearsal-sitekey --captcha-secret-file /tmp/governed-captcha \
-            --vr-pos --utb --governed-genesis --quality-profile 1 $UNITS $REWARDS $RECOVERY $PARAMETERS \
+            --vr-pos --utb --aggregator-proof --governed-genesis --quality-profile 1 $UNITS $REWARDS $RECOVERY $PARAMETERS \
             --pos-cadence-rounds "$ROUNDS" --pos-cadence-seconds "$SECONDS_UC" --pos-contracts pinned-contracts \
             --vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json
       - name: Check the rehearsal calls against the pinned contracts

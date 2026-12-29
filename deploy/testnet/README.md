@@ -50,7 +50,8 @@ only `blockNumber`. Java SDK versions 1.4.0–1.4.2 and 3.0.1 reject the extra
 using `aggregator_rsmt_v1` proofs.
 For 20,000 requests, the measured proof size was 5.80 MB with one million
 existing leaves and 10.43 MB with 100 million.
-Proofs default to off for the next public testnet.
+The option is off by default. The next public testnet starts with proofs on, and so do
+the governed and bridge rehearsals.
 
 On a governed network, prepare a successor to the current partition 7 configuration
 with the same validators, the next epoch and `epochStart` set to 0, then set
