@@ -202,6 +202,27 @@ class Foundation(unittest.TestCase):
             with self.assertRaises(ValueError):
                 effect(change, values, 90, 99)
 
+    def test_stake_values(self):
+        args = SimpleNamespace(kind='stake-values', min_bond=120, voting_limit=150)
+        unit = 10**18
+        state = dict(config={}, stakeValues=dict(BondUnit=10*unit, MinBond=100*unit, VotingLimit=200*unit))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            command, plan = foundation.change(args, state)
+        self.assertIn('100', out.getvalue())
+        self.assertEqual(command, ['propose', 'stake-values', '--min-bond', 120*unit, '--voting-limit', 150*unit, '--preview-seats'])
+        self.assertEqual(plan['values'], [120*unit, 150*unit])
+        with self.assertRaisesRegex(ValueError, 'effect differs'):
+            foundation.verify_effect(state, plan, {})
+        state['stakeValues'].update(MinBond=120*unit, VotingLimit=150*unit)
+        self.assertTrue(foundation.verify_effect(state, plan, {}))
+        with self.assertRaisesRegex(ValueError, 'same'):
+            foundation.change(args, state)
+        with self.assertRaisesRegex(ValueError, 'no stake values'):
+            foundation.change(args, {})
+        reply = subprocess.CompletedProcess([], 0, 'proposal', 'committee preview\n')
+        with patch.object(foundation.subprocess, 'run', return_value=reply):
+            self.assertEqual(foundation.run(*command), 'committee preview\nproposal')
+
     def test_approval_restarts(self):
         args = type('Args', (), dict(chain_id=3, registry=self.addresses[0], directory=self.home,
                     multisig=self.addresses[1], pins=[]))()

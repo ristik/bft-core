@@ -545,7 +545,7 @@ func propose(cmd *cobra.Command, f *proposeFlags, gc *govChain, target common.Ad
 func newGovProposeCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "propose",
-		Short: "Build a proposal: a ModuleAction, force-remove, committee limits, fee parameters, timing values, cancel, or any payload",
+		Short: "Build a proposal: a ModuleAction, force-remove, committee limits, fee parameters, timing values, stake values, cancel, or any payload",
 		Long: `Builds the call VR.queue(kind, payload) (or VR.cancel), reads the multisig's nonce, computes the EIP-712 digest the signers sign,
 pre-judges the payload with the frozen schema checks, simulates the call as the governor against the chain (a VR refusal is decoded) and
 writes the proposal file. The preview shows the decoded call; signers sign what it does, not the note.`,
@@ -685,6 +685,7 @@ func govCommitteeLimitsCmd() *cobra.Command {
 func govStakeValuesCmd() *cobra.Command {
 	f := &proposeFlags{}
 	var minBond, votingLimit string
+	var previewSeats bool
 	cmd := &cobra.Command{Use: "stake-values", Short: "Change the minimum bond and the voting limit",
 		Long: `The minimum bond is the least stake that an applicant needs. The voting limit is the most stake that counts as votes. Both are in base
 units (10^18 to a UCT) and whole multiples of the bond unit, which never changes. A value that is not given stays as it is. An election
@@ -718,6 +719,19 @@ and votes until then. The roots refuse the change if more than a quarter of the 
 			if next[0].Cmp(v.MinBond) == 0 && next[1].Cmp(v.VotingLimit) == 0 {
 				return fmt.Errorf("%w: these are the values in force", ErrGovernance)
 			}
+			if previewSeats {
+				profile, err := gc.vr.QualityProfile(cmd.Context())
+				if err != nil {
+					return err
+				}
+				status, err := gc.vr.QualityOverview(cmd.Context(), profile)
+				if err != nil {
+					return err
+				}
+				if err := printStakePreview(cmd.ErrOrStderr(), status.Seats, int(gc.cfg.NMin), v.BondUnit, next[0], next[1]); err != nil {
+					return err
+				}
+			}
 			payload, err := vrclient.SetStakeValuesPayload(next[0], next[1])
 			if err != nil {
 				return err
@@ -729,6 +743,7 @@ and votes until then. The roots refuse the change if more than a quarter of the 
 			return propose(cmd, f, gc, gc.vr.Registry, data)
 		}}
 	f.add(cmd)
+	cmd.Flags().BoolVar(&previewSeats, "preview-seats", false, "show the effects on the sitting committee at the pinned block")
 	cmd.Flags().StringVar(&minBond, "min-bond", "", "the least stake of an applicant, in base units (default: as it is)")
 	cmd.Flags().StringVar(&votingLimit, "voting-limit", "", "the most stake of a member that counts as votes, in base units (default: as it is)")
 	return cmd
