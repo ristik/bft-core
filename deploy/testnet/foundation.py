@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -51,6 +52,11 @@ def run(*args):
         output = result.stdout + result.stderr
         if args[0] == 'list' and ('unknown flag: --json' in output or 'unknown command' in output):
             raise ValueError(UBFT_REQUIRED)
+        if args[:2] == ('propose', 'parameters'):
+            # Only the builder's numeric step suggestions may reach the operator.
+            for line in result.stderr.splitlines():
+                if re.fullmatch(r'  \d+: --root-round \d+ms --early-end \d+ms --block-interval \d+ms --t2 \d+ms', line):
+                    print(line, file=sys.stderr)
         reason = next((name for name in ('TooManyPending', 'NotInCommittee', 'TooManyForceRemoves', 'RemovalPending',
                       'DelayNotElapsed', 'the roots would refuse', 'NotCancellable', 'StaleNonce', 'propose again',
                       'insufficient funds', 'nonce too low', '429', 'timed out', 'timeout')
@@ -66,6 +72,8 @@ def init(directory):
     for parent in directory.parents:
         if (parent / '.git').exists() or (parent / '.git').is_symlink():
             raise ValueError('choose a directory outside every git work tree')
+    if not shutil.which('ubft'):
+        raise ValueError(UBFT_REQUIRED)
     directory.mkdir(mode=0o700)
     write(directory / 'README.txt', LABEL + '\n')
     addresses = []
@@ -345,7 +353,7 @@ def change(args, state):
         for name, value in zip(TIMING, values):
             flags += ['--' + name, f'{value}ms']
         for path in args.shard_conf or ():
-            flags += ['--shard-conf', path]
+            flags += ['--shard-conf', str(path)]
     elif kind == 'force-remove':
         values, flags, old = [args.id], ['--id', args.id], state['committee']
     else:
@@ -407,17 +415,18 @@ def work(args, state, root):
         if sorted(a.lower() for a in state['nextSigners']) != next_set:
             raise ValueError('another signer set is staged')
         path = root / ('signers-' + str(state['nonce'] - 1))
-    path.mkdir(parents=True, exist_ok=True)
     proposal = path / 'proposal.json'
     saved = path / 'plan.json'
     if saved.exists() and read(saved) != plan:
         raise ValueError('saved plan differs from this request')
     if not proposal.exists():
-        with tempfile.TemporaryDirectory(dir=path) as temp:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=path.parent) as temp:
             candidate = Path(temp) / 'proposal.json'
             preview = run(*command, *args.pins, '--out', candidate)
             p = read(candidate)
             verify_proposal(args, p)
+            path.mkdir(exist_ok=True)
             if not saved.exists():
                 write(saved, json.dumps(plan))
             candidate.rename(proposal)

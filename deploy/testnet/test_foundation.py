@@ -25,9 +25,23 @@ class Foundation(unittest.TestCase):
         path.touch(mode=0o600, exist_ok=False)
         return 'private diagnostic\nsigner address ' + self.addresses[int(path.stem[-1]) - 1]
 
+    def test_missing_ubft_leaves_init_path_free(self):
+        with patch.object(foundation.shutil, 'which', return_value=None):
+            with self.assertRaisesRegex(ValueError, 'Install the matching ubft'):
+                foundation.init(self.home)
+        self.assertFalse(self.home.exists())
+
+    def test_refusal_shows_only_numeric_steps(self):
+        step = '  1: --root-round 800ms --early-end 500ms --block-interval 1500ms --t2 8000ms'
+        reply = subprocess.CompletedProcess([], 1, '', f'private diagnostic\n{step}\nthe roots would refuse')
+        with patch.object(foundation.subprocess, 'run', return_value=reply), contextlib.redirect_stderr(io.StringIO()) as out:
+            with self.assertRaisesRegex(ValueError, 'the roots would refuse'):
+                foundation.run('propose', 'parameters')
+        self.assertEqual(out.getvalue(), step + '\n')
+
     def test_init(self):
         out = io.StringIO()
-        with patch.object(foundation, 'run', self.create), contextlib.redirect_stdout(out):
+        with patch.object(foundation.shutil, 'which', return_value='ubft'), patch.object(foundation, 'run', self.create), contextlib.redirect_stdout(out):
             foundation.init(self.home)
             with self.assertRaises(FileExistsError):
                 foundation.init(self.home)
@@ -61,7 +75,7 @@ class Foundation(unittest.TestCase):
                     foundation.run('list', '--json')
 
     def test_finish_visits_each_terminal_change_once(self):
-        with patch.object(foundation, 'run', self.create), contextlib.redirect_stdout(io.StringIO()):
+        with patch.object(foundation.shutil, 'which', return_value='ubft'), patch.object(foundation, 'run', self.create), contextlib.redirect_stdout(io.StringIO()):
             foundation.init(self.home)
         registry, multisig = self.addresses[:2]
         proposal = dict(chainId=3, registry=registry, multisig=multisig)
@@ -219,10 +233,13 @@ class Foundation(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaisesRegex(ValueError, 'the roots would refuse'):
                 foundation.work(args, state, self.root)
-            self.assertFalse((self.root / 'proposal-7' / 'plan.json').exists())
+            self.assertFalse((self.root / 'proposal-7').exists())
             args.block_interval = 1500
+            args.shard_conf = [Path("other.json")]
             foundation.work(args, state, self.root)
-        self.assertEqual(foundation.read(self.root / '42' / 'plan.json')['values'], [800, 500, 1500, 8000])
+        plan = foundation.read(self.root / '42' / 'plan.json')
+        self.assertEqual(plan['values'], [800, 500, 1500, 8000])
+        self.assertEqual(plan['flags'][-2:], ['--shard-conf', 'other.json'])
 
     def test_approval_restarts(self):
         args = type('Args', (), dict(chain_id=3, registry=self.addresses[0], directory=self.home,
