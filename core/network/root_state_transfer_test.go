@@ -371,6 +371,22 @@ func TestAnnouncedStateAnswersKeepNobodyOut(t *testing.T) {
 	}
 }
 
+func TestStateAnswerAfterOtherRootsFillTheirShares(t *testing.T) {
+	b := newStateIngressFixture(t).budget()
+	for i := range 5 {
+		c := ingressCharge{peer: peer.ID(fmt.Sprint(i))}
+		for b.grow(&c, chargeStep) == nil {
+		}
+		defer b.release(c)
+	}
+	// Three blocks with 15 MiB proofs, with room for the rest of the answer.
+	answer := ingressCharge{peer: "next"}
+	defer func() { b.release(answer) }()
+	for range 48 {
+		require.NoError(t, b.grow(&answer, chargeStep), "after %d bytes", answer.n)
+	}
+}
+
 // Every root has its own share of a budget whatever the others hold, and never more of the shared part than is still free.
 func TestSharedBudget(t *testing.T) {
 	const shared, own = 1000, 10
@@ -450,7 +466,7 @@ func TestStateAnswersBeingSentAreLimited(t *testing.T) {
 	state := stateOfSize(t, 24<<20) // more than the buffers of the connection take
 	protocol := out.sendProtocols[reflect.TypeOf(state)]
 	protocol.timeout = 5 * time.Minute // none is given up during the test
-	limit := NewSendLimit(gate.KnownRoot, RootStateStrangers, NewSharedBudget(128<<20, RootStateOwnBytes))
+	limit := NewSendLimit(gate.KnownRoot, RootStateStrangers, NewSharedBudget(128<<20, 4<<20))
 	protocol.limit = limit // the same with room for five of these states
 	strangers := []peer.ID{receiver(false), receiver(false), receiver(false)}
 	for i, id := range strangers {
