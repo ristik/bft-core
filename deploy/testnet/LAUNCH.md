@@ -40,10 +40,12 @@ make -C "$BFT" build UBFT_LDFLAGS=
 sudo python3 deploy/testnet/root_keys.py "$OLD" --public --ubft "$BFT/build/ubft" --utb-genesis-id "$OLD_PIN" --out "$PRIOR"
 HISTORY="$PRIOR/history-keys.json"
 RETIRED="$PRIOR/retired-root-keys.json"
-ARGS=(--vr-pos --utb --bridge-receipt-rule --governed-genesis --quality-profile 1 --block-interval-ms 8000 --min-certified-block-interval-ms 8000 --validators "$N" --quality-genesis-units "$UNITS" --governor-signers "$ADDRESSES" --governor-threshold 3 --public-rpc-url "$ORIGIN" --public-p2p-ip "$P2P" --port-offset "$OFFSET" --edge-subnet "$EDGE" --faucet-subnet "$FAUCET" --captcha-sitekey "$SITEKEY" --captcha-secret-file "$CAPTCHA" --prior-generation "$HISTORY" --prior-generation "$RETIRED" --pos-contracts "$CONTRACTS" --vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json --ubft "$BFT/build/ubft" --keygen "build/tn-keygen" --b1genesis "$BFT/build/b1genesis" --keys-dir "$KEYS")
+ARGS=(--vr-pos --utb --aggregator-proof --bridge-receipt-rule --governed-genesis --quality-profile 1 --block-interval-ms 8000 --min-certified-block-interval-ms 8000 --validators "$N" --quality-genesis-units "$UNITS" --governor-signers "$ADDRESSES" --governor-threshold 3 --public-rpc-url "$ORIGIN" --public-p2p-ip "$P2P" --port-offset "$OFFSET" --edge-subnet "$EDGE" --faucet-subnet "$FAUCET" --captcha-sitekey "$SITEKEY" --captcha-secret-file "$CAPTCHA" --prior-generation "$HISTORY" --prior-generation "$RETIRED" --pos-contracts "$CONTRACTS" --vr-fresh-measurement deploy/testnet/measurements/vr-hook-pos16-standing-independent.json --ubft "$BFT/build/ubft" --keygen "build/tn-keygen" --b1genesis "$BFT/build/b1genesis" --keys-dir "$KEYS")
 sudo -E env PATH="$PATH" python3 deploy/testnet/generate.py "${ARGS[@]}" --prepare-only --prepare-for "$GEN" --out "$PRE" --chain-id random
 PIN=$(sudo jq -er .utb_genesis_id "$PRE/utb-pin.json")
 ```
+
+The network starts with [aggregator consistency proofs](README.md) on: the roots check in every round that the aggregator only added entries.
 
 **2. Start.** On newer Linux hosts replace the first command below with the [Debian builder](../../docs/operations/testnet/OPERATOR.md#3-build-images-from-exact-revisions) with the same allowlist argument. Check the image allowlist and manifest against `PIN` and `CHAIN`. Verify [genesis and advancing certified heights](../../docs/operations/testnet/OPERATOR.md#5-verify-before-opening-to-the-public) using the new generation's ports. The public startup leaves the faucet signer stopped. Check the root vote journals and reserve space for their growth. Wait for the first certified parent on every shard before timing the two reads. While the parent is unavailable, retry the read for up to three minutes. Keep authorities running. A failed final pass consumes the pre-pass. Check for running authorities before cleanup. Use fresh keys and a new pre-pass and rebuild for the new pin. First run `make -C "$BFT" build` again without the old allowlist. Check `"$BFT/build/ubft" build-info --json | jq -e '.checkpointVotingGenerations | length == 0'` before repeating the pre-pass.
 
@@ -55,7 +57,7 @@ docker run --rm --network none --user 10001:10001 --entrypoint python3 "$(jq -er
 docker run --rm --network none --user 10001:10001 --entrypoint /bin/sh "$(jq -er .images.signer "$IMAGES")" -c 'test -r /app/backend-entrypoint.sh'
 sudo -E env PATH="$PATH" python3 deploy/testnet/generate.py "${ARGS[@]}" --out "$GEN" --public-project-name --chain-id "$CHAIN" --checkpoint-voting-generation "$PIN"
 sudo jq -e --arg pin "$PIN" --argjson chain "$CHAIN" --rawfile signers "$ADDRESSES" '
-  .chain_id == $chain and .utb.genesis_id == $pin and .pos.governor_threshold == 3 and
+  .chain_id == $chain and .utb.genesis_id == $pin and .aggregator_proof == "aggregator_rsmt_v1" and .pos.governor_threshold == 3 and
   .timing.rootRound == 800 and .timing.earlyEnd == 500 and
   .timing.blockInterval == 8000 and .timing.t2 == 18000 and
   .evm_block.interval_ms == 8000 and .evm_block.certification.minimum_ms == 8000 and
