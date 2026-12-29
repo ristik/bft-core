@@ -422,6 +422,14 @@ func (n *LibP2PNetwork) sendEncoded(ctx context.Context, protocol *sendProtocolD
 // errSendRefused is a send its SendWatch refused.
 var errSendRefused = errors.New("the message is not to be sent any more")
 
+type sendLogKey struct{}
+
+// WithSendLog adds message identifiers to the outcome of each background send.
+// The fields must remain immutable until the sends finish.
+func WithSendLog(ctx context.Context, fields ...slog.Attr) context.Context {
+	return context.WithValue(ctx, sendLogKey{}, fields)
+}
+
 // sendInBackground sends data to the receiver unless watched, the answer of the SendWatch, is nil.
 func (n *LibP2PNetwork) sendInBackground(ctx context.Context, protocol *sendProtocolData, data []byte, receiverID peer.ID, watched func(cancelled bool)) error {
 	if watched == nil {
@@ -430,8 +438,26 @@ func (n *LibP2PNetwork) sendInBackground(ctx context.Context, protocol *sendProt
 	ctx, span := n.tracer.Start(ctx, "LibP2PNetwork.sendAsync.func", trace.WithNewRoot(), trace.WithLinks(trace.LinkFromContext(ctx)), trace.WithAttributes(attribute.String("protocol", protocol.protocolID)))
 	defer span.End()
 	// network nodes
+	start := time.Now()
 	attempts, err := n.sendWithRetries(ctx, n.self, protocol, data, receiverID)
 	watched(err != nil && errors.Is(ctx.Err(), context.Canceled))
+	if fields, ok := ctx.Value(sendLogKey{}).([]slog.Attr); ok {
+		level := slog.LevelDebug
+		if err != nil && !errors.Is(ctx.Err(), context.Canceled) {
+			level = slog.LevelWarn
+		}
+		if n.log.Enabled(ctx, level) {
+			attrs := []slog.Attr{
+				slog.String("protocol", protocol.protocolID), slog.String("to", receiverID.String()),
+				slog.Int("bytes", len(data)), slog.Int("attempts", attempts), slog.Duration("elapsed", time.Since(start)),
+			}
+			if err != nil {
+				attrs = append(attrs, logger.Error(err))
+			}
+			n.log.LogAttrs(ctx, level, "p2p send result", append(attrs, fields...)...)
+		}
+		return err
+	}
 	if err != nil {
 		level := slog.LevelWarn
 		if errors.Is(ctx.Err(), context.Canceled) {

@@ -4,19 +4,26 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"io"
 	"log/slog"
 	"math"
+	"net"
+	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/peerstore"
+	ma "github.com/multiformats/go-multiaddr"
+	manet "github.com/multiformats/go-multiaddr/net"
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"go.opentelemetry.io/otel/metric"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+	"golang.org/x/time/rate"
 
 	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/observability"
@@ -362,8 +369,14 @@ func TestBlockFrameLimit(t *testing.T) {
 	hosts, d := meteredDisseminators(t, 2, sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)), func([]*network.Peer) map[int]PeerLister { return nil })
 	block := testBlock(1)
 	block.Raw = make([]byte, maxShardPayloadFrame)
-	require.NoError(t, d[leader].Publish(context.Background(), 1, block))
-	_, err := awaitWithin(d[follower], time.Second, 1, hosts[leader].ID())
+	require.ErrorIs(t, d[leader].Publish(context.Background(), 1, block), network.ErrFrameTooLarge)
+	// Bypass the sender's check to exercise the receiver independently.
+	stream, err := hosts[leader].CreateStream(t.Context(), hosts[follower].ID(), ProtocolShardPayload)
+	require.NoError(t, err)
+	defer stream.Reset()
+	_, err = stream.Write(binary.AppendUvarint(nil, maxShardPayloadFrame+1))
+	require.NoError(t, err)
+	_, err = awaitWithin(d[follower], time.Second, 1, hosts[leader].ID())
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.EqualValues(t, 1, refused())
 
@@ -378,4 +391,94 @@ func TestBlockFrameLimit(t *testing.T) {
 	b, err := awaitWithin(d[follower], 5*time.Second, 1, hosts[leader].ID())
 	require.NoError(t, err)
 	require.Len(t, b.Raw, MaxBlockBytes)
+}
+
+func TestShardPayloadOnSlowLink(t *testing.T) {
+	leader := testpeer.CreatePeer(t, testpeer.CreatePeerConfiguration(t))
+	follower := testpeer.CreatePeer(t, testpeer.CreatePeerConfiguration(t))
+	_, target, err := manet.DialArgs(follower.MultiAddresses()[0])
+	require.NoError(t, err)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	addr, err := ma.NewMultiaddr("/ip4/127.0.0.1/tcp/" + strconv.Itoa(listener.Addr().(*net.TCPAddr).Port))
+	require.NoError(t, err)
+	leader.Network().Peerstore().AddAddr(follower.ID(), addr, peerstore.PermanentAddrTTL)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	var group sync.WaitGroup
+	defer func() {
+		cancel()
+		_ = listener.Close()
+		group.Wait()
+	}()
+	group.Go(func() {
+		src, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer src.Close()
+		dst, err := net.DialTimeout("tcp", target, time.Second)
+		if err != nil {
+			return
+		}
+		defer dst.Close()
+		stop := context.AfterFunc(ctx, func() {
+			_ = src.Close()
+			_ = dst.Close()
+		})
+		defer stop()
+		group.Go(func() { _, _ = io.Copy(src, dst) })
+		// Shape the TCP link below libp2p, including its flow control.
+		buf := make([]byte, 32<<10)
+		limit := rate.NewLimiter(3<<20, len(buf))
+		for {
+			n, err := src.Read(buf)
+			if n == 0 || limit.WaitN(ctx, n) != nil {
+				return
+			}
+			if _, writeErr := dst.Write(buf[:n]); writeErr != nil || err != nil {
+				return
+			}
+		}
+	})
+
+	factory := testobs.NewFactory(t)
+	mt, err := factory.Observability("", "")
+	require.NoError(t, err)
+	obs := leaderTestObs{MeterAndTracer: mt, log: factory.DefaultLogger()}
+	out, err := NewNetDisseminator(leader, obs, []peer.ID{follower.ID()})
+	require.NoError(t, err)
+	in, err := NewNetDisseminator(follower, obs, []peer.ID{leader.ID()})
+	require.NoError(t, err)
+	group.Go(func() { _ = out.Run(ctx) })
+	group.Go(func() { _ = in.Run(ctx) })
+	require.NoError(t, leader.DialDirect(ctx, follower.ID()))
+
+	block := testBlock(1)
+	block.Raw = bytes.Repeat([]byte{1}, MaxBlockBytes)
+	block.BlockSize = MaxBlockBytes
+	wait, stop := context.WithTimeout(ctx, DefaultAwaitTimeout)
+	defer stop()
+	require.NoError(t, out.Publish(wait, 1, block))
+	got, err := in.Await(wait, 1, leader.ID().String())
+	require.NoError(t, err)
+	require.True(t, bytes.Equal(got.Raw, block.Raw))
+}
+
+func TestShardPayloadRetriesFailedWrite(t *testing.T) {
+	hosts, d := disseminators(t, 2, func([]*network.Peer) map[int]PeerLister { return nil })
+	var attempts atomic.Int32
+	d[0].net.SetSendFault(func(_ string, _ peer.ID, attempt int) (bool, error) {
+		attempts.Add(1)
+		if attempt == 1 {
+			return false, network.ErrNotDelivered
+		}
+		return true, nil
+	})
+	block := testBlock(1)
+	require.NoError(t, d[0].Publish(t.Context(), 1, block))
+	got, err := awaitWithin(d[1], DefaultAwaitTimeout, 1, hosts[0].ID())
+	require.NoError(t, err)
+	require.Equal(t, block, got)
+	require.EqualValues(t, 2, attempts.Load())
 }
