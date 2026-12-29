@@ -25,6 +25,40 @@ func CouplingRequired(pdr *types.PartitionDescriptionRecord) bool {
 	return pdr != nil && pdr.PartitionParams[CouplingParam] == "true"
 }
 
+// CanonicalPDR uses the representation that survives a JSON round trip.
+// CBOR distinguishes nil from empty maps and byte strings. Copy only the
+// records that need changing, leaving the caller's configuration intact.
+func CanonicalPDR(pdr *types.PartitionDescriptionRecord) *types.PartitionDescriptionRecord {
+	if pdr == nil {
+		return nil
+	}
+	emptyBytes := func(b []byte) bool { return b != nil && len(b) == 0 }
+	bill := pdr.FeeCreditBill
+	emptyBillField := bill != nil && (emptyBytes(bill.UnitID) || emptyBytes(bill.OwnerPredicate))
+	emptyParams := pdr.PartitionParams != nil && len(pdr.PartitionParams) == 0
+	if !emptyParams && !emptyBytes(pdr.SummaryTrustBase) && !emptyBillField {
+		return pdr
+	}
+	c := *pdr
+	if len(c.PartitionParams) == 0 {
+		c.PartitionParams = nil
+	}
+	if len(c.SummaryTrustBase) == 0 {
+		c.SummaryTrustBase = nil
+	}
+	if emptyBillField {
+		b := *bill
+		if len(b.UnitID) == 0 {
+			b.UnitID = nil
+		}
+		if len(b.OwnerPredicate) == 0 {
+			b.OwnerPredicate = nil
+		}
+		c.FeeCreditBill = &b
+	}
+	return &c
+}
+
 // ConfigHash commits to every non-membership setting of the shard
 // configuration, including the immutable seal_registry_genesis section. It
 // ignores exactly the validator list, the shard epoch and the activation round.
@@ -32,7 +66,7 @@ func ConfigHash(pdr *types.PartitionDescriptionRecord) ([32]byte, error) {
 	if pdr == nil {
 		return [32]byte{}, ErrAssignment
 	}
-	c := *pdr
+	c := *CanonicalPDR(pdr)
 	c.Validators, c.Epoch, c.EpochStart = nil, 0, 0
 	h, err := c.Hash(crypto.SHA256)
 	if err != nil || len(h) != 32 {
@@ -49,7 +83,7 @@ func PDRHash(pdr *types.PartitionDescriptionRecord) ([32]byte, error) {
 	if pdr == nil {
 		return out, ErrAssignment
 	}
-	h, err := pdr.Hash(crypto.SHA256)
+	h, err := CanonicalPDR(pdr).Hash(crypto.SHA256)
 	if err != nil || len(h) != 32 {
 		return out, ErrAssignment
 	}
@@ -64,7 +98,7 @@ func NewSuccessor(current *types.PartitionDescriptionRecord, validators []*types
 	if current == nil || current.Epoch == math.MaxUint64 {
 		return nil, ErrEpoch
 	}
-	raw, err := types.Cbor.Marshal(current)
+	raw, err := types.Cbor.Marshal(CanonicalPDR(current))
 	if err != nil {
 		return nil, err
 	}
@@ -90,7 +124,7 @@ func Activate(succ *types.PartitionDescriptionRecord, activation uint64) (*types
 	if succ == nil || succ.EpochStart != 0 || activation == 0 {
 		return nil, ErrAssignment
 	}
-	raw, err := types.Cbor.Marshal(succ)
+	raw, err := types.Cbor.Marshal(CanonicalPDR(succ))
 	if err != nil {
 		return nil, err
 	}

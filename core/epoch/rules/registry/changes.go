@@ -83,7 +83,7 @@ func AcceptedChanges(rc []RegistryChange, verdicts []uint8) ([]Change, error) {
 				return nil, fmt.Errorf("%w: change %d names shard %v and carries the configuration of %v", ErrInstall, c.ID, named, shard)
 			}
 		}
-		out = append(out, Change{ID: c.ID, Kind: k, Derived: DerivedChangeKind[k], Shard: shard, Expected: expected, Successor: &pdr})
+		out = append(out, Change{ID: c.ID, Kind: k, Derived: DerivedChangeKind[k], Shard: shard, Expected: expected, Successor: epochtrust.CanonicalPDR(&pdr)})
 	}
 	return out, nil
 }

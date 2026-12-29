@@ -194,7 +194,7 @@ func shardConfGenerate(flags *ShardConfGenerateFlags) error {
 
 	fileName := fmt.Sprintf("shard-conf-%d_%d.json", flags.PartitionID, flags.Epoch)
 	outputFile := filepath.Join(flags.HomeDir, fileName)
-	if err = util.WriteJsonFile(outputFile, shardConf); err != nil {
+	if err = util.WriteJsonFile(outputFile, epochtrust.CanonicalPDR(shardConf)); err != nil {
 		return fmt.Errorf("failed to save '%s': %w", outputFile, err)
 	}
 	return nil
