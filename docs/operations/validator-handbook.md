@@ -22,6 +22,8 @@ The minimum supported CPU for a portable release is **x86-64-v2** (for example, 
 
 Follow [install and join](testnet/UPGRADE.md#validator-operators) from your own machine. The two inventories have different digests. Verify both before running the loader. Use the local image ID it prints for both containers. Docker may resolve the verified manifest ID or the configuration ID.
 
+For an existing validator, see [update on the same network](testnet/UPGRADE.md#update-a-validator-on-the-same-network). The renewed bundle lets a new operator apply after full replay using the local certified state. Its validator manifest pins both node executables to the same reviewed revision and digest.
+
 ### Optional operator builds
 
 Use an image with operator build support. Verify the base image as above. From the authenticated **release** `manifest.json`, check out the exact `artifacts.sources.ureth` or `artifacts.sources.bft` commit. Build for Linux amd64 on Debian 12 or with a compatible glibc. For a portable release, use the compiler settings in [release_cpu.py](../../deploy/testnet/release_cpu.py). Use `cargo build --locked --release -p unicity-reth` for ureth. For `ubft`, reproduce the release's `make build` flags, including its checkpoint voting generations, and compare `ubft build-info --json` with the original.
@@ -40,7 +42,9 @@ EOF
 IMAGE=$(docker image inspect -f '{{.Id}}' validator-local:tested)
 ```
 
-For `ubft`, copy it to `/usr/local/bin/ubft` and set `VALIDATOR_UBFT_SHA256` to its own digest. Each variable takes exactly 64 hex digits. Omit it to keep the release checksum for that binary. Use the derived image for every new container. Startup logs and `ubft-validator status` (`operatorBuildsSha256`) identify the overrides. The release checks for genesis, trust base and seed stay in force. You are responsible for the build's provenance, CPU compatibility and consensus behavior. Repeat verification, build and pinning for each new image.
+For a renewed bundle with `nodeRevision` in the validator manifest, use the packaged `ubft` and `handoff-ubft`. The launcher verifies both against `nodeSha256` even with operator build settings. The `unicity-reth` example above still applies.
+
+For the original bundle, copy your `ubft` to `/usr/local/bin/ubft` and set `VALIDATOR_UBFT_SHA256` to its own digest. Each variable takes exactly 64 hex digits. Omit it to keep the release checksum for that binary. Use the derived image for every new container. Startup logs and `ubft-validator status` (`operatorBuildsSha256`) identify the overrides. The release checks for genesis, trust base and seed stay in force. You are responsible for the build's provenance, CPU compatibility and consensus behavior. Repeat verification, build and pinning for each new image.
 
 Your `ubft` covers only part of a checkpoint node because the released `handoff-ubft` still runs the signing authority, shard node and voting root. To replace it too, rebuild the validator manifest’s `handoffUbftRevision` using [`build_handoff`](../../deploy/testnet/validator-container/build.py), verify its digest separately and add `COPY --chmod=755 handoff-ubft /usr/local/bin/handoff-ubft` to the derived image. Your own `handoff-ubft` has a different SHA-256 digest from the one in the manifest, so compare the binary in the derived image with the digest you recorded for your own build.
 

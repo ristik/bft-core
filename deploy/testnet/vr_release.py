@@ -293,6 +293,7 @@ def renew_bundle(args):
         packed = json.loads((stage / 'manifest.json').read_bytes())
         notice = announcement(packed, checksum)
         (stage / 'announcement.json').write_text(json.dumps(notice, indent=2) + '\n')
+        (stage / 'announcement.json').chmod(0o644)
         verify_bundle(stage, checksum, manifest, args.release_sha256)
         stage.rename(args.out)
     print(json.dumps(notice))

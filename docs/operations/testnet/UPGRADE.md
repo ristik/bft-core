@@ -14,6 +14,8 @@ This update is optional. It lets a new validator apply after full replay using i
    OLD_IMAGE=$(docker inspect --format '{{.Image}}' unicity-node)
    VOLUME=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' unicity-node)
    test "$VOLUME" = "unicity-validator-$CHAIN_ID"
+   test "$VOLUME" = "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' unicity-authority)"
+   docker exec unicity-node ubft-validator status > before.json
    ```
 
 3. Replace only the node. Use the same volume and preserve your original flags if they differ from the standard command. Skip initialization and joining.
@@ -22,10 +24,12 @@ This update is optional. It lets a new validator apply after full replay using i
    docker stop --time 60 unicity-node
    docker rm unicity-node
    docker run -d --name unicity-node --restart=no --network host -v "$VOLUME:/data" "$IMAGE" run
-   docker exec unicity-node ubft-validator status
+   docker exec unicity-node ubft build-info --json | jq -e --arg rev "$HANDOFF_REVISION" '.revision == $rev'
+   docker exec unicity-node ubft-validator status > after.json
+   jq '{id, authorityFingerprint, height: .certifiedTip.height}' before.json after.json
    ```
 
-4. Confirm the same identity and advancing certified height. If you have a seat, check for a fresh signed certificate. If the replacement fails, stop and remove only the node and repeat the run command with `"$OLD_IMAGE"`. Keep the authority and signing records intact.
+4. Repeat the status check after catch-up. Confirm the same identity and authority fingerprint and an advancing certified height. If you have a seat, check for a fresh signed certificate. If the replacement fails, stop and remove only the node and repeat the run command with `"$OLD_IMAGE"`. Keep the authority and signing records intact.
 
 ## What changes
 
