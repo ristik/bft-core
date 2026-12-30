@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Roll a four-seat VR generation. Keep rolling.json with all subsequent Compose commands."""
+"""Roll the four local validators of a VR generation, one group at a time."""
 import argparse
 import fcntl
 import json
+import os
+import signal
+import tempfile
 from pathlib import Path
 import re
 import shlex
@@ -15,6 +18,7 @@ import urllib.request
 import compose_guard
 
 
+PINS = compose_guard.load(Path(__file__).with_name('pins.json'))
 IMAGE = re.compile(r'sha256:[0-9a-f]{64}')
 SNAPSHOT = ('snapshot-shard', 'snapshot-publisher')
 KEEP = ('authority', 'pod', 'ureth', 'snapshot-pod', 'snapshot-execution', 'snapshot-observer')
@@ -34,6 +38,32 @@ print(json.dumps([status,qc,shard,block]))
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def check_image(image, manifest, rollback=False):
+    pin = manifest['checkpoint_voting_generation']
+    require(pin == manifest['utb']['genesis_id'], 'generation voting pin mismatch')
+    info = json.loads(subprocess.check_output(
+        ['docker', 'run', '--rm', '--network', 'none', '--pull', 'never', '--entrypoint', 'ubft',
+         image, 'build-info', '--json'], text=True, timeout=30))
+    require(info['checkpointVotingGenerations'] == [pin], 'wrong checkpoint voting generation')
+    old = rollback and image == manifest['artifacts']['images']['node']
+    expected = manifest['artifacts']['sources'] if old else PINS
+    require(info['revision'] == expected['bft'] and not info['modified'], 'wrong node revision')
+    if not old:
+        revision = subprocess.check_output(
+            ['docker', 'image', 'inspect', '--format', '{{index .Config.Labels "org.unicity.aggregator-go.revision"}}',
+             image], text=True, timeout=10).strip()
+        require(revision == expected['aggregator-go'], 'wrong aggregator revision')
+    print('verified', image, info['revision'], pin, flush=True)
+
+
+def remaining_weight(signers, target, threshold):
+    return sum(weight for node, weight in signers.items() if node != target) >= threshold
+
+
+def stop(signum, frame):
+    raise InterruptedError(signal.Signals(signum).name)
 
 
 def plan(services, node, rpc, guard):
@@ -67,15 +97,19 @@ class Rollout:
                 'expected the matching four-validator manifest')
         self.services = compose_guard.load(self.gen / 'compose.yaml')['services']
         self.files = []
-        snapshot = self.gen / 'snapshot-replica/compose.json'
+        snapshot = self.gen / compose_guard.SNAPSHOT
         if snapshot.exists():
             self.files.append(snapshot)
             self.services.update(compose_guard.load(snapshot)['services'])
-        self.overlay = self.gen / 'rolling.json'
+        self.overlay = self.gen / compose_guard.ROLLING
+        self.snapshot_overlay = self.gen / compose_guard.SNAPSHOT_ROLLING
         self.images = {}
-        if self.overlay.exists():
-            self.files.append(self.overlay)
-            self.images = compose_guard.load(self.overlay)['services']
+        for path in (self.overlay, self.snapshot_overlay):
+            if path.exists():
+                entries = compose_guard.load(path)['services']
+                require(all((s in SNAPSHOT) == (path == self.snapshot_overlay) for s in entries),
+                        'wrong rolling override scope')
+                self.images.update(entries)
         self.groups = plan(self.services, args.node, args.rpc, args.guard)
         mutable = {s for group in plan(self.services, args.node, args.node, args.node).values() for s in group}
         require(all(s in mutable and set(v) == {'image'} and IMAGE.fullmatch(v['image'])
@@ -123,7 +157,8 @@ class Rollout:
 
     def sample(self, exclude=()):
         heights, rounds, epochs = {}, {}, set()
-        signers = set()
+        signers = {}
+        thresholds = set()
         for i in self.ids:
             if f'root{i}' in exclude:
                 continue
@@ -140,10 +175,10 @@ class Rollout:
             if self.starting and f'root{i}' in self.changed and not shard.get('certifiedTipVerified'):
                 return None
             require(qc['quorum'] and qc['epoch'] == epoch, f'root{i} missing current quorum')
-            require(qc['threshold'] <= 3 * min(s['weight'] for s in qc['signers']) and
-                    all(s['nodeId'] in self.ids.values() for s in qc['signers']),
-                    'unexpected committee or insufficient remaining weight')
-            signers.update(s['nodeId'] for s in qc['signers'])
+            thresholds.add(qc['threshold'])
+            for signer in qc['signers']:
+                node, weight = signer['nodeId'], signer['weight']
+                require(signers.setdefault(node, weight) == weight, 'inconsistent voting weights')
             require(not shard['archive']['frozen'] and
                     shard['archive']['replicasHealthy'] >= shard['archive']['copiesRequired'],
                     f'shard{i} archive unhealthy')
@@ -152,7 +187,7 @@ class Rollout:
             heights[i] = int(block['number'], 16)
             rounds[i] = qc['round']
             epochs.add(epoch)
-        require(len(epochs) == 1, 'validator epochs differ')
+        require(len(epochs) == len(thresholds) == 1, 'validator epochs or thresholds differ')
         if max(heights.values()) - min(heights.values()) > 1 or max(rounds.values()) - min(rounds.values()) > 4:
             if self.starting:
                 return None
@@ -170,7 +205,7 @@ class Rollout:
                 if self.starting and {'rpc', 'aggregator'}.intersection(self.changed):
                     return None
                 raise
-        return heights, rounds, agg, signers
+        return heights, rounds, agg, signers, thresholds.pop(), epochs.pop()
 
     def check_boundary(self):
         # The election needs both progress and certified time. Require the time margin alone.
@@ -206,7 +241,8 @@ print(json.dumps([s.get('certifiedTipVerified'),(s.get('certifiedTip') or {}).ge
         baseline = before
         self.starting = before is not None
         expected = {v for i, v in self.ids.items() if f'root{i}' not in exclude}
-        seen = set()
+        seen = {}
+        target = next((v for i, v in self.ids.items() if f'root{i}' in self.changed), None)
         while True:
             require(time.time() - start < self.args.timeout, 'participation or finality timed out')
             live = self.running(exclude)
@@ -228,26 +264,52 @@ print(json.dumps([s.get('certifiedTipVerified'),(s.get('certifiedTip') or {}).ge
             self.starting = False
             if baseline is None:
                 baseline = current
-            seen.update(current[3])
+            require(current[5] == baseline[5] or self.args.rollback, 'epoch changed during step')
+            if not before or min(current[1].values()) > max(baseline[1].values()):
+                seen.update(current[3])
             advanced = all(value > current_before.get(i, min(current_before.values()))
                            for values, current_before in zip(current[:2], baseline[:2])
                            for i, value in values.items())
             if (advanced and (current[2] > baseline[2] or not current[2] and not baseline[2])
-                    and expected <= seen
+                    and expected <= seen.keys()
                     and all(self.signed(f'root{i}', 'signed vote', since) and
                             self.signed(f'shard{i}', 'certification request signed', since)
                             for i in self.ids if f'root{i}' not in exclude)):
                 if not before and not self.args.rollback:
+                    if target:
+                        require(remaining_weight(seen, target, current[4]), 'insufficient remaining voting weight')
                     self.check_boundary()
                 print('healthy', min(current[0].values()), min(current[1].values()), current[2], flush=True)
                 return current
             time.sleep(1)
+
+    def write_override(self, name, targets):
+        path = self.snapshot_overlay if name == 'snapshot' else self.overlay
+        self.images.update({s: {'image': image} for s, image in targets.items()})
+        entries = {s: v for s, v in self.images.items() if (s in SNAPSHOT) == (name == 'snapshot')}
+        with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, prefix='rolling-', delete=False) as out:
+            json.dump({'services': entries}, out, indent=2)
+            out.flush()
+            os.fsync(out.fileno())
+        Path(out.name).replace(path)
+
+    def clear_incomplete(self, targets):
+        # A cancelled Compose client can leave both the exited original and a created replacement.
+        rows = self.dc('ps', '--all', '--no-trunc', '--format', 'json', *targets)
+        for line in rows.splitlines():
+            row = json.loads(line)
+            if row['Service'] in targets and row['State'] in ('created', 'exited', 'dead'):
+                require(row['Project'] == self.project and re.fullmatch(r'[0-9a-f]{64}', row['ID']),
+                        'unexpected container in recovery')
+                subprocess.run(['docker', 'rm', row['ID']], check=True, timeout=30)
 
     def change(self, name, targets):
         self.changed = targets
         old = {self.images.get(s, self.services[s])['image'] for s in targets}
         require(len(old) == 1, f'{name} has mixed starting images')
         previous = old.pop()
+        if self.args.rollback:
+            previous = next(iter(targets.values()))
         if previous == next(iter(targets.values())) and not self.args.rollback:
             self.gate()
             print('already current', name)
@@ -258,18 +320,26 @@ print(json.dumps([s.get('certifiedTipVerified'),(s.get('certifiedTip') or {}).ge
         print('BEGIN', name, time.time(), flush=True)
         option = {'rpc': '--rpc', 'relay': '--guard', 'faucet': '--guard'}.get(name)
         restore = [option, previous] if option else []
-        self.rollback = shlex.join(['python3', str(Path(__file__).resolve()), str(self.gen), previous,
-                                   '--only', name, '--apply', '--rollback'] + restore + (['--public'] if self.args.public else []) +
-                                   (['--skip-signer'] if self.args.skip_signer else []))
-        self.images.update({s: {'image': image} for s, image in targets.items()})
-        temp = self.overlay.with_suffix('.tmp')
-        with temp.open('x') as out:
-            json.dump({'services': self.images}, out, indent=2)
-        temp.replace(self.overlay)
-        if self.overlay not in self.files:
-            self.files.append(self.overlay)
+        node = self.args.node if option else previous
+        command = ['python3', '-B', str(Path(__file__).resolve()), str(self.gen), node,
+                   '--only', name, '--apply', '--rollback', *restore]
+        if self.args.public:
+            command.append('--public')
+        if self.args.skip_signer:
+            command.append('--skip-signer')
+        if self.args.allow_no_tmux:
+            command.append('--allow-no-tmux')
+        self.rollback = 'sudo -n env TMUX="$TMUX" STY="$STY" ' + shlex.join(command)
+        print('Recovery command:', self.rollback, flush=True)
+        self.write_override(name, targets)
+        if self.args.rollback:
+            self.clear_incomplete(targets)
         since = int(time.time())
-        self.dc('up', '-d', '--no-deps', '--force-recreate', '--pull', 'never', *targets, timeout=120)
+        try:
+            self.dc('up', '-d', '--no-deps', '--force-recreate', '--pull', 'never', *targets, timeout=120)
+        except (InterruptedError, subprocess.SubprocessError):
+            self.clear_incomplete(targets)
+            raise
         self.gate(before, since)
         print('END', name, time.time(), flush=True)
         self.rollback = None
@@ -280,6 +350,11 @@ print(json.dumps([s.get('certifiedTipVerified'),(s.get('certifiedTip') or {}).ge
                   if not self.args.only or name == self.args.only}
         for name, targets in groups.items():
             require(set(targets) <= self.services.keys(), f'missing services for {name}')
+        check_image(self.args.node, self.manifest, self.args.rollback)
+        for image in (self.args.rpc, self.args.guard):
+            if image:
+                subprocess.run(['docker', 'image', 'inspect', '--format', '{{.Id}}', image],
+                               stdout=subprocess.DEVNULL, check=True, timeout=10)
         for name, targets in groups.items():
             print(name, *targets, next(iter(targets.values())), flush=True)
             if self.args.apply:
@@ -298,7 +373,10 @@ def main(argv=None):
     parser.add_argument('--skip-signer', action='store_true', help='private generation with faucet signer disabled')
     parser.add_argument('--public', action='store_true')
     parser.add_argument('--apply', action='store_true')
+    parser.add_argument('--allow-no-tmux', action='store_true', help='override the surviving terminal check')
     args = parser.parse_args(argv)
+    if args.apply and not (os.environ.get('TMUX') or os.environ.get('STY') or args.allow_no_tmux):
+        parser.error('run in tmux or screen, or explicitly pass --allow-no-tmux')
     if args.rollback and not args.only:
         parser.error('--rollback requires --only')
     if args.skip_signer and args.public:
@@ -307,6 +385,8 @@ def main(argv=None):
         if image and not IMAGE.fullmatch(image):
             parser.error('expected a sha256 image ID')
     rollout = None
+    for sig in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
+        signal.signal(sig, stop)
     try:
         if args.apply:
             gen = args.generation.resolve()
@@ -321,7 +401,10 @@ def main(argv=None):
     except (OSError, ValueError, TypeError, IndexError, KeyError, subprocess.SubprocessError, compose_guard.Refused) as exc:
         print('STOP', exc, file=sys.stderr)
         if rollout and rollout.rollback:
-            print('Restore previous image:', rollout.rollback, file=sys.stderr)
+            if 'participation or finality timed out' in str(exc):
+                print('Allow a slow node to catch up, then retry the forward command before rolling back.',
+                      file=sys.stderr)
+            print('Recovery command:', rollout.rollback, file=sys.stderr)
         return 1
     return 0
 

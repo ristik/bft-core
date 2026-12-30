@@ -568,6 +568,23 @@ class TheGuardItself(unittest.TestCase):
         (gen / file).write_text(json.dumps({'name': name if declared is None else declared, 'services': {}}))
         return gen
 
+    def test_rolling_overrides_follow_their_base_files(self):
+        import tempfile
+        import compose_guard
+        with tempfile.TemporaryDirectory() as directory:
+            gen = self.generation(directory, 'tn-roll').resolve()
+            main = gen / compose_guard.ROLLING
+            snap = gen / compose_guard.SNAPSHOT
+            images = gen / compose_guard.SNAPSHOT_ROLLING
+            snap.parent.mkdir()
+            for path in (main, snap, images):
+                path.write_text('{}')
+            base = ['-p', gen.name, '-f', str(gen / 'compose.yaml')]
+            self.assertEqual(compose_guard.files(gen), base + ['-f', str(main)])
+            self.assertEqual(compose_guard.argv(gen, 'up', extra_files=[snap]),
+                             ['docker', 'compose', *base, '-f', str(snap), '-f', str(main),
+                              '-f', str(images), 'up'])
+
     def test_the_project_is_the_directory_name_and_the_file_agrees(self):
         import tempfile
         import compose_guard
