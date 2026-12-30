@@ -85,6 +85,29 @@ class RollingUpdate(unittest.TestCase):
                 patch.object(r, 'signed', return_value=True), patch('time.sleep'):
             self.assertEqual(r.gate(before, 1), advanced)
 
+    def test_starting_target_does_not_hide_unhealthy_peer(self):
+        r = roll.Rollout(self.args)
+        r.starting = True
+        r.changed = {'rpc': OLD}
+        rows = [dict(Service=s, State='running', Health='', Image=OLD, ID=s) for s in r.services]
+        next(row for row in rows if row['Service'] == 'rpc')['Health'] = 'starting'
+        with patch.object(r, 'dc', return_value='\n'.join(map(json.dumps, rows))):
+            self.assertIsNone(r.running())
+        rows[-1]['State'] = 'exited'
+        with patch.object(r, 'dc', return_value='\n'.join(map(json.dumps, rows))):
+            with self.assertRaisesRegex(ValueError, 'stopped'):
+                r.running()
+
+    def test_snapshot_startup_only(self):
+        r = roll.Rollout(self.args)
+        r.starting = True
+        r.changed = {'snapshot-shard': NEW}
+        with patch.object(r, 'dc', return_value='[false, 0]'):
+            self.assertFalse(r.check_snapshot(50))
+            r.starting = False
+            with self.assertRaisesRegex(ValueError, 'unverified'):
+                r.check_snapshot(50)
+
 
 if __name__ == '__main__':
     unittest.main()

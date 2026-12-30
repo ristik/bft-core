@@ -9,6 +9,7 @@ import shlex
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 
 import compose_guard
@@ -100,15 +101,18 @@ class Rollout:
         if self.args.skip_signer:
             expected.discard('signer')
         require(set(live) - set(exclude) == expected - set(exclude), 'missing or unexpected services')
+        pending = False
         for s, row in live.items():
             if s in exclude:
                 continue
+            require(row['State'] == 'running', f'{s} stopped')
             if self.starting and s in self.changed and row['Health'] == 'starting':
-                return None
-            require(row['State'] == 'running' and row['Health'] in ('', 'healthy'), f'{s} unhealthy')
+                pending = True
+            else:
+                require(row['Health'] in ('', 'healthy'), f'{s} unhealthy')
             expected = self.images.get(s, self.services[s])['image']
             require(expected == row['Image'], f'{s} image mismatch')
-        return {s: row['ID'] for s, row in live.items()}
+        return None if pending else {s: row['ID'] for s, row in live.items()}
 
     def signed(self, service, message, since):
         logs = self.dc('logs', '--no-log-prefix', '--since', str(since), '--tail', '500', service)
@@ -155,9 +159,17 @@ class Rollout:
             raise ValueError('validators out of sync')
         agg = 0
         if 'rpc' not in exclude:
-            require(int(request(self.url, 'eth_chainId', []), 16) == self.manifest['chain_id'], 'wrong gateway')
-            if 'aggregator' not in exclude:
-                agg = int(request(self.url + '/aggregator', 'get_block_height', {})['blockNumber'])
+            try:
+                chain = request(self.url, 'eth_chainId', [])
+                require(int(chain, 16) == self.manifest['chain_id'], 'wrong gateway')
+                if 'aggregator' not in exclude:
+                    agg = int(request(self.url + '/aggregator', 'get_block_height', {})['blockNumber'])
+            except (urllib.error.URLError, TimeoutError, KeyError) as error:
+                if isinstance(error, urllib.error.HTTPError) and error.code not in (502, 503, 504):
+                    raise
+                if self.starting and {'rpc', 'aggregator'}.intersection(self.changed):
+                    return None
+                raise
         return heights, rounds, agg, signers
 
     def check_boundary(self):
@@ -176,9 +188,17 @@ class Rollout:
     def check_snapshot(self, height):
         probe = """import json,urllib.request as u
 s=json.load(u.urlopen('http://127.0.0.1:29352/api/v1/operator/status',timeout=3))
-print(json.dumps([s['certifiedTipVerified'],s['certifiedTip']['height']]))"""
-        verified, tip = json.loads(self.dc('exec', '-T', 'snapshot-shard', 'python3', '-c', probe))
+print(json.dumps([s.get('certifiedTipVerified'),(s.get('certifiedTip') or {}).get('height',0)]))"""
+        try:
+            verified, tip = json.loads(self.dc('exec', '-T', 'snapshot-shard', 'python3', '-c', probe))
+        except subprocess.CalledProcessError:
+            if self.starting and 'snapshot-shard' in self.changed:
+                return False
+            raise
+        if self.starting and 'snapshot-shard' in self.changed and (not verified or tip < height - 2):
+            return False
         require(verified and tip >= height - 2, 'snapshot replica behind or unverified')
+        return True
 
     def gate(self, before=None, since=None, exclude=()):
         start = time.time()
@@ -201,6 +221,10 @@ print(json.dumps([s['certifiedTipVerified'],s['certifiedTip']['height']]))"""
             if current is None:
                 time.sleep(1)
                 continue
+            if self.snapshot and 'snapshot-shard' not in exclude:
+                if not self.check_snapshot(min(current[0].values())):
+                    time.sleep(1)
+                    continue
             self.starting = False
             if baseline is None:
                 baseline = current
@@ -213,8 +237,6 @@ print(json.dumps([s['certifiedTipVerified'],s['certifiedTip']['height']]))"""
                     and all(self.signed(f'root{i}', 'signed vote', since) and
                             self.signed(f'shard{i}', 'certification request signed', since)
                             for i in self.ids if f'root{i}' not in exclude)):
-                if self.snapshot and 'snapshot-shard' not in exclude:
-                    self.check_snapshot(min(current[0].values()))
                 if not before and not self.args.rollback:
                     self.check_boundary()
                 print('healthy', min(current[0].values()), min(current[1].values()), current[2], flush=True)
