@@ -11,6 +11,7 @@ import (
 
 	gethtypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/rlp"
+	libp2pnetwork "github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/peerstore"
 	"github.com/stretchr/testify/require"
@@ -132,6 +133,25 @@ func TestRecoveryDistinguishesUnavailableFromWrongRequest(t *testing.T) {
 	require.ErrorIs(t, err, ErrReplica)
 	require.NotErrorIs(t, err, archive.ErrUnavailable)
 	require.ErrorContains(t, err, "response block")
+}
+
+func TestRecoveryRetriesLatePublication(t *testing.T) {
+	p := newPlanFixture(t, 1)
+	q, rec := p.f.record(t, 0)
+	host := &sourceHost{EvidenceHost: p.source.Host}
+	p.source.Host = host
+	host.route = func(_ context.Context, _ peer.ID, attempt int64) (libp2pnetwork.Stream, error, bool) {
+		if attempt == 3 {
+			require.NoError(t, p.replica.Put(q, rec))
+		}
+		return nil, nil, false
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	entries, err := p.source.FetchSuffix(ctx, p.genesis, q.BlockHash[:])
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	require.EqualValues(t, 3, host.total())
 }
 
 func TestRecoveryBacksOffRefusedSourceAndContinuesWithNext(t *testing.T) {

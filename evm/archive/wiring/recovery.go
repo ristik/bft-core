@@ -164,13 +164,6 @@ type verifiedRecord struct {
 // gets wrong ends that replica's answer, and the next replica is asked only when the first record could not be had. A replica without the
 // chain read is asked with a single read. The walk is round-trip bound otherwise (bft-core#1066).
 func (s *RecoverySource) fetchVerifiedChain(ctx context.Context, q archive.Request, stop [32]byte, max int) ([]verifiedRecord, error) {
-	if max <= 1 {
-		entry, rec, local, err := s.fetchVerifiedRecord(ctx, q)
-		if err != nil {
-			return nil, err
-		}
-		return []verifiedRecord{{entry: entry, q: q, rec: rec, local: local}}, nil
-	}
 	var failures []error
 	if s.Local != nil {
 		rec, err := s.Local.Get(q) // the base representation, on purpose, as in fetchVerifiedRecord (bft-core#876)
@@ -184,54 +177,78 @@ func (s *RecoverySource) fetchVerifiedChain(ctx context.Context, q archive.Reque
 		failures = append(failures, fmt.Errorf("local archive: %w", err))
 		s.logRejected(ctx, "local", q, err)
 	}
-	for _, id := range s.readable() {
-		if id == "" || s.Host == nil {
-			continue
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if s.refusals.waiting(id, time.Now()) {
-			failures = append(failures, ErrPeerNotAllowed)
-			continue
-		}
-		chain, err := FetchChain(ctx, s.Host, id, q, stop, max, s.Limits)
-		var reset *StreamResetError
-		if err != nil && errors.As(err, &reset) && errors.Is(err, ErrHandler) && ctx.Err() == nil {
-			// a replica without the chain read refuses it as an unknown operation: ask it for the one record
-			var rec *archive.Record
-			if rec, err = Fetch(ctx, s.Host, id, q, s.Limits); err == nil {
-				chain = []ChainRecord{{Request: q, Record: rec}}
+	peers := s.readable()
+	// Try every other source first. A newly certified head can take nearly two
+	// seconds to appear. Only revisit explicit misses, within the caller's budget.
+	for _, delay := range []time.Duration{0, 200 * time.Millisecond, 1800 * time.Millisecond} {
+		if delay > 0 {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(delay):
 			}
 		}
-		s.refusals.observe(id, time.Now(), err)
-		var out []verifiedRecord
-		for _, c := range chain {
-			entry, verifyErr := s.decodeEntry(ctx, c.Request, c.Record)
-			if verifyErr == nil {
-				verifyErr = checkSuppliedScores(c.Record, entry)
+		var missing []peer.ID
+		for _, id := range peers {
+			if id == "" || s.Host == nil {
+				continue
 			}
-			if verifyErr != nil {
-				if len(out) == 0 {
-					err = verifyErr
-				} else {
-					s.logRejected(ctx, id.String(), c.Request, verifyErr)
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if s.refusals.waiting(id, time.Now()) {
+				failures = append(failures, ErrPeerNotAllowed)
+				continue
+			}
+			var chain []ChainRecord
+			var err error
+			if max > 1 {
+				chain, err = FetchChain(ctx, s.Host, id, q, stop, max, s.Limits)
+			}
+			var reset *StreamResetError
+			if max <= 1 || (errors.As(err, &reset) && errors.Is(err, ErrHandler) && ctx.Err() == nil) {
+				// a replica without the chain read refuses it as an unknown operation: ask it for the one record
+				var rec *archive.Record
+				if rec, err = Fetch(ctx, s.Host, id, q, s.Limits); err == nil {
+					chain = []ChainRecord{{Request: q, Record: rec}}
 				}
-				break
 			}
-			out = append(out, verifiedRecord{entry: entry, q: c.Request, rec: c.Record})
+			s.refusals.observe(id, time.Now(), err)
+			var out []verifiedRecord
+			for _, c := range chain {
+				entry, verifyErr := s.decodeEntry(ctx, c.Request, c.Record)
+				if verifyErr == nil {
+					verifyErr = checkSuppliedScores(c.Record, entry)
+				}
+				if verifyErr != nil {
+					if len(out) == 0 {
+						err = verifyErr
+					} else {
+						s.logRejected(ctx, id.String(), c.Request, verifyErr)
+					}
+					break
+				}
+				out = append(out, verifiedRecord{entry: entry, q: c.Request, rec: c.Record})
+			}
+			if len(out) > 0 {
+				return out, nil
+			}
+			if err == nil {
+				err = ErrReplica
+			}
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr // the walk's time is spent: not a failure of this copy
+			}
+			failures = append(failures, fmt.Errorf("replica %s: %w", id, err))
+			s.logRejected(ctx, id.String(), q, err)
+			if errors.Is(err, archive.ErrUnavailable) {
+				missing = append(missing, id)
+			}
 		}
-		if len(out) > 0 {
-			return out, nil
+		if len(missing) == 0 {
+			break
 		}
-		if err == nil {
-			err = ErrReplica
-		}
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr // the walk's time is spent: not a failure of this copy
-		}
-		failures = append(failures, fmt.Errorf("replica %s: %w", id, err))
-		s.logRejected(ctx, id.String(), q, err)
+		peers = missing
 	}
 	if len(failures) == 0 {
 		return nil, archive.ErrUnavailable
@@ -273,50 +290,12 @@ func (s *RecoverySource) logRejected(ctx context.Context, source string, q archi
 // accepts is receipt-complete: the certified binding validates the receipt list against the header (ValidateReceiptCommitments), so
 // a long catch-up that retains these records holds the local copies the frontier needs.
 func (s *RecoverySource) fetchVerifiedRecord(ctx context.Context, q archive.Request) (shardnode.JournalFetchEntry, *archive.Record, bool, error) {
-	var failures []error
-	if s.Local != nil {
-		// The base representation is read here on purpose (bft-core#876): the record is authenticated below and nothing compares it with a journal-derived manifest; a selected variant certifies the same input record.
-		rec, err := s.Local.Get(q)
-		if err == nil {
-			entry, verifyErr := s.decodeEntry(ctx, q, rec)
-			if verifyErr == nil {
-				return entry, rec, true, nil
-			}
-			err = verifyErr
-		}
-		failures = append(failures, fmt.Errorf("local archive: %w", err))
-		s.logRejected(ctx, "local", q, err)
+	records, err := s.fetchVerifiedChain(ctx, q, [32]byte{}, 1)
+	if err != nil {
+		return shardnode.JournalFetchEntry{}, nil, false, err
 	}
-	for _, id := range s.readable() {
-		if id == "" || s.Host == nil {
-			continue
-		}
-		if s.refusals.waiting(id, time.Now()) {
-			failures = append(failures, ErrPeerNotAllowed)
-			continue
-		}
-		rec, err := Fetch(ctx, s.Host, id, q, s.Limits)
-		s.refusals.observe(id, time.Now(), err)
-		if err == nil {
-			var entry shardnode.JournalFetchEntry
-			entry, err = s.decodeEntry(ctx, q, rec)
-			if err == nil {
-				err = checkSuppliedScores(rec, entry)
-			}
-			if err == nil {
-				return entry, rec, false, nil
-			}
-		}
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return shardnode.JournalFetchEntry{}, nil, false, ctxErr // the caller's time is spent: not a failure of this copy
-		}
-		failures = append(failures, fmt.Errorf("replica %s: %w", id, err))
-		s.logRejected(ctx, id.String(), q, err)
-	}
-	if len(failures) == 0 {
-		return shardnode.JournalFetchEntry{}, nil, false, archive.ErrUnavailable
-	}
-	return shardnode.JournalFetchEntry{}, nil, false, fmt.Errorf("all archive copies failed verification or retrieval: %w", errors.Join(failures...))
+	v := records[0]
+	return v.entry, v.rec, v.local, nil
 }
 
 // checkSuppliedScores refuses a remote record whose score data is not what its certificates commit to (decodeRestorePairs drops such data), so
