@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -99,10 +100,38 @@ func TestRecoverySourceSkipsCorruptFirstReplica(t *testing.T) {
 	require.NoError(t, err)
 	source := &RecoverySource{Context: f.context, Subject: f.subject, Local: local, Host: sender,
 		Replicas: []peer.ID{badReplica.ID(), goodReplica.ID()}, Limits: DefaultLimits(), MaxBlocks: 8}
+	var logs bytes.Buffer
+	source.Log = slog.New(slog.NewTextHandler(&logs, nil))
 	entries, err := source.FetchSuffix(context.Background(), genesis, q.BlockHash[:])
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 	require.True(t, bytes.Equal(q.BlockHash[:], entries[0].Block.Hash))
+	require.Contains(t, logs.String(), "level=WARN")
+	require.Contains(t, logs.String(), "invalid block body")
+}
+
+func TestRecoveryDistinguishesUnavailableFromWrongRequest(t *testing.T) {
+	p := newPlanFixture(t, 1)
+	q, _ := p.f.record(t, 0)
+	source := p.source
+	var logs bytes.Buffer
+	source.Log = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	_, err := Fetch(t.Context(), source.Host, source.Replicas[0], q, source.Limits)
+	require.ErrorIs(t, err, archive.ErrUnavailable)
+	_, err = source.fetchVerifiedChain(t.Context(), q, [32]byte(p.genesis.Hash), 2)
+	require.ErrorIs(t, err, archive.ErrUnavailable)
+	require.Contains(t, logs.String(), "level=DEBUG")
+	require.Contains(t, logs.String(), source.Replicas[0].String())
+	require.NotContains(t, logs.String(), "level=WARN")
+
+	other := q
+	other.BlockHash[0] ^= 1
+	wire, err := archive.EncodeResponse(archive.Response{Request: other, Outcome: archive.Unavailable})
+	require.NoError(t, err)
+	_, err = decodeRecord(q, wire)
+	require.ErrorIs(t, err, ErrReplica)
+	require.NotErrorIs(t, err, archive.ErrUnavailable)
+	require.ErrorContains(t, err, "response block")
 }
 
 func TestRecoveryBacksOffRefusedSourceAndContinuesWithNext(t *testing.T) {

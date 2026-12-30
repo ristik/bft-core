@@ -894,7 +894,7 @@ type ChainRecord struct {
 // FetchChain reads, from one replica, the block q names and up to max-1 of its ancestors in one exchange (opChain), stopping before the
 // block stop names. Record i+1 is accepted only as the answer to the request for the parent hash record i's header names, so the answer is
 // a hash-linked chain under the caller's own requests; nothing in it is authenticated (the caller verifies every record). A replica that
-// does not hold q answers ErrReplica, as Fetch does; one without the chain read refuses it (an old replica: the caller falls back to Fetch).
+// cannot serve q answers archive.ErrUnavailable, as Fetch does; one without the chain read refuses it (the caller falls back to Fetch).
 func FetchChain(ctx context.Context, host shardnode.EvidenceHost, id peer.ID, q archive.Request, stop [32]byte, max int, limits Limits) ([]ChainRecord, error) {
 	if host == nil || id == "" || !limits.valid() || max < 1 {
 		return nil, archive.ErrInvalid
@@ -913,36 +913,39 @@ func FetchChain(ctx context.Context, host shardnode.EvidenceHost, id peer.ID, q 
 		return nil, err
 	}
 	if len(answer) < 1 || int(answer[0]) < 1 || int(answer[0]) > max {
-		return nil, ErrReplica
+		return nil, fmt.Errorf("%w: invalid chain record count", ErrReplica)
 	}
 	n, rest := int(answer[0]), answer[1:]
 	out := make([]ChainRecord, 0, n)
 	want := q
 	for i := 0; i < n; i++ {
 		if len(rest) < 4 {
-			return nil, ErrReplica
+			return nil, fmt.Errorf("%w: missing chain record length", ErrReplica)
 		}
 		size := binary.BigEndian.Uint32(rest[:4])
 		if uint64(size) > uint64(len(rest)-4) {
-			return nil, ErrReplica
+			return nil, fmt.Errorf("%w: truncated chain record", ErrReplica)
 		}
-		response, err := archive.DecodeFor(want, rest[4:4+size])
+		record, err := decodeRecord(want, rest[4:4+size])
 		rest = rest[4+size:]
-		if err != nil || response.Outcome != archive.OK || response.Record == nil {
+		if err != nil {
 			if len(out) > 0 {
 				return out, nil // a usable prefix: the caller asks again from the first block it lacks
 			}
-			return nil, ErrReplica
+			if err == archive.ErrUnavailable && (n != 1 || len(rest) != 0) {
+				return nil, fmt.Errorf("%w: unexpected data after unavailable chain head", ErrReplica)
+			}
+			return nil, err
 		}
-		out = append(out, ChainRecord{Request: want, Record: response.Record})
+		out = append(out, ChainRecord{Request: want, Record: record})
 		var header gethtypes.Header
-		if rlp.DecodeBytes(response.Record.Header, &header) != nil {
+		if rlp.DecodeBytes(record.Header, &header) != nil {
 			return out, nil
 		}
 		want.BlockHash = header.ParentHash
 	}
 	if len(rest) != 0 {
-		return nil, ErrReplica
+		return nil, fmt.Errorf("%w: trailing chain data", ErrReplica)
 	}
 	return out, nil
 }
@@ -961,9 +964,20 @@ func Fetch(ctx context.Context, host shardnode.EvidenceHost, id peer.ID, q archi
 	if err != nil {
 		return nil, err
 	}
+	return decodeRecord(q, answer)
+}
+
+// Only an intact refusal echoing this request counts as a miss.
+func decodeRecord(q archive.Request, answer []byte) (*archive.Record, error) {
 	response, err := archive.DecodeFor(q, answer)
-	if err != nil || response.Outcome != archive.OK || response.Record == nil {
-		return nil, ErrReplica
+	if err != nil {
+		return nil, fmt.Errorf("%w: decoding record response: %w", ErrReplica, err)
+	}
+	if response.Outcome == archive.Unavailable {
+		return nil, archive.ErrUnavailable
+	}
+	if response.Outcome != archive.OK || response.Record == nil {
+		return nil, fmt.Errorf("%w: record response outcome %d", ErrReplica, response.Outcome)
 	}
 	return response.Record, nil
 }

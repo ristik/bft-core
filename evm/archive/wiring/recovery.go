@@ -257,13 +257,13 @@ func (s *RecoverySource) readable() []peer.ID {
 	return replicas
 }
 
-// logRejected logs a refused copy. A local miss is the normal case of a walk (the local archive is filled by it) and logs at debug.
+// The local archive and replicas can both be behind the requested head.
 func (s *RecoverySource) logRejected(ctx context.Context, source string, q archive.Request, err error) {
 	if s.Log == nil {
 		return
 	}
 	level := slog.LevelWarn
-	if source == "local" && errors.Is(err, archive.ErrUnavailable) {
+	if errors.Is(err, archive.ErrUnavailable) {
 		level = slog.LevelDebug
 	}
 	s.Log.Log(ctx, level, "archive recovery source rejected", "source", source, "block", fmt.Sprintf("%x", q.BlockHash), "error", err)
@@ -333,11 +333,14 @@ func checkSuppliedScores(rec *archive.Record, entry shardnode.JournalFetchEntry)
 func (s *RecoverySource) decodeEntry(ctx context.Context, q archive.Request, rec *archive.Record) (shardnode.JournalFetchEntry, error) {
 	original, originalTR, resulting, resultingTR, err := decodeRestorePairs(rec)
 	if err != nil || original.InputRecord == nil {
-		return shardnode.JournalFetchEntry{}, ErrBinding
+		return shardnode.JournalFetchEntry{}, fmt.Errorf("%w: invalid certificate or technical record", ErrBinding)
 	}
 	var header gethtypes.Header
-	if rlp.DecodeBytes(rec.Header, &header) != nil || header.Number == nil || header.Hash() != q.BlockHash {
-		return shardnode.JournalFetchEntry{}, ErrBinding
+	if rlp.DecodeBytes(rec.Header, &header) != nil || header.Number == nil {
+		return shardnode.JournalFetchEntry{}, fmt.Errorf("%w: invalid block header", ErrBinding)
+	}
+	if header.Hash() != q.BlockHash {
+		return shardnode.JournalFetchEntry{}, fmt.Errorf("%w: header hash %x, requested %x", ErrBinding, header.Hash(), q.BlockHash)
 	}
 	fr := frontierRecordForRecovery(q, &header, resulting)
 	if err := (CertifiedBinding{Context: s.Context, Subject: s.Subject}).VerifyCertified(fr, rec); err != nil {
