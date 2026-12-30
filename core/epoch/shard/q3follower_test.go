@@ -11,6 +11,7 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/delivery"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 )
@@ -278,6 +279,12 @@ func (s stagedRuntime) StagedBundleAt(_ context.Context, epoch uint64) (q3active
 	return b, ok, nil
 }
 
+type failedStagedRead struct{}
+
+func (failedStagedRead) StagedBundleAt(context.Context, uint64) (q3active.Bundle, bool, error) {
+	return q3active.Bundle{}, false, errors.New("journal read failed")
+}
+
 func TestMirrorProviderServesOnlyStagedActivations(t *testing.T) {
 	staged := q3active.Bundle{Envelope: []byte{1}, Candidate: []byte("c")}
 	m := MirrorProvider{Runtime: stagedRuntime{2: staged}}
@@ -286,8 +293,13 @@ func TestMirrorProviderServesOnlyStagedActivations(t *testing.T) {
 	require.Equal(t, staged, got, "served exactly as staged")
 	_, err = m.Q3Bundle(context.Background(), 3)
 	require.ErrorIs(t, err, ErrNotMirrored)
+	require.ErrorIs(t, err, q3delivery.ErrNotYetCommitted)
 	_, err = MirrorProvider{}.Q3Bundle(context.Background(), 2)
 	require.ErrorIs(t, err, ErrNotMirrored)
+	require.NotErrorIs(t, err, q3delivery.ErrNotYetCommitted)
+	_, err = (MirrorProvider{Runtime: failedStagedRead{}}).Q3Bundle(context.Background(), 2)
+	require.ErrorIs(t, err, ErrNotMirrored)
+	require.NotErrorIs(t, err, q3delivery.ErrNotYetCommitted)
 }
 
 // Role separation holds when the lists overlap: a current root, an old root, or any other known root identity listed as a mirror is

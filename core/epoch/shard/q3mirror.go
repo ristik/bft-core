@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/unicitynetwork/bft-core/core/epoch/delivery"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 )
 
@@ -35,7 +36,7 @@ func (m MirrorProvider) Q3Bundle(ctx context.Context, epoch uint64) (q3active.Bu
 		return q3active.Bundle{}, fmt.Errorf("%w: epoch %d: %v", ErrNotMirrored, epoch, err)
 	}
 	if !ok {
-		return q3active.Bundle{}, fmt.Errorf("%w: epoch %d", ErrNotMirrored, epoch)
+		return q3active.Bundle{}, fmt.Errorf("%w: %w: epoch %d", ErrNotMirrored, q3delivery.ErrNotYetCommitted, epoch)
 	}
 	return b, nil
 }

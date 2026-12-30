@@ -33,7 +33,7 @@ const Protocol = "/unicity/q3-activation-bundle/1.0.0"
 // ErrBundle is returned for a request or response that is not exactly one bounded, canonical frame, or a bundle that is not the one asked for.
 var ErrBundle = errors.New("q3delivery: invalid bundle exchange")
 
-// ErrNotYetCommitted marks a normal poll for an activation ahead of this root's committed handoffs.
+// ErrNotYetCommitted marks a normal poll for an activation not yet committed by a root or staged by a mirror.
 var ErrNotYetCommitted = errors.New("activation not yet committed")
 
 // ErrNotRetained is a retry hint from one root, never evidence about the epoch.
