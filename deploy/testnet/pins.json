@@ -1,7 +1,7 @@
 {
-  "bft": "41a510db51d880c6f518b49da1c183f6781d4c09",
+  "bft": "903644e43f9d40357a09e28cd864b44346684561",
   "ureth": "97e10e2c4a06e9db73ab34c44e5e0908b5e1ed36",
-  "aggregator-go": "5846302e63385870dd5320e7367b132e1e20528e",
+  "aggregator-go": "2f00e68968811f55bd506b5220d61c8d87d8db89",
   "mongo": "mongo:7.0.45@sha256:c53852c00c23ca9f23fc39690350ffa9a80e3642fe8f96879726d8da0abe80a7",
   "runtime": "debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c",
   "python": "python:3.13.12-alpine3.22@sha256:41351b07080ccfaa27bf38dde20de79ee6a0ac74a58c00c6d7a7d96ac4e69716",
