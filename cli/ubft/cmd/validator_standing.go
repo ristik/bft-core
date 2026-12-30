@@ -48,7 +48,7 @@ func (v *loadedValidator) applyStandingDeployment(ctx context.Context, public *v
 		return deployment, nil
 	}
 	if validateCheckpointDutyURL(shardRPC) != nil || validateCheckpointDutyURL(v.cfg.LocalRPC) != nil {
-		return deployment, fmt.Errorf("%w: standing deployment needs loopback HTTP shardRpc and localRpc in validator.json", ErrValidator)
+		return deployment, fmt.Errorf("%w: standing deployment needs loopback HTTP shardRpc and localRpc in validator.json (manual installations using a full RPC can leave both empty, including --local-rpc= at init)", ErrValidator)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()

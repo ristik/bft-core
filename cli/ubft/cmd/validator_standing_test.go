@@ -10,7 +10,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -33,7 +35,7 @@ import (
 func standingNetwork(t *testing.T) (*vrfake.Chain, string, common.Address) {
 	t.Helper()
 	chain, url := fakeNetwork(t)
-	home := initHome(t, url)
+	home := initHome(t, url, "--local-rpc", "")
 	_, keys := loadHome(t, home)
 	owner := ethcrypto.PubkeyToAddress(keys.Operator.PublicKey)
 	chain.Fund(owner, new(big.Int).Mul(big.NewInt(2), big.NewInt(1e18)))
@@ -71,12 +73,36 @@ func TestValidatorApplyEnrollsWithStandingConsent(t *testing.T) {
 	require.Equal(t, sent, chain.Sends(), out)
 }
 
-func TestCheckpointApplyReadsStandingConsentAtTheVerifiedLocalBlock(t *testing.T) {
+func TestApplyReadsStandingConsentAtTheVerifiedLocalBlock(t *testing.T) {
+	// Use the deployed policy so a new public read must also work through the gateway.
+	var methods []string
+	if python, err := exec.LookPath("python3"); err == nil {
+		policy := exec.Command(python, "-B", "-c", "import gateway, json; print(json.dumps(sorted(gateway.PUBLIC)))")
+		policy.Dir = "../../../deploy/testnet"
+		output, err := policy.Output()
+		require.NoError(t, err)
+		require.NoError(t, json.Unmarshal(output, &methods))
+	} else {
+		t.Log("python3 unavailable, checking storage routing without the gateway method list")
+	}
+	for _, start := range []string{archivewiring.StartedFromGenesis, archivewiring.StartedFromReplay, archivewiring.StartedFromCertifiedBase} {
+		t.Run(start, func(t *testing.T) {
+			testCertifiedStandingReads(t, start, methods)
+		})
+	}
+}
+
+func testCertifiedStandingReads(t *testing.T, start string, methods []string) {
 	chain, home, _ := standingNetwork(t)
 	v, _ := loadHome(t, home)
-	require.NoError(t, os.WriteFile(filepath.Join(home, "checkpoint-start.json"), []byte("{}"), 0o600))
+	checkpoint := start == archivewiring.StartedFromCertifiedBase
+	if checkpoint {
+		require.NoError(t, os.WriteFile(filepath.Join(home, "checkpoint-start.json"), []byte("{}"), 0o600))
+	}
 	hash := common.Hash{1}.Hex()
 	var verified atomic.Bool
+	var utbEpoch atomic.Uint64
+	utbEpoch.Store(3)
 	var localReads atomic.Int32
 	backend := chain.Serve()
 	t.Cleanup(backend.Close)
@@ -91,8 +117,17 @@ func TestCheckpointApplyReadsStandingConsentAtTheVerifiedLocalBlock(t *testing.T
 				http.Error(w, "invalid JSON-RPC call", http.StatusBadRequest)
 				return
 			}
-			if local != (call.Method == "eth_getStorageAt") {
-				http.Error(w, "storage is local and all other calls are public", http.StatusBadRequest)
+			if !local && call.Method == "eth_getStorageAt" {
+				http.Error(w, "eth_getStorageAt: params must be exactly [B1 registry, imported tip slot, {blockHash, requireCanonical: true}]", http.StatusBadRequest)
+				return
+			}
+			if !local && methods != nil && !slices.Contains(methods, call.Method) {
+				t.Errorf("public gateway refuses %s", call.Method)
+				http.Error(w, "method refused", http.StatusBadRequest)
+				return
+			}
+			if local && call.Method != "eth_getStorageAt" {
+				http.Error(w, "only storage is local", http.StatusBadRequest)
 				return
 			}
 			if local {
@@ -113,30 +148,60 @@ func TestCheckpointApplyReadsStandingConsentAtTheVerifiedLocalBlock(t *testing.T
 	mux := http.NewServeMux()
 	binding := shardnode.Binding{NodeID: "pending", ShardEpoch: 2, ShardConfHash: "conf", History: []shardnode.HistoryEntry{{Epoch: 3}}}
 	mux.HandleFunc("GET /api/v1/health", func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(shardnode.Snapshot{CertifiedBase: true, Binding: &binding})
+		_ = json.NewEncoder(w).Encode(shardnode.Snapshot{CertifiedBase: checkpoint, Binding: &binding})
 	})
 	mux.HandleFunc("GET /api/v1/checkpoint-duty", func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(checkpointDutyReport{NodeID: binding.NodeID, RootEpoch: 3, ShardEpoch: binding.ShardEpoch,
 			ShardConfHash: binding.ShardConfHash, AuthorityFingerprint: "first-use"})
 	})
 	mux.HandleFunc("GET /api/v1/operator/status", func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(archivewiring.OperatorStatus{StartedFrom: archivewiring.StartedFromCertifiedBase,
-			CurrentRootEpoch: 3, UTBEpoch: 3, CertifiedTipVerified: verified.Load(), CertifiedTip: &archivewiring.BlockPin{Height: 200, Hash: hash}})
+		_ = json.NewEncoder(w).Encode(archivewiring.OperatorStatus{StartedFrom: start,
+			CurrentRootEpoch: 3, UTBEpoch: utbEpoch.Load(), CertifiedTipVerified: verified.Load(), CertifiedTip: &archivewiring.BlockPin{Height: 200, Hash: hash}})
 	})
 	shard := httptest.NewServer(mux)
 	t.Cleanup(shard.Close)
-	v.cfg.RPC, v.cfg.LocalRPC, v.cfg.ShardRPC = endpoint(false), endpoint(true), shard.URL
+	v.cfg.RPC = endpoint(false)
+	if !checkpoint {
+		require.NoError(t, v.save())
+		out, err := runValidator(t, home, "apply")
+		require.ErrorContains(t, err, "configure loopback shardRpc and localRpc", out)
+		require.ErrorContains(t, err, "eth_getStorageAt: params must be exactly", out)
+		require.Zero(t, chain.Sends())
+	}
+	v.cfg.LocalRPC = endpoint(true)
+	require.NoError(t, v.save())
+	out, err := runValidator(t, home, "apply")
+	require.ErrorContains(t, err, "needs loopback HTTP shardRpc and localRpc", out)
+	require.Zero(t, localReads.Load())
+	require.Zero(t, chain.Sends())
+
+	v.cfg.ShardRPC = shard.URL
 	require.NoError(t, v.save())
 
-	out, err := runValidator(t, home, "apply")
+	out, err = runValidator(t, home, "apply")
 	require.ErrorContains(t, err, "needs a verified certified tip", out)
 	require.Zero(t, localReads.Load())
 	require.Zero(t, chain.Sends())
 
 	verified.Store(true)
+	utbEpoch.Store(2)
+	out, err = runValidator(t, home, "apply")
+	require.ErrorContains(t, err, "needs a verified certified tip", out)
+	require.Zero(t, localReads.Load())
+	require.Zero(t, chain.Sends())
+
+	utbEpoch.Store(3)
 	out, err = runValidator(t, home, "apply")
 	require.NoError(t, err, out)
 	require.EqualValues(t, 7, localReads.Load())
+	require.EqualValues(t, 5, chain.Sends())
+
+	chain.With(func(c *vrfake.Chain) {
+		c.Pos.Quality = map[uint64]*vrfake.Quality{readConfig(t, home).ID: {Applied: true}}
+	})
+	out, err = runValidator(t, home, "top-up", "--expected-principal", originalStake, "--amount", "10", "--dry-run")
+	require.NoError(t, err, out)
+	require.EqualValues(t, 14, localReads.Load())
 	require.EqualValues(t, 5, chain.Sends())
 }
 
@@ -145,7 +210,7 @@ func TestCheckpointApplyReadsStandingConsentAtTheVerifiedLocalBlock(t *testing.T
 // (--evm-transport-keys). The authority's standing pin is its own root lineage, which is the registry's standing root.
 func TestValidatorApplyWithStandingConsentThroughTheAuthority(t *testing.T) {
 	chain, url := fakeNetwork(t)
-	home := initHome(t, url)
+	home := initHome(t, url, "--local-rpc", "")
 	v, keys := loadHome(t, home)
 	owner := ethcrypto.PubkeyToAddress(keys.Operator.PublicKey)
 	chain.Fund(owner, new(big.Int).Mul(big.NewInt(2), big.NewInt(1e18)))
@@ -311,7 +376,7 @@ func TestApplyChecksTheAuthorityBeforeTheAllocation(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			chain, url := fakeNetwork(t)
-			home := initHome(t, url)
+			home := initHome(t, url, "--local-rpc", "")
 			v, keys := loadHome(t, home)
 			chain.Fund(ethcrypto.PubkeyToAddress(keys.Operator.PublicKey), new(big.Int).Mul(big.NewInt(2), big.NewInt(1e18)))
 			chain.With(func(c *vrfake.Chain) {
