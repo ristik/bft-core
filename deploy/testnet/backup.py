@@ -155,6 +155,10 @@ def restore(live, archive, *, public=False):
             raise ValueError('backup does not describe the live generation')
         if compose_guard.load(staged / 'compose.yaml') != compose_guard.load(live / 'compose.yaml'):
             raise ValueError('backup Compose configuration differs from the live project')
+        for name in (compose_guard.ROLLING, compose_guard.SNAPSHOT_ROLLING):
+            if (live / name).is_file() != (staged / name).is_file() or (
+                    (live / name).is_file() and compose_guard.load(live / name) != compose_guard.load(staged / name)):
+                raise ValueError('backup rolling images differ from the live project')
         verify_network(live)
         previous = json.loads((staged / 'backup-authorities.json').read_text())
         record = staged / SERVICE_RECORD

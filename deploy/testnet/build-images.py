@@ -50,6 +50,12 @@ def reported_allowlist(*command):
     return json.loads(run(*command, 'build-info', '--json'))['checkpointVotingGenerations']
 
 
+def require_revision(expected, *command):
+    report = json.loads(run(*command, 'build-info', '--json'))
+    if report['revision'] != expected or report['modified']:
+        raise SystemExit('ubft must report the clean pinned revision')
+
+
 def run(*args):
     return subprocess.check_output(args, text=True).strip()
 
@@ -100,12 +106,16 @@ def main():
     shutil.copy2(HERE / 'Dockerfile.node', artifacts / 'Dockerfile')
     pin = sources['bft'][:12]
     images, tags = {}, {}
-    images['node'], tags['node'] = build('node', pin, str(artifacts))
+    # The aggregator starts its server even with --version. Record the revision of the
+    # binary built above from the verified checkout on the immutable node image.
+    images['node'], tags['node'] = build('node', pin, '--label',
+                                        'org.unicity.aggregator-go.revision=' + sources['aggregator-go'], str(artifacts))
     for binary in ('ubft', 'unicity-reth'):
         subprocess.run(['docker', 'run', '--rm', '--entrypoint', binary, images['node'], '--help'], check=True, stdout=subprocess.DEVNULL)
     # the binary inside the image is the one that ships: it must report the requested allowlist too
     require_reported_allowlist(reported_allowlist('docker', 'run', '--rm', '--network', 'none', images['node']),
                                a.checkpoint_voting_generation, 'the node image\'s ubft')
+    require_revision(sources['bft'], 'docker', 'run', '--rm', '--network', 'none', images['node'])
     # aggregator-go has no --help: it reads its environment and starts; ldd shows its cgo libraries resolve in the image
     subprocess.run(['docker', 'run', '--rm', '--entrypoint', 'ldd', images['node'], '/usr/local/bin/aggregator'], check=True, stdout=subprocess.DEVNULL)
     images['mongo'] = pull_pinned_image(PINS['mongo'])
