@@ -28,20 +28,27 @@ import (
 // (StakeCustody.registerStanding). Each key signs where it already lives: the root signing and transport keys and the EVM transport key
 // from their node key files, the EVM key in its file or inside its signing authority.
 
-// applyStandingDeployment reads standing consent from the paired certified execution state for a checkpoint volume.
-// The public gateway serves a restricted set of storage queries. All other apply reads and transactions use the public RPC.
+// applyStandingDeployment reads the registry's private storage slots at the paired shard's
+// certified tip. Only a manual installation without either local endpoint uses the public RPC.
 func (v *loadedValidator) applyStandingDeployment(ctx context.Context, public *vrclient.Client, shardRPC string, follower bool) (vrregistration.StandingDeployment, error) {
 	var deployment vrregistration.StandingDeployment
-	if _, err := os.Stat(filepath.Join(v.home, "checkpoint-start.json")); errors.Is(err, os.ErrNotExist) {
-		return public.StandingDeployment(ctx)
-	} else if err != nil {
+	_, err := os.Stat(filepath.Join(v.home, "checkpoint-start.json"))
+	checkpoint := err == nil
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return deployment, err
 	}
 	if shardRPC == "" {
 		shardRPC = v.cfg.ShardRPC
 	}
+	if !checkpoint && shardRPC == "" && v.cfg.LocalRPC == "" {
+		deployment, err = public.StandingDeployment(ctx)
+		if err != nil {
+			return deployment, fmt.Errorf("%w: configure loopback shardRpc and localRpc in validator.json or use an RPC that serves the registry's eth_getStorageAt reads: %w", ErrValidator, err)
+		}
+		return deployment, nil
+	}
 	if validateCheckpointDutyURL(shardRPC) != nil || validateCheckpointDutyURL(v.cfg.LocalRPC) != nil {
-		return deployment, fmt.Errorf("%w: checkpoint enrollment needs loopback shard and execution RPCs", ErrValidator)
+		return deployment, fmt.Errorf("%w: standing deployment needs loopback HTTP shardRpc and localRpc in validator.json", ErrValidator)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -50,13 +57,16 @@ func (v *loadedValidator) applyStandingDeployment(ctx context.Context, public *v
 		return deployment, err
 	}
 	tip := status.CertifiedTip
-	if status.StartedFrom != archivewiring.StartedFromCertifiedBase || (status.FollowOnly && !follower) || !status.CertifiedTipVerified ||
+	// A full history can begin at genesis or be rebuilt by replaying an archive.
+	fullHistory := status.StartedFrom == archivewiring.StartedFromGenesis || status.StartedFrom == archivewiring.StartedFromReplay
+	if (checkpoint && status.StartedFrom != archivewiring.StartedFromCertifiedBase) || (!checkpoint && !fullHistory) ||
+		(status.FollowOnly && !follower) || !status.CertifiedTipVerified ||
 		status.CurrentRootEpoch == 0 || status.UTBEpoch != status.CurrentRootEpoch || tip == nil {
-		return deployment, fmt.Errorf("%w: checkpoint enrollment needs a verified certified tip", ErrValidator)
+		return deployment, fmt.Errorf("%w: standing deployment needs a verified certified tip", ErrValidator)
 	}
 	hash, err := hexutil.Decode(tip.Hash)
 	if err != nil || len(hash) != common.HashLength || common.BytesToHash(hash) == (common.Hash{}) {
-		return deployment, fmt.Errorf("%w: checkpoint enrollment has an invalid certified tip hash", ErrValidator)
+		return deployment, fmt.Errorf("%w: standing deployment has an invalid certified tip hash", ErrValidator)
 	}
 	execution, err := dialBounded(ctx, v.cfg.LocalRPC)
 	if err != nil {

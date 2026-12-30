@@ -563,6 +563,8 @@ Pass the same `"${NODE_UTB_PROTOCOL[@]}"` arguments verified above to all three 
 
 ### Start with full replay
 
+Until a release supports applying after a full replay, start from a checkpoint to run `ubft validator apply` on the current public network.
+
 The following preflight is for a seed taken in root epoch 1. For a later seed, fetch the published activation bundles in epoch order and pass each to `seed restore-pin` with `--bundle`. [Sync from a seed](sync-seed.md)
 
 ```bash
