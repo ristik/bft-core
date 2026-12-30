@@ -47,6 +47,28 @@ class ValidatorImageBuild(unittest.TestCase):
         'sha256sums': 'b'*64,
     }
 
+    def test_voting_tooling_requires_the_pinned_generation(self):
+        genesis = self.metadata['utb_genesis_id']
+        for fields in ({}, {'checkpoint_voting_generation': '0x' + 'b'*64}):
+            with self.subTest(fields=fields), tempfile.TemporaryDirectory() as d:
+                release = Path(d)
+                (release/'utb-genesis.id').write_text(genesis)
+                (release/'manifest.json').write_text(json.dumps({'utb': {'genesis_id': genesis}, **fields}))
+                (release/utb_protocol.MANIFEST).write_text('{}')
+                names = ('utb-genesis.id', 'manifest.json', utb_protocol.MANIFEST)
+                sums = release/'SHA256SUMS'
+                sums.write_text(''.join(f'{builder.sha(release/name)}  {name}\n' for name in names))
+                lock = {**self.metadata, 'sha256sums': builder.sha(sums), 'utb_protocol_config_id': 'protocol'}
+                argv = ['build.py', d, '--foundry-archive', d, '--handoff-revision', 'a'*40,
+                        '--tag', 'validator:test', '--checkpoint-voting-tooling']
+                stderr = io.StringIO()
+                with patch('sys.argv', argv), patch.object(builder, 'PUBLIC', lock), \
+                        patch.object(utb_protocol, 'generation_pin', return_value='protocol'), \
+                        redirect_stderr(stderr), self.assertRaises(SystemExit) as error:
+                    builder.main()
+                self.assertEqual(error.exception.code, 2)
+                self.assertIn('checkpoint_voting_generation to match the pinned UTB genesis ID', stderr.getvalue())
+
     def test_public_peers_preserve_every_verified_seat(self):
         for count in (4, 5, 16):
             with self.subTest(count=count), tempfile.TemporaryDirectory() as tmp:

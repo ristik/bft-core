@@ -531,6 +531,7 @@ class Metrics(ClosingHandler):
         payload = ('tn_rpc_requests_total %d\ntn_rpc_upstream_errors_total %d\ntn_agg_requests_total %d\ntn_agg_upstream_errors_total %d\n' %
                    (g.requests, g.errors, g.agg_requests, g.agg_errors)).encode()
         self.send_response(200)
+        self.send_header('Content-Type', 'text/plain; version=0.0.4; charset=utf-8')
         self.send_header('Content-Length', str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)

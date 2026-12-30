@@ -178,6 +178,8 @@ def main():
             raise ValueError('release UTB manifest differs from its checksum')
         if a.checkpoint_voting_tooling and pin is None:
             raise ValueError('checkpoint voting tooling requires a pinned UTB protocol')
+        if a.checkpoint_voting_tooling and manifest.get('checkpoint_voting_generation') != lock['utb_genesis_id']:
+            raise ValueError('checkpoint voting tooling requires checkpoint_voting_generation to match the pinned UTB genesis ID')
         if pin is not None and a.handoff_revision != manifest['artifacts']['sources']['bft'] and not a.checkpoint_voting_tooling:
             raise ValueError('final-handoff UTB requires the release BFT revision for handoff-ubft')
     except (KeyError, OSError, ValueError) as err:
