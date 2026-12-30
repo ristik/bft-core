@@ -179,7 +179,7 @@ func (c Candidate) Successor() (*types.PartitionDescriptionRecord, error) {
 	if err != nil || !bytes.Equal(again, c.Assignment) {
 		return nil, epochtrust.ErrAssignment
 	}
-	return &pdr, nil
+	return epochtrust.CanonicalPDR(&pdr), nil
 }
 
 // NewCandidate assembles the candidate. PoPs must already be collected: every
@@ -219,7 +219,7 @@ func NewCandidateWith(r epochtrust.Rules, c PoPContext, root []epochtrust.RootMe
 	if err != nil {
 		return Candidate{}, err
 	}
-	raw, err := types.Cbor.Marshal(succ)
+	raw, err := types.Cbor.Marshal(epochtrust.CanonicalPDR(succ))
 	if err != nil {
 		return Candidate{}, err
 	}

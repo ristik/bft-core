@@ -78,6 +78,25 @@ class ReadBack(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     build_images.require_reported_allowlist(reported, wrong, 'ubft')
 
+    def test_the_validator_image_carries_the_allowlist_of_its_release(self):
+        spec = importlib.util.spec_from_file_location('validator_image_build', HERE / 'validator-container/build.py')
+        image = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(image)
+        repo = HERE.parents[1]
+        for generation, reported, refused in ((None, [], False), (ONE, [ONE], False), (ONE, [], True), (ONE, [TWO], True)):
+            with self.subTest(generation=generation, reported=reported), \
+                    mock.patch.object(image.subprocess, 'run') as build, \
+                    mock.patch.object(image, 'build_env', return_value={}), \
+                    mock.patch.object(image.build_images, 'reported_allowlist', return_value=reported):
+                with self.assertRaises(SystemExit) if refused else contextlib.nullcontext():
+                    image.build_handoff(repo, pathlib.Path('/out/handoff-ubft'), generation)
+                command = build.call_args.args[0]
+                flags = command[command.index('-ldflags') + 1]
+                self.assertIn('-linkmode external -extldflags -static', flags)
+                self.assertEqual(flags.count('-X '), 1 if generation else 0)
+                if generation:
+                    self.assertTrue(flags.endswith(build_images.checkpoint_voting_ldflags([ONE])))
+
     def test_the_build_checks_the_binary_and_the_image(self):
         source = (HERE / 'build-images.py').read_text()
         self.assertEqual(source.count('require_reported_allowlist('), 3)   # the definition and both call sites

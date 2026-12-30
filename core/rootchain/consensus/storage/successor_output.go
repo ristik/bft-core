@@ -11,6 +11,7 @@ import (
 
 	"go.etcd.io/bbolt"
 
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -52,7 +53,7 @@ func SuccessorOutput(genesisID []byte, configs map[types.PartitionShardID]*types
 		if conf == nil {
 			return nil, ErrHandoffRecord
 		}
-		digest, err := conf.Hash(hashAlg)
+		digest, err := trust.CanonicalPDR(conf).Hash(hashAlg)
 		if err != nil {
 			return nil, err
 		}

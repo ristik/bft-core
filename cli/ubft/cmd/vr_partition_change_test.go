@@ -125,6 +125,19 @@ func TestVRChangeToolingBuildsPayloadsTheRootsAccept(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, h, v[2].(vrword.Word), "the expected hash is the installed configuration's")
 
+	// An explicit empty object and an omitted field must produce identical payloads.
+	succ.PartitionParams = nil
+	omitted := writeJSONTest(t, dir, "omitted.json", succ)
+	rawSucc, err := json.Marshal(succ)
+	require.NoError(t, err)
+	empty := filepath.Join(dir, "empty.json")
+	require.NoError(t, os.WriteFile(empty, append([]byte(`{"partitionParams":{},`), rawSucc[1:]...), 0600))
+	want, err := runVRChange(t, "update-partition", "--network", "5", "--current", currentFile, "--successor", omitted)
+	require.NoError(t, err)
+	got, err := runVRChange(t, "update-partition", "--network", "5", "--current", currentFile, "--successor", empty)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+
 	changed := *succ
 	changed.Validators = pdr.Validators[:1]
 	_, err = runVRChange(t, "update-partition", "--network", "5", "--current", currentFile, "--successor", writeJSONTest(t, dir, "changed.json", &changed))

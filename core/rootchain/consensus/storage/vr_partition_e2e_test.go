@@ -17,6 +17,7 @@ import (
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/zkverifier"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -44,6 +45,7 @@ func (r vxRetained) HandoffVRCandidate(id []byte) ([]byte, error) { return r.v6[
 
 type vxPartitions struct {
 	*vxFixture
+	orchPath            string
 	agg, aggNext, added *types.PartitionDescriptionRecord
 }
 
@@ -130,7 +132,8 @@ func (f *vxPartitions) addPayload(t *testing.T) []byte {
 
 // realOrchestration holds the genesis configurations of the EVM and aggregator shards and the EVM shard's genesis identities.
 func (f *vxPartitions) realOrchestration(t *testing.T) *partitions.Orchestration {
-	o, err := partitions.NewOrchestration(vxNetwork, filepath.Join(t.TempDir(), "orch.db"), logger.New(t), partitions.WithNoSync())
+	f.orchPath = filepath.Join(t.TempDir(), "orch.db")
+	o, err := partitions.NewOrchestration(vxNetwork, f.orchPath, logger.New(t), partitions.WithNoSync())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = o.Close() })
 	require.NoError(t, o.AddShardConfig(f.current))
@@ -212,6 +215,53 @@ func confHash(t *testing.T, p *types.PartitionDescriptionRecord) []byte {
 	h, err := p.Hash(crypto.SHA256)
 	require.NoError(t, err)
 	return h
+}
+
+func TestVRDisablePartitionProofsAcrossRestart(t *testing.T) {
+	for name, params := range map[string]map[string]string{
+		"empty":           {},
+		"none":            {"proof_type": "none"},
+		"other parameter": {"fee_floor": "12"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newVXPartitions(t, func(p *types.PartitionDescriptionRecord) {
+				p.PartitionParams = params
+			}, false)
+			checkpoint, record, retained := f.committed(t)
+			require.Zero(t, vradmitStaged(t, checkpoint))
+			require.NoError(t, storage.InstallCommittedForTest(retained, f.orch, checkpoint, record))
+			require.NoError(t, f.orch.(*partitions.Orchestration).Close())
+			reopened, err := partitions.NewOrchestration(vxNetwork, f.orchPath, logger.New(t), partitions.WithNoSync())
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = reopened.Close() })
+			f.orch = reopened
+			installed, err := reopened.ShardConfig(vxAgg.PartitionID, f.agg.ShardID, record.ActivationRound)
+			require.NoError(t, err)
+			if len(params) == 0 {
+				require.Nil(t, installed.PartitionParams)
+			} else {
+				require.Equal(t, params, installed.PartitionParams)
+			}
+			first, err := f.activate(t, checkpoint, record, retained)
+			require.NoError(t, err)
+			agg := first.ShardState.States[vxAgg]
+			require.Equal(t, installed.PartitionParams, agg.PartitionParams)
+			require.Equal(t, zkverifier.ProofTypeNone, zkverifier.ParseProofTypeFromParams(agg.PartitionParams))
+			previous, err := storage.NewRequestAnchor(f.agg, crypto.SHA256, record.Epoch, record.PredecessorBodyID, 1)
+			require.NoError(t, err)
+			next, ok, err := storage.RegistryActivationFromVerifiedV3(previous, vxEntry{f, record}, record, retained.v6[string(record.NextBodyID)], crypto.SHA256, 1)
+			require.NoError(t, err)
+			require.True(t, ok)
+			_, err = storage.NewRequestSnapshot(vxNetwork, crypto.SHA256, agg, first.RootHash, previous, next)
+			require.NoError(t, err)
+
+			// Startup reconciliation replays the original retained bytes.
+			require.NoError(t, storage.InstallCommittedForTest(retained, reopened, checkpoint, record))
+			replay, err := f.activate(t, checkpoint, record, retained)
+			require.NoError(t, err)
+			require.Equal(t, first.RootHash, replay.RootHash)
+		})
+	}
 }
 
 func TestVRAddAndUpdatePartitionThroughTheExecutor(t *testing.T) {

@@ -270,7 +270,7 @@ func NewPartitionRequestAnchor(pdr *types.PartitionDescriptionRecord, entry Veri
 		return nil, errors.Join(ErrAssignmentHistory, err)
 	}
 	want, err1 := activated.Hash(hashAlg)
-	got, err2 := pdr.Hash(hashAlg)
+	got, err2 := epochtrust.CanonicalPDR(pdr).Hash(hashAlg)
 	if err := errors.Join(err1, err2); err != nil || !bytes.Equal(want, got) {
 		return nil, errors.Join(fmt.Errorf("%w: the anchor is not the configuration epoch %d added", ErrAssignmentHistory, entry.Epoch()), err)
 	}

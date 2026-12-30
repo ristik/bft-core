@@ -602,7 +602,7 @@ func activateEVMAssignment(states map[types.PartitionShardID]*ShardInfo, shardCo
 			continue
 		}
 		if _, derived := derivedShards[key]; derived && conf.PartitionTypeID != trust.EVMPartitionTypeID {
-			installed, err := conf.Hash(hashAlg)
+			installed, err := trust.CanonicalPDR(conf).Hash(hashAlg)
 			if err != nil {
 				return nil, err
 			}
@@ -623,7 +623,7 @@ func activateEVMAssignment(states map[types.PartitionShardID]*ShardInfo, shardCo
 		if conf.PartitionTypeID != trust.EVMPartitionTypeID {
 			continue
 		}
-		installed, err := conf.Hash(hashAlg)
+		installed, err := trust.CanonicalPDR(conf).Hash(hashAlg)
 		if err != nil {
 			return nil, err
 		}

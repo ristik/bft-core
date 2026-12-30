@@ -2,6 +2,7 @@
 """Build a validator image from independently pinned release bytes and the CI Foundry archive."""
 import argparse
 import hashlib
+import importlib.util
 from ipaddress import IPv4Address
 import json
 from pathlib import Path
@@ -17,6 +18,10 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 import utb_protocol  # noqa: E402
 from release_cpu import build_env  # noqa: E402
+
+_spec = importlib.util.spec_from_file_location('build_images', HERE.parent/'build-images.py')
+build_images = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(build_images)
 
 REPO = HERE.parents[2]
 PUBLIC = {
@@ -91,14 +96,19 @@ def checkout_revision(revision, source):
             raise RuntimeError('git archive failed')
 
 
-def build_handoff(source, out):
+def build_handoff(source, out, generation=None):
+    # A root started from a checkpoint runs as handoff-ubft, so it needs the same voting allowlist as ubft.
+    generations = [generation] if generation else []
+    voting = build_images.checkpoint_voting_ldflags(generations)
     toolchain = json.loads((source/'scripts/ci/lane-pins.json').read_text())['toolchains']['go']
     # bft-go-base needs libsecp256k1 through CGO. Link the Linux build statically
     # so the executable runs both on the host and on the image's Debian runtime.
     subprocess.run(['go', 'build', '-mod=readonly', '-trimpath', '-buildvcs=false',
-                    '-tags', 'netgo,osusergo', '-ldflags', '-linkmode external -extldflags -static',
+                    '-tags', 'netgo,osusergo', '-ldflags', ' '.join(filter(None, ('-linkmode external -extldflags -static', voting))),
                     '-o', str(out), './cli/ubft'],
                    cwd=source, check=True, env=build_env(toolchain))
+    if generations:
+        build_images.require_reported_allowlist(build_images.reported_allowlist(str(out)), generations, 'handoff-ubft')
 
 
 def public_peer_digests(release, peers, entries, count):
@@ -191,7 +201,7 @@ def main():
         context.mkdir()
         checkout_revision(a.handoff_revision, source)
         handoff = context/'handoff-ubft'
-        build_handoff(source, handoff)
+        build_handoff(source, handoff, manifest.get('checkpoint_voting_generation'))
         if a.checkpoint_voting_tooling:
             subprocess.run([handoff, 'trust-base', 'utb-manifest', '--check', release.resolve()/utb_protocol.MANIFEST],
                            cwd=release, check=True, timeout=30)

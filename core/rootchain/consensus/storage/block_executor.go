@@ -125,6 +125,7 @@ func newRootBlock(block *abdrc.CommittedBlock, hash crypto.Hash, orchestration O
 		if !ok {
 			return nil, fmt.Errorf("block contains shard %s - %s which is not active in the local orchestration", d.Partition, d.Shard)
 		}
+		shardConf = trust.CanonicalPDR(shardConf)
 		shardConfHash, err := shardConf.Hash(crypto.SHA256)
 		if err != nil {
 			return nil, fmt.Errorf("shard %s - %s: calculating PDR hash: %w", d.Partition, d.Shard, err)

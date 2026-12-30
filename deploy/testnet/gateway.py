@@ -367,6 +367,8 @@ class Handler(ClosingHandler):
         check_log_filter(params)
 
     def reply(self, status, body, *, retry_after=None):
+        if status == 429 and retry_after is None:
+            retry_after = 1   # a client's own backoff can be too short to regain a token
         payload = json.dumps(body).encode()
         self.send_response(status)
         self.send_header('Content-Type', 'application/json')

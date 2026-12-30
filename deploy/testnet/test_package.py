@@ -2789,6 +2789,23 @@ class PublicRPC(unittest.TestCase):
             self.assertEqual(self.send(json.dumps({'jsonrpc':'2.0','id':6,'method':method,'params':[raw,'latest']}))[0],400,method)
         self.assertEqual(len(self.relay.calls),3)
 
+    def test_every_rate_limit_tells_the_client_when_to_ask_again(self):
+        block = '0x' + '11' * 32
+        logs = [{'address': '0x' + 'cd' * 20, 'blockHash': block}]
+        for path, limiter, method, params in (('/', 'rpc_limit', 'eth_chainId', []),
+                                              ('/', 'heavy_limit', 'eth_getLogs', logs),
+                                              ('/aggregator', 'agg_limit', 'get_block_height', {})):
+            with self.subTest(limiter=limiter), patch.object(getattr(self.server, limiter), 'allowed', return_value=False):
+                connection = http.client.HTTPConnection(*self.server.server_address, timeout=3)
+                try:
+                    connection.request('POST', path, json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': method, 'params': params}),
+                                       {'Content-Type': 'application/json'})
+                    response = connection.getresponse()
+                    response.read()
+                    self.assertEqual((response.status, response.getheader('Retry-After')), (429, '1'))
+                finally:
+                    connection.close()
+
     def test_large_body_backpressure_does_not_change_the_size_policy(self):
         raw = '0x' + 'ab' * (gateway.MAX_BODY // 2)
         body = json.dumps({'jsonrpc': '2.0', 'id': 7, 'method': 'eth_sendRawTransaction', 'params': [raw]})
