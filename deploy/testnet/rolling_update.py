@@ -16,6 +16,7 @@ import urllib.error
 import urllib.request
 
 import compose_guard
+import docker_guard
 
 
 PINS = compose_guard.load(Path(__file__).with_name('pins.json'))
@@ -305,7 +306,10 @@ print(json.dumps([s.get('certifiedTipVerified'),(s.get('certifiedTip') or {}).ge
             if row['Service'] in targets and row['State'] in ('created', 'exited', 'dead'):
                 require(row['Project'] == self.project and re.fullmatch(r'[0-9a-f]{64}', row['ID']),
                         'unexpected container in recovery')
-                subprocess.run(['docker', 'rm', row['ID']], check=True, timeout=30)
+                # Public opt-in is checked against the Compose name, not the opaque ID.
+                name = row['Name'] if self.args.public else row['ID']
+                docker_guard.remove('container', name, owner=self.project, label=docker_guard.COMPOSE_OWNER_LABEL,
+                                    public=self.args.public, force=False, timeout=30)
 
     def change(self, name, targets):
         self.changed = targets
@@ -403,7 +407,7 @@ def main(argv=None):
             print('Dry run. Keep authorities, pod holders and execution clients running.')
             Rollout(args).run()
     except (OSError, ValueError, TypeError, IndexError, KeyError, subprocess.SubprocessError,
-            compose_guard.Refused, RolloutInterrupted) as exc:
+            compose_guard.Refused, docker_guard.Refused, docker_guard.DockerError, RolloutInterrupted) as exc:
         print('STOP', exc, file=sys.stderr)
         if rollout and rollout.rollback:
             if 'participation or finality timed out' in str(exc):
