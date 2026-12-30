@@ -6,4 +6,4 @@ Use the [release page](RELEASE.md) for the network settings, wallet, faucet and 
 
 **Testers** can use the [tester guide](TESTER.md). For proof verification use the SDK version on the [release page](RELEASE.md).
 
-**Validator operators** should keep serving the old network until their duties end. Check both inventories, then follow the [upgrade guide](UPGRADE.md#validator-operators) with a fresh identity and volume. New operators can join from their own machines using the same guide.
+**Validator operators**: the previous network has been stopped, so you can stop your old validator at any time. Check both inventories, then follow the [upgrade guide](UPGRADE.md#validator-operators) with a fresh identity and volume. New operators can join from their own machines using the same guide.

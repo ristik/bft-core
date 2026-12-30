@@ -1,6 +1,6 @@
 # Install or move a validator
 
-A new operator can join from a separate machine with the published release and validator bundle. If you already serve another network, keep serving until your duties end.
+A new operator can join from a separate machine with the published release and validator bundle. The previous testnet has been stopped. If you still run a validator for it, stop that one first. On a network that is still running, keep serving until your duties end.
 
 ## What changes
 
@@ -43,7 +43,7 @@ IMAGE=$(python3 validator/load.py "$PWD/validator" "$BUNDLE_DIGEST")
 
 Skip this step if you have no old validator.
 
-1. Confirm that the operator has ended duties on the old network. Until then, keep serving.
+1. The previous testnet has been stopped, so its validators have no duties left. On a network that is still running, keep serving until its operator confirms the end of your duties.
 2. List what is running and what it mounts. Check every host. If a path or volume is unclear, stop here.
 
    ```bash
