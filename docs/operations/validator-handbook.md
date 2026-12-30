@@ -22,9 +22,13 @@ The minimum supported CPU for a portable release is **x86-64-v2** (for example, 
 
 Follow [install and join](testnet/UPGRADE.md#validator-operators) from your own machine. The two inventories have different digests. Verify both before running the loader. Use the local image ID it prints for both containers. Docker may resolve the verified manifest ID or the configuration ID.
 
+For an existing validator, see [update on the same network](testnet/UPGRADE.md#update-a-validator-on-the-same-network). The renewed bundle lets a new operator apply after full replay using the local certified state. Its validator manifest pins both node executables to the same reviewed revision and digest.
+
 ### Optional operator builds
 
-Use an image with operator build support. Verify the base image as above. From the authenticated **release** `manifest.json`, check out the exact `artifacts.sources.ureth` or `artifacts.sources.bft` commit. Build for Linux amd64 on Debian 12 or with a compatible glibc. For a portable release, use the compiler settings in [release_cpu.py](../../deploy/testnet/release_cpu.py). Use `cargo build --locked --release -p unicity-reth` for ureth. For `ubft`, reproduce the release's `make build` flags, including its checkpoint voting generations, and compare `ubft build-info --json` with the original.
+Verify the base image as above. Build for Linux amd64 on Debian 12 or with a compatible glibc. For a portable release, use the compiler settings in [release_cpu.py](../../deploy/testnet/release_cpu.py). For ureth, check out `artifacts.sources.ureth` from the authenticated release manifest and run `cargo build --locked --release -p unicity-reth`.
+
+For `ubft`, check out the exact `nodeRevision` from the authenticated validator manifest (`validator.json`). For an original bundle without that field, use `artifacts.sources.bft` from the release manifest. Reproduce the build flags, including the single checkpoint voting generation for this network. Compare `ubft build-info --json` with the packaged binary.
 
 For example, put only your tested `unicity-reth` in an empty build directory. Run these commands there with `IMAGE` set by the loader.
 
@@ -40,9 +44,9 @@ EOF
 IMAGE=$(docker image inspect -f '{{.Id}}' validator-local:tested)
 ```
 
-For `ubft`, copy it to `/usr/local/bin/ubft` and set `VALIDATOR_UBFT_SHA256` to its own digest. Each variable takes exactly 64 hex digits. Omit it to keep the release checksum for that binary. Use the derived image for every new container. Startup logs and `ubft-validator status` (`operatorBuildsSha256`) identify the overrides. The release checks for genesis, trust base and seed stay in force. You are responsible for the build's provenance, CPU compatibility and consensus behavior. Repeat verification, build and pinning for each new image.
+For either bundle, adapt the example to copy your `ubft` to `/usr/local/bin/ubft` and set `VALIDATOR_UBFT_SHA256` to its own digest. To use the same build for the signing authority, checkpoint shard and voting root, add `COPY --chmod=755 ubft /usr/local/bin/handoff-ubft`. You can also keep the packaged `handoff-ubft`. In a renewed bundle the launcher checks that it matches either `nodeSha256` or your pinned build. Without the override both executables must match `nodeSha256`.
 
-Your `ubft` covers only part of a checkpoint node because the released `handoff-ubft` still runs the signing authority, shard node and voting root. To replace it too, rebuild the validator manifest’s `handoffUbftRevision` using [`build_handoff`](../../deploy/testnet/validator-container/build.py), verify its digest separately and add `COPY --chmod=755 handoff-ubft /usr/local/bin/handoff-ubft` to the derived image. Your own `handoff-ubft` has a different SHA-256 digest from the one in the manifest, so compare the binary in the derived image with the digest you recorded for your own build.
+Each variable takes exactly 64 hex digits. Use the derived image for every new container. Startup logs and `ubft-validator status` (`operatorBuildsSha256`) identify the overrides. The release checks for genesis, trust base and seed stay in force. You are responsible for the build's provenance, CPU compatibility and consensus behavior. Repeat verification, build and pinning for each new image.
 
 ### Start a candidate from a checkpoint
 
@@ -563,7 +567,7 @@ Pass the same `"${NODE_UTB_PROTOCOL[@]}"` arguments verified above to all three 
 
 ### Start with full replay
 
-If `apply` or `join` stops after a full replay with `eth_getStorageAt: params must be exactly`, your package is too old for it. Move to the current package or start from a checkpoint.
+If you started with full replay on the old package and have not joined, use the new package with a new volume and fund its new payee. The old authority started without a standing consent policy. Keep its volume and operator key private. See [the upgrade instructions](testnet/UPGRADE.md#update-a-validator-on-the-same-network) for an already funded payee. Checkpoint starts and joined validators can keep their existing volume.
 
 The following preflight is for a seed taken in root epoch 1. For a later seed, fetch the published activation bundles in epoch order and pass each to `seed restore-pin` with `--bundle`. [Sync from a seed](sync-seed.md)
 

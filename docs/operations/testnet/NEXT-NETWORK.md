@@ -39,7 +39,13 @@ test "$PIN" = "$(cat utb-genesis.id)"
 jq -e --argjson chain "$CHAIN_ID" --arg hash "$GENESIS_HASH" --arg pin "$PIN" --arg digest "$RELEASE_DIGEST" \
   '.format == "unicity.validator-container.v1" and .platform == "linux/amd64" and .chainId == $chain and .genesisHash == $hash and .utbGenesisId == $pin and .sourceReleaseSha256 == $digest' validator.json
 test "$RPC" = "${RELEASE%/release}/rpc/$CHAIN_ID"
-test "$HANDOFF_REVISION" = "$(jq -er .artifacts.sources.bft manifest.json)"
+if jq -e 'has("nodeRevision")' validator.json >/dev/null; then
+  # A renewed bundle pins both executables in the separately authenticated inventory.
+  jq -e '.nodeRevision == .handoffUbftRevision and .nodeSha256 == .handoffUbftSha256
+         and (.nodeRevision | test("^[0-9a-f]{40}$")) and (.nodeSha256 | test("^[0-9a-f]{64}$"))' validator.json
+else
+  test "$HANDOFF_REVISION" = "$(jq -er .artifacts.sources.bft manifest.json)"
+fi
 printf 'Chain %s\nGenesis %s\nEntryID %s\nRPC %s\nImage %s\nNode revision %s\n' \
   "$CHAIN_ID" "$GENESIS_HASH" "$PIN" "$RPC" "$IMAGE_ID" "$HANDOFF_REVISION"
 rpc_result() {

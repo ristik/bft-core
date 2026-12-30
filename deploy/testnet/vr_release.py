@@ -2,6 +2,9 @@
 """Export the public validator release and authenticated sync seed of a running VR generation."""
 import compose_guard
 import argparse
+import ctypes
+import os
+import sys
 import hashlib
 import ipaddress
 import json
@@ -19,7 +22,7 @@ import handoff_ops
 import generate
 import root_keys
 import operator_rpc
-from public_routes import release_file
+from public_routes import BUNDLE_DIR, BUNDLE_FILES, checksum_entries, release_file
 import utb_protocol
 
 NETWORK_FILES = (
@@ -236,7 +239,118 @@ def export_release(generation, out, ubft, ureth, wallet_dir=None, bootstrap_seed
     print(json.dumps({'release': str(out), 'sha256sums': digest(out / 'SHA256SUMS'), 'utb_genesis_id': pin}))
 
 
+def verify_inventory(directory, expected, *, bundle=False):
+    """Authenticate every regular file before building or changing the served directory."""
+    with release_file(directory, 'SHA256SUMS') as stream:
+        raw = stream.read()
+    if hashlib.sha256(raw).hexdigest() != expected:
+        raise ValueError('inventory differs from the independently supplied digest')
+    entries = dict(checksum_entries(raw))
+    if bundle and entries.keys() != BUNDLE_FILES:
+        raise ValueError('unexpected validator bundle files')
+    for name, value in entries.items():
+        if name.split('/')[0] == BUNDLE_DIR:
+            raise ValueError('the release inventory must exclude the validator bundle')
+        with release_file(directory, name) as stream:
+            if hashlib.file_digest(stream, 'sha256').hexdigest() != value:
+                raise ValueError(f'{name}: checksum mismatch')
+    return json.loads((directory / 'manifest.json').read_bytes())
+
+
+def announcement(manifest, checksum):
+    fields = ('imageId', 'handoffUbftRevision', 'sourceReleaseSha256', 'chainId', 'genesisHash', 'utbGenesisId')
+    return {'bundleSha256': checksum, **{key: manifest[key] for key in fields}}
+
+
+def verify_bundle(directory, checksum, release, release_digest):
+    manifest = verify_inventory(directory, checksum, bundle=True)
+    if (manifest['sourceReleaseSha256'], manifest['chainId'], manifest['genesisHash'], manifest['utbGenesisId']) != (
+            release_digest, release['chain_id'], release['genesis_hash'], release['utb']['genesis_id']):
+        raise ValueError('bundle belongs to a different release')
+    with release_file(directory, 'announcement.json') as stream:
+        if json.load(stream) != announcement(manifest, checksum):
+            raise ValueError('announcement differs from the checked bundle')
+    if set(p.name for p in directory.iterdir()) != BUNDLE_FILES | {'SHA256SUMS', 'announcement.json'}:
+        raise ValueError('unexpected files in the staged bundle')
+    checked(sys.executable, '-B', VALIDATOR_TOOLS / 'load.py', directory, checksum, '--verify-only')
+    return manifest
+
+
+def renew_bundle(args):
+    release = args.release.resolve()
+    manifest = verify_inventory(release, args.release_sha256)
+    if args.out.exists():
+        raise FileExistsError(args.out)
+    command = [sys.executable, '-B', VALIDATOR_TOOLS / 'build.py', release, '--foundry-archive', args.foundry_archive,
+               '--handoff-revision', args.handoff_revision, '--checkpoint-voting-tooling', '--renew-node',
+               '--release-sha256', args.release_sha256, '--tag', args.tag, '--public-peers', release]
+    command.extend(['--rehearsal-lock', args.rehearsal_lock] if args.rehearsal_lock else ['--release-url', args.release_url])
+    subprocess.run(command, check=True, stdin=subprocess.DEVNULL)
+    with tempfile.TemporaryDirectory(dir=args.out.parent, prefix='.validator-renew-') as tmp:
+        stage = Path(tmp) / BUNDLE_DIR
+        checked(sys.executable, '-B', VALIDATOR_TOOLS / 'pack.py', args.tag, release, release, stage)
+        checksum = digest(stage / 'SHA256SUMS')
+        packed = json.loads((stage / 'manifest.json').read_bytes())
+        notice = announcement(packed, checksum)
+        (stage / 'announcement.json').write_text(json.dumps(notice, indent=2) + '\n')
+        (stage / 'announcement.json').chmod(0o644)
+        verify_bundle(stage, checksum, manifest, args.release_sha256)
+        stage.rename(args.out)
+    print(json.dumps(notice))
+
+
+def swap_bundle(args):
+    """Exchange two verified directories on Linux. A second exchange restores the earlier digest."""
+    release = args.release.resolve()
+    manifest = verify_inventory(release, args.release_sha256)
+    live = release / BUNDLE_DIR
+    staged = release / f'{BUNDLE_DIR}-{args.new_digest}'
+    previous = release / f'{BUNDLE_DIR}-{args.old_digest}'
+    if previous.exists() or previous.is_symlink() or args.old_digest == args.new_digest:
+        raise ValueError('previous bundle path is occupied or digests are identical')
+    for path, checksum in ((live, args.old_digest), (staged, args.new_digest)):
+        if path.is_symlink() or not path.is_dir():
+            raise ValueError(f'{path}: expected a real bundle directory')
+        verify_bundle(path, checksum, manifest, args.release_sha256)
+    # RENAME_EXCHANGE keeps the public path continuously available. The old directory
+    # remains at the staged path even if the subsequent retention rename is interrupted.
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.renameat2(-100, os.fsencode(live), -100, os.fsencode(staged), 2):
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+    staged.rename(previous)
+    print(json.dumps({'bundleSha256': args.new_digest, 'previous': str(previous)}))
+
+
+def bundle_command(argv):
+    parser = argparse.ArgumentParser(description='Renew or exchange only the validator bundle', allow_abbrev=False)
+    parser.add_argument('release', type=Path)
+    parser.add_argument('--release-sha256', required=True)
+    if argv[0] == 'renew':
+        parser.add_argument('--out', required=True, type=Path)
+        parser.add_argument('--foundry-archive', required=True, type=Path)
+        parser.add_argument('--handoff-revision', required=True)
+        parser.add_argument('--tag', required=True)
+        lock = parser.add_mutually_exclusive_group(required=True)
+        lock.add_argument('--release-url')
+        lock.add_argument('--rehearsal-lock', type=Path)
+    else:
+        parser.add_argument('--old-digest', required=True)
+        parser.add_argument('--new-digest', required=True)
+    args = parser.parse_args(argv[1:])
+    for value in (args.release_sha256, getattr(args, 'old_digest', args.release_sha256),
+                  getattr(args, 'new_digest', args.release_sha256)):
+        if not re.fullmatch(r'[0-9a-f]{64}', value):
+            parser.error('expected a full SHA-256 digest')
+    try:
+        (renew_bundle if argv[0] == 'renew' else swap_bundle)(args)
+    except (ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
+        parser.error(str(error))
+
+
 def main():
+    if sys.argv[1:2] in (['renew'], ['swap']):
+        return bundle_command(sys.argv[1:])
     p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     p.add_argument('generation', type=Path)
     p.add_argument('--public', action='store_true', help='export a public project under the generations root')
