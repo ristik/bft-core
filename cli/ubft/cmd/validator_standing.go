@@ -29,7 +29,7 @@ import (
 // from their node key files, the EVM key in its file or inside its signing authority.
 
 // applyStandingDeployment reads the registry's private storage slots at the paired shard's
-// certified tip. Only a manual installation without either local endpoint uses the public RPC.
+// certified tip. Without a shard RPC or checkpoint marker, use the configured RPC.
 func (v *loadedValidator) applyStandingDeployment(ctx context.Context, public *vrclient.Client, shardRPC string, follower bool) (vrregistration.StandingDeployment, error) {
 	var deployment vrregistration.StandingDeployment
 	_, err := os.Stat(filepath.Join(v.home, "checkpoint-start.json"))
@@ -40,7 +40,7 @@ func (v *loadedValidator) applyStandingDeployment(ctx context.Context, public *v
 	if shardRPC == "" {
 		shardRPC = v.cfg.ShardRPC
 	}
-	if !checkpoint && shardRPC == "" && v.cfg.LocalRPC == "" {
+	if !checkpoint && shardRPC == "" {
 		deployment, err = public.StandingDeployment(ctx)
 		if err != nil {
 			return deployment, fmt.Errorf("%w: configure loopback shardRpc and localRpc in validator.json or use an RPC that serves the registry's eth_getStorageAt reads: %w", ErrValidator, err)
@@ -48,7 +48,7 @@ func (v *loadedValidator) applyStandingDeployment(ctx context.Context, public *v
 		return deployment, nil
 	}
 	if validateCheckpointDutyURL(shardRPC) != nil || validateCheckpointDutyURL(v.cfg.LocalRPC) != nil {
-		return deployment, fmt.Errorf("%w: standing deployment needs loopback HTTP shardRpc and localRpc in validator.json (manual installations using a full RPC can leave both empty, including --local-rpc= at init)", ErrValidator)
+		return deployment, fmt.Errorf("%w: standing deployment needs loopback HTTP shardRpc and localRpc in validator.json", ErrValidator)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()

@@ -35,8 +35,12 @@ import (
 func standingNetwork(t *testing.T) (*vrfake.Chain, string, common.Address) {
 	t.Helper()
 	chain, url := fakeNetwork(t)
-	home := initHome(t, url, "--local-rpc", "")
-	_, keys := loadHome(t, home)
+	home := t.TempDir()
+	out, err := runValidator(t, home, "init", "--rpc", url)
+	require.NoError(t, err, out)
+	v, keys := loadHome(t, home)
+	require.Equal(t, "http://127.0.0.1:8545", v.cfg.LocalRPC)
+	require.Empty(t, v.cfg.ShardRPC)
 	owner := ethcrypto.PubkeyToAddress(keys.Operator.PublicKey)
 	chain.Fund(owner, new(big.Int).Mul(big.NewInt(2), big.NewInt(1e18)))
 	chain.With(func(c *vrfake.Chain) {
@@ -161,21 +165,18 @@ func testCertifiedStandingReads(t *testing.T, start string, methods []string) {
 	shard := httptest.NewServer(mux)
 	t.Cleanup(shard.Close)
 	v.cfg.RPC = endpoint(false)
-	if !checkpoint {
-		require.NoError(t, v.save())
-		out, err := runValidator(t, home, "apply")
-		require.ErrorContains(t, err, "configure loopback shardRpc and localRpc", out)
-		require.ErrorContains(t, err, "eth_getStorageAt: params must be exactly", out)
-		require.Zero(t, chain.Sends())
-	}
-	v.cfg.LocalRPC = endpoint(true)
 	require.NoError(t, v.save())
 	out, err := runValidator(t, home, "apply")
-	require.ErrorContains(t, err, "needs loopback HTTP shardRpc and localRpc", out)
+	if checkpoint {
+		require.ErrorContains(t, err, "needs loopback HTTP shardRpc and localRpc", out)
+	} else {
+		require.ErrorContains(t, err, "configure loopback shardRpc and localRpc", out)
+		require.ErrorContains(t, err, "eth_getStorageAt: params must be exactly", out)
+	}
 	require.Zero(t, localReads.Load())
 	require.Zero(t, chain.Sends())
 
-	v.cfg.ShardRPC = shard.URL
+	v.cfg.LocalRPC, v.cfg.ShardRPC = endpoint(true), shard.URL
 	require.NoError(t, v.save())
 
 	out, err = runValidator(t, home, "apply")
@@ -210,7 +211,7 @@ func testCertifiedStandingReads(t *testing.T, start string, methods []string) {
 // (--evm-transport-keys). The authority's standing pin is its own root lineage, which is the registry's standing root.
 func TestValidatorApplyWithStandingConsentThroughTheAuthority(t *testing.T) {
 	chain, url := fakeNetwork(t)
-	home := initHome(t, url, "--local-rpc", "")
+	home := initHome(t, url)
 	v, keys := loadHome(t, home)
 	owner := ethcrypto.PubkeyToAddress(keys.Operator.PublicKey)
 	chain.Fund(owner, new(big.Int).Mul(big.NewInt(2), big.NewInt(1e18)))
@@ -376,7 +377,7 @@ func TestApplyChecksTheAuthorityBeforeTheAllocation(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			chain, url := fakeNetwork(t)
-			home := initHome(t, url, "--local-rpc", "")
+			home := initHome(t, url)
 			v, keys := loadHome(t, home)
 			chain.Fund(ethcrypto.PubkeyToAddress(keys.Operator.PublicKey), new(big.Int).Mul(big.NewInt(2), big.NewInt(1e18)))
 			chain.With(func(c *vrfake.Chain) {
