@@ -2,15 +2,46 @@ package archivewiring
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/archive"
 )
 
 type nullReceiptsNotReady struct{}
+
+func TestReplicaPutWaitsForReceiptsWithoutHistoricalCopy(t *testing.T) {
+	f := newWiringFixture(t, 1)
+	q, rec := f.record(t, 0)
+	local, err := archive.Open(t.TempDir())
+	require.NoError(t, err)
+	receipts := &alwaysNullReceiptSource{}
+	binding := CertifiedBinding{Context: f.context, Subject: f.subject}
+	verify := ChainVerifiers(JournalVerifier(f.store, f.context, f.limits, f.subject, receipts), HistoryVerifier(local, binding))
+	server, err := NewServer(local, f.subject, verify, []peer.ID{"validator"}, DefaultLimits())
+	require.NoError(t, err)
+	wire, err := archive.EncodeResponse(archive.Response{Request: q, Outcome: archive.OK, Record: rec})
+	require.NoError(t, err)
+	put := append([]byte{1}, wire...)
+	_, err = serveOne(t, server, put)
+	require.ErrorIs(t, err, ErrVerifier)
+	require.ErrorIs(t, err, ErrUncertified)
+	var pending nullReceiptsNotReady
+	require.True(t, errors.As(err, &pending))
+	require.EqualValues(t, 1, receipts.calls.Load())
+	_, err = local.Get(q)
+	require.ErrorIs(t, err, archive.ErrUnavailable)
+
+	// The fixture's empty block has an empty receipt list once the RPC is ready.
+	server.verify = ChainVerifiers(JournalVerifier(f.store, f.context, f.limits, f.subject, receiptExecutor{}), HistoryVerifier(local, binding))
+	ack, err := serveOne(t, server, put)
+	require.NoError(t, err)
+	require.Equal(t, []byte{1}, ack)
+}
 
 func (nullReceiptsNotReady) Error() string   { return "eth_getBlockReceipts returned null" }
 func (nullReceiptsNotReady) Temporary() bool { return true }

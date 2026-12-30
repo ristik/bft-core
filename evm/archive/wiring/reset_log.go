@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	libp2pnetwork "github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 )
 
@@ -67,6 +68,15 @@ func (l *resetLog) record(now time.Time, key resetKey, operation string) (uint64
 
 func (s *Server) logReset(id peer.ID, operation string, err error) {
 	reason := resetReasonName(err)
+	level := slog.LevelWarn
+	// Reset() uses code zero. The server cannot tell why the reader stopped.
+	// Keep its counts separate from failures in the handler or verifier.
+	var reset *libp2pnetwork.StreamError
+	if (reason == "handler_error" || reason == "read_error") &&
+		errors.As(err, &reset) && reset.Remote && reset.ErrorCode == libp2pnetwork.StreamNoError {
+		reason = "remote_reset"
+		level = slog.LevelDebug
+	}
 	count, operation := s.resets.record(time.Now(), resetKey{id, reason}, operation)
 	if count == 0 {
 		return
@@ -75,5 +85,5 @@ func (s *Server) logReset(id peer.ID, operation string, err error) {
 	if log == nil {
 		log = slog.Default()
 	}
-	log.WarnContext(context.Background(), "archive stream reset", "peer", id.String(), "operation", operation, "reason", reason, "count", count, "error", err)
+	log.Log(context.Background(), level, "archive stream reset", "peer", id.String(), "operation", operation, "reason", reason, "count", count, "error", err)
 }
