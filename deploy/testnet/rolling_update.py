@@ -86,6 +86,7 @@ class Rollout:
         self.url = 'http://127.0.0.1:' + str(int(port[1]))
         self.rollback = None
         self.changed = {}
+        self.starting = False
         self.snapshot = snapshot.exists()
 
     def dc(self, *args, timeout=15):
@@ -102,6 +103,8 @@ class Rollout:
         for s, row in live.items():
             if s in exclude:
                 continue
+            if self.starting and s in self.changed and row['Health'] == 'starting':
+                return None
             require(row['State'] == 'running' and row['Health'] in ('', 'healthy'), f'{s} unhealthy')
             expected = self.images.get(s, self.services[s])['image']
             require(expected == row['Image'], f'{s} image mismatch')
@@ -115,16 +118,23 @@ class Rollout:
         return False
 
     def sample(self, exclude=()):
-        heights, rounds, epochs = [], [], set()
+        heights, rounds, epochs = {}, {}, set()
         signers = set()
         for i in self.ids:
             if f'root{i}' in exclude:
                 continue
-            status, qc, shard, block = json.loads(self.dc('exec', '-T', f'root{i}', 'python3', '-c', PROBE))
+            try:
+                status, qc, shard, block = json.loads(self.dc('exec', '-T', f'root{i}', 'python3', '-c', PROBE))
+            except subprocess.CalledProcessError:
+                if self.starting and f'root{i}' in self.changed:
+                    return None
+                raise
             epoch = status['activeEpoch']
             require(not any(status.get(k) for k in ('follower', 'signingFault', 'signingHolds', 'staged')),
                     f'root{i} unavailable or changing epoch')
             require(status.get('switch', {}).get('phase', 'running') == 'running', f'root{i} switching')
+            if self.starting and f'root{i}' in self.changed and not shard.get('certifiedTipVerified'):
+                return None
             require(qc['quorum'] and qc['epoch'] == epoch, f'root{i} missing current quorum')
             require(qc['threshold'] <= 3 * min(s['weight'] for s in qc['signers']) and
                     all(s['nodeId'] in self.ids.values() for s in qc['signers']),
@@ -135,17 +145,20 @@ class Rollout:
                     f'shard{i} archive unhealthy')
             require(shard['certifiedTipVerified'] and not shard['followOnly'] and shard['currentRootEpoch'] == epoch,
                     f'shard{i} missing verified tip')
-            heights.append(int(block['number'], 16))
-            rounds.append(qc['round'])
+            heights[i] = int(block['number'], 16)
+            rounds[i] = qc['round']
             epochs.add(epoch)
-        require(len(epochs) == 1 and max(heights)-min(heights) <= 1 and max(rounds)-min(rounds) <= 4,
-                'validators out of sync')
+        require(len(epochs) == 1, 'validator epochs differ')
+        if max(heights.values()) - min(heights.values()) > 1 or max(rounds.values()) - min(rounds.values()) > 4:
+            if self.starting:
+                return None
+            raise ValueError('validators out of sync')
         agg = 0
         if 'rpc' not in exclude:
             require(int(request(self.url, 'eth_chainId', []), 16) == self.manifest['chain_id'], 'wrong gateway')
             if 'aggregator' not in exclude:
                 agg = int(request(self.url + '/aggregator', 'get_block_height', {})['blockNumber'])
-        return min(heights), min(rounds), agg, signers
+        return heights, rounds, agg, signers
 
     def check_boundary(self):
         # The election needs both progress and certified time. Require the time margin alone.
@@ -168,30 +181,44 @@ print(json.dumps([s['certifiedTipVerified'],s['certifiedTip']['height']]))"""
         require(verified and tip >= height - 2, 'snapshot replica behind or unverified')
 
     def gate(self, before=None, since=None, exclude=()):
-        live = self.running(exclude)
-        if before:
-            require(all(live[s] == self.live[s] for s in live if s not in self.changed),
-                    'another container changed during the step')
-        self.live = live
         start = time.time()
         since = since or int(start) - 30
-        baseline = before or self.sample(exclude)
+        baseline = before
+        self.starting = before is not None
         expected = {v for i, v in self.ids.items() if f'root{i}' not in exclude}
         seen = set()
         while True:
+            require(time.time() - start < self.args.timeout, 'participation or finality timed out')
+            live = self.running(exclude)
+            if live is None:
+                time.sleep(1)
+                continue
+            if before:
+                require(all(live[s] == self.live[s] for s in live if s not in self.changed),
+                        'another container changed during the step')
+            self.live = live
             current = self.sample(exclude)
+            if current is None:
+                time.sleep(1)
+                continue
+            self.starting = False
+            if baseline is None:
+                baseline = current
             seen.update(current[3])
-            if (all(a > b for a, b in zip(current[:3], baseline[:3]) if a or b) and expected <= seen
+            advanced = all(value > current_before.get(i, min(current_before.values()))
+                           for values, current_before in zip(current[:2], baseline[:2])
+                           for i, value in values.items())
+            if (advanced and (current[2] > baseline[2] or not current[2] and not baseline[2])
+                    and expected <= seen
                     and all(self.signed(f'root{i}', 'signed vote', since) and
                             self.signed(f'shard{i}', 'certification request signed', since)
                             for i in self.ids if f'root{i}' not in exclude)):
                 if self.snapshot and 'snapshot-shard' not in exclude:
-                    self.check_snapshot(current[0])
+                    self.check_snapshot(min(current[0].values()))
                 if not before and not self.args.rollback:
                     self.check_boundary()
-                print('healthy', *current[:3], flush=True)
+                print('healthy', min(current[0].values()), min(current[1].values()), current[2], flush=True)
                 return current
-            require(time.time() - start < self.args.timeout, 'participation or finality timed out')
             time.sleep(1)
 
     def change(self, name, targets):
@@ -200,6 +227,7 @@ print(json.dumps([s['certifiedTipVerified'],s['certifiedTip']['height']]))"""
         require(len(old) == 1, f'{name} has mixed starting images')
         previous = old.pop()
         if previous == next(iter(targets.values())) and not self.args.rollback:
+            self.gate()
             print('already current', name)
             return
         subprocess.run(['docker', 'image', 'inspect', '--format', '{{.Id}}', next(iter(targets.values()))],
@@ -220,12 +248,12 @@ print(json.dumps([s['certifiedTipVerified'],s['certifiedTip']['height']]))"""
             self.files.append(self.overlay)
         since = int(time.time())
         self.dc('up', '-d', '--no-deps', '--force-recreate', '--pull', 'never', *targets, timeout=120)
-        time.sleep(3)
         self.gate(before, since)
         print('END', name, time.time(), flush=True)
         self.rollback = None
 
     def run(self):
+        require(not self.args.only or self.args.only in self.groups, 'unknown step')
         groups = {name: targets for name, targets in self.groups.items()
                   if not self.args.only or name == self.args.only}
         for name, targets in groups.items():
@@ -258,15 +286,16 @@ def main(argv=None):
             parser.error('expected a sha256 image ID')
     rollout = None
     try:
-        rollout = Rollout(args)
-        require(not args.only or args.only in rollout.groups, 'unknown step')
         if args.apply:
-            with (rollout.gen / 'compose.yaml').open() as lock:
+            gen = args.generation.resolve()
+            compose_guard.project_of(gen, public=args.public, require_root=args.public)
+            with (gen / 'compose.yaml').open() as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                rollout = Rollout(args)
                 rollout.run()
         else:
             print('Dry run. Keep authorities, pod holders and execution clients running.')
-            rollout.run()
+            Rollout(args).run()
     except (OSError, ValueError, TypeError, IndexError, KeyError, subprocess.SubprocessError, compose_guard.Refused) as exc:
         print('STOP', exc, file=sys.stderr)
         if rollout and rollout.rollback:

@@ -64,6 +64,27 @@ class RollingUpdate(unittest.TestCase):
         dc.assert_not_called()
         self.assertFalse(r.overlay.exists())
 
+    def test_retry_rechecks_current_image(self):
+        r = roll.Rollout(self.args)
+        r.images['aggregator'] = {'image': NEW}
+        with patch.object(r, 'gate', side_effect=ValueError('bad quorum')), patch.object(r, 'dc') as dc:
+            with self.assertRaisesRegex(ValueError, 'bad quorum'):
+                r.run()
+        dc.assert_not_called()
+
+    def test_wait_for_every_peer(self):
+        r = roll.Rollout(self.args)
+        r.live = {'root1': 'original'}
+        r.changed = {'root1': NEW}
+        ids = set(r.ids.values())
+        before = ({1: 5, 2: 6}, {1: 7, 2: 7}, 12, ids)
+        stalled = ({1: 6, 2: 6}, {1: 8, 2: 8}, 13, ids)
+        advanced = ({1: 7, 2: 7}, {1: 9, 2: 9}, 14, ids)
+        with patch.object(r, 'running', return_value={'root1': 'replacement'}), \
+                patch.object(r, 'sample', side_effect=[None, stalled, advanced]), \
+                patch.object(r, 'signed', return_value=True), patch('time.sleep'):
+            self.assertEqual(r.gate(before, 1), advanced)
+
 
 if __name__ == '__main__':
     unittest.main()
