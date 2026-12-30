@@ -139,12 +139,18 @@ class RollingUpdate(unittest.TestCase):
         r = roll.Rollout(self.args)
         r.images['aggregator'] = {'image': NEW}
         with patch('subprocess.run'), patch.object(r, 'gate'), patch.object(r, 'clear_incomplete'), \
-                patch.object(r, 'dc', side_effect=InterruptedError('SIGHUP')):
-            with self.assertRaises(InterruptedError):
+                patch.object(r, 'dc', side_effect=roll.RolloutInterrupted('SIGHUP')):
+            with self.assertRaises(roll.RolloutInterrupted):
                 r.change('aggregator', {'aggregator': OLD})
         self.assertIn(OLD, r.rollback)
         self.assertNotIn(NEW, r.rollback)
         self.assertIn('sudo -n', r.rollback)
+
+    def test_signal_is_not_a_retryable_system_call(self):
+        for sig in (roll.signal.SIGINT, roll.signal.SIGHUP, roll.signal.SIGTERM):
+            with self.assertRaisesRegex(roll.RolloutInterrupted, sig.name):
+                roll.stop(sig, None)
+        self.assertFalse(issubclass(roll.RolloutInterrupted, OSError))
 
 
 class ImageChecks(unittest.TestCase):

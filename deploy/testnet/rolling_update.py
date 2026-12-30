@@ -62,8 +62,12 @@ def remaining_weight(signers, target, threshold):
     return sum(weight for node, weight in signers.items() if node != target) >= threshold
 
 
+class RolloutInterrupted(Exception):
+    """Keep the stop distinct from an interrupted system call that subprocess may retry."""
+
+
 def stop(signum, frame):
-    raise InterruptedError(signal.Signals(signum).name)
+    raise RolloutInterrupted(signal.Signals(signum).name)
 
 
 def plan(services, node, rpc, guard):
@@ -337,7 +341,7 @@ print(json.dumps([s.get('certifiedTipVerified'),(s.get('certifiedTip') or {}).ge
         since = int(time.time())
         try:
             self.dc('up', '-d', '--no-deps', '--force-recreate', '--pull', 'never', *targets, timeout=120)
-        except (InterruptedError, subprocess.SubprocessError):
+        except (RolloutInterrupted, subprocess.SubprocessError):
             self.clear_incomplete(targets)
             raise
         self.gate(before, since)
@@ -398,7 +402,8 @@ def main(argv=None):
         else:
             print('Dry run. Keep authorities, pod holders and execution clients running.')
             Rollout(args).run()
-    except (OSError, ValueError, TypeError, IndexError, KeyError, subprocess.SubprocessError, compose_guard.Refused) as exc:
+    except (OSError, ValueError, TypeError, IndexError, KeyError, subprocess.SubprocessError,
+            compose_guard.Refused, RolloutInterrupted) as exc:
         print('STOP', exc, file=sys.stderr)
         if rollout and rollout.rollback:
             if 'participation or finality timed out' in str(exc):
