@@ -111,7 +111,7 @@ def load_compose(generation):
     compose = json.loads((generation / 'compose.yaml').read_text())
     if (generation / JOINER_OVERRIDE).is_file():
         compose['services'] = {**compose['services'], **json.loads((generation / JOINER_OVERRIDE).read_text())['services']}
-    for override in (RESTORE_OVERRIDE, RECOVER_OVERRIDE):
+    for override in (RESTORE_OVERRIDE, RECOVER_OVERRIDE, compose_guard.ROLLING):
         if (generation / override).is_file():
             for name, change in json.loads((generation / override).read_text())['services'].items():
                 compose['services'][name] = {**compose['services'][name], **change}

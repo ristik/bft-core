@@ -127,12 +127,28 @@ def _extra_files(extra):
     return paths
 
 
+ROLLING = 'rolling.json'
+SNAPSHOT = 'snapshot-replica/compose.json'
+SNAPSHOT_ROLLING = 'snapshot-replica/rolling.json'
+
+
+def generation_files(gen, extra=()):
+    """Apply image overrides last, keeping snapshot services out of the base project."""
+    gen = Path(gen).resolve()
+    paths = [gen / 'compose.yaml', *_extra_files(extra)]
+    if (gen / ROLLING).is_file():
+        paths.append(gen / ROLLING)
+    if gen / SNAPSHOT in paths and (gen / SNAPSHOT_ROLLING).is_file():
+        paths.append(gen / SNAPSHOT_ROLLING)
+    return list(dict.fromkeys(paths))
+
+
 def files(gen, extra=(), **kwargs):
     """The `-p`/`-f` prefix of a generation's Compose calls, for a caller that builds the rest of the command itself (handoff_ops)."""
     gen = Path(gen).resolve()
     name = project_of(gen, **kwargs)
-    out = ['-p', name, '-f', str(gen / 'compose.yaml')]
-    for path in _extra_files(extra):
+    out = ['-p', name]
+    for path in generation_files(gen, extra):
         out += ['-f', str(path)]   # resolved like the generation: one -f path per file, whichever spelling a caller passed
     return out
 
@@ -151,8 +167,7 @@ def argv(gen, *args, public=False, root_dir=None, require_root=False, extra_file
     out = ['docker', 'compose', '-p', name]
     if directory is not None:
         out += ['--project-directory', str(Path(directory).resolve())]
-    out += ['-f', str(path)]
-    for extra in _extra_files(extra_files):
+    for extra in generation_files(gen, extra_files):
         out += ['-f', str(extra)]
     return out + [str(a) for a in args]
 
