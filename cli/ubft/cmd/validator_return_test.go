@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"math/big"
 	"net/http"
@@ -19,6 +20,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	"github.com/unicitynetwork/bft-core/core/shardnode"
+	archivewiring "github.com/unicitynetwork/bft-core/evm/archive/wiring"
 	"github.com/unicitynetwork/bft-core/evm/registry/client"
 	"github.com/unicitynetwork/bft-core/evm/registry/client/vrfake"
 )
@@ -602,14 +605,33 @@ func TestStatusTellsADisplacedApplicantToApplyAgain(t *testing.T) {
 // On a checkpoint volume a removed validator's shard node only follows. --follower-until-elected lets it apply again, also after an
 // interruption between the offer and the delegation; without it, and for any other identity, a follower stays refused.
 func TestAFollowerAppliesOnlyToReturn(t *testing.T) {
-	follower := healthServer(t, followOnly).URL
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/health", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(shardnode.Snapshot{FollowOnly: true, CertifiedBase: true})
+	})
+	mux.HandleFunc("GET /api/v1/operator/status", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(archivewiring.OperatorStatus{StartedFrom: archivewiring.StartedFromCertifiedBase,
+			FollowOnly: true, CurrentRootEpoch: 3, UTBEpoch: 3, CertifiedTipVerified: true,
+			CertifiedTip: &archivewiring.BlockPin{Height: 200, Hash: common.Hash{1}.Hex()}})
+	})
+	shard := httptest.NewServer(mux)
+	t.Cleanup(shard.Close)
+	follower := shard.URL
+	checkpoint := func(home string) {
+		v, _ := loadHome(t, home)
+		v.cfg.LocalRPC = v.cfg.RPC
+		require.NoError(t, v.save())
+		require.NoError(t, os.WriteFile(filepath.Join(home, "checkpoint-start.json"), []byte("{}"), 0o600))
+	}
 	chain, home, _ := standingNetwork(t)
+	checkpoint(home)
 	chain.With(func(c *vrfake.Chain) { c.Pos.Quality = map[uint64]*vrfake.Quality{} })
 	out, err := runValidator(t, home, "apply", "--shard-rpc", follower, "--follower-until-elected")
 	require.ErrorIs(t, err, ErrShardFollowOnly, out)
 	require.Zero(t, chain.Sends())
 
 	chain, home, id := removedNetwork(t)
+	checkpoint(home)
 	setClock(chain, 1000, 2000)
 	sent := chain.Sends()
 	out, err = runValidator(t, home, "apply", "--shard-rpc", follower)

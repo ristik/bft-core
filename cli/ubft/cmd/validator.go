@@ -54,7 +54,7 @@ type validatorConfig struct {
 	Format string `json:"format"`
 	// RPC is the public JSON-RPC endpoint for registry queries and transactions.
 	RPC string `json:"rpc"`
-	// LocalRPC is this validator's own ureth, used for sync state and the certified standing deployment on checkpoint apply.
+	// LocalRPC is this validator's own ureth, used for sync state and certified standing deployment reads on apply and top-up.
 	LocalRPC string `json:"localRpc,omitempty"`
 	// RootRPC and ExecutionRPC are this validator's own root and execution endpoints: `validator exit --check-stop` and `validator status
 	// --stop-check` read them when their flags are not given.
@@ -713,7 +713,7 @@ The payee (where rewards and withdrawals go) is a plain EVM address; it defaults
 		RunE: func(cmd *cobra.Command, _ []string) error { return validatorInit(cmd, f) },
 	}
 	f.validatorFlags.add(cmd)
-	cmd.Flags().StringVar(&f.LocalRPC, "local-rpc", "http://127.0.0.1:8545", "this validator's own ureth JSON-RPC (sync state)")
+	cmd.Flags().StringVar(&f.LocalRPC, "local-rpc", "http://127.0.0.1:8545", "this validator's own ureth JSON-RPC (sync state and certified standing deployment reads)")
 	cmd.Flags().StringVar(&f.ShardRPC, "shard-rpc", "", "this validator's own shard node (its --rpc-server-address as an http URL): apply, rejoin, rotate, recover and doctor ask it whether it can vote")
 	cmd.Flags().Uint64Var(&f.ChainID, "chain-id", 0, "expected EVM chain id (checked against the RPC; 0 = take the RPC's)")
 	cmd.Flags().StringVar(&f.Payee, "payee", "", "payee address (default: the operator account)")
