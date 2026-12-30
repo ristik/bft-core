@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	gethtypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/rlp"
@@ -12,6 +14,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peerstore"
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/archive"
+	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
 	testpeer "github.com/unicitynetwork/bft-core/internal/testutils/peer"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -100,6 +103,84 @@ func TestRecoverySourceSkipsCorruptFirstReplica(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 	require.True(t, bytes.Equal(q.BlockHash[:], entries[0].Block.Hash))
+}
+
+func TestRecoveryBacksOffRefusedSourceAndContinuesWithNext(t *testing.T) {
+	p := newPlanFixture(t, 3)
+	p.serve(t, 1, 3)
+	source := p.source
+	refusing := testpeer.CreatePeer(t, testpeer.CreatePeerConfiguration(t))
+	sender := source.Host.(*network.Peer)
+	sender.Network().Peerstore().AddAddrs(refusing.ID(), refusing.MultiAddresses(), peerstore.PermanentAddrTTL)
+	server, err := NewServer(p.second, p.f.subject, func(context.Context, archive.Request, *archive.Record) error { return nil }, []peer.ID{refusing.ID()}, DefaultLimits())
+	require.NoError(t, err)
+	server.Register(context.Background(), refusing)
+	source.Replicas = append([]peer.ID{refusing.ID()}, source.Replicas...)
+	var exchanges atomic.Int64
+	source.Host = latencyHost{EvidenceHost: sender, exchanges: &exchanges}
+	q, _ := p.f.record(t, 2)
+	chain, err := source.fetchVerifiedChain(context.Background(), q, [32]byte(p.genesis.Hash), 3)
+	require.NoError(t, err)
+	require.Len(t, chain, 3)
+	require.EqualValues(t, 2, exchanges.Load(), "one chain request per source")
+	_, _, _, err = source.fetchVerifiedRecord(context.Background(), q)
+	require.NoError(t, err)
+	require.EqualValues(t, 3, exchanges.Load(), "only the serving replica was asked again")
+}
+
+func TestRecoveryReusesAdmittedSourceWithinTenSeconds(t *testing.T) {
+	t.Parallel()
+	p := newPlanFixture(t, 1)
+	p.serve(t, 1, 1)
+	source := p.source
+	sender := source.Host.(*network.Peer)
+	remote := testpeer.CreatePeer(t, testpeer.CreatePeerConfiguration(t))
+	id := remote.ID()
+	sender.Network().Peerstore().AddAddrs(id, remote.MultiAddresses(), peerstore.PermanentAddrTTL)
+	server, err := NewServer(p.second, p.f.subject, func(context.Context, archive.Request, *archive.Record) error { return nil }, []peer.ID{sender.ID()}, DefaultLimits())
+	require.NoError(t, err)
+	var admitted atomic.Bool
+	server.SetPeerAuthorizer(func(peer.ID) bool { return admitted.Load() })
+	server.Register(context.Background(), remote)
+	source.Replicas = []peer.ID{id}
+	q, _ := p.f.record(t, 0)
+	ctx := context.Background()
+
+	// Start at the fourth expired refusal so the next request reaches the cap.
+	for range 4 {
+		source.refusals.observe(id, time.Now().Add(-time.Minute), ErrPeerNotAllowed)
+	}
+	_, _, _, err = source.fetchVerifiedRecord(ctx, q)
+	require.ErrorIs(t, err, ErrPeerNotAllowed)
+	admitted.Store(true)
+	wait := time.Until(source.refusals.peers[id].until)
+	require.Positive(t, wait)
+	require.LessOrEqual(t, wait, 10*time.Second)
+	time.Sleep(wait)
+	_, rec, _, err := source.fetchVerifiedRecord(ctx, q)
+	require.NoError(t, err)
+	require.NotNil(t, rec)
+	require.NotContains(t, source.refusals.peers, id)
+
+	admitted.Store(false)
+	_, _, _, err = source.fetchVerifiedRecord(ctx, q)
+	require.ErrorIs(t, err, ErrPeerNotAllowed)
+	require.Equal(t, time.Second, source.refusals.peers[id].delay)
+}
+
+func TestRecoveryRefusalDelayDoublesAndClears(t *testing.T) {
+	var refusals recoveryRefusals
+	now := time.Now()
+	for _, delay := range []time.Duration{1, 2, 4, 8, 10, 10} {
+		refusals.observe("first", now, ErrPeerNotAllowed)
+		require.False(t, refusals.waiting("second", now))
+		now = now.Add(delay * time.Second)
+		require.True(t, refusals.waiting("first", now.Add(-time.Nanosecond)))
+		require.False(t, refusals.waiting("first", now))
+	}
+	refusals.observe("first", now, nil)
+	refusals.observe("first", now, ErrPeerNotAllowed)
+	require.False(t, refusals.waiting("first", now.Add(time.Second)))
 }
 
 func recHeaderRoot(t *testing.T, rec *archive.Record) []byte {
