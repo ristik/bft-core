@@ -70,6 +70,34 @@ class ValidatorImageBuild(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'renewed image pin'):
                 validator.check_binaries(entries, {'node_build': {**node, 'sha256': '0' * 64}})
 
+    def test_renewed_node_accepts_only_the_packaged_or_explicitly_pinned_pair(self):
+        packaged = validator.digest(b'packaged')
+        local = validator.digest(b'operator')
+        other = validator.digest(b'other')
+        pins = {'node_build': {'revision': 'a' * 40, 'sha256': packaged}}
+        entries = {'ubft': validator.digest(b'original'), 'unicity-reth': validator.digest(b'reth')}
+        override = {'VALIDATOR_UBFT_SHA256': local.upper()}
+        for env, node, handoff, error in (
+                ({}, packaged, packaged, None),
+                ({}, local, packaged, 'renewed image pin'),
+                ({}, packaged, local, 'handoff-ubft'),
+                (override, local, packaged, None),
+                (override, local, local, None),
+                (override, packaged, local, 'operator build'),
+                (override, local, other, 'handoff-ubft'),
+                ({'VALIDATOR_UBFT_SHA256': 'x' * 64}, local, local, '64 hexadecimal digits')):
+            hashes = {validator.BINARIES['ubft']: node, '/usr/local/bin/handoff-ubft': handoff,
+                      validator.BINARIES['unicity-reth']: entries['unicity-reth']}
+            with self.subTest(env=env, node=node, handoff=handoff), patch.dict(validator.os.environ, env, clear=True), \
+                    patch.object(validator, 'file_digest', side_effect=hashes.__getitem__):
+                if error:
+                    with self.assertRaisesRegex(ValueError, error):
+                        validator.check_binaries(pins=pins)
+                else:
+                    expected = {'ubft': local} if env else {}
+                    self.assertEqual(validator.check_binaries(pins=pins), expected)
+                    self.assertEqual(validator.check_binaries(entries, pins), expected)
+
     def test_voting_tooling_requires_the_pinned_generation(self):
         genesis = self.metadata['utb_genesis_id']
         for fields in ({}, {'checkpoint_voting_generation': '0x' + 'b'*64}):
@@ -1320,6 +1348,11 @@ class ValidatorContainer(unittest.TestCase):
             digest.assert_not_called()
 
     def test_operator_builds_are_checked_and_reported_even_outside_bootstrap(self):
+        for renewed in (False, True):
+            with self.subTest(renewed=renewed):
+                self.check_operator_builds(renewed)
+
+    def check_operator_builds(self, renewed):
         with tempfile.TemporaryDirectory() as d:
             home = Path(d)
             paths = {name: home/name for name in validator.BINARIES}
@@ -1328,7 +1361,15 @@ class ValidatorContainer(unittest.TestCase):
             hashes = {name: validator.file_digest(path) for name, path in paths.items()}
             env = {validator.BUILD_PINS[name]: sha.upper() for name, sha in hashes.items()}
             pins = {'utb_genesis_id': 'pin', 'release_url': 'release', 'rpc_url': 'rpc'}
+            if renewed:
+                pins['node_build'] = {'revision': 'a' * 40, 'sha256': validator.digest(b'packaged')}
+            def binary_digest(path):
+                if path == '/usr/local/bin/handoff-ubft':
+                    return hashes['ubft']
+                return validator.digest(Path(path).read_bytes())
+
             with patch.dict(validator.os.environ, env, clear=True), patch.object(validator, 'HOME', home), \
+                    patch.object(validator, 'file_digest', side_effect=binary_digest), \
                     patch.object(validator, 'BINARIES', paths), patch.object(validator, 'read', return_value=pins), \
                     patch.object(validator.os, 'umask'), patch.object(validator, 'check_cpu') as cpu, \
                     patch.object(validator, 'run', return_value=0) as run, patch('sys.argv', ['validator', 'run']):

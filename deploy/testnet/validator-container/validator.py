@@ -322,9 +322,6 @@ def check_binaries(entries=None, pins=None):
     if node is not None:
         if not re.fullmatch(r'[0-9a-f]{40}', node['revision']) or not re.fullmatch(r'[0-9a-f]{64}', node['sha256']):
             raise ValueError('invalid renewed node pin')
-        for path in (BINARIES['ubft'], '/usr/local/bin/handoff-ubft'):
-            if file_digest(path) != node['sha256']:
-                raise ValueError(f'{path} differs from the renewed image pin')
     for name, path in BINARIES.items():
         key = BUILD_PINS[name]
         if key in os.environ:
@@ -334,8 +331,15 @@ def check_binaries(entries=None, pins=None):
             if file_digest(path) != sha.lower():
                 raise ValueError(f'{name} differs from the operator build pinned by {key}')
             own[name] = sha.lower()
-        elif entries is not None and not (node and name == 'ubft') and file_digest(path) != entries[name]:
+        elif node and name == 'ubft':
+            if file_digest(path) != node['sha256']:
+                raise ValueError(f'{path} differs from the renewed image pin')
+        elif entries is not None and file_digest(path) != entries[name]:
             raise ValueError(f'{name} differs from the authenticated release')
+    if node:
+        # A local build may replace both executables or leave the packaged handoff in place.
+        if file_digest('/usr/local/bin/handoff-ubft') not in (node['sha256'], own.get('ubft')):
+            raise ValueError('handoff-ubft differs from the renewed image pin and any pinned operator build')
     return own
 
 
@@ -2470,7 +2474,7 @@ def main():
             check_cpu()
         a.operator_builds = check_binaries(pins=pins)
         for name, sha in a.operator_builds.items():
-            print(f'validator: using operator build of {name} (release checksum overridden), SHA-256 {sha}', file=sys.stderr)
+            print(f'validator: using operator build of {name} (packaged checksum overridden), SHA-256 {sha}', file=sys.stderr)
         fn = {'follow':follow, 'init':init, 'authority':authority_process, 'run':run, 'join':join, 'status':show_status, 'exit':leave,
               'incumbent':incumbent, 'recover':recover}
         raise SystemExit(fn[a.action](a, pins) or 0)
