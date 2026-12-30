@@ -2543,6 +2543,16 @@ class TokenBucket(unittest.TestCase):
         self.assertEqual(server.heavy_limit.total,2*gateway.HEAVY_LIMIT[2])
         self.assertEqual(gateway.Server.request_queue_size,gateway.SOCKETS)
 
+class GatewayMetrics(unittest.TestCase):
+    def test_prometheus_text_exposition(self):
+        handler = Mock()
+        handler.server.gateway = Mock(requests=1, errors=0, agg_requests=2, agg_errors=0)
+        gateway.Metrics.do_GET(handler)
+        handler.send_response.assert_called_once_with(200)
+        handler.send_header.assert_any_call('Content-Type', 'text/plain; version=0.0.4; charset=utf-8')
+        self.assertIn(b'tn_rpc_requests_total 1\n', handler.wfile.write.call_args.args[0])
+
+
 class PublicRPC(unittest.TestCase):
     def setUp(self):
         self.relay=FakeRelay()
@@ -5599,7 +5609,7 @@ class StagingKnobs(unittest.TestCase):
                 self.assertIn(f'zone={zone}:',zones)
             with self.assertRaises(SystemExit), patch('sys.stderr'): public_routes.main([str(gen),'--hostname','pos.staging.unicity.network'])   # never overwrites
     def test_random_chain_id_skips_previous_generations(self):
-        previous = [31337, 31338, 496562270, 1451541132, 1480579750]
+        previous = [31337, 31338, 435413691, 496562270, 1418755918, 1451541132, 1480579750, 1634792822]
         with patch.object(generate.secrets, 'randbelow', side_effect=[n - 1 for n in previous] + [900000000]):
             self.assertEqual(generate.random_chain_id(), 900000001)
         parser = generate.build_parser(require_all=False)
