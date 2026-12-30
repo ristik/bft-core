@@ -203,7 +203,9 @@ func (s *RecoverySource) fetchVerifiedChain(ctx context.Context, q archive.Reque
 			var chain []ChainRecord
 			var err error
 			if max > 1 {
-				chain, err = FetchChain(ctx, s.Host, id, q, stop, max, s.Limits)
+				chain, err = fetchChain(ctx, s.Host, id, q, stop, max, s.Limits, func(bad archive.Request, err error) {
+					s.logRejected(ctx, id.String(), bad, err)
+				})
 			}
 			var reset *StreamResetError
 			if max <= 1 || (errors.As(err, &reset) && errors.Is(err, ErrHandler) && ctx.Err() == nil) {

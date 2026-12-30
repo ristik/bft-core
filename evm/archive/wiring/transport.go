@@ -896,6 +896,12 @@ type ChainRecord struct {
 // a hash-linked chain under the caller's own requests; nothing in it is authenticated (the caller verifies every record). A replica that
 // cannot serve q answers archive.ErrUnavailable, as Fetch does; one without the chain read refuses it (the caller falls back to Fetch).
 func FetchChain(ctx context.Context, host shardnode.EvidenceHost, id peer.ID, q archive.Request, stop [32]byte, max int, limits Limits) ([]ChainRecord, error) {
+	return fetchChain(ctx, host, id, q, stop, max, limits, nil)
+}
+
+// Recovery also reports a bad reply after a usable prefix, which FetchChain
+// returns successfully so callers can resume at the first missing block.
+func fetchChain(ctx context.Context, host shardnode.EvidenceHost, id peer.ID, q archive.Request, stop [32]byte, max int, limits Limits, rejected func(archive.Request, error)) ([]ChainRecord, error) {
 	if host == nil || id == "" || !limits.valid() || max < 1 {
 		return nil, archive.ErrInvalid
 	}
@@ -930,6 +936,9 @@ func FetchChain(ctx context.Context, host shardnode.EvidenceHost, id peer.ID, q 
 		rest = rest[4+size:]
 		if err != nil {
 			if len(out) > 0 {
+				if rejected != nil && err != archive.ErrUnavailable {
+					rejected(want, err)
+				}
 				return out, nil // a usable prefix: the caller asks again from the first block it lacks
 			}
 			if err == archive.ErrUnavailable && (n != 1 || len(rest) != 0) {

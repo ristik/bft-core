@@ -136,6 +136,32 @@ func TestRecoveryDistinguishesUnavailableFromWrongRequest(t *testing.T) {
 	require.ErrorContains(t, err, "response block")
 }
 
+func TestRecoveryLogsMismatchAfterUsableChainPrefix(t *testing.T) {
+	p := newPlanFixture(t, 2)
+	q, rec := p.f.record(t, 1)
+	wire, err := archive.EncodeResponse(archive.Response{Request: q, Outcome: archive.OK, Record: rec})
+	require.NoError(t, err)
+	// Repeat the head where the parent belongs.
+	reply := chainAnswer([][]byte{wire, wire})
+	remote := testpeer.CreatePeer(t, testpeer.CreatePeerConfiguration(t))
+	sender := p.source.Host.(*network.Peer)
+	sender.Network().Peerstore().AddAddrs(remote.ID(), remote.MultiAddresses(), peerstore.PermanentAddrTTL)
+	remote.RegisterProtocolHandler(ProtocolArchive, func(stream libp2pnetwork.Stream) {
+		defer stream.Close()
+		if _, err := readFrame(stream, maxArchiveFrameBytes); err == nil {
+			_ = writeFrame(stream, reply)
+		}
+	})
+	p.source.Replicas = []peer.ID{remote.ID()}
+	var logs bytes.Buffer
+	p.source.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	chain, err := p.source.fetchVerifiedChain(t.Context(), q, [32]byte(p.genesis.Hash), 2)
+	require.NoError(t, err)
+	require.Len(t, chain, 1)
+	require.Contains(t, logs.String(), "level=WARN")
+	require.Contains(t, logs.String(), "response block")
+}
+
 func TestRecoveryRetriesLatePublication(t *testing.T) {
 	p := newPlanFixture(t, 1)
 	q, rec := p.f.record(t, 0)
