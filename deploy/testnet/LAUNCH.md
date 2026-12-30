@@ -149,7 +149,7 @@ sudo python3 deploy/testnet/compose_guard.py --public --require-root "$GEN" -- s
 sudo python3 deploy/testnet/publish_checkpoints.py --generation "$GEN" --public --stop
 ```
 
-**7. Retire.** Confirm duties ended. While the old gateway and roots still run, save the final history in a fresh `FINAL` directory. Stop on any missing epoch. Keep the release and retired records. Stop old services by name, authorities last. Rollback ends when authorities stop.
+**7. Retire.** Confirm duties ended. While the old gateway and roots still run, save the final history in a fresh `FINAL` directory. Stop on any missing epoch. Keep the release and retired records. Stop old services by name, authorities last. Rollback ends when authorities stop. After the stop, move the old `tn-public*` directory out of `/srv/testnet`, for example to `/srv/testnet/.retained/`. The generator queries the live roots of every `tn-public*` directory there and refuses if they do not answer.
 
 ```bash
 sudo python3 deploy/testnet/root_keys.py "$OLD" --public --ubft "$BFT/build/ubft" --utb-genesis-id "$OLD_PIN" --out "$FINAL"
