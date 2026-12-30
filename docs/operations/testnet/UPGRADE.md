@@ -6,6 +6,8 @@ A new operator can join from a separate machine with the published release and v
 
 This update is optional. It lets a new validator apply after full replay using its own certified state. It also brings the updated node software to existing operators.
 
+If you started with full replay on the old package and have not joined, use the new package with a new volume and fund its new payee. Follow the [installation steps](#validator-operators) with a fresh volume name. For full replay, replace `--seed-url` and `--utb-genesis-id` and their values with `--full-replay` at initialization. The default checkpoint start is unaffected.
+
 1. Use the new authenticated announcement and [step 1](#1-get-and-verify-the-new-release) in an empty directory. Check that the release digest, chain ID, genesis hash and trust-base pin match your existing network. Compare the new bundle digest, image ID and revision with the announcement.
 2. Keep `unicity-authority` running. Check the existing volume, image and launch options. Pause any supervisor that could restart the node. Save the old image ID for rollback.
 
@@ -25,7 +27,8 @@ This update is optional. It lets a new validator apply after full replay using i
    docker rm unicity-node
    docker run -d --name unicity-node --restart=no --network host -v "$VOLUME:/data" "$IMAGE" run
    docker exec unicity-node ubft build-info --json | jq -e --arg rev "$HANDOFF_REVISION" '.revision == $rev'
-   docker exec unicity-node ubft-validator status > after.json
+   timeout 45m bash -c 'until curl -fsS --max-time 4 http://localhost:29452/ 2>/dev/null | jq -e ".ready == true and (.followOnly // false) == false" >/dev/null; do sleep 10; done'
+   timeout 30s docker exec unicity-node ubft-validator status > after.json
    jq '{id, authorityFingerprint, height: .certifiedTip.height}' before.json after.json
    ```
 

@@ -567,7 +567,7 @@ Pass the same `"${NODE_UTB_PROTOCOL[@]}"` arguments verified above to all three 
 
 ### Start with full replay
 
-If `apply` or `join` stops after a full replay with `eth_getStorageAt: params must be exactly`, your package is too old for it. Move to the current package or start from a checkpoint.
+If you started with full replay on the old package and have not joined, use the new package with a new volume and fund its new payee. The authority reads its standing consent policy only at startup. The default checkpoint start is unaffected.
 
 The following preflight is for a seed taken in root epoch 1. For a later seed, fetch the published activation bundles in epoch order and pass each to `seed restore-pin` with `--bundle`. [Sync from a seed](sync-seed.md)
 
