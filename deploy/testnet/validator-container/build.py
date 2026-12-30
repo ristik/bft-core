@@ -96,19 +96,21 @@ def checkout_revision(revision, source):
             raise RuntimeError('git archive failed')
 
 
-def build_handoff(source, out, generation=None):
+def build_handoff(source, out, generation=None, revision=None):
     # A root started from a checkpoint runs as handoff-ubft, so it needs the same voting allowlist as ubft.
     generations = [generation] if generation else []
     voting = build_images.checkpoint_voting_ldflags(generations)
     toolchain = json.loads((source/'scripts/ci/lane-pins.json').read_text())['toolchains']['go']
     # bft-go-base needs libsecp256k1 through CGO. Link the Linux build statically
     # so the executable runs both on the host and on the image's Debian runtime.
-    subprocess.run(['go', 'build', '-mod=readonly', '-trimpath', '-buildvcs=false',
+    subprocess.run(['go', 'build', '-mod=readonly', '-trimpath', '-buildvcs=' + ('true' if revision else 'false'),
                     '-tags', 'netgo,osusergo', '-ldflags', ' '.join(filter(None, ('-linkmode external -extldflags -static', voting))),
                     '-o', str(out), './cli/ubft'],
                    cwd=source, check=True, env=build_env(toolchain))
     if generations:
         build_images.require_reported_allowlist(build_images.reported_allowlist(str(out)), generations, 'handoff-ubft')
+    if revision:
+        build_images.require_revision(revision, str(out))
 
 
 def public_peer_digests(release, peers, entries, count):
@@ -145,6 +147,8 @@ def main():
     cli.add_argument('--handoff-revision', required=True, help='full reviewed commit SHA from which to build the signing and join CLI')
     cli.add_argument('--checkpoint-voting-tooling', action='store_true',
                      help='build the reviewed validator tooling for an unchanged network release, verifying its pinned UTB manifest with the new binary')
+    cli.add_argument('--renew-node', action='store_true', help='use the reviewed handoff build for both node executables')
+    cli.add_argument('--release-sha256', help='independent digest of the original release inventory')
     cli.add_argument('--tag', required=True)
     locks = cli.add_mutually_exclusive_group()
     locks.add_argument('--rehearsal-lock', type=Path, help='independent pins for a private loopback release')
@@ -152,6 +156,8 @@ def main():
     cli.add_argument('--public-peers', type=Path, help='directory of the verified public peer lists for this release')
     a = cli.parse_args()
     release = a.verified_release
+    if a.renew_node and (not a.checkpoint_voting_tooling or not a.release_sha256):
+        cli.error('renewal requires --checkpoint-voting-tooling and --release-sha256')
     try:
         if a.release_url:
             lock = publication_lock(release, a.release_url)
@@ -160,6 +166,8 @@ def main():
     except (KeyError, OSError, ValueError) as err:
         cli.error(str(err))
     checksums = (release/'SHA256SUMS').read_bytes()
+    if a.release_sha256 and hashlib.sha256(checksums).hexdigest() != a.release_sha256:
+        cli.error('release differs from the original inventory')
     if hashlib.sha256(checksums).hexdigest() != lock['sha256sums']:
         cli.error('release checksums differ from the independent pin')
     entries = {name: digest for digest, name in (line.split('  ',1) for line in checksums.decode('ascii').splitlines())}
@@ -201,9 +209,17 @@ def main():
     with tempfile.TemporaryDirectory(prefix='validator-image-') as temp:
         source, context = Path(temp)/'source', Path(temp)/'context'
         context.mkdir()
-        checkout_revision(a.handoff_revision, source)
+        if a.renew_node:
+            # Go needs a clean Git checkout for its native vcs.revision build report.
+            if not re.fullmatch(r'[0-9a-f]{40}', a.handoff_revision):
+                cli.error('expected a full reviewed node revision')
+            subprocess.run(['git', 'clone', '--local', '--quiet', '--no-checkout', str(REPO), str(source)], check=True)
+            subprocess.run(['git', '-C', str(source), 'checkout', '--quiet', '--detach', a.handoff_revision], check=True)
+        else:
+            checkout_revision(a.handoff_revision, source)
         handoff = context/'handoff-ubft'
-        build_handoff(source, handoff, manifest.get('checkpoint_voting_generation'))
+        build_handoff(source, handoff, manifest.get('checkpoint_voting_generation'),
+                      a.handoff_revision if a.renew_node else None)
         if a.checkpoint_voting_tooling:
             subprocess.run([handoff, 'trust-base', 'utb-manifest', '--check', release.resolve()/utb_protocol.MANIFEST],
                            cwd=release, check=True, timeout=30)
@@ -214,6 +230,9 @@ def main():
             shutil.copyfile(release/name, context/name)
             if sha(context/name) != entries[name]:
                 cli.error(f'{name} differs from the pinned release')
+        if a.renew_node:
+            shutil.copyfile(handoff, context/'ubft')
+            lock['node_build'] = {'revision': a.handoff_revision, 'sha256': sha(handoff)}
         for path in (package/'Dockerfile', package/'debian-packages.txt', package/'validator.py', package.parent/'validator_rpc.py',
                      package.parent/'gateway.py', package.parent/'public_relay.py', package.parent/'evm_keys.py',
                      package.parent/'recovery_election.py', package.parent/'ureth_key.py'):
@@ -235,6 +254,12 @@ def main():
                         '--label', 'org.unicity.handoff-ubft.revision=' + a.handoff_revision,
                         '--label', 'org.unicity.handoff-ubft.sha256=' + sha(context/'handoff-ubft'),
                         '--tag',a.tag,str(context)], check=True)
+        if a.renew_node:
+            for binary in ('ubft', 'handoff-ubft'):
+                command = ('docker', 'run', '--rm', '--network', 'none', '--entrypoint', binary, a.tag)
+                build_images.require_revision(a.handoff_revision, *command)
+                if build_images.reported_allowlist(*command) != [lock['utb_genesis_id']]:
+                    cli.error(f'{binary} has the wrong checkpoint voting list')
 
 
 if __name__ == '__main__':

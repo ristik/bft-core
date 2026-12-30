@@ -315,9 +315,16 @@ def check_cpu():
         print(f'warning: below the supported x86-64-v2 minimum, missing CPU flags: {", ".join(sorted(missing))}', file=sys.stderr)
 
 
-def check_binaries(entries=None):
+def check_binaries(entries=None, pins=None):
     """Check explicit pins on every invocation and the remaining binaries during bootstrap."""
     own = {}
+    node = (pins or {}).get('node_build')
+    if node is not None:
+        if not re.fullmatch(r'[0-9a-f]{40}', node['revision']) or not re.fullmatch(r'[0-9a-f]{64}', node['sha256']):
+            raise ValueError('invalid renewed node pin')
+        for path in (BINARIES['ubft'], '/usr/local/bin/handoff-ubft'):
+            if file_digest(path) != node['sha256']:
+                raise ValueError(f'{path} differs from the renewed image pin')
     for name, path in BINARIES.items():
         key = BUILD_PINS[name]
         if key in os.environ:
@@ -327,7 +334,7 @@ def check_binaries(entries=None):
             if file_digest(path) != sha.lower():
                 raise ValueError(f'{name} differs from the operator build pinned by {key}')
             own[name] = sha.lower()
-        elif entries is not None and file_digest(path) != entries[name]:
+        elif entries is not None and not (node and name == 'ubft') and file_digest(path) != entries[name]:
             raise ValueError(f'{name} differs from the authenticated release')
     return own
 
@@ -348,7 +355,7 @@ def bootstrap(a, pins):
     release_files = FILES | (OPTIONAL_FILES & entries.keys()) | {name for name in entries if name.startswith('seed/')}
     if not (release_files | BINARIES.keys()) <= entries.keys() or 'seed/manifest.json' not in release_files:
         raise ValueError('release is missing a required file')
-    check_binaries(entries)
+    check_binaries(entries, pins)
     if RELEASE.exists():
         for name in release_files:
             if name in OPTIONAL_FILES and not (RELEASE/name).exists():
@@ -798,7 +805,7 @@ def authority_process(a, pins):
         doc = {'network':deployment['networkWord'], 'chainId':read(RELEASE/'manifest.json')['chain_id'],
                'registry':read(RELEASE/'deployment.json')['registry'],
                'authorized':[{**entry, 'rootNodeId':root['nodeId'], 'rootKey':root['sigKey']}]}
-        if checkpoint_start().exists() and utb_protocol.derived(utb_protocol.generation_rule(
+        if utb_protocol.derived(utb_protocol.generation_rule(
                 read(RELEASE/'manifest.json').get('utb') or {})):
             utb_manifest = read(RELEASE/utb_protocol.MANIFEST)
             pos = read(RELEASE/'deployment.json')
@@ -951,7 +958,7 @@ def configure_authority(k):
     ident = ['--id', cfg['id']] if cfg.get('id') else []
     manifest = read(RELEASE/'manifest.json')
     transport = []
-    if checkpoint_start().exists() and utb_protocol.derived(utb_protocol.generation_rule(
+    if utb_protocol.derived(utb_protocol.generation_rule(
             manifest.get('utb') or {})):
         transport = ['--evm-transport-keys', f'{evm_name(k)}/keys.json']
     ubft('validator', 'init', '--force', '--rpc', RPC, '--local-rpc', EXECUTION, '--shard-rpc', SHARD,
@@ -2461,7 +2468,7 @@ def main():
     try:
         if a.action in ('init', 'follow', 'run', 'authority'):
             check_cpu()
-        a.operator_builds = check_binaries()
+        a.operator_builds = check_binaries(pins=pins)
         for name, sha in a.operator_builds.items():
             print(f'validator: using operator build of {name} (release checksum overridden), SHA-256 {sha}', file=sys.stderr)
         fn = {'follow':follow, 'init':init, 'authority':authority_process, 'run':run, 'join':join, 'status':show_status, 'exit':leave,

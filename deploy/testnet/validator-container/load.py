@@ -85,6 +85,9 @@ def verified_bundle(bundle, expected_checksums):
     if hashlib.sha256(raw_manifest).hexdigest() != pinned['manifest.json']:
         raise ValueError('bundle manifest checksum mismatch')
     manifest = json.loads(raw_manifest)
+    if 'nodeRevision' in manifest and (manifest['nodeRevision'] != manifest['handoffUbftRevision']
+                                      or manifest['nodeSha256'] != manifest['handoffUbftSha256']):
+        raise ValueError('renewed node and handoff builds differ')
     path = bundle/ARCHIVE
     if manifest['archive'] != ARCHIVE or digest(path) != manifest['archiveSha256'] or pinned[ARCHIVE] != manifest['archiveSha256']:
         raise ValueError('archive checksum differs from the authenticated bundle manifest')

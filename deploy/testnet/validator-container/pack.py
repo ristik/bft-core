@@ -53,6 +53,9 @@ def main():
         handoff_digest = digest(handoff)
         if labels.get('org.unicity.handoff-ubft.sha256') != handoff_digest:
             cli.error('handoff-ubft differs from the image build digest')
+        node = release_lock.get('node_build')
+        if node and node != {'revision': revision, 'sha256': handoff_digest}:
+            cli.error('renewed node differs from the reviewed handoff build')
         tar = stage/'validator-image.tar.gz'
         with subprocess.Popen(['docker','save',image['Id']], stdout=subprocess.PIPE) as child:
             with tar.open('wb') as file, gzip.GzipFile(filename='', mode='wb', fileobj=file, mtime=0) as zipped:
@@ -67,6 +70,9 @@ def main():
             'sourceReleaseSha256':release_digest, 'utbGenesisId':genesis_id,
             'chainId':chain, 'genesisHash':genesis,
         }
+        if node:
+            manifest['nodeRevision'] = node['revision']
+            manifest['nodeSha256'] = node['sha256']
         verify_archive(tar, manifest['imageId'], manifest['platform'])
         (stage/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
         files = sorted(stage.iterdir())
