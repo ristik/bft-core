@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -63,6 +64,10 @@ type FrontierWorker struct {
 	appliedAt [32]byte //
 	retained  []peer.ID
 	migration *configuredprogress.ArchiveMigration
+	// nextHeight is the height of the first block above the frontier anchor as the last advance left it, 0 while unknown.
+	nextHeight atomic.Uint64
+	waiting    frontierWait     // used by Run only
+	now        func() time.Time // in tests, a controlled clock
 	// beforeAdopt, in tests, runs between the policy snapshot and its adoption.
 	beforeAdopt func()
 }
@@ -93,14 +98,63 @@ func (w *FrontierWorker) Run(ctx context.Context) error {
 				defer w.auditing.Unlock()
 				w.runAudit(ctx, replicas)
 			})
-		}); err != nil && ctx.Err() == nil {
-			w.Log.WarnContext(ctx, "certified frontier waiting", "err", err)
+		}); ctx.Err() == nil {
+			w.logWaiting(ctx, err)
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-ticker.C:
 		}
+	}
+}
+
+// A block certified just now normally waits a few passes for its archive copies, so waiting is a warning only when it lasts.
+const (
+	frontierWaitWarnAfter = 30 * time.Second
+	frontierWaitWarnEvery = time.Minute
+)
+
+// frontierWait is the block the frontier is currently waiting to cover. The zero value is not waiting.
+type frontierWait struct {
+	since, warned time.Time
+	block         uint64 // 0: the frontier anchor was not known yet
+}
+
+// waitingError reports whether err says that the frontier cannot advance yet and a later pass may succeed without anyone acting.
+func waitingError(err error) bool {
+	return errors.Is(err, archive.ErrUnavailable) || errors.Is(err, frontier.ErrAcknowledgment) || errors.Is(err, frontier.ErrUnavailable) ||
+		errors.Is(err, frontier.ErrStale) || errors.Is(err, configuredprogress.ErrStale)
+}
+
+// logWaiting logs the outcome of a worker pass. A waiting error is logged at debug until the same block has waited longer than
+// frontierWaitWarnAfter, then as a warning at most every frontierWaitWarnEvery; a block that was warned about gets one info line once
+// the frontier covers it. Other errors are always warnings.
+func (w *FrontierWorker) logWaiting(ctx context.Context, err error) {
+	now := time.Now()
+	if w.now != nil {
+		now = w.now()
+	}
+	next := w.nextHeight.Load()
+	if wait := w.waiting; !wait.since.IsZero() && (wait.block != 0 && next > wait.block || wait.block == 0 && err == nil) {
+		if !wait.warned.IsZero() {
+			w.Log.InfoContext(ctx, "certified frontier advanced after waiting", "block", wait.block, "waited", now.Sub(wait.since))
+		}
+		w.waiting = frontierWait{}
+	}
+	switch {
+	case err == nil:
+	case !waitingError(err):
+		w.Log.WarnContext(ctx, "certified frontier waiting", "err", err)
+	default:
+		if w.waiting.since.IsZero() {
+			w.waiting = frontierWait{since: now, block: next}
+		}
+		level := slog.LevelDebug
+		if now.Sub(w.waiting.since) > frontierWaitWarnAfter && (w.waiting.warned.IsZero() || now.Sub(w.waiting.warned) >= frontierWaitWarnEvery) {
+			level, w.waiting.warned = slog.LevelWarn, now
+		}
+		w.Log.Log(ctx, level, "certified frontier waiting", "block", w.waiting.block, "waited", now.Sub(w.waiting.since), "err", err)
 	}
 }
 
@@ -291,6 +345,7 @@ func (w *FrontierWorker) advance(ctx context.Context, mark func(string), max int
 			}
 		}
 	}
+	w.nextHeight.Store(height + 1)
 	var covered []frontier.Coverage
 	type coveredEntry struct {
 		entry  configuredprogress.JournalEntry
@@ -407,6 +462,7 @@ func (w *FrontierWorker) advance(ctx context.Context, mark func(string), max int
 		}
 		return fmt.Errorf("frontier advance: %w", err)
 	}
+	w.nextHeight.Store(height + 1) // the last covered block
 	return w.Journal.PruneFrontier(ctx, w.Context, w.Limits)
 }
 
