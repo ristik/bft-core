@@ -79,6 +79,7 @@ type Server struct {
 	mu       sync.Mutex
 	pending  int
 	byPeer   map[peer.ID]int
+	resets   resetLog
 	// defaultDigest names the representation of a block the default read (op 2) serves when this node adopted another valid representation of it (bft-core#876); the block's
 	// own record otherwise.
 	defaultDigest func(archive.Request) ([32]byte, bool)
@@ -188,7 +189,7 @@ func (s *Server) handlePublic(stream libp2pnetwork.Stream, id peer.ID) {
 		if err == nil {
 			err = archive.ErrInvalid
 		}
-		s.reject(stream, id, "unknown", fmt.Errorf("%w: %w", ErrHandler, err), false)
+		s.reject(stream, id, "unknown", fmt.Errorf("%w: %w: %w", ErrHandler, errFrameRead, err), false)
 		return
 	}
 	operation := archiveOperation(frame[0])
@@ -344,7 +345,7 @@ func (s *Server) handle(stream libp2pnetwork.Stream) {
 		if err == nil {
 			err = archive.ErrInvalid
 		}
-		s.reject(stream, id, "unknown", fmt.Errorf("%w: %w", ErrHandler, err), false)
+		s.reject(stream, id, "unknown", fmt.Errorf("%w: %w: %w", ErrHandler, errFrameRead, err), false)
 		return
 	}
 	operation := archiveOperation(frame[0])
@@ -368,12 +369,7 @@ func (s *Server) handle(stream libp2pnetwork.Stream) {
 }
 
 func (s *Server) reject(stream libp2pnetwork.Stream, id peer.ID, operation string, err error, requestConsumed bool) {
-	reason := resetReasonName(err)
-	log := s.log
-	if log == nil {
-		log = slog.Default()
-	}
-	log.WarnContext(context.Background(), "archive stream reset", "peer", id.String(), "operation", operation, "reason", reason, "error", err)
+	s.logReset(id, operation, err)
 	if requestConsumed {
 		if writeFrame(stream, resetFrame(err)) == nil {
 			return
@@ -385,11 +381,7 @@ func (s *Server) reject(stream libp2pnetwork.Stream, id peer.ID, operation strin
 // rejectNamed is reject for a peer refused before its request is read: it logs like reject, writes the typed reset frame and leaves the
 // close to the caller's deferred stream.Close, which delivers the frame (a Reset would discard it).
 func (s *Server) rejectNamed(stream libp2pnetwork.Stream, id peer.ID, err error) {
-	log := s.log
-	if log == nil {
-		log = slog.Default()
-	}
-	log.WarnContext(context.Background(), "archive stream reset", "peer", id.String(), "operation", "unknown", "reason", resetReasonName(err), "error", err)
+	s.logReset(id, "unknown", err)
 	if writeFrame(stream, resetFrame(err)) != nil {
 		_ = stream.Reset()
 	}
@@ -711,6 +703,10 @@ func resetReasonName(err error) string {
 		return "bundle_conflict"
 	case errors.Is(err, ErrVerifier):
 		return "verifier_error"
+	case errors.Is(err, archive.ErrInvalid):
+		return "invalid_request"
+	case errors.Is(err, errFrameRead):
+		return "read_error"
 	default:
 		return "handler_error"
 	}
