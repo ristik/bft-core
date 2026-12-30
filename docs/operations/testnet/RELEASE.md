@@ -16,13 +16,13 @@ Compare these values with the authenticated announcement. Follow the [release ch
 |---|---|
 | Release directory | `https://pos.staging.unicity.network/release` |
 | SHA-256 of `SHA256SUMS` | `197bef8eed020aab7f19f739c2a49968b360f903e83299b60a7058c94cac2e00` |
-| SHA-256 of `validator-container/SHA256SUMS` | `__BUNDLE_DIGEST__` |
+| SHA-256 of `validator-container/SHA256SUMS` | `1bed48dba8e53925dbd2e8f4fc5efdd7c73878ce2c462852ee5969c8fe794400` |
 | Chain ID | `435413691` |
 | Block-zero hash | `0x58d7005b6d9bd95513a372a4d54d9af23fb307ecd36ec3b0251bed2ccdc2e1f0` |
 | Trust-base genesis EntryID | `0xd6b4de659e58707018fb638993ebdfd5e136c41af60e19be617060cfd264cb7e` |
 | RPC | `https://pos.staging.unicity.network/rpc/435413691` |
-| Validator image ID | `__IMAGE_ID__` |
-| Node revision | `__NODE_REVISION__` |
+| Validator image ID | `sha256:8263ec9e7f145583fe738d59e12977e28c1229ac51cae9d10afae42a4e8432c4` |
+| Node revision | `cafca777b7e836683b9c4f5b991dd12c64cae6c1` |
 | Root network ID | `3` |
 | Validator registry | `0xff00000000000000000000000000000000000003` |
 | Seal registry | `0xff00000000000000000000000000000000000002` |
