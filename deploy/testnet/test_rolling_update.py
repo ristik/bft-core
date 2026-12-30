@@ -164,6 +164,15 @@ class ImageChecks(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     roll.check_image(NEW, manifest)
 
+    def test_rollback_accepts_the_image_of_an_earlier_update(self):
+        manifest = {'checkpoint_voting_generation': OLD, 'utb': {'genesis_id': OLD}}
+        report = {'checkpointVotingGenerations': [OLD], 'revision': '1' * 40, 'modified': False}
+        with patch('subprocess.check_output', side_effect=[json.dumps(report), '2' * 40]):
+            roll.check_image(NEW, manifest, rollback=True)
+        with patch('subprocess.check_output', return_value=json.dumps({**report, 'checkpointVotingGenerations': []})):
+            with self.assertRaises(ValueError):
+                roll.check_image(NEW, manifest, rollback=True)
+
 
 if __name__ == '__main__':
     unittest.main()

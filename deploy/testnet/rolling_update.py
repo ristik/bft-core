@@ -48,14 +48,13 @@ def check_image(image, manifest, rollback=False):
         ['docker', 'run', '--rm', '--network', 'none', '--pull', 'never', '--entrypoint', 'ubft',
          image, 'build-info', '--json'], text=True, timeout=30))
     require(info['checkpointVotingGenerations'] == [pin], 'wrong checkpoint voting generation')
-    old = rollback and image == manifest['artifacts']['images']['node']
-    expected = manifest['artifacts']['sources'] if old else PINS
-    require(info['revision'] == expected['bft'] and not info['modified'], 'wrong node revision')
-    if not old:
+    # The image before this update can come from the launch or from an earlier update, so a rollback has no pin to compare.
+    if not rollback:
+        require(info['revision'] == PINS['bft'] and not info['modified'], 'wrong node revision')
         revision = subprocess.check_output(
             ['docker', 'image', 'inspect', '--format', '{{index .Config.Labels "org.unicity.aggregator-go.revision"}}',
              image], text=True, timeout=10).strip()
-        require(revision == expected['aggregator-go'], 'wrong aggregator revision')
+        require(revision == PINS['aggregator-go'], 'wrong aggregator revision')
     print('verified', image, info['revision'], pin, flush=True)
 
 

@@ -247,6 +247,17 @@ class TheGuardItself(unittest.TestCase):
             with self.assertRaisesRegex(docker_guard.Refused, 'accidental opt-in'):
                 docker_guard.remove('container', 'lane-mongo-1', owner='me', public=True)
 
+    def test_a_half_replaced_public_container_counts_as_public(self):
+        # an interrupted Compose replacement leaves <12 hex digits>_<name>
+        name, label = 'a791bc8ea6e9_tn-public-regen10-root1-1', docker_guard.COMPOSE_OWNER_LABEL
+        with FakeDocker({('container', name): {label: 'tn-public-regen10'}}) as fake:
+            with self.assertRaisesRegex(docker_guard.Refused, 'public testnet'):
+                docker_guard.remove('container', name, owner='tn-public-regen10', label=label)
+            self.assertEqual([], fake.calls)
+            self.assertTrue(docker_guard.remove('container', name, owner='tn-public-regen10', label=label, public=True))
+        with self.assertRaisesRegex(docker_guard.Refused, 'accidental opt-in'):
+            docker_guard.check_public('a791bc8ea6e9_lane-mongo-1', public=True)
+
     def test_an_object_of_another_owner_is_refused(self):
         with FakeDocker({('container', 'lane-mongo-1'): {docker_guard.OWNER_LABEL: 'another-run'}}):
             with self.assertRaisesRegex(docker_guard.Refused, 'not .*me'):

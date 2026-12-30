@@ -74,9 +74,11 @@ def _check_name(name):
 
 def check_public(name, public=False):
     """The public testnet's names are refused unless the caller says, in so many words, that this call is about them."""
-    if compose_guard.is_public(name) and not public:
+    # An interrupted Compose replacement leaves its container as <12 hex digits>_<name>.
+    is_public = compose_guard.is_public(re.sub(r'^[0-9a-f]{12}_', '', str(name)))
+    if is_public and not public:
         raise Refused(f'{name!r} is the public testnet\'s (slot 0): pass the explicit public opt-in to touch it')
-    if public and not compose_guard.is_public(name):
+    if public and not is_public:
         raise Refused(f'the public opt-in is for a public name, and {name!r} is not one: refusing an accidental opt-in')
 
 
