@@ -2,6 +2,31 @@
 
 A new operator can join from a separate machine with the published release and validator bundle. The previous testnet has been stopped. If you still run a validator for it, stop that one first. On a network that is still running, keep serving until your duties end.
 
+## Update a validator on the same network
+
+This update is optional. It lets a new validator apply after full replay using its own certified state. It also brings the updated node software to existing operators.
+
+1. Use the new authenticated announcement and [step 1](#1-get-and-verify-the-new-release) in an empty directory. Check that the release digest, chain ID, genesis hash and trust-base pin match your existing network. Compare the new bundle digest, image ID and revision with the announcement.
+2. Keep `unicity-authority` running. Check the existing volume, image and launch options. Pause any supervisor that could restart the node. Save the old image ID for rollback.
+
+   ```bash
+   docker inspect --format '{{.Name}} {{.State.Running}} {{.Image}} {{json .Mounts}}' unicity-node unicity-authority
+   OLD_IMAGE=$(docker inspect --format '{{.Image}}' unicity-node)
+   VOLUME=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' unicity-node)
+   test "$VOLUME" = "unicity-validator-$CHAIN_ID"
+   ```
+
+3. Replace only the node. Use the same volume and preserve your original flags if they differ from the standard command. Skip initialization and joining.
+
+   ```bash
+   docker stop --time 60 unicity-node
+   docker rm unicity-node
+   docker run -d --name unicity-node --restart=no --network host -v "$VOLUME:/data" "$IMAGE" run
+   docker exec unicity-node ubft-validator status
+   ```
+
+4. Confirm the same identity and advancing certified height. If you have a seat, check for a fresh signed certificate. If the replacement fails, stop and remove only the node and repeat the run command with `"$OLD_IMAGE"`. Keep the authority and signing records intact.
+
 ## What changes
 
 - The next network starts from a fresh genesis with a new random chain ID. Balances, contracts, stake, seats and validator identities do not carry over.

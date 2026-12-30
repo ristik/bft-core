@@ -96,6 +96,12 @@ def checkout_revision(revision, source):
             raise RuntimeError('git archive failed')
 
 
+def verify_build(revision, generation, *command):
+    report = json.loads(subprocess.check_output([*command, 'build-info', '--json'], timeout=30))
+    if report['revision'] != revision or report['modified'] or report['checkpointVotingGenerations'] != [generation]:
+        raise ValueError('validator build must report the clean reviewed revision and the single network voting pin')
+
+
 def build_handoff(source, out, generation=None, revision=None):
     # A root started from a checkpoint runs as handoff-ubft, so it needs the same voting allowlist as ubft.
     generations = [generation] if generation else []
@@ -107,10 +113,10 @@ def build_handoff(source, out, generation=None, revision=None):
                     '-tags', 'netgo,osusergo', '-ldflags', ' '.join(filter(None, ('-linkmode external -extldflags -static', voting))),
                     '-o', str(out), './cli/ubft'],
                    cwd=source, check=True, env=build_env(toolchain))
-    if generations:
-        build_images.require_reported_allowlist(build_images.reported_allowlist(str(out)), generations, 'handoff-ubft')
     if revision:
-        build_images.require_revision(revision, str(out))
+        verify_build(revision, generation, str(out))
+    elif generations:
+        build_images.require_reported_allowlist(build_images.reported_allowlist(str(out)), generations, 'handoff-ubft')
 
 
 def public_peer_digests(release, peers, entries, count):
@@ -257,9 +263,7 @@ def main():
         if a.renew_node:
             for binary in ('ubft', 'handoff-ubft'):
                 command = ('docker', 'run', '--rm', '--network', 'none', '--entrypoint', binary, a.tag)
-                build_images.require_revision(a.handoff_revision, *command)
-                if build_images.reported_allowlist(*command) != [lock['utb_genesis_id']]:
-                    cli.error(f'{binary} has the wrong checkpoint voting list')
+                verify_build(a.handoff_revision, lock['utb_genesis_id'], *command)
 
 
 if __name__ == '__main__':

@@ -47,6 +47,29 @@ class ValidatorImageBuild(unittest.TestCase):
         'sha256sums': 'b'*64,
     }
 
+    def test_renewal_checks_the_clean_revision_and_exact_voting_pin(self):
+        revision = 'a' * 40
+        pin = self.metadata['utb_genesis_id']
+        report = {'revision': revision, 'modified': False, 'checkpointVotingGenerations': [pin]}
+        with patch.object(builder.subprocess, 'check_output', return_value=json.dumps(report)):
+            builder.verify_build(revision, pin, 'ubft')
+        for key, value in (('revision', ''), ('modified', True), ('checkpointVotingGenerations', [pin, pin])):
+            with patch.object(builder.subprocess, 'check_output', return_value=json.dumps({**report, key: value})), \
+                    self.assertRaisesRegex(ValueError, 'reviewed revision'):
+                builder.verify_build(revision, pin, 'ubft')
+
+    def test_renewed_node_is_bound_to_both_executables(self):
+        node = {'revision': 'a' * 40, 'sha256': validator.digest(b'new')}
+        entries = {'ubft': validator.digest(b'original'), 'unicity-reth': validator.digest(b'reth')}
+        def hashes(path):
+            return entries['unicity-reth'] if 'unicity-reth' in str(path) else node['sha256']
+        with patch.dict(validator.os.environ, {}, clear=True), patch.object(validator, 'file_digest', side_effect=hashes):
+            validator.check_binaries(entries, {'node_build': node})
+            with self.assertRaisesRegex(ValueError, 'authenticated release'):
+                validator.check_binaries(entries)
+            with self.assertRaisesRegex(ValueError, 'renewed image pin'):
+                validator.check_binaries(entries, {'node_build': {**node, 'sha256': '0' * 64}})
+
     def test_voting_tooling_requires_the_pinned_generation(self):
         genesis = self.metadata['utb_genesis_id']
         for fields in ({}, {'checkpoint_voting_generation': '0x' + 'b'*64}):
