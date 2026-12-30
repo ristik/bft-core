@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"sync"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	gethtypes "github.com/ethereum/go-ethereum/core/types"
@@ -46,6 +48,40 @@ type RecoverySource struct {
 	Limits    Limits
 	MaxBlocks int
 	Log       *slog.Logger
+
+	refusals recoveryRefusals
+}
+
+// A role refusal applies to both chain and single-record reads. Keep the
+// retry schedule local to this recovery source so other replicas remain eligible.
+type recoveryRefusals struct {
+	mu    sync.Mutex
+	peers map[peer.ID]refusalDelay
+}
+
+type refusalDelay struct {
+	until time.Time
+	delay time.Duration
+}
+
+func (r *recoveryRefusals) waiting(id peer.ID, now time.Time) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return now.Before(r.peers[id].until)
+}
+
+func (r *recoveryRefusals) observe(id peer.ID, now time.Time, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !errors.Is(err, ErrPeerNotAllowed) {
+		delete(r.peers, id)
+		return
+	}
+	if r.peers == nil {
+		r.peers = make(map[peer.ID]refusalDelay)
+	}
+	delay := min(10*time.Second, max(time.Second, 2*r.peers[id].delay))
+	r.peers[id] = refusalDelay{until: now.Add(delay), delay: delay}
 }
 
 func (s *RecoverySource) FetchSuffix(ctx context.Context, after shardnode.BlockRef, target []byte) ([]shardnode.JournalFetchEntry, error) {
@@ -155,15 +191,20 @@ func (s *RecoverySource) fetchVerifiedChain(ctx context.Context, q archive.Reque
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		if s.refusals.waiting(id, time.Now()) {
+			failures = append(failures, ErrPeerNotAllowed)
+			continue
+		}
 		chain, err := FetchChain(ctx, s.Host, id, q, stop, max, s.Limits)
 		var reset *StreamResetError
-		if err != nil && errors.As(err, &reset) && (errors.Is(err, ErrHandler) || errors.Is(err, ErrPeerNotAllowed)) && ctx.Err() == nil {
+		if err != nil && errors.As(err, &reset) && errors.Is(err, ErrHandler) && ctx.Err() == nil {
 			// a replica without the chain read refuses it as an unknown operation: ask it for the one record
 			var rec *archive.Record
 			if rec, err = Fetch(ctx, s.Host, id, q, s.Limits); err == nil {
 				chain = []ChainRecord{{Request: q, Record: rec}}
 			}
 		}
+		s.refusals.observe(id, time.Now(), err)
 		var out []verifiedRecord
 		for _, c := range chain {
 			entry, verifyErr := s.decodeEntry(ctx, c.Request, c.Record)
@@ -250,7 +291,12 @@ func (s *RecoverySource) fetchVerifiedRecord(ctx context.Context, q archive.Requ
 		if id == "" || s.Host == nil {
 			continue
 		}
+		if s.refusals.waiting(id, time.Now()) {
+			failures = append(failures, ErrPeerNotAllowed)
+			continue
+		}
 		rec, err := Fetch(ctx, s.Host, id, q, s.Limits)
+		s.refusals.observe(id, time.Now(), err)
 		if err == nil {
 			var entry shardnode.JournalFetchEntry
 			entry, err = s.decodeEntry(ctx, q, rec)

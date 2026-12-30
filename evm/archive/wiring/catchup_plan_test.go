@@ -180,8 +180,13 @@ func TestArchivePlan_ARestartedWalkReadsTheRetainedRecordsLocally(t *testing.T) 
 	require.NoError(t, p.source.Extend(context.Background(), plan, far()))
 
 	// a restarted node: a new plan, and no replica to ask
-	offline := *p.source
-	offline.Host, offline.Replicas = nil, nil
+	offline := RecoverySource{
+		Context:   p.source.Context,
+		Subject:   p.source.Subject,
+		Local:     p.source.Local,
+		Limits:    p.source.Limits,
+		MaxBlocks: p.source.MaxBlocks,
+	}
 	again, err := NewArchivePlan(p.genesis, p.hash(10))
 	require.NoError(t, err)
 	require.NoError(t, offline.Extend(context.Background(), again, far()))
