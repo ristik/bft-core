@@ -132,6 +132,7 @@ func TestRecoveryDistinguishesUnavailableFromWrongRequest(t *testing.T) {
 	_, err = decodeRecord(q, wire)
 	require.ErrorIs(t, err, ErrReplica)
 	require.NotErrorIs(t, err, archive.ErrUnavailable)
+	require.NotErrorIs(t, err, archive.ErrInvalid)
 	require.ErrorContains(t, err, "response block")
 }
 

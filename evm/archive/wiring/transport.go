@@ -971,7 +971,9 @@ func Fetch(ctx context.Context, host shardnode.EvidenceHost, id peer.ID, q archi
 func decodeRecord(q archive.Request, answer []byte) (*archive.Record, error) {
 	response, err := archive.DecodeFor(q, answer)
 	if err != nil {
-		return nil, fmt.Errorf("%w: decoding record response: %w", ErrReplica, err)
+		// A bad reply can be retried on restore. ErrInvalid there means the
+		// caller's request was invalid, which retrying cannot fix.
+		return nil, fmt.Errorf("%w: decoding record response: %v", ErrReplica, err)
 	}
 	if response.Outcome == archive.Unavailable {
 		return nil, archive.ErrUnavailable
