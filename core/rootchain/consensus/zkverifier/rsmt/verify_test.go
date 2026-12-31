@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"reflect"
 	"testing"
 )
 
@@ -367,6 +368,30 @@ func TestEnvelope_RoundTrip(t *testing.T) {
 	}
 	if !bytes.Equal(env.Proof, proof) {
 		t.Errorf("proof mismatch")
+	}
+}
+
+func TestEnvelope_LeafCountAgainstEnvelopeLength(t *testing.T) {
+	for _, want := range []Envelope{
+		{Leaves: []Leaf{}, Proof: []byte{}},
+		{Leaves: []Leaf{{Key: key(1), Value: []byte{}}}, Proof: []byte{}},
+		{Leaves: []Leaf{{Key: key(1), Value: []byte{}}, {Key: key(2), Value: []byte{}}}, Proof: []byte{}},
+		{Leaves: []Leaf{{Key: key(1), Value: []byte("value")}}, Proof: opL()},
+	} {
+		buf, err := EncodeEnvelope(want.Leaves, want.Proof)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := DecodeEnvelope(buf)
+		if err != nil || !reflect.DeepEqual(got, &want) {
+			t.Fatalf("DecodeEnvelope: got %v, %v, want %v", got, err, want)
+		}
+
+		count := uint32((len(buf)-4)/(32+2) + 1)
+		binary.BigEndian.PutUint32(buf, count)
+		if got, err := DecodeEnvelope(buf); got != nil || !errors.Is(err, ErrEnvelopeTruncated) {
+			t.Fatalf("count %d in %d bytes: got %v, %v, want ErrEnvelopeTruncated", count, len(buf), got, err)
+		}
 	}
 }
 

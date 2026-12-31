@@ -47,6 +47,9 @@ func DecodeEnvelope(b []byte) (*Envelope, error) {
 		return nil, fmt.Errorf("%w: %d > %d", ErrEnvelopeTooManyLeaves, count, MaxLeafCount)
 	}
 	pos := 4
+	if int(count) > (len(b)-pos)/(32+2) {
+		return nil, fmt.Errorf("%w: leaf count %d exceeds envelope length", ErrEnvelopeTruncated, count)
+	}
 	leaves := make([]Leaf, 0, count)
 	for i := uint32(0); i < count; i++ {
 		if pos+32+2 > len(b) {
