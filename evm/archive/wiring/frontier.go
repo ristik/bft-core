@@ -37,14 +37,20 @@ func (v CertifiedBinding) VerifyCertified(r frontier.Record, rec *archive.Record
 	}
 	var header gethtypes.Header
 	var body gethtypes.Body
-	if rlp.DecodeBytes(rec.Header, &header) != nil || rlp.DecodeBytes(rec.Body, &body) != nil || header.Number == nil || header.Number.Uint64() != r.Height || header.Hash() != common.Hash(r.Subject.BlockHash) || header.Root != common.Hash(r.StateRoot) || header.UncleHash != gethtypes.EmptyUncleHash || header.Difficulty == nil || header.Difficulty.Sign() != 0 {
-		return frontier.ErrInvalid
+	if rlp.DecodeBytes(rec.Body, &body) != nil {
+		return fmt.Errorf("%w: invalid block body", frontier.ErrInvalid)
 	}
-	if header.TxHash != gethtypes.DeriveSha(gethtypes.Transactions(body.Transactions), trie.NewStackTrie(nil)) || len(body.Uncles) != 0 || len(body.Withdrawals) != 0 || header.WithdrawalsHash == nil || *header.WithdrawalsHash != gethtypes.DeriveSha(gethtypes.Withdrawals{}, trie.NewStackTrie(nil)) {
-		return frontier.ErrInvalid
+	if rlp.DecodeBytes(rec.Header, &header) != nil || header.Number == nil || header.Number.Uint64() != r.Height || header.Hash() != common.Hash(r.Subject.BlockHash) || header.Root != common.Hash(r.StateRoot) || header.UncleHash != gethtypes.EmptyUncleHash || header.Difficulty == nil || header.Difficulty.Sign() != 0 {
+		return fmt.Errorf("%w: invalid header or header commitments", frontier.ErrInvalid)
 	}
-	if ValidateReceiptCommitments(rec) != nil {
-		return frontier.ErrInvalid
+	if header.TxHash != gethtypes.DeriveSha(gethtypes.Transactions(body.Transactions), trie.NewStackTrie(nil)) {
+		return fmt.Errorf("%w: transactions differ from header", frontier.ErrInvalid)
+	}
+	if len(body.Uncles) != 0 || len(body.Withdrawals) != 0 || header.WithdrawalsHash == nil || *header.WithdrawalsHash != gethtypes.DeriveSha(gethtypes.Withdrawals{}, trie.NewStackTrie(nil)) {
+		return fmt.Errorf("%w: unexpected uncles or withdrawals", frontier.ErrInvalid)
+	}
+	if err := ValidateReceiptCommitments(rec); err != nil {
+		return fmt.Errorf("%w: receipt commitments: %v", frontier.ErrInvalid, err)
 	}
 	var original, result types.UnicityCertificate
 	if types.Cbor.Unmarshal(rec.OriginalUC, &original) != nil || types.Cbor.Unmarshal(rec.ResultingUC, &result) != nil {
@@ -76,8 +82,17 @@ func (v CertifiedBinding) VerifyCertified(r frontier.Record, rec *archive.Record
 	if rootEpoch == 0 {
 		rootEpoch = v.Subject.RootEpoch
 	}
-	if result.InputRecord == nil || result.GetRootEpoch() != rootEpoch || result.GetRootRoundNumber() != r.Round || !bytes.Equal(result.InputRecord.BlockHash, r.Subject.BlockHash[:]) || !bytes.Equal(result.InputRecord.Hash, r.StateRoot[:]) || ot.Round != result.InputRecord.RoundNumber || rootinput.CheckEpochCertificates(&original, &result) != nil || original.GetRootEpoch() == result.GetRootEpoch() && original.GetRootRoundNumber() >= result.GetRootRoundNumber() {
-		return frontier.ErrInvalid
+	if result.InputRecord == nil || result.GetRootEpoch() != rootEpoch || result.GetRootRoundNumber() != r.Round {
+		return fmt.Errorf("%w: resulting certificate input or root position", frontier.ErrInvalid)
+	}
+	if !bytes.Equal(result.InputRecord.BlockHash, r.Subject.BlockHash[:]) {
+		return fmt.Errorf("%w: certified block hash differs from request", frontier.ErrInvalid)
+	}
+	if !bytes.Equal(result.InputRecord.Hash, r.StateRoot[:]) {
+		return fmt.Errorf("%w: certified state root differs from header", frontier.ErrInvalid)
+	}
+	if ot.Round != result.InputRecord.RoundNumber || rootinput.CheckEpochCertificates(&original, &result) != nil || original.GetRootEpoch() == result.GetRootEpoch() && original.GetRootRoundNumber() >= result.GetRootRoundNumber() {
+		return fmt.Errorf("%w: inconsistent certificate rounds or epochs", frontier.ErrInvalid)
 	}
 	var companion engineapi.SealCompanion
 	if json.Unmarshal(rec.Companion, &companion) != nil || len(companion.RootInput) == 0 || len(companion.Witnesses) != engineapi.SealCompanionWitnessCount || !bytes.Equal(companion.RootInput, rec.CanonicalRootInput) || !bytes.Equal(companion.Witnesses[0], rec.OriginalUC) || !bytes.Equal(companion.Witnesses[1], rec.OriginalTR) {

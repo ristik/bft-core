@@ -383,7 +383,7 @@ func TestFetchChainStopsAtTheAnchorTheCountAndAGap(t *testing.T) {
 		require.True(t, equalRecord(r.Request, rec, r.Record))
 	}
 	_, err = FetchChain(context.Background(), host, id, q(7), [32]byte{}, MaxChainRecords, DefaultLimits())
-	require.ErrorIs(t, err, ErrReplica, "a block the replica lacks")
+	require.ErrorIs(t, err, archive.ErrUnavailable, "a block the replica lacks")
 	_, err = FetchChain(context.Background(), host, id, q(12), [32]byte{}, MaxChainRecords+1, DefaultLimits())
 	require.NoError(t, err, "a larger count is the client's to cap")
 }

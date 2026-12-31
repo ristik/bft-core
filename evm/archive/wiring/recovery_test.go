@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	gethtypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/rlp"
+	libp2pnetwork "github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/peerstore"
 	"github.com/stretchr/testify/require"
@@ -99,10 +101,84 @@ func TestRecoverySourceSkipsCorruptFirstReplica(t *testing.T) {
 	require.NoError(t, err)
 	source := &RecoverySource{Context: f.context, Subject: f.subject, Local: local, Host: sender,
 		Replicas: []peer.ID{badReplica.ID(), goodReplica.ID()}, Limits: DefaultLimits(), MaxBlocks: 8}
+	var logs bytes.Buffer
+	source.Log = slog.New(slog.NewTextHandler(&logs, nil))
 	entries, err := source.FetchSuffix(context.Background(), genesis, q.BlockHash[:])
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 	require.True(t, bytes.Equal(q.BlockHash[:], entries[0].Block.Hash))
+	require.Contains(t, logs.String(), "level=WARN")
+	require.Contains(t, logs.String(), "invalid block body")
+}
+
+func TestRecoveryDistinguishesUnavailableFromWrongRequest(t *testing.T) {
+	p := newPlanFixture(t, 1)
+	q, _ := p.f.record(t, 0)
+	source := p.source
+	var logs bytes.Buffer
+	source.Log = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	_, err := Fetch(t.Context(), source.Host, source.Replicas[0], q, source.Limits)
+	require.ErrorIs(t, err, archive.ErrUnavailable)
+	_, err = source.fetchVerifiedChain(t.Context(), q, [32]byte(p.genesis.Hash), 2)
+	require.ErrorIs(t, err, archive.ErrUnavailable)
+	require.Contains(t, logs.String(), "level=DEBUG")
+	require.Contains(t, logs.String(), source.Replicas[0].String())
+	require.NotContains(t, logs.String(), "level=WARN")
+
+	other := q
+	other.BlockHash[0] ^= 1
+	wire, err := archive.EncodeResponse(archive.Response{Request: other, Outcome: archive.Unavailable})
+	require.NoError(t, err)
+	_, err = decodeRecord(q, wire)
+	require.ErrorIs(t, err, ErrReplica)
+	require.NotErrorIs(t, err, archive.ErrUnavailable)
+	require.NotErrorIs(t, err, archive.ErrInvalid)
+	require.ErrorContains(t, err, "response block")
+}
+
+func TestRecoveryLogsMismatchAfterUsableChainPrefix(t *testing.T) {
+	p := newPlanFixture(t, 2)
+	q, rec := p.f.record(t, 1)
+	wire, err := archive.EncodeResponse(archive.Response{Request: q, Outcome: archive.OK, Record: rec})
+	require.NoError(t, err)
+	// Repeat the head where the parent belongs.
+	reply := chainAnswer([][]byte{wire, wire})
+	remote := testpeer.CreatePeer(t, testpeer.CreatePeerConfiguration(t))
+	sender := p.source.Host.(*network.Peer)
+	sender.Network().Peerstore().AddAddrs(remote.ID(), remote.MultiAddresses(), peerstore.PermanentAddrTTL)
+	remote.RegisterProtocolHandler(ProtocolArchive, func(stream libp2pnetwork.Stream) {
+		defer stream.Close()
+		if _, err := readFrame(stream, maxArchiveFrameBytes); err == nil {
+			_ = writeFrame(stream, reply)
+		}
+	})
+	p.source.Replicas = []peer.ID{remote.ID()}
+	var logs bytes.Buffer
+	p.source.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	chain, err := p.source.fetchVerifiedChain(t.Context(), q, [32]byte(p.genesis.Hash), 2)
+	require.NoError(t, err)
+	require.Len(t, chain, 1)
+	require.Contains(t, logs.String(), "level=WARN")
+	require.Contains(t, logs.String(), "response block")
+}
+
+func TestRecoveryRetriesLatePublication(t *testing.T) {
+	p := newPlanFixture(t, 1)
+	q, rec := p.f.record(t, 0)
+	host := &sourceHost{EvidenceHost: p.source.Host}
+	p.source.Host = host
+	host.route = func(_ context.Context, _ peer.ID, attempt int64) (libp2pnetwork.Stream, error, bool) {
+		if attempt == 3 {
+			require.NoError(t, p.replica.Put(q, rec))
+		}
+		return nil, nil, false
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	entries, err := p.source.FetchSuffix(ctx, p.genesis, q.BlockHash[:])
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	require.EqualValues(t, 3, host.total())
 }
 
 func TestRecoveryBacksOffRefusedSourceAndContinuesWithNext(t *testing.T) {

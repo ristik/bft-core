@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -419,7 +420,10 @@ func DecodeFor(want Request, wire []byte) (Response, error) {
 	}
 	b, _ := EncodeRequest(s.Request)
 	if !bytes.Equal(a, b) {
-		return Response{}, ErrInvalid
+		if s.Request.BlockHash != want.BlockHash {
+			return Response{}, fmt.Errorf("%w: response block %x, requested %x", ErrInvalid, s.Request.BlockHash, want.BlockHash)
+		}
+		return Response{}, fmt.Errorf("%w: response archive context differs from request", ErrInvalid)
 	}
 	return s, nil
 }
