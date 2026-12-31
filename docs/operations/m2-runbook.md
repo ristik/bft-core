@@ -575,7 +575,8 @@ grep -E 'msg="(archive publication waiting|archive replica waiting|certified fro
 Do not take a second replica out while one is unavailable. Do not continue when
 `archive_pending_records` or `archive_lagging_records` is nonzero, when the two
 replicas do not both acknowledge a recent certified record, or when
-`certified frontier waiting` reports an error. After maintenance, repeat the
+`certified frontier waiting` is logged as a warning (the frontier has been behind
+for over 30 seconds, or another error; short waits are debug lines). After maintenance, repeat the
 status and metrics checks before touching the other replica. The status endpoint
 reports the last acknowledged heights and publisher's latest per-peer transfer
 error; it does not prove a replica process is healthy between read attempts.
